@@ -28,7 +28,7 @@ mod inspect;
 mod material;
 mod query;
 mod recipe;
-mod render;
+pub(crate) mod render;
 mod served;
 mod validate;
 mod viewport;
@@ -82,6 +82,7 @@ usage: z3l                 open the editor
                     [--format png|png16|tiff16]
                     [--only <node>] [--hide <node>]...
                     [--crop x,y,w,h | --region <node>]
+       z3l render-info <picture>  print the render metadata embedded in a PNG or TIFF
        z3l render-batch <scene.z3l> --out <dir> [--sweep <key>=<v1>,<v2>...]... [--manifest <json>]
                     [--size <w>x<h>] [--samples <n>] [--exposure <stops>] [--studio <percent>]
                     [--global-light] [--camera scene|fit] [--no-denoise] [--no-retire]
@@ -248,6 +249,13 @@ render draws the final image of a saved scene and writes it as a PNG, with no wi
   --region <node>    trace only the screen rectangle that frames this node's world bounds under the
                      chosen camera, with the full frame at --size; the output is that rectangle
   The document is read and never written.
+  Every picture `render` and `render-batch` write — png, png16 or tiff16 — embeds one deterministic
+  `z3l:render` metadata block recording the size, samples, bounces, clamp, denoiser, spectral mode,
+  environment, exposure, look, area, camera and lens, and the build that wrote it; no timestamp is
+  recorded, so the same render writes byte-identical files. `z3l render-info <picture>` prints it.
+
+render-info prints the render metadata embedded in a PNG or TIFF picture, one key=value line per
+field; a file without a Z3L record is refused with a sentence naming the file.
 
 render-batch renders several variants of one scene into numbered PNGs, a contact sheet and a JSON
 metadata file, with the scene read once and the frame evaluated once:
@@ -511,6 +519,8 @@ pub enum Command {
     Render(RenderArgs),
     /// Draw a swept batch of images, a contact sheet and metadata and exit.
     RenderBatch(RenderBatchArgs),
+    /// Print the render metadata embedded in a PNG or TIFF picture (Y47).
+    RenderInfo(PathBuf),
     /// Draw the viewport picture of a saved scene and write it as one PNG (U180).
     Viewport(ViewportArgs),
     /// Print the domain guide a caller reads before it builds and exit.
@@ -1103,6 +1113,7 @@ pub fn parse(args: &[String]) -> Result<Command, CliError> {
         Some("inspect") => inspect_args(&args[1..]),
         Some("render") => render_args(&args[1..]),
         Some("render-batch") => render_batch_args(&args[1..]),
+        Some("render-info") => render_info_args(&args[1..]),
         Some("viewport") => viewport_args(&args[1..]),
         Some("catalogue") => catalogue_args(&args[1..]),
         Some(other) if other.starts_with("-psn_") => Ok(Command::Window),
@@ -1550,6 +1561,28 @@ fn render_args(args: &[String]) -> Result<Command, CliError> {
         crop,
         region,
     }))
+}
+
+/// Reads the words after `render-info`: one picture path and nothing else (Y47).
+fn render_info_args(args: &[String]) -> Result<Command, CliError> {
+    let mut picture: Option<PathBuf> = None;
+    for word in args {
+        match word.as_str() {
+            "-h" | "--help" => return Ok(Command::Help(USAGE)),
+            other if other.starts_with('-') => {
+                return Err(CliError::Usage(format!(
+                    "`{other}` is not a render-info option; run `z3l render-info <picture>`"
+                )));
+            }
+            other if picture.is_some() => {
+                return Err(CliError::Usage(format!("render-info reads one picture, so `{other}` has no place")));
+            }
+            other => picture = Some(PathBuf::from(other)),
+        }
+    }
+    let picture = picture
+        .ok_or_else(|| CliError::Usage("render-info needs a picture: `z3l render-info <picture>`".to_owned()))?;
+    Ok(Command::RenderInfo(picture))
 }
 
 /// Reads the words after `render-batch`: a scene, an output folder, sweeps and the same base flags
@@ -3321,6 +3354,10 @@ pub fn run(command: &Command) -> Option<i32> {
             Ok(lines) => print_stdout(&(lines.join("\n") + "\n")),
             Err(error) => fail(&error, EXIT_FAILED),
         }),
+        Command::RenderInfo(path) => Some(match render::info(path) {
+            Ok(lines) => print_stdout(&(lines.join("\n") + "\n")),
+            Err(error) => fail(&error, EXIT_FAILED),
+        }),
         Command::Viewport(args) => Some(match viewport::perform(args) {
             Ok(lines) => print_stdout(&(lines.join("\n") + "\n")),
             Err(error) => fail(&error, EXIT_FAILED),
@@ -3649,6 +3686,7 @@ mod tests {
             "--sweep",
             "--manifest",
             "render-batch",
+            "render-info",
             "tree|nodes|node|box|bounds|parts|diagnostics|niche|materials|render_materials",
             "scene info",
             "scene diff",
@@ -3657,6 +3695,26 @@ mod tests {
             assert!(USAGE.contains(flag), "the help names `{flag}`: {USAGE}");
         }
         assert_eq!(run(&Command::Window), None, "only the window command asks the caller to open one");
+    }
+
+    #[test]
+    fn render_info_reads_one_picture_and_refuses_another_word_or_a_flag() {
+        assert_eq!(
+            parse(&words(&["render-info", "plate.png"])).expect("render-info parses"),
+            Command::RenderInfo(PathBuf::from("plate.png"))
+        );
+        assert_eq!(parse(&words(&["render-info", "--help"])).expect("help"), Command::Help(USAGE));
+        for line in [
+            &["render-info"][..],
+            &["render-info", "a.png", "b.png"][..],
+            &["render-info", "a.png", "--out", "b.png"][..],
+        ] {
+            let error = parse(&words(line)).expect_err("a bad render-info line is refused by name");
+            assert!(
+                error.to_string().contains("render-info") || error.to_string().starts_with("`--out`"),
+                "{line:?}: {error}"
+            );
+        }
     }
 
     #[test]

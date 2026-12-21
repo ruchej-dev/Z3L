@@ -46,7 +46,10 @@ use eframe::wgpu;
 // The crate is named `final`, which Rust reserves, so every path into it is written raw. The package
 // keeps the bare name the layer map and the plan use (ADR 0135, ADR 0210).
 use engine::Session;
-use r#final::{FinalError, Format, Image, Input, Progress, Settings, Snapshots, Tracer, run, save_with_format};
+use r#final::{
+    EnvironmentMetadata, FinalError, Format, Image, Input, Progress, RenderMetadata, Settings, Snapshots, Tracer, run,
+    save_with_format_metadata,
+};
 use kernel_truck::TruckKernel;
 use materials::Store;
 use mesh::EvaluationCache;
@@ -233,6 +236,63 @@ fn region_rect(
 /// The window one variant traces, and where the requested crop sits inside it.
 type WindowPlan = crate::render_plan::WindowPlan;
 
+/// The scene environment mapped into the record a saved picture carries (Y47).
+pub(crate) fn environment_metadata(environment: &model::Environment) -> EnvironmentMetadata {
+    match environment {
+        model::Environment::None => EnvironmentMetadata::default(),
+        model::Environment::Hdri(hdri) => EnvironmentMetadata {
+            kind: "hdri".to_owned(),
+            path: Some(hdri.path().to_owned()),
+            rotation_deg: hdri.rotation().degrees_f64() as f32,
+            intensity: hdri.intensity(),
+            ..EnvironmentMetadata::default()
+        },
+        model::Environment::Sky(sky) => EnvironmentMetadata {
+            kind: "sky".to_owned(),
+            path: None,
+            intensity: sky.intensity(),
+            sun_elevation_deg: sky.sun_elevation().degrees_f64() as f32,
+            sun_azimuth_deg: sky.sun_azimuth().degrees_f64() as f32,
+            turbidity: sky.turbidity(),
+            ..EnvironmentMetadata::default()
+        },
+    }
+}
+
+/// The metadata record for one rendered picture, shared by `z3l render` and the Render place (Y47).
+///
+/// The render crate owns the settings half; the shell supplies the application version, the camera,
+/// the scene environment, the rendered area and the frame revision, and corrects the output size
+/// from the plan because a cropped request's traced window is padded around the saved rectangle.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn metadata_of(
+    settings: &Settings,
+    samples_taken: u32,
+    format: Format,
+    look: &r#final::Look,
+    camera: scene::Camera,
+    camera_kind: &str,
+    environment: &model::Environment,
+    plan: &WindowPlan,
+    area: &str,
+    region: Option<model::Id>,
+    revision: u64,
+) -> RenderMetadata {
+    let output = plan.inner.map(|(_, _, rect)| [rect.x, rect.y, rect.width, rect.height]);
+    let (width, height) = plan.output_size();
+    let mut metadata = RenderMetadata::from_settings(settings, samples_taken, format, look)
+        .with_app(crate::build_info::VERSION, crate::build_info::COMMIT)
+        .with_camera(camera, camera_kind)
+        .with_environment(environment_metadata(environment))
+        .with_area(area, output, region.map(model::Id::get))
+        .with_scene_revision(revision);
+    metadata.width = width;
+    metadata.height = height;
+    metadata.frame_width = plan.request.frame_width();
+    metadata.frame_height = plan.request.frame_height();
+    metadata
+}
+
 /// Builds the tracer request and the crop plan for one variant (U192).
 fn plan_request(args: &RenderArgs, camera: scene::Camera, project: &model::Project) -> Result<WindowPlan, CliError> {
     let input = crate::render_plan::PlanInput {
@@ -246,11 +306,13 @@ fn plan_request(args: &RenderArgs, camera: scene::Camera, project: &model::Proje
     crate::render_plan::plan(input, camera, Some(project)).map_err(CliError::Render)
 }
 
-/// One rendered variant: the finished image, its diagnostic AOV pictures and the samples taken.
+/// One rendered variant: the finished image, its diagnostic AOV pictures, the samples taken and the
+/// metadata record embedded when the picture is saved (Y47).
 struct Rendered {
     image: Image,
     aovs: Vec<(r#final::Aov, Image)>,
     samples: u32,
+    metadata: RenderMetadata,
 }
 
 /// Renders one variant of an already prepared scene and returns its finished image, its diagnostic
@@ -323,7 +385,35 @@ fn render_one(
     let taken = pictures.samples_taken();
     let image = pictures.finished(&settings).map_err(describe)?;
     let aovs = pictures.aovs().to_vec();
-    Ok(Rendered { image, aovs, samples: taken })
+    let camera_kind = if args.only.is_some() {
+        "fit"
+    } else {
+        match args.camera {
+            CameraChoice::Scene => "scene",
+            CameraChoice::Fit => "fit",
+        }
+    };
+    let area = if args.region.is_some() {
+        "region"
+    } else if args.crop.is_some() {
+        "crop"
+    } else {
+        "full"
+    };
+    let metadata = metadata_of(
+        &settings,
+        taken,
+        args.format,
+        &args.look,
+        camera,
+        camera_kind,
+        prepared.session.project().environment(),
+        &plan,
+        area,
+        args.region,
+        prepared.revision,
+    );
+    Ok(Rendered { image, aovs, samples: taken, metadata })
 }
 
 /// Renders a saved scene to one PNG and returns the lines to print.
@@ -340,10 +430,11 @@ fn perform_with(args: &RenderArgs, store: Option<&Store>) -> Result<Vec<String>,
     let prepared = prepare(args, store)?;
     let (device, queue) = device()?;
     let mut tracer = Tracer::new(&device).map_err(describe)?;
-    let Rendered { image, aovs, samples } = render_one(&prepared, args, &device, &queue, &mut tracer)?;
+    let Rendered { image, aovs, samples, metadata } = render_one(&prepared, args, &device, &queue, &mut tracer)?;
     // The run draws the picture; writing it is this command's own act, because a headless render has
-    // nobody to ask where the file goes (Y12).
-    save_with_format(&image, args.exposure, &args.look, args.format, &args.out).map_err(describe)?;
+    // nobody to ask where the file goes (Y12). The saved picture carries its own render record (Y47).
+    save_with_format_metadata(&image, args.exposure, &args.look, args.format, &metadata, &args.out)
+        .map_err(describe)?;
     let mut lines = Vec::new();
     if let Some(refusal) = prepared.refusal {
         // Not a refusal of the run: the scene is still one image, and every board in it wears the
@@ -373,6 +464,17 @@ fn perform_with(args: &RenderArgs, store: Option<&Store>) -> Result<Vec<String>,
         ));
     }
     Ok(lines)
+}
+
+/// Prints the render metadata block embedded in a PNG or TIFF picture (Y47).
+pub fn info(path: &std::path::Path) -> Result<Vec<String>, CliError> {
+    match r#final::read_image_metadata(path).map_err(describe)? {
+        Some(metadata) => Ok(metadata.encode().lines().map(str::to_owned).collect()),
+        None => Err(CliError::Render(format!(
+            "{} carries no Z3L render metadata: it is not a PNG or TIFF written by z3l render or the Render place",
+            path.display()
+        ))),
+    }
 }
 
 /// Renders a swept batch of a saved scene and returns the lines to print (U192).
@@ -408,10 +510,18 @@ fn perform_batch_with(args: &RenderBatchArgs, store: Option<&Store>) -> Result<V
         let out_path = args.out.join(&file_name);
         let mut variant_args = variant.args.clone();
         variant_args.out = out_path.clone();
-        let Rendered { image, samples, .. } = render_one(&prepared, &variant_args, &device, &queue, &mut tracer)
-            .map_err(|error| CliError::Render(format!("variant {index} ({}): {error}", variant.label)))?;
-        save_with_format(&image, variant_args.exposure, &variant_args.look, variant_args.format, &out_path)
-            .map_err(describe)?;
+        let Rendered { image, samples, metadata: render_metadata, .. } =
+            render_one(&prepared, &variant_args, &device, &queue, &mut tracer)
+                .map_err(|error| CliError::Render(format!("variant {index} ({}): {error}", variant.label)))?;
+        save_with_format_metadata(
+            &image,
+            variant_args.exposure,
+            &variant_args.look,
+            variant_args.format,
+            &render_metadata,
+            &out_path,
+        )
+        .map_err(describe)?;
         let cell =
             r#final::fit_cell_with(&image, variant_args.exposure, &variant_args.look, CONTACT_CELL.0, CONTACT_CELL.1)
                 .map_err(describe)?;
@@ -1684,6 +1794,136 @@ mod tests {
     }
 
     #[test]
+    fn the_render_record_takes_the_plan_size_environment_and_camera_without_a_device() {
+        // Y47: a cropped render's Settings carries the padded tracer window; the record must name the
+        // saved rectangle, the full frame, the HDRI or sky environment and the actual camera.
+        let directory = testkit::scratch_dir("cli-render-meta-plan");
+        let (project, _, _, _) = two_groups();
+        let (_, evaluated, _) = frame_of(project.clone(), None, None).expect("the scene evaluates");
+        let bounds = crate::scene_build::picture_bounds(&project, evaluated.bounds, &Default::default());
+        let camera = crate::scene_build::home_camera(bounds).expect("a fitted camera");
+        let args = RenderArgs {
+            scene: directory.join("unused.z3l"),
+            out: directory.join("unused.png"),
+            width: 256,
+            height: 192,
+            samples: 8,
+            exposure: 2.0,
+            studio: 30.0,
+            global_light: true,
+            camera: super::super::CameraChoice::Fit,
+            no_denoise: false,
+            no_retire: false,
+            denoise_strength: 100.0,
+            denoise_levels: 2,
+            aovs: Vec::new(),
+            neural_denoise: false,
+            time_budget: 0.0,
+            bounces: 12,
+            clamp: 25.0,
+            photon_map: false,
+            photon_count: r#final::DEFAULT_PHOTON_COUNT,
+            photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
+            reservoir: false,
+            reservoir_lights: r#final::DEFAULT_RESERVOIR_LIGHTS,
+            look: r#final::Look::new(),
+            spectral: false,
+            format: Format::Png8,
+            only: None,
+            hide: Vec::new(),
+            crop: Some(CropRect { x: 64, y: 32, width: 96, height: 64 }),
+            region: None,
+        };
+        let plan = plan_request(&args, camera, &project).expect("the crop plans");
+        let settings = Settings::new(plan.request, args.exposure)
+            .and_then(|settings| settings.with_environment(args.studio / 100.0))
+            .and_then(|settings| settings.with_bounces(args.bounces))
+            .and_then(|settings| settings.with_sample_clamp(args.clamp))
+            .expect("settings");
+        let environment = model::Environment::hdri("studio room.hdr", units::Degrees::from_millidegrees(45_000), 2.0)
+            .expect("an HDRI");
+        let metadata = metadata_of(
+            &settings,
+            7,
+            Format::Png8,
+            &r#final::Look::new(),
+            camera,
+            "fit",
+            &environment,
+            &plan,
+            "crop",
+            None,
+            9,
+        );
+        assert_eq!((metadata.width, metadata.height), (96, 64), "the saved rectangle, not the padded window");
+        assert_eq!((metadata.frame_width, metadata.frame_height), (256, 192));
+        assert_eq!((metadata.samples, metadata.samples_requested), (7, 8));
+        assert_eq!(metadata.area, "crop");
+        assert_eq!(metadata.crop, Some([64, 32, 96, 64]));
+        assert_eq!(metadata.scene_revision, 9);
+        assert_eq!(metadata.exposure, 2.0);
+        assert_eq!(metadata.bounces, 12);
+        assert_eq!(metadata.sample_clamp, 25.0);
+        assert_eq!(metadata.camera.kind, "fit");
+        assert_eq!(metadata.camera.projection, "perspective");
+        let eye = camera.eye();
+        assert_eq!(metadata.camera.eye, [eye.x, eye.y, eye.z]);
+        assert_eq!(metadata.environment.kind, "hdri");
+        assert_eq!(metadata.environment.path.as_deref(), Some("studio room.hdr"));
+        assert_eq!(metadata.environment.rotation_deg, 45.0);
+        assert_eq!(metadata.environment.intensity, 2.0);
+        assert_eq!(metadata.app_version, crate::build_info::VERSION);
+
+        let sky = environment_metadata(
+            &model::Environment::sky(
+                units::Degrees::from_millidegrees(30_000),
+                units::Degrees::from_millidegrees(90_000),
+                2.5,
+                1.25,
+            )
+            .expect("a sky"),
+        );
+        assert_eq!(sky.kind, "sky");
+        assert_eq!(sky.path, None);
+        assert_eq!(sky.sun_elevation_deg, 30.0);
+        assert_eq!(sky.sun_azimuth_deg, 90.0);
+        assert_eq!(sky.turbidity, 2.5);
+        assert_eq!(sky.intensity, 1.25);
+    }
+
+    #[test]
+    fn render_info_prints_the_embedded_record_for_every_format_and_refuses_a_plain_picture() {
+        // Y47: the command-line reader returns the canonical block of an eight-bit PNG, a sixteen-bit
+        // PNG and a TIFF, and names a picture that carries no Z3L record.
+        let directory = testkit::scratch_dir("cli-render-info");
+        let image = Image::from_linear(16, 16, &[[0.25; 3]; 256]).expect("a small image");
+        let look = r#final::Look::new();
+        let request = Request::new(16, 16, 4).expect("a request");
+        for (format, extension) in
+            [(Format::Png8, "png"), (Format::Png16, "png16.png"), (Format::Tiff16, "tiff16.tiff")]
+        {
+            let settings = Settings::new(request, 1.5).expect("settings");
+            let metadata = RenderMetadata::from_settings(&settings, 4, format, &look)
+                .with_app(crate::build_info::VERSION, crate::build_info::COMMIT)
+                .with_camera(scene::Camera::new(geom::DVec3::new(1.0, 2.0, 3.0), 1200.0).expect("camera"), "fit")
+                .with_area("region", Some([2, 3, 10, 8]), Some(7))
+                .with_scene_revision(12);
+            let path = directory.join(format!("plate.{extension}"));
+            r#final::save_with_format_metadata(&image, 1.5, &look, format, &metadata, &path).expect("saves");
+            let lines = info(&path).expect("render-info reads the record");
+            assert_eq!(lines.join("\n"), metadata.encode().trim_end(), "{extension}: the block is canonical");
+            assert!(lines.iter().any(|line| line == &format!("format={}", format.name())));
+            assert!(lines.iter().any(|line| line == "area=region"));
+            assert!(lines.iter().any(|line| line == "region=7"));
+        }
+        let plain = directory.join("plain.png");
+        r#final::save_rgba8(2, 2, &[255; 16], &plain).expect("a plain preview PNG");
+        let error = info(&plain).expect_err("a picture with no record is refused");
+        let message = error.to_string();
+        assert!(message.contains("plain.png") && message.contains("no Z3L render metadata"), "{message}");
+    }
+
+    #[test]
     fn a_crop_is_four_whole_pixels_and_refuses_a_bad_shape() {
         assert_eq!(parse_crop("10,20,300,200").expect("a crop"), CropRect { x: 10, y: 20, width: 300, height: 200 });
         for broken in ["1,2,3", "1,2,3,4,5", "-1,2,3,4", "a,2,3,4", "1,2,0,4", "1,2,4,0"] {
@@ -1818,10 +2058,89 @@ mod tests {
             expected_region.extend_from_slice(&full_pixels[start..end]);
         }
         assert_eq!(region_pixels, expected_region, "the region is the full render's own pixels over its rectangle");
+
+        // Y47: each saved picture carries the record of what produced it.
+        let full_meta = r#final::read_image_metadata(&base.out).expect("reads").expect("full record");
+        assert_eq!((full_meta.width, full_meta.height), (256, 192));
+        assert_eq!(full_meta.format, Format::Png8);
+        assert_eq!((full_meta.area.as_str(), full_meta.crop), ("full", None));
+        assert_eq!(full_meta.samples, 1);
+        assert_eq!(full_meta.exposure, 1.0);
+        assert_eq!(full_meta.camera.kind, "fit");
+        let crop_meta = r#final::read_image_metadata(&crop_args.out).expect("reads").expect("crop record");
+        assert_eq!((crop_meta.width, crop_meta.height), (crop.width, crop.height));
+        assert_eq!((crop_meta.frame_width, crop_meta.frame_height), (256, 192));
+        assert_eq!((crop_meta.area.as_str(), crop_meta.crop), ("crop", Some([64, 32, 96, 64])));
+        let region_meta = r#final::read_image_metadata(&region_args.out).expect("reads").expect("region record");
+        assert_eq!((region_meta.width, region_meta.height), (region.width, region.height));
+        assert_eq!(region_meta.area, "region");
+        assert_eq!(region_meta.region, Some(wanted.get()));
+        assert_eq!(region_meta.crop, Some([region.x, region.y, region.width, region.height]));
     }
 
     #[test]
-    fn a_sweep_writes_numbered_pngs_a_contact_sheet_and_metadata_without_writing_the_scene() {
+    #[ignore = "needs a GPU adapter; runs three small real renders"]
+    fn a_cli_render_embeds_its_record_in_png_png16_and_tiff16() {
+        // Y47: every output format `z3l render` writes embeds the same canonical record and names the
+        // format it actually wrote.
+        let directory = testkit::scratch_dir("cli-render-meta-formats");
+        let (project, _, _, _) = two_groups();
+        let scene = directory.join("groups.z3l");
+        SceneFile::new(project).write(&scene).expect("the scene writes");
+        let base = RenderArgs {
+            scene,
+            out: directory.join("out.png"),
+            width: 32,
+            height: 24,
+            samples: 2,
+            exposure: 1.5,
+            studio: 40.0,
+            global_light: true,
+            camera: super::super::CameraChoice::Fit,
+            no_denoise: false,
+            no_retire: false,
+            denoise_strength: 100.0,
+            denoise_levels: r#final::denoise::LEVELS,
+            aovs: Vec::new(),
+            neural_denoise: false,
+            time_budget: 0.0,
+            bounces: 8,
+            clamp: 0.0,
+            photon_map: false,
+            photon_count: r#final::DEFAULT_PHOTON_COUNT,
+            photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
+            reservoir: false,
+            reservoir_lights: r#final::DEFAULT_RESERVOIR_LIGHTS,
+            look: r#final::Look::new(),
+            spectral: false,
+            format: Format::Png8,
+            only: None,
+            hide: Vec::new(),
+            crop: None,
+            region: None,
+        };
+        for (format, extension) in
+            [(Format::Png8, "png"), (Format::Png16, "png16.png"), (Format::Tiff16, "tiff16.tiff")]
+        {
+            let args = RenderArgs { out: directory.join(format!("plate.{extension}")), format, ..base.clone() };
+            perform_with(&args, None).expect("the small render lands");
+            let metadata = r#final::read_image_metadata(&args.out).expect("reads").expect("the record is present");
+            assert_eq!(metadata.format, format, "{extension}: the record names its format");
+            assert_eq!((metadata.width, metadata.height), (32, 24));
+            assert_eq!(metadata.samples, 2);
+            assert_eq!(metadata.exposure, 1.5);
+            assert_eq!(metadata.studio, 0.4);
+            assert_eq!(metadata.bounces, 8);
+            assert_eq!(metadata.camera.kind, "fit");
+            assert_eq!(metadata.app_version, crate::build_info::VERSION);
+            assert_eq!(metadata.app_commit, crate::build_info::COMMIT);
+            let lines = info(&args.out).expect("render-info reads it back");
+            assert_eq!(lines.join("\n"), metadata.encode().trim_end(), "{extension}: canonical block");
+        }
+    }
+
+    #[test]
+    fn a_sweep_expands_variants_and_refuses_a_bad_value() {
         let directory = testkit::scratch_dir("cli-render-batch");
         let (project, _, _, _) = two_groups();
         let scene = directory.join("groups.z3l");
@@ -1934,6 +2253,16 @@ mod tests {
         assert_eq!(rows[1]["file"], "variant-002.png");
         assert_eq!(rows[1]["samples"], 2);
         assert_eq!(rows[0]["sweep"]["samples"], "1");
+        let first_meta = r#final::read_image_metadata(&out.join("variant-001.png"))
+            .expect("reads")
+            .expect("the variant carries its record");
+        let second_meta = r#final::read_image_metadata(&out.join("variant-002.png"))
+            .expect("reads")
+            .expect("the variant carries its record");
+        assert_eq!((first_meta.samples, second_meta.samples), (1, 2), "each picture records its own sample count");
+        assert_eq!((first_meta.width, first_meta.height), (32, 24));
+        assert_eq!(first_meta.camera.kind, "fit");
+        assert!(!first_meta.denoise, "the base --no-denoise reaches the record");
         let (sheet_w, sheet_h, _) = decode_rgba(&out.join("contact-sheet.png"));
         assert_eq!((sheet_w, sheet_h), (CONTACT_CELL.0 * 2, CONTACT_CELL.1));
         assert_eq!(std::fs::read(&scene).expect("the scene reads"), before, "the scene file is unchanged");

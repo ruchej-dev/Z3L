@@ -48,6 +48,7 @@ pub mod image;
 pub mod job;
 pub mod light;
 pub mod look;
+pub mod metadata;
 pub mod neural;
 pub mod ray;
 pub mod sampler;
@@ -60,10 +61,16 @@ pub use denoise::{ErrorMetrics, Frame, Guide, Sample, error_metrics};
 pub use gpu::{Accumulation, Progress, Snapshot, Snapshots, Tracer, Watch};
 pub use image::{
     AOV_DISTANCE_FULL_SCALE_MM, AOV_VARIANCE_SCALE, Aov, ContactCell, Format, Image, blend, compose_cells,
-    contact_sheet, display_u16, encode_aov_png, encode_png, encode_png_with, encode_png16, encode_rgba8, encode_tiff16,
-    encode_with, fit_cell, fit_cell_with, save, save_aov, save_rgba8, save_with, save_with_format, to_linear_aov8,
+    contact_sheet, display_u16, encode_aov_png, encode_png, encode_png_with, encode_png_with_metadata, encode_png16,
+    encode_png16_with_metadata, encode_rgba8, encode_tiff16, encode_tiff16_with_metadata, encode_with,
+    encode_with_metadata, fit_cell, fit_cell_with, save, save_aov, save_rgba8, save_with, save_with_format,
+    save_with_format_metadata, save_with_metadata, to_linear_aov8,
 };
 pub use job::{Input, LightIds, MixFactor, Pictures, RENDER_FINAL_ID, Settings, run};
+pub use metadata::{
+    CameraMetadata, EnvironmentMetadata, MAX_METADATA_BYTES, METADATA_KEY, METADATA_VERSION, RenderMetadata,
+    read_image_metadata,
+};
 
 /// The longest render time budget, in seconds: an hour of tracing is a print, and past it a request
 /// is a mistake rather than a slow plate.
@@ -701,6 +708,12 @@ pub enum FinalError {
         min: u32,
         /// The most levels accepted.
         max: u32,
+    },
+    /// A render metadata block that could not be read or did not match the canonical form (Y47).
+    #[error("the render metadata cannot be read: {reason}")]
+    Metadata {
+        /// What was wrong with the block.
+        reason: String,
     },
     /// An AOV channel name the diagnostic writer does not know (Y40).
     #[error(
