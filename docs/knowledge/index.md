@@ -818,6 +818,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `adr:0382` | adr | 0382. The project knowledge index is generated and searched lexically | `docs/decisions/0382-the-project-knowledge-index-is-generated-and-searched-lexically.md` |
 | `adr:0383` | adr | 0383. Contact planes are a per-body frame set and a pair mate | `docs/decisions/0383-contact-planes-are-a-per-body-frame-set-and-a-pair-mate.md` |
 | `adr:0384` | adr | 0384. Contact planes are one shared body panel with a depth-tested highlight | `docs/decisions/0384-contact-planes-are-one-shared-body-panel-with-a-depth-tested-highlight.md` |
+| `adr:0385` | adr | 0385. Contact planes snap as scored candidate pairs with hysteresis and an explicit mate tool | `docs/decisions/0385-contact-planes-snap-as-scored-candidate-pairs-with-hysteresis-and-an-explicit-mate-tool.md` |
 | `domain:basis-file` | domain | The Basis-Mebelshchik files: container, documents and the objects they carry | `docs/domain/basis-file.md` |
 | `domain:basis-file#contours-and-trajectories` | domain | Contours and trajectories | `docs/domain/basis-file.md` |
 | `domain:basis-file#materials-the-catalogue-and-the-library-set` | domain | Materials, the catalogue and the library set | `docs/domain/basis-file.md` |

@@ -4061,3 +4061,215 @@ fn the_contact_planes_panel_and_highlight_are_quiet_in_both_themes() {
         println!("the contact planes are in {}", path.display());
     }
 }
+
+/// Draws a carried cube over a host with two target contact planes in both themes: the active pair
+/// and the other candidate are depth-tested outlines, the status bar names the chosen body and
+/// plane, and the view cluster carries the `Consider contact planes` switch (U217).
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/contact-mate-{dark,light}.png"]
+fn the_contact_mate_candidates_are_depth_tested_in_both_themes() {
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    for (name, variant) in [("dark", ThemeChoice::Dark), ("light", ThemeChoice::Light)] {
+        let ctx = egui::Context::default();
+        let workspace = testkit::scratch_dir("ui-shots").join(format!("contact-mate-workspace-{name}.json"));
+        let root =
+            model::Container::new(model::Id::new(1).expect("root"), "Root", model::Placement::IDENTITY, Vec::new());
+        let mut project = model::Project::new(root).expect("an empty project");
+        let root = project.root().id();
+        let host = project
+            .add_object(
+                root,
+                "Worktop",
+                model::Placement::IDENTITY,
+                model::Geometry::mesh(testkit::cube_mesh(testkit::millimetres(200))),
+            )
+            .expect("a host object");
+        let item_place = model::Placement::new(geom::DVec3::new(-300.0, -260.0, 150.0), geom::DQuat::IDENTITY)
+            .expect("an item placement");
+        let item = project
+            .add_object(root, "Cube", item_place, model::Geometry::mesh(testkit::cube_mesh(testkit::millimetres(40))))
+            .expect("an item object");
+        let mm = units::Length::from_millimetres;
+        let plane = model::ContactPlane::new(
+            model::ContactPlaneId::new(1).expect("plane id"),
+            [units::Length::ZERO, units::Length::ZERO, mm(-20).expect("-20")],
+            -geom::DVec3::Z,
+        )
+        .expect("the item's contact plane");
+        project.add_contact_plane(item, plane).expect("set the contact plane");
+        for (id, origin, normal) in [
+            (1, [units::Length::ZERO, units::Length::ZERO, mm(100).expect("100")], geom::DVec3::Z),
+            (2, [mm(100).expect("100"), units::Length::ZERO, units::Length::ZERO], geom::DVec3::X),
+        ] {
+            project
+                .add_contact_plane(
+                    host,
+                    model::ContactPlane::new(model::ContactPlaneId::new(id).expect("plane id"), origin, normal)
+                        .expect("a host contact plane"),
+                )
+                .expect("set the host contact plane");
+        }
+        let session = engine::Session::with_directory(project, testkit::sample_catalog())
+            .with_contact(crate::scene_build::contact_engine())
+            .with_shapes(crate::contact_shapes::contact_shapes_engine());
+        let mut settings = Settings::default();
+        settings.appearance.theme = variant;
+        settings.panels.scene = PanelState { visible: false, expanded: false };
+        settings.panels.inspector = PanelState { visible: false, expanded: false };
+        let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, settings, session).expect("the shell");
+        if let Some(tab) = ui::toolbars::spec::tab("furniture") {
+            app.tabs.active_mut().editor.set_ribbon_tab(tab);
+        }
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+        app.tabs.active_mut().frame_all();
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+        app.tabs.active_mut().editor.select_node(Some(item));
+        app.shell.mode = ui::TransformMode::Object;
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+
+        let (item_at, hover_at) = {
+            let document = app.tabs.active();
+            let project = document.session.project();
+            let rect = document.scene_rect().expect("a settled frame gives the scene a rectangle");
+            let camera = document.camera();
+            let world = project.world_placement(item).expect("the item's world frame");
+            let (min, max) = project.bounds_local(item).expect("the item's box");
+            let item_at = crate::gizmo_math::screen_point(camera, rect, world.transform_point((min + max) * 0.5))
+                .expect("the item is on screen");
+            let start_world = project.world_placement(item).expect("item world");
+            let mut hover_at = None;
+            let mut y = rect.top() + 170.0;
+            while y < rect.bottom() - 160.0 && hover_at.is_none() {
+                let mut x = rect.left() + 340.0;
+                while x < rect.right() - 340.0 && hover_at.is_none() {
+                    let pointer = egui::pos2(x, y);
+                    let candidates = crate::contact_mate::collect_candidates(
+                        project,
+                        camera,
+                        rect,
+                        pointer,
+                        item,
+                        None,
+                        None,
+                        start_world,
+                    );
+                    let mut planes: Vec<_> =
+                        candidates.iter().map(|candidate| (candidate.host, candidate.target_plane)).collect();
+                    planes.sort();
+                    planes.dedup();
+                    if planes.len() >= 2 {
+                        hover_at = Some(pointer);
+                    }
+                    x += 12.0;
+                }
+                y += 12.0;
+            }
+            (item_at, hover_at.expect("a pointer place with two host plane candidates"))
+        };
+        let click = |pointer: egui::Pos2, pressed: bool| egui::Event::PointerButton {
+            pos: pointer,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let frames = vec![
+            vec![egui::Event::PointerMoved(item_at)],
+            vec![egui::Event::PointerMoved(item_at), click(item_at, true), click(item_at, false)],
+            vec![egui::Event::PointerMoved(hover_at)],
+            vec![egui::Event::PointerMoved(hover_at)],
+            vec![egui::Event::PointerMoved(hover_at)],
+        ];
+        let mut jobs = Vec::new();
+        for events in frames {
+            let mut output =
+                ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                    app.frame(ui);
+                });
+            let mut delta = std::mem::take(&mut output.textures_delta);
+            {
+                let mut renderer = render_state.renderer.write();
+                for (id, images) in &delta.set {
+                    for image in images {
+                        renderer.update_texture(&render_state.device, &render_state.queue, *id, image);
+                    }
+                }
+                for id in &delta.free {
+                    renderer.free_texture(id);
+                }
+            }
+            delta.clear();
+            jobs = ctx.tessellate(output.shapes, output.pixels_per_point);
+        }
+        assert!(
+            app.tabs.active().translate_gizmo.contact_keys().len() >= 2,
+            "the shot shows the chosen pair and another candidate"
+        );
+        let pixels_per_point = ctx.pixels_per_point();
+        let size = [
+            (WINDOW.x * pixels_per_point).round().max(1.0) as u32,
+            (WINDOW.y * pixels_per_point).round().max(1.0) as u32,
+        ];
+        let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the contact mate paints");
+        let path = directory.join(format!("contact-mate-{name}.png"));
+        testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+        let picture = Picture { width: size[0], height: size[1], rgba };
+        assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+        println!("the contact mate candidate shot is in {}", path.display());
+
+        // The explicit mate sequence on the same scene: cancel the carry, arm Mate by contact with
+        // the source plane chosen and hover the target so the ghost, source and target planes show.
+        app.tabs.active_mut().translate_gizmo.cancel();
+        app.tabs.active_mut().editor.arm_contact_mate(item);
+        app.tabs.active_mut().editor.set_contact_mate_source(item, model::ContactPlaneId::new(1).expect("plane"));
+        let frames = vec![
+            vec![egui::Event::PointerMoved(hover_at)],
+            vec![egui::Event::PointerMoved(hover_at)],
+            vec![egui::Event::PointerMoved(hover_at)],
+        ];
+        let mut jobs = Vec::new();
+        for events in frames {
+            let mut output =
+                ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                    app.frame(ui);
+                });
+            let mut delta = std::mem::take(&mut output.textures_delta);
+            {
+                let mut renderer = render_state.renderer.write();
+                for (id, images) in &delta.set {
+                    for image in images {
+                        renderer.update_texture(&render_state.device, &render_state.queue, *id, image);
+                    }
+                }
+                for id in &delta.free {
+                    renderer.free_texture(id);
+                }
+            }
+            delta.clear();
+            jobs = ctx.tessellate(output.shapes, output.pixels_per_point);
+        }
+        let explicit_overlays = app.tabs.active().contact_gizmo.overlay_specs().to_vec();
+        assert!(
+            explicit_overlays.iter().any(|(_, _, style)| *style == crate::contact_gizmo::PlaneOverlayStyle::Source),
+            "the explicit mate previews its source plane: {explicit_overlays:?}"
+        );
+        assert!(
+            explicit_overlays.iter().any(|(_, _, style)| *style == crate::contact_gizmo::PlaneOverlayStyle::Active),
+            "and its active target plane: {explicit_overlays:?}"
+        );
+        let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the explicit mate paints");
+        let path = directory.join(format!("contact-mate-explicit-{name}.png"));
+        testkit::write_png(&path, size[0], size[1], &rgba).expect("the explicit picture is written");
+        app.tabs.active_mut().release_target();
+        let picture = Picture { width: size[0], height: size[1], rgba };
+        assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+        println!("the explicit mate shot is in {}", path.display());
+    }
+}

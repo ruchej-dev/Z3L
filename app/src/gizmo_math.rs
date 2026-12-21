@@ -202,8 +202,6 @@ pub(crate) struct Target<'a> {
     pub(crate) contact: &'a dyn geom::Contact,
     /// The provider that measures a panel or constructive body by its real face (H4, ADR 0365).
     pub(crate) shapes: &'a dyn model::ShapeProvider,
-    /// The parts the user switched off, read by the surface probe a contact drag rehosts over (H5).
-    pub(crate) sight: model::Sight<'a>,
     /// The selected nodes, oldest first; the last movable one anchors the gizmo.
     pub(crate) selection: &'a [Id],
     /// The movable nodes the selection grooms to, read once for the whole frame.
@@ -237,6 +235,10 @@ pub(crate) struct Target<'a> {
     /// It travels here rather than as another argument because the gizmo decides what the value
     /// reaches: the free tools read it and the object tools keep the world's frame, whatever it says.
     pub(crate) orientation: Orientation,
+    /// Whether the Move tools consider contact planes (U217).
+    pub(crate) contact_move: bool,
+    /// Whether the Rotate tools consider contact planes (U217).
+    pub(crate) contact_rotate: bool,
 }
 
 /// Which move a translate drag makes.
@@ -1603,7 +1605,6 @@ mod tests {
             project,
             contact: &engine::NoContact,
             shapes: &engine::NoShapes,
-            sight: model::Sight::none(),
             selection,
             targets: groomed,
             moves: MoveSettings::default(),
@@ -1613,6 +1614,8 @@ mod tests {
             step: Length::ZERO,
             turn: None,
             orientation: Orientation::Global,
+            contact_move: true,
+            contact_rotate: true,
         }
     }
 

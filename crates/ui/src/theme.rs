@@ -1037,28 +1037,56 @@ pub const CONTACT_PLANE_ACTIVE_FILL_ALPHA: f32 = 0.28;
 /// The outline and normal-arrow alpha of the selected, hovered or active contact plane.
 pub const CONTACT_PLANE_ACTIVE_STROKE_ALPHA: f32 = 0.90;
 
+/// The fill alpha of the chosen source contact plane of an explicit mate.
+pub const CONTACT_PLANE_SOURCE_FILL_ALPHA: f32 = 0.18;
+
+/// The outline and normal-arrow alpha of the chosen source contact plane of an explicit mate.
+pub const CONTACT_PLANE_SOURCE_STROKE_ALPHA: f32 = 0.84;
+
+/// The outline and normal-arrow alpha of another mate candidate.
+pub const CONTACT_PLANE_CANDIDATE_STROKE_ALPHA: f32 = 0.68;
+
+/// The role a contact plane reads in the viewport.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContactPlaneRole {
+    /// An ordinary plane of the selected body.
+    Muted,
+    /// The selected, hovered or active target plane.
+    Active,
+    /// The source plane of a mate (U217).
+    Source,
+    /// Another valid mate candidate, drawn as a quiet outline (U217).
+    Candidate,
+}
+
 /// The ink of a contact plane in the viewport, in gamma-space RGB with alpha.
 ///
-/// A plane is quiet geometry over the model: the ordinary planes take the secondary text ink at a
-/// low alpha, and the selected, hovered or active target takes the action accent more strongly
-/// (U216). The colours are read from the active chrome palette so both variants and all three
-/// presets stay one system; the frame carries gamma floats because it is scene data, not `egui`
-/// paint.
-pub fn contact_plane_ink(ctx: &egui::Context, active: bool, fill: bool) -> [f32; 4] {
+/// A plane is quiet geometry over the model: ordinary planes take the secondary text ink at a low
+/// alpha, the active target takes the action accent, the source plane of a mate takes the selection
+/// ink, and another candidate keeps a quiet outline (U216, U217). The colours are read from the
+/// active chrome palette so both variants and all three presets stay one system; the frame carries
+/// gamma floats because it is scene data, not `egui` paint.
+pub fn contact_plane_role_ink(ctx: &egui::Context, role: ContactPlaneRole, fill: bool) -> [f32; 4] {
     let style = ctx.style_of(ctx.theme());
     let visuals = &style.visuals;
-    let ink = if active {
-        visuals.hyperlink_color
-    } else {
-        visuals.weak_text_color.unwrap_or(if visuals.dark_mode { DARK.text_dim } else { LIGHT.text_dim })
-    };
-    let alpha = match (active, fill) {
-        (true, true) => CONTACT_PLANE_ACTIVE_FILL_ALPHA,
-        (true, false) => CONTACT_PLANE_ACTIVE_STROKE_ALPHA,
-        (false, true) => CONTACT_PLANE_FILL_ALPHA,
-        (false, false) => CONTACT_PLANE_STROKE_ALPHA,
+    let dim = visuals.weak_text_color.unwrap_or(if visuals.dark_mode { DARK.text_dim } else { LIGHT.text_dim });
+    let (ink, alpha) = match (role, fill) {
+        (ContactPlaneRole::Active, true) => (visuals.hyperlink_color, CONTACT_PLANE_ACTIVE_FILL_ALPHA),
+        (ContactPlaneRole::Active, false) => (visuals.hyperlink_color, CONTACT_PLANE_ACTIVE_STROKE_ALPHA),
+        (ContactPlaneRole::Source, true) => (visuals.selection.stroke.color, CONTACT_PLANE_SOURCE_FILL_ALPHA),
+        (ContactPlaneRole::Source, false) => (visuals.selection.stroke.color, CONTACT_PLANE_SOURCE_STROKE_ALPHA),
+        (ContactPlaneRole::Candidate, true) => (dim, CONTACT_PLANE_FILL_ALPHA * 0.5),
+        (ContactPlaneRole::Candidate, false) => (dim, CONTACT_PLANE_CANDIDATE_STROKE_ALPHA),
+        (ContactPlaneRole::Muted, true) => (dim, CONTACT_PLANE_FILL_ALPHA),
+        (ContactPlaneRole::Muted, false) => (dim, CONTACT_PLANE_STROKE_ALPHA),
     };
     [f32::from(ink.r()) / 255.0, f32::from(ink.g()) / 255.0, f32::from(ink.b()) / 255.0, alpha]
+}
+
+/// The ink of a contact plane in the viewport, in gamma-space RGB with alpha.
+pub fn contact_plane_ink(ctx: &egui::Context, active: bool, fill: bool) -> [f32; 4] {
+    let role = if active { ContactPlaneRole::Active } else { ContactPlaneRole::Muted };
+    contact_plane_role_ink(ctx, role, fill)
 }
 
 /// `a` moved `percent` of the way to `b`, channel by channel.

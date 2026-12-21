@@ -184,6 +184,8 @@ pub enum ToolAction {
     ContactClear,
     /// Detaches the selected node from its contact host through `node.contact.detach` (U214).
     ContactDetach,
+    /// Arms the explicit mate sequence: pick a source plane, then a target plane (U217).
+    ContactMate,
 }
 
 /// Every drawing tool a key starts, in shortcut order: the draw group then the shapes.
@@ -265,6 +267,8 @@ pub enum ToolActivity {
     ContactPlane,
     /// The host-face pick is armed and waits for a click on an opposing host face (U214).
     ContactPlace,
+    /// The explicit mate sequence is armed, picking its source or target plane (U217).
+    ContactMate,
 }
 
 /// The sources of an armed tool, from which the pressed cell follows.
@@ -335,6 +339,7 @@ pub fn tool_activity(armed: Armed) -> Option<ToolActivity> {
     let drawing = drawing.or(contact.map(|target| match target {
         crate::ContactTarget::Plane => ToolActivity::ContactPlane,
         crate::ContactTarget::Host => ToolActivity::ContactPlace,
+        crate::ContactTarget::MateSource | crate::ContactTarget::MateTarget => ToolActivity::ContactMate,
     }));
     drawing.or(pull.then_some(ToolActivity::AreaPull)).or(boolean.map(|(kind, op)| match kind {
         crate::editor::BooleanOperand::Rings => ToolActivity::ContourBoolean(op),
@@ -372,6 +377,7 @@ fn is_armed(activity: Option<ToolActivity>, kind: ToolKind) -> bool {
         (Some(ToolActivity::Loft), ToolKind::Loft) => true,
         (Some(ToolActivity::ContactPlane), ToolKind::ContactPlane) => true,
         (Some(ToolActivity::ContactPlace), ToolKind::ContactPlace) => true,
+        (Some(ToolActivity::ContactMate), ToolKind::ContactMate) => true,
         _ => false,
     }
 }
@@ -542,6 +548,8 @@ pub struct RibbonContext {
     pub contact_plane: bool,
     /// Whether the primary selection is bound to a contact host (U214).
     pub contact_bound: bool,
+    /// Whether exactly one piece is selected, which an explicit mate needs (U217).
+    pub contact_single: bool,
 }
 
 /// Draws the ribbon: one row of tabs and, while it is open, the groups of the active tab.
@@ -1008,6 +1016,7 @@ mod tests {
             contact_eligible: true,
             contact_plane: true,
             contact_bound: true,
+            contact_single: true,
         }
     }
 
@@ -1171,6 +1180,7 @@ mod tests {
                     "Product frame",
                     "Remove drilling",
                     "Set contact plane",
+                    "Mate by contact",
                 ],
             ),
             ("scene", &["Assembly", "Camera", "Light"]),

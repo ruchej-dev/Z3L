@@ -107,16 +107,26 @@ in one undo entry.
   is refused (`NonOpposing`); the vertical axis stays locked for a horizontal contact. In the object
   rotate tool a bound item turns only about its contact normal: any other ring is held at zero with
   the locked step sentence, the host face is highlighted live, and one spin is one undo entry.
-- **Landing on contact:** carrying an unbound item that carries a `ContactPlane` in the object move
-  tool previews the attachment on any opposing allowed host face under the pointer (face highlight
-  and ghost; step sentence names carry and drop). The drop dispatches one `node.contact.place`, so
-  placement and binding are one undo entry; a drop away from a valid face keeps a plain placement
-  move.
-- **Rehosting:** moving an item between two valid hosts uses `node.contact.place` with the new host.
-  Preview the attachment first (read-only `contact_place_attachment`), then dispatch once: one undo
-  entry moves the item, changes the binding and leaves no half state. While a bound item is carried,
-  another opposing allowed host face under the pointer previews that attachment (face highlight and
-  ghost), and the drop writes the one `node.contact.place`.
+- **Candidate pairs and toggles (U217):** `Consider contact planes` on Move/Rotate
+  (`GizmoSettings::contact_move`/`contact_rotate`, cluster checkbox and Settings › View) gates them.
+  Move collects valid `(source, target)` pairs within 48 pt, scores screen distance plus minimal
+  rotation/translation, and keeps the active pair with 28 % hysteresis; `Tab`/`Shift+Tab` or a
+  candidate marker cycles it, a tie without the pointer over one snaps nothing, depth-tested
+  source/active/other outlines show it, and the status names body and `Plane N`. Multi-selection
+  refuses with a sentence and writes nothing; Escape or leaving the catch clears the preview freely.
+- **Explicit mate (U217):** *Mate by contact* in `furniture.contact` picks the moving body's source
+  plane then a target plane on another body, previews the ghost and writes one `node.contact.place`
+  (one undo). It calls `model::mate_planes` with zero spin: anti-parallel normals, a same-direction
+  pair flips 180° about source `u`, otherwise the shortest arc; deterministic and spin stays free.
+  One selected piece is required; multi-selection is refused with a sentence.
+- **Landing on contact:** carrying an unbound `ContactPlane` item in the object move previews the
+  scored mate on the best target plane (ghost, depth-tested plane highlight, step naming body/plane)
+  and the drop dispatches one `node.contact.place`; away from a valid plane it keeps a plain move.
+- **Rehosting:** moving to another valid host previews `contact_place_attachment` first and writes
+  one `node.contact.place` on the drop; a bound carry previews another valid target plane the same way.
+- **Magnetic turn (U217):** an unbound body with the Rotate toggle on snaps when a ring brings a
+  source plane within 15° of opposing a nearby target plane (260 mm/120 mm): both planes highlight,
+  the status names the target, and release writes the exact anti-parallel orientation in one undo.
 - **Detach:** `node.contact.detach` clears `contact.host` and keeps the item where it stands; the
   ribbon's *Detach* cell and the panel's *Detach* button run it (one undo entry) when a node is
   bound. Deleting a host detaches every surviving item bound to it in the same revision and keeps

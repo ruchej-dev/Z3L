@@ -31,6 +31,7 @@ mod chat;
 /// The command line: `z3l export` runs before the window exists (K3).
 mod cli;
 mod contact_gizmo;
+mod contact_mate;
 mod contact_shapes;
 mod contour_gizmo;
 mod document;
@@ -2679,6 +2680,9 @@ impl App {
             let opacity = settings.appearance.panel_opacity;
             tabs.active_mut().viewport(ui, shell, settings, chrome, opacity);
         });
+        if self.tabs.active_mut().take_gizmo_change() {
+            self.persist_settings();
+        }
         if popover && !self.shell.cluster.settings_open {
             self.persist_settings();
         }

@@ -912,6 +912,13 @@ pub const ROWS: &[Row] = &[
         icon: None,
     },
     Row {
+        id: "contact.mate",
+        label: Message::ToolMateContact,
+        places: &[Place::Ribbon],
+        applies: Applies::Context(ActsOn::Node),
+        icon: Some(crate::icons::scene::CONTACT_MATE),
+    },
+    Row {
         id: "node.contact_plane.set",
         label: Message::CmdSetContactPlane,
         places: &[Place::Ribbon],
@@ -1600,6 +1607,7 @@ pub const ATOMS: &[&str] = &[
     "view.display.shadows",
     "view.display.decor_grid",
     "panel.material.pick",
+    "contact.mate",
 ];
 
 /// Every row that appears in `place`.

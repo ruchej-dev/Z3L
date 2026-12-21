@@ -102,6 +102,7 @@ impl Editor {
                 .and_then(|id| session.project().contact_planes(id))
                 .is_some_and(|set| !set.is_empty()),
             contact_bound: selected.is_some_and(|id| session.project().contact_host(id).is_some()),
+            contact_single: self.selection.ids().len() == 1,
         };
         let mut actions = Vec::new();
         let list_rect = toolbars::show(ui, &mut self.toolbars, context, &mut actions);
@@ -248,6 +249,15 @@ impl Editor {
                     let params = json(&NodeContactDetach { node })?;
                     dispatch(session, NODE_CONTACT_DETACH_ID, &params)?;
                     self.cancel_contact_arm();
+                }
+                ToolAction::ContactMate => {
+                    let Some(node) = self.selection.primary() else {
+                        return Err(Message::ContactNeedsSelection.text(lang).to_owned());
+                    };
+                    if self.selection.ids().len() != 1 {
+                        return Err(Message::ContactMateSingle.text(lang).to_owned());
+                    }
+                    self.arm_contact_mate(node);
                 }
                 ToolAction::Extrude { object, height } => {
                     self.extrude(session, object, height, lang)?;

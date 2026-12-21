@@ -41,17 +41,20 @@
 
 use eframe::egui;
 use egui::{Response, Ui};
-use engine::{NodeContactPlace, contact_place_attachment};
+use engine::NodeContactPlace;
 use geom::DVec3;
 use model::{Capture, ContactError, Id, MoveRule, Placement, Project};
 use scene::{Camera, MAX_DISTANCE_MM};
-use text::Message;
+use text::{Lang, Message};
 use units::Length;
+
+use crate::contact_gizmo::{PlaneOverlaySpec, PlaneOverlayStyle};
+use crate::contact_mate::{self, MateCandidate, MateKey};
 
 use crate::gizmo_math::{
     Axis, AxisFrame, CarryPlane, ContactPlaceCommit, HandleSpec, MoveKind, MoveTarget, PlacementChange,
     PlacementCommit, Preview, PreviewKey, Target, commit_translation, dominant_axis, hit_axis, named_axis, on_step,
-    paint_axis_handles, planar, ray_to, screen_point, stop_text, surface_under, travel_frame,
+    paint_axis_handles, planar, ray_to, screen_point, stop_text, travel_frame,
 };
 
 /// The smallest travel, in points, that names an axis.
@@ -215,6 +218,16 @@ struct Drag {
     rehost: Option<Rehost>,
     /// Whether the held handle asked to lift a bound item off its host face this frame.
     lift_attempt: bool,
+    /// The valid contact-plane mate pairs under the pointer this frame (U217).
+    contact_candidates: Vec<MateCandidate>,
+    /// The active contact pair kept across frames with hysteresis (U217).
+    contact_active: Option<MateKey>,
+    /// A candidate chosen with Tab or a marker click, held while the pointer stays put (U217).
+    contact_cycle: Option<(egui::Pos2, MateKey)>,
+    /// Whether a multi-selection with contact planes refuses contact snapping (U217).
+    contact_multi: bool,
+    /// Whether the multi-selection pointer is near a contact candidate this frame (U217).
+    contact_multi_near: bool,
 }
 
 /// The host a carried bound item is attached to, read once when the drag starts (H5).
@@ -226,6 +239,10 @@ struct BoundDrag {
     face_world: DVec3,
     /// The item's world placement when the drag started.
     start_world: Placement,
+    /// The bound source plane id, for skipping the current pair as a candidate (U217).
+    source_plane: model::ContactPlaneId,
+    /// The bound target plane id, for skipping the current pair as a candidate (U217).
+    target_plane: model::ContactPlaneId,
 }
 
 /// Another opposing allowed host face under the pointer a bound item would jump to (H5).
@@ -362,6 +379,7 @@ impl TranslateGizmo {
     ///
     /// It is the opposing face under the pointer a drop would attach to, or the host face a bound
     /// item slides on while the pointer stays on it; `None` when no contact is under the drag.
+    #[cfg(test)]
     pub(crate) fn contact_face(&self) -> Option<(Id, DVec3, DVec3)> {
         let drag = self.drag.as_ref()?;
         if let Some(rehost) = drag.rehost.as_ref() {
@@ -371,9 +389,38 @@ impl TranslateGizmo {
         Some((bound.host, drag.start_origin, bound.face_world))
     }
 
+    /// The candidate keys, scores and inside flags of the current contact carry, for tests (U217).
+    #[cfg(test)]
+    pub(crate) fn contact_keys(&self) -> Vec<(MateKey, f64, bool)> {
+        self.drag
+            .as_ref()
+            .map(|drag| {
+                drag.contact_candidates
+                    .iter()
+                    .map(|candidate| (candidate.key, candidate.score, candidate.inside))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The active contact candidate identity of the current carry, for tests (U217).
+    #[cfg(test)]
+    pub(crate) fn contact_active_key(&self) -> Option<MateKey> {
+        self.drag.as_ref().and_then(|drag| drag.contact_active)
+    }
+
+    /// Whether the carry is in the multi-selection contact refusal state, for tests (U217).
+    #[cfg(test)]
+    pub(crate) fn contact_multi_near(&self) -> bool {
+        self.drag.as_ref().is_some_and(|drag| drag.contact_multi_near)
+    }
+
     /// The step sentence the status bar prints while a contact-carrying piece is in hand (U214).
     pub(crate) fn contact_step(&self) -> Option<Message> {
         let drag = self.drag.as_ref()?;
+        if drag.hold.follows() && (drag.contact_multi || drag.contact_multi_near) {
+            return Some(Message::ContactMultiRefused);
+        }
         if !drag.hold.follows() || !drag.contact {
             return None;
         }
@@ -384,6 +431,45 @@ impl TranslateGizmo {
         } else {
             Message::ContactStepCarry
         })
+    }
+
+    /// The step sentence naming the chosen host body and plane while a mate candidate is active (U217).
+    pub(crate) fn contact_sentence(&self, project: &Project, lang: Lang) -> Option<String> {
+        let drag = self.drag.as_ref()?;
+        if drag.contact_multi_near {
+            return None;
+        }
+        let active = drag.contact_active?;
+        let candidate = contact_mate::candidate_for(&drag.contact_candidates, active)?;
+        let name =
+            project.node(candidate.host).map_or_else(|| candidate.host.to_string(), |node| node.name().to_owned());
+        let plane = Message::ContactPlaneLabel.with(lang, [&candidate.target_plane.get().to_string()]);
+        Some(Message::ContactStepNamed.with(lang, [Message::ContactStepDrop.text(lang), name.as_str(), plane.as_str()]))
+    }
+
+    /// The depth-tested planes the drag highlights: the active pair and other candidates (U217).
+    pub(crate) fn contact_overlays(&self) -> Vec<PlaneOverlaySpec> {
+        let Some(drag) = self.drag.as_ref() else { return Vec::new() };
+        if drag.contact_active.is_some() && !drag.contact_candidates.is_empty() {
+            return contact_mate::candidate_planes(&drag.contact_candidates, drag.contact_active)
+                .into_iter()
+                .map(|(node, plane, active)| {
+                    let style = if node == drag.node {
+                        PlaneOverlayStyle::Source
+                    } else if active {
+                        PlaneOverlayStyle::Active
+                    } else {
+                        PlaneOverlayStyle::Candidate
+                    };
+                    (node, plane, style)
+                })
+                .collect();
+        }
+        let Some(bound) = drag.bound else { return Vec::new() };
+        vec![
+            (drag.node, bound.source_plane, PlaneOverlayStyle::Source),
+            (bound.host, bound.target_plane, PlaneOverlayStyle::Active),
+        ]
     }
 
     /// The world axis of the drag in progress, if any.
@@ -476,12 +562,13 @@ impl TranslateGizmo {
         pointer_over_widget: bool,
         pinned: Option<f64>,
         handle_length: f32,
+        lang: Lang,
     ) -> Result<Option<PlacementCommit>, String> {
         self.consumed_click = false;
         let outcome = if let Some(drag) = self.drag.take() {
             match drag.hold {
                 Hold::Handle(axis) => self.continue_handle(ui, viewport, target, drag, axis, pinned),
-                Hold::Following { .. } => self.continue_follow(ui, response, viewport, target, drag, pinned),
+                Hold::Following { .. } => self.continue_follow(ui, response, viewport, target, drag, pinned, lang),
             }
         } else {
             self.begin(ui, response, viewport, target, pointer_over_widget, handle_length)
@@ -574,6 +661,7 @@ impl TranslateGizmo {
     /// No button is held here, so the hold ends on a *click* — press and release at one place — and
     /// not on a release: the press that drops the piece is the gizmo's and never the pick's, which
     /// [`Self::consumed_click`] reports to the shell.
+    #[allow(clippy::too_many_arguments)]
     fn continue_follow(
         &mut self,
         ui: &Ui,
@@ -582,6 +670,7 @@ impl TranslateGizmo {
         target: Target<'_>,
         mut drag: Drag,
         pinned: Option<f64>,
+        lang: Lang,
     ) -> Result<Option<PlacementCommit>, String> {
         // The mode is the window's one value, and it is read again here: a piece in hand whose tool
         // is switched under it goes back where it was taken, because nothing said where it goes.
@@ -601,23 +690,59 @@ impl TranslateGizmo {
         if target.project.revision() != drag.revision {
             return Ok(None);
         }
+        let clicked = response.clicked_by(egui::PointerButton::Primary);
+        if drag.contact
+            && let Some(at) = pointer
+            && refresh_contact_candidates(&mut drag, &target, ui.ctx(), viewport, at, clicked)
+        {
+            // A click on a candidate's marker cycles the pair instead of dropping the piece (U217).
+            self.consumed_click = true;
+            self.drag = Some(drag);
+            return Ok(None);
+        }
+        if drag.contact_multi
+            && let Some(at) = pointer
+        {
+            drag.contact_multi_near = drag.targets.iter().any(|item| {
+                let carries = target.project.contact_planes(item.node).is_some_and(|set| !set.is_empty());
+                if !carries {
+                    return false;
+                }
+                let start = Placement::compose(item.parent, item.start_local).unwrap_or(Placement::IDENTITY);
+                !contact_mate::collect_candidates(
+                    target.project,
+                    target.camera,
+                    viewport,
+                    at,
+                    item.node,
+                    None,
+                    None,
+                    start,
+                )
+                .is_empty()
+            });
+        } else {
+            drag.contact_multi_near = false;
+        }
         // The piece is put down by a click whether or not the hand ever named a direction: a piece
         // taken and put back without travelling is no move, and the click still ends the hold.
-        if response.clicked_by(egui::PointerButton::Primary) {
+        if clicked {
             self.consumed_click = true;
-            if drag.contact
-                && let Some(pointer) = pointer
-                && let Some(parent) = drag.targets.last().map(|target| target.parent)
-                && let Some(rehost) = probe_contact(&target, viewport, pointer, drag.node, drag.bound, parent)
-            {
+            if drag.contact_multi_near {
+                return Err(Message::ContactMultiRefused.text(lang).to_owned());
+            }
+            if let Some(rehost) = drag.rehost.clone() {
                 log::info!(
                     target: "z3l::move",
-                    "contact node={:?} host={:?} point=({:.3},{:.3},{:.3}) delta=({:.3},{:.3},{:.3})",
+                    "contact node={:?} host={:?} point=({:.3},{:.3},{:.3}) normal=({:.3},{:.3},{:.3}) delta=({:.3},{:.3},{:.3})",
                     drag.node,
                     rehost.host,
                     rehost.point.x,
                     rehost.point.y,
                     rehost.point.z,
+                    rehost.normal.x,
+                    rehost.normal.y,
+                    rehost.normal.z,
                     drag.delta.x,
                     drag.delta.y,
                     drag.delta.z
@@ -678,15 +803,10 @@ impl TranslateGizmo {
 
         // A carried contact item previews the attachment on an opposing allowed host face under
         // the pointer instead of sliding in free space; the face and ghost follow the pointer and
-        // the drop commits one `node.contact.place` (H5, U214). An unbound item with a plane lands
-        // the same way; a bound item keeps sliding on its own face until another would take it.
-        if drag.contact {
-            let parent = drag.targets.last().map_or_else(|| target.project.root().placement(), |target| target.parent);
-            drag.rehost = if held_now {
-                drag.rehost.clone()
-            } else {
-                probe_contact(&target, viewport, pointer, drag.node, drag.bound, parent)
-            };
+        // the drop commits one `node.contact.place` (H5, U214, U217). An unbound item with a plane
+        // lands the same way; a bound item keeps sliding on its own face until another would take it.
+        if drag.contact && !held_now {
+            refresh_contact_candidates_only(&mut drag, &target, ui.ctx(), viewport, pointer);
         }
         if let Some(rehost) = drag.rehost.clone() {
             drag.delta = rehost.delta;
@@ -1004,11 +1124,20 @@ impl TranslateGizmo {
             // A single contact-bound item slides in its host face and may jump to another opposing
             // host face under the pointer (H5); its host plane replaces the class's carry plane and
             // the body rule, so the preview stays on the face and the write guard accepts it.
-            let bound = if targets.len() == 1 { bound_drag(target.project, anchor.node, &targets[0]) } else { None };
+            let consider_contact = target.contact_move;
+            let bound = if consider_contact && targets.len() == 1 {
+                bound_drag(target.project, anchor.node, &targets[0])
+            } else {
+                None
+            };
             // A single item carrying a contact plane lands on an opposing host face under the
-            // pointer when it has no host yet (U214).
-            let contact =
-                targets.len() == 1 && target.project.contact_planes(anchor.node).is_some_and(|set| !set.is_empty());
+            // pointer when it has no host yet (U214); the toggle lets Move ignore contact planes.
+            let contact = consider_contact
+                && targets.len() == 1
+                && target.project.contact_planes(anchor.node).is_some_and(|set| !set.is_empty());
+            let contact_multi = consider_contact
+                && targets.len() > 1
+                && moving.iter().any(|node| target.project.contact_planes(*node).is_some_and(|set| !set.is_empty()));
             // The rule and the snap settings are read once, when the piece is taken, exactly as a
             // held drag reads them at the press: the preview and the drop then measure one document.
             let rule = if bound.is_some() {
@@ -1081,6 +1210,11 @@ impl TranslateGizmo {
                 contact,
                 rehost: None,
                 lift_attempt: false,
+                contact_candidates: Vec::new(),
+                contact_active: None,
+                contact_cycle: None,
+                contact_multi,
+                contact_multi_near: false,
             });
             return Ok(None);
         }
@@ -1106,9 +1240,18 @@ impl TranslateGizmo {
         };
 
         let moving: Vec<Id> = targets.iter().map(|target| target.node).collect();
-        let bound = if targets.len() == 1 { bound_drag(target.project, anchor.node, &targets[0]) } else { None };
-        let contact =
-            targets.len() == 1 && target.project.contact_planes(anchor.node).is_some_and(|set| !set.is_empty());
+        let consider_contact = target.contact_move;
+        let bound = if consider_contact && targets.len() == 1 {
+            bound_drag(target.project, anchor.node, &targets[0])
+        } else {
+            None
+        };
+        let contact = consider_contact
+            && targets.len() == 1
+            && target.project.contact_planes(anchor.node).is_some_and(|set| !set.is_empty());
+        let contact_multi = consider_contact
+            && targets.len() > 1
+            && moving.iter().any(|node| target.project.contact_planes(*node).is_some_and(|set| !set.is_empty()));
         // The free move is the maker's own hand: it snaps to nothing, it does not stop at a
         // neighbour and it does not stop on the floor, because control belongs to the object tool and
         // not to the hand that does not ask for it (X85, ADR 0180). The rule it does get is the
@@ -1152,6 +1295,11 @@ impl TranslateGizmo {
             contact,
             rehost: None,
             lift_attempt: false,
+            contact_candidates: Vec::new(),
+            contact_active: None,
+            contact_cycle: None,
+            contact_multi,
+            contact_multi_near: false,
         });
         if !ui.input(|input| input.pointer.primary_down()) {
             self.drag = None;
@@ -1198,7 +1346,13 @@ fn bound_drag(project: &Project, node: Id, target: &MoveTarget) -> Option<BoundD
     let host_world = project.world_placement(binding.host())?;
     let face_world = (host_world.rotation() * binding.face()).try_normalize()?;
     let start_world = Placement::compose(target.parent, target.start_local).ok()?;
-    Some(BoundDrag { host: binding.host(), face_world, start_world })
+    Some(BoundDrag {
+        host: binding.host(),
+        face_world,
+        start_world,
+        source_plane: binding.source_plane(),
+        target_plane: binding.target_plane(),
+    })
 }
 
 /// The in-plane part of a world delta, removing its component along the host face normal.
@@ -1212,56 +1366,157 @@ fn start_world(drag: &Drag) -> Option<Placement> {
     Placement::compose(target.parent, target.start_local).ok()
 }
 
-/// The opposing allowed host face under `pointer` that a carried contact item would attach to.
+/// Refreshes the contact-plane candidates of a carried piece, cycles on Tab and marker click.
 ///
-/// `bound` is the host a bound item slides on, when there is one: its own face is not a candidate,
-/// and a delta is measured from that host drag's start. An unbound item carrying a contact plane
-/// has none: the attachment is measured against its placement when the drag started (U214).
-fn probe_contact(
+/// Returns `true` when the click belonged to a candidate marker and cycled the pair instead of
+/// dropping the piece.
+fn refresh_contact_candidates(
+    drag: &mut Drag,
     target: &Target<'_>,
+    ctx: &egui::Context,
     viewport: egui::Rect,
     pointer: egui::Pos2,
-    node: Id,
-    bound: Option<BoundDrag>,
-    parent: Placement,
-) -> Option<Rehost> {
-    let ray = ray_to(pointer, viewport, target.camera);
-    let probe = surface_under(target.project, target.contact, ray.origin(), ray.direction(), target.sight)?;
-    if probe.hit.id == node || target.project.is_in_subtree(probe.hit.id, node) {
-        return None;
-    }
-    let normal = probe.face.normal.try_normalize()?;
-    if let Some(bound) = bound
-        && probe.hit.id == bound.host
-        && normal.dot(bound.face_world) > 0.99
-    {
-        return None;
-    }
-    let source_plane = match bound {
-        Some(_) => target.project.contact_host(node)?.source_plane(),
-        None => target.project.primary_contact_plane(node)?.id(),
+    clicked: bool,
+) -> bool {
+    let Some(start) = drag.bound.map(|bound| bound.start_world).or_else(|| start_world(drag)) else {
+        drag.contact_candidates.clear();
+        drag.contact_active = None;
+        drag.rehost = None;
+        return false;
     };
-    let (target_plane, slide) = target.project.face_target(probe.hit.id, probe.face.point, normal)?;
-    let place = NodeContactPlace {
-        node,
-        plane: source_plane,
-        host: probe.hit.id,
-        target_plane,
-        slide,
-        spin: units::Degrees::default(),
-    };
-    let attachment = contact_place_attachment(target.project, &place).ok()?;
-    let placement = attachment.placement();
-    let world = Placement::compose(parent, placement).ok()?;
-    let start = match bound {
-        Some(bound) => bound.start_world,
-        None => {
-            let local = target.project.node(node)?.placement();
-            Placement::compose(parent, local).ok()?
+    let skip = drag.bound.map(|bound| MateKey {
+        host: bound.host,
+        source_plane: bound.source_plane,
+        target_plane: bound.target_plane,
+    });
+    let candidates = contact_mate::collect_candidates(
+        target.project,
+        target.camera,
+        viewport,
+        pointer,
+        drag.node,
+        None,
+        skip,
+        start,
+    );
+    let held = match drag.contact_cycle {
+        Some((at, key)) if at.distance(pointer) <= 0.25 && candidates.iter().any(|c| c.key == key) => Some(key),
+        Some(_) => {
+            drag.contact_cycle = None;
+            None
         }
+        None => None,
     };
-    let delta = world.translation() - start.translation();
-    Some(Rehost { host: probe.hit.id, point: probe.face.point, normal, placement, world, place, delta })
+    let (mut active, marker_cycle) = if let Some(key) = held {
+        (Some(key), false)
+    } else if candidates.len() > 1 {
+        let forward = ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Tab));
+        let backward = ctx.input_mut(|input| input.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab));
+        let selected = if forward || backward {
+            let cycled = contact_mate::cycle_candidate(&candidates, drag.contact_active, if backward { -1 } else { 1 });
+            drag.contact_cycle = cycled.map(|key| (pointer, key));
+            cycled
+        } else {
+            contact_mate::select_candidate(&candidates, drag.contact_active)
+        };
+        if clicked && contact_mate::marker_hit(&candidates, pointer) {
+            let cycled = contact_mate::cycle_candidate(&candidates, selected, 1);
+            drag.contact_cycle = cycled.map(|key| (pointer, key));
+            (cycled, true)
+        } else {
+            (selected, false)
+        }
+    } else {
+        (contact_mate::select_candidate(&candidates, drag.contact_active), false)
+    };
+    if !marker_cycle && clicked {
+        // A click on the plane itself keeps the selected pair and lets the release commit it.
+        active = contact_mate::select_candidate(&candidates, active);
+    }
+    drag.contact_candidates = candidates;
+    drag.contact_active = active;
+    drag.rehost = active.and_then(|key| {
+        let candidate = contact_mate::candidate_for(&drag.contact_candidates, key)?;
+        Some(Rehost {
+            host: candidate.host,
+            point: candidate.point,
+            normal: candidate.normal,
+            placement: candidate.local,
+            world: candidate.world,
+            place: candidate.place.clone(),
+            delta: candidate.world.translation() - start.translation(),
+        })
+    });
+    marker_cycle
+}
+
+/// Recomputes the candidates without consuming clicks or cycling, for the pointer-follow pass.
+fn refresh_contact_candidates_only(
+    drag: &mut Drag,
+    target: &Target<'_>,
+    ctx: &egui::Context,
+    viewport: egui::Rect,
+    pointer: egui::Pos2,
+) {
+    let Some(start) = drag.bound.map(|bound| bound.start_world).or_else(|| start_world(drag)) else {
+        drag.contact_candidates.clear();
+        drag.contact_active = None;
+        drag.rehost = None;
+        return;
+    };
+    let skip = drag.bound.map(|bound| MateKey {
+        host: bound.host,
+        source_plane: bound.source_plane,
+        target_plane: bound.target_plane,
+    });
+    let candidates = contact_mate::collect_candidates(
+        target.project,
+        target.camera,
+        viewport,
+        pointer,
+        drag.node,
+        None,
+        skip,
+        start,
+    );
+    let held = match drag.contact_cycle {
+        Some((at, key)) if at.distance(pointer) <= 0.25 && candidates.iter().any(|c| c.key == key) => Some(key),
+        Some(_) => {
+            drag.contact_cycle = None;
+            None
+        }
+        None => None,
+    };
+    let active = if let Some(key) = held {
+        Some(key)
+    } else if candidates.len() > 1 {
+        let forward = ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Tab));
+        let backward = ctx.input_mut(|input| input.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab));
+        if forward || backward {
+            let cycled = contact_mate::cycle_candidate(&candidates, drag.contact_active, if backward { -1 } else { 1 });
+            drag.contact_cycle = cycled.map(|key| (pointer, key));
+            cycled
+        } else {
+            contact_mate::select_candidate(&candidates, drag.contact_active)
+        }
+    } else {
+        contact_mate::select_candidate(&candidates, drag.contact_active)
+    };
+    drag.contact_candidates = candidates;
+    drag.contact_active = active;
+    drag.rehost = active.and_then(|key| {
+        let candidate = contact_mate::candidate_for(&drag.contact_candidates, key)?;
+        Some(Rehost {
+            host: candidate.host,
+            point: candidate.point,
+            normal: candidate.normal,
+            placement: candidate.local,
+            world: candidate.world,
+            place: candidate.place.clone(),
+            delta: candidate.world.translation() - start.translation(),
+        })
+    });
+    let _ = active;
 }
 
 /// Packs a rehost preview into the one `node.contact.place` commit the shell dispatches.
