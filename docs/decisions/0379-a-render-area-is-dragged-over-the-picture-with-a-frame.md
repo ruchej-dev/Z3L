@@ -1,4 +1,4 @@
-# 0378. A render area is dragged over the picture with a frame, and the fields follow
+# 0379. A render area is dragged over the picture with a frame, and the fields follow
 
 - Status: Accepted; extends [0357](0357-the-render-place-exposes-a-crop-rectangle-and-a-framed-region-on-one-shared-window-plan.md)
 - Date: 2026-12-21

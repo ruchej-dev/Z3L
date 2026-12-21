@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- The live render now answers a camera move with a cheap raw draft at once (480 pixels, four samples, no host filter), waits one second after the hand settles before the full-quality redraw, shows the first render's first picture from sample one with a tracer warmed in the background, caches the render frame and HDRI decode, and cancels a running render at the next filter row (Y43, ADR 0380).
+
 - A final render now always runs the split direct/indirect denoise filter with a guide of geometric normal, roughness, material and primary visibility, so a shadow edge on a uniform wall survives the filter while indirect noise averages out; the demodulated indirect frame is filtered separately and the blend follows the pixel error against a 2 % target, the default filter depth becomes 2 levels (3 remains the diagnostic ceiling), and the Y36 bench RMSE improves on all four fixtures (Y41, ADR 0376).
 
 - A pixel now stops sampling only when its error bar passes a wider 1.5-sigma confidence bound, so a heavy-tailed pixel over a window or through glass takes longer to retire instead of settling on a wrong mean while a smooth pixel still retires at 32 samples; `z3l render` and `z3l render-batch` gain `--no-retire` (and the batch manifest `no_retire`) to trace every pixel to the full requested sample count for an experiment (Y39, ADR 0373).
@@ -31,6 +33,8 @@ already says what happened; history before this file is `git log --oneline`.
 - Deleting a node that carries a contact host also detaches every surviving item bound to that host in the same revision, keeping each placement; before the fix a removed host left its bound items dangling and their next move failed with a non-finite host error (H5, ADR 0369).
 
 ### Added
+
+- The render area can now be dragged directly over the picture with a visible frame: the Render place picture toolbar gains a `Region` tool beside `View` and `Camera`, a drag selects the rectangle live and keeps the Frame card's Area selector and four pixel fields synchronized both ways, dims the outside with a guide-ink outline, Escape cancels a drag before leaving the tool, and an around-node region is framed live (Y44, ADR 0379).
 
 - A catalogue record now carries its Render appearance in the catalogue card — a Base render material and an optional Finish chosen from the workshop render library, with unset, missing-id and finish-needs-base states shown by name — and the same validated authoring is available headlessly through `z3l catalogue list|read|create|edit`, creating and editing thickness, width, properties and render material/finish; a missing record or a render base/finish the library does not carry is refused by name and role before anything is written (O46).
 

@@ -48,29 +48,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
-- `[ ]` **Y44** Render region is drawn with a viewport frame, not only typed numbers
-  Why: the render region is currently set only by numeric fields in the UI; in Blender the
-   region is dragged directly in the viewport.
-  Shape: Add render-region selection by dragging a rectangle directly in the render viewport
-   rather than only typing numbers; the drawn frame marks the area that will be rendered or
-   re-rendered, and the existing numeric fields stay and stay synchronized with the frame.
-  Done: Tests cover the region frame geometry and the region commands and state; a visual check
-   screenshot shows the dragged frame in the render view; cargo xtask ci is green.
-  `files: app/src/render_place.rs,crates/ui/src/render_page.rs,app/src/document.rs`
-
-- `[ ]` **Y43** Live viewport render is sluggish when orbiting, zooming and starting a render
-  Why: in the live render mode orbiting the camera is heavy and wheel zoom stutters so the
-   result only appears after the render ends, and the first render start is slow; Blender's
-   rendered viewport keeps the scene rendering while the camera orbits quickly.
-  Shape: Make live viewport camera move/rotate and wheel zoom responsive while a live render
-   runs: while a mouse gesture is active use a fast interactive pass (a cheap preview or the
-   existing accumulated picture) and debounce the full-quality refresh until about a second
-   after release, like Blender's rendered viewport; make the first render start faster;
-   rotation, pan and zoom must stay responsive during the render without blocking the UI.
-  Done: Tests or measurements of the response time during orbit/zoom and of the first-render
-   start meet thresholds stated in the note; a visual check confirms the interactive picture
-   and the settled render; cargo xtask ci is green.
-  `files: app/src/render_place.rs,app/src/preview.rs,app/src/document.rs,crates/final/src/job.rs,crates/final/src/lib.rs`
 - `[ ]` **N47** A node moves to another group without moving in the world
   Why: The owner reported that an object cannot be moved into another group; node.group wraps
    siblings and node.ungroup flattens, but no command reparents an existing node while
@@ -210,6 +187,30 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: xtask/src/main.rs,plan/map.md,AGENTS.md,.pi/skills,docs/domain,plan/STATUS.md`
 
 ## Done
+
+- `[x]` **Y43** Live viewport render is sluggish when orbiting, zooming and starting a render
+  Why: in the live render mode orbiting the camera is heavy and wheel zoom stutters so the
+   result only appears after the render ends, and the first render start is slow; Blender's
+   rendered viewport keeps the scene rendering while the camera orbits quickly.
+  Shape: Make live viewport camera move/rotate and wheel zoom responsive while a live render
+   runs: while a mouse gesture is active use a fast interactive pass (a cheap preview or the
+   existing accumulated picture) and debounce the full-quality refresh until about a second
+   after release, like Blender's rendered viewport; make the first render start faster;
+   rotation, pan and zoom must stay responsive during the render without blocking the UI.
+  Done: Tests or measurements of the response time during orbit/zoom and of the first-render
+   start meet thresholds stated in the note; a visual check confirms the interactive picture
+   and the settled render; cargo xtask ci is green.
+  `files: app/src/render_place.rs,app/src/preview.rs,app/src/document.rs,crates/final/src/job.rs,crates/final/src/lib.rs` — `d75817b`
+
+- `[x]` **Y44** Render region is drawn with a viewport frame, not only typed numbers
+  Why: the render region is currently set only by numeric fields in the UI; in Blender the
+   region is dragged directly in the viewport.
+  Shape: Add render-region selection by dragging a rectangle directly in the render viewport
+   rather than only typing numbers; the drawn frame marks the area that will be rendered or
+   re-rendered, and the existing numeric fields stay and stay synchronized with the frame.
+  Done: Tests cover the region frame geometry and the region commands and state; a visual check
+   screenshot shows the dragged frame in the render view; cargo xtask ci is green.
+  `files: app/src/render_place.rs,crates/ui/src/render_page.rs,app/src/document.rs` — `9c3b8b2`
 
 - `[x]` **O46** A catalogue record names its render material in the window and headless authoring, so an edge band wears the facade finish
   Why: Observation: the 2026-12-19 kitchen catalogue (`~/.config/z3l/nomenclature/packages/k3`)

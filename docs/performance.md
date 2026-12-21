@@ -328,7 +328,7 @@ the other 926), and a preview moving the 64 drawables of the 635-node group `125
 sphere field; the renderer's `SlotCache` keys unchanged buffers by mesh, transform and colour
 (X57), and a group preview rebuilds only the drawables whose transforms changed.
 
-### 1.3 A live render
+### 1.9 A live render
 
 Y43 measured the Render place's live Camera mode on the demonstration scene in the development
 profile, best of the probe `interactive_and_first_render_timings_meet_the_budget`
