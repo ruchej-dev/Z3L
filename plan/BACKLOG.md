@@ -140,22 +140,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    conventions, file anchors and diagnosis steps it teaches; no skill depends on a disabled pi
    MCP configuration; a new interface skill is listed in `AGENTS.md` §1.3 as the gate requires.
   `files: .pi/skills,crates/mcp/src/skills.rs,AGENTS.md`
-- `[ ]` **Y48** Array proxy instances in the final renderer
-  Why: The owner asks whether arrays use proxy objects to lighten the render; final render
-   currently expands each array member into its own soup/BVH work even when members share the
-   source geometry, so a large array multiplies memory and build time by its member count.
-  Shape: Coordinate with core U226's array proxy/instance contract in the scene frame; make the
-   final renderer accept shared-geometry instances (one unique mesh/soup structure plus
-   per-instance transforms and material overrides) so BVH/memory scales with unique geometry
-   and instance count rather than copied vertex data; audit the current cost in
-   plan/notes/Y48.md and record measurements; keep a fallback for copies mode and non-instanced
-   scenes; add tests comparing instanced and expanded renders for identical output and shared
-   geometry/memory.
-  Done: Final render consumes instance/proxy geometry from the scene frame with identical
-   pixels to the expanded path and without duplicating source geometry per member; measurements
-   recorded in plan/notes/Y48.md; tests cover instanced arrays and fallbacks; cargo xtask ci is
-   green.
-  `files: crates/final/src/bvh.rs,crates/final/src/soup.rs,crates/final/src/lib.rs`
 - `[ ]` **Y49** Live render viewport pane: fast preview, centred minimal controls, settings button
   Why: The viewport live render pane is awkward: its current controls are a crowded overlay
    that collides with side panels and carries parameters not needed for a fast preview; the
@@ -437,6 +421,23 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: app/src/chat.rs,crates/mcp/src/chat.rs,crates/mcp/src/openai.rs,app/src/file_picker.rs,crates/text/src/messages.rs`
 
 ## Done
+
+- `[x]` **Y48** Array proxy instances in the final renderer
+  Why: The owner asks whether arrays use proxy objects to lighten the render; final render
+   currently expands each array member into its own soup/BVH work even when members share the
+   source geometry, so a large array multiplies memory and build time by its member count.
+  Shape: Coordinate with core U226's array proxy/instance contract in the scene frame; make the
+   final renderer accept shared-geometry instances (one unique mesh/soup structure plus
+   per-instance transforms and material overrides) so BVH/memory scales with unique geometry
+   and instance count rather than copied vertex data; audit the current cost in
+   plan/notes/Y48.md and record measurements; keep a fallback for copies mode and non-instanced
+   scenes; add tests comparing instanced and expanded renders for identical output and shared
+   geometry/memory.
+  Done: Final render consumes instance/proxy geometry from the scene frame with identical
+   pixels to the expanded path and without duplicating source geometry per member; measurements
+   recorded in plan/notes/Y48.md; tests cover instanced arrays and fallbacks; cargo xtask ci is
+   green.
+  `files: crates/final/src/bvh.rs,crates/final/src/soup.rs,crates/final/src/lib.rs` — `1926e7b`
 
 - `[x]` **U227** Camera focus viewport overlay, target gizmo and autofocus
   Why: Camera focus is only a numeric focus-distance field in the camera card; the owner wants
