@@ -45,6 +45,7 @@ use crate::machining::{Group, MachiningAction, MachiningSection, diagnostic_mach
 use crate::material_picker::MaterialPicker;
 use crate::operation_card::{OperationCard, Outcome};
 use crate::scrub::{self, CommitPolicy, Scrub};
+use crate::section::section;
 use crate::theme;
 
 /// The largest panel size a field may name, in millimetres: the document's own ceiling.
@@ -1024,7 +1025,11 @@ impl PanelCard {
                 let mut plinth_errors = Vec::new();
                 crate::plinth_row::kind_row(ui, session, panel_id, &mut plinth_errors);
                 errors.extend(plinth_errors);
-                show_bend(ui, session, panel_id, live_size, live_bend, fresh, &mut self.bent_error);
+                // A flat board carries no make-bent control: bending is the standalone bent-panel
+                // tool's job. Only a panel whose bend already exists shows its form and removal.
+                if live_bend.is_some() {
+                    show_bend(ui, session, panel_id, live_size, live_bend, fresh, &mut self.bent_error);
+                }
             }
             PanelCategory::Material => {
                 if let Some(state) = self.material.as_mut() {
@@ -1055,22 +1060,25 @@ impl PanelCard {
                 self.show_bands(ui, session, panel_id, panel, rules, &mut actions);
             }
             PanelCategory::Machining => {
-                let cutout_admitted =
-                    operation_of(MachiningKind::Cutout).is_none_or(|operation| rules.admits(operation));
-                let cut_button =
-                    ui.add_enabled(cutout_admitted, egui::Button::new(Message::CutoutByContour.text(lang)));
-                let cut_button = if cutout_admitted {
-                    cut_button.on_hover_text(Message::CutoutByContourHint.text(lang))
-                } else {
-                    cut_button.on_disabled_hover_text(Message::CutoutNeedsOperation.text(lang))
-                };
-                if cut_button.clicked() {
-                    contour_request = PanelAction::StartCutoutDrawing { panel: panel_id };
-                }
-                ui.add_space(theme::STEP);
                 if let Some(machining) = self.machining.show(ui, &context, &mut machining_actions, Group::Cuts) {
                     contour_request = PanelAction::StartCutoutContour { panel: panel_id, machining };
                 }
+                // Cutting by a drawn contour is a rare, separate drawing tool: it stays at the bottom
+                // of the family in a folded row instead of standing above the panel's own cuts.
+                let cutout_admitted =
+                    operation_of(MachiningKind::Cutout).is_none_or(|operation| rules.admits(operation));
+                section(ui, "panel.machining.cutout_tool", Message::CutoutByContour.text(lang), false, |ui| {
+                    let button =
+                        ui.add_enabled(cutout_admitted, egui::Button::new(Message::CutoutByContour.text(lang)));
+                    let button = if cutout_admitted {
+                        button.on_hover_text(Message::CutoutByContourHint.text(lang))
+                    } else {
+                        button.on_disabled_hover_text(Message::CutoutNeedsOperation.text(lang))
+                    };
+                    if button.clicked() {
+                        contour_request = PanelAction::StartCutoutDrawing { panel: panel_id };
+                    }
+                });
             }
             PanelCategory::Fasteners => {
                 let mut add_fastener = None;
@@ -1267,21 +1275,30 @@ impl PanelCard {
                 }
             }
         }
-        // The workshop's «подрезка торца» is part of the outline: one signed number per end,
-        // positive cutting the end in and negative letting the board out past its size, and the
-        // number moves the side it names (ADR 0240, U150). A ring says where its ends live instead.
-        self.show_end_trims(ui, panel_id, panel, actions);
+        // The outline is the primary family. The end treatments and profiles sit under it in the
+        // order a board is finished: saw trims, edge profiles, bevels, then the rare bowed ends; each
+        // is folded closed so the shape family opens as the outline alone. A ring has no nominal ends,
+        // so trims and bows are not offered on a contour panel.
         if !panel.is_contour() {
             ui.add_space(theme::STEP * 2.0);
-            ui.label(RichText::new(Message::SectionBowedEdges.text(lang)).color(theme::text_dim(ui)));
-            self.show_bowed_edges(ui, panel_id, panel, actions);
+            section(ui, "panel.shape.trims", Message::SectionEndTrims.text(lang), false, |ui| {
+                self.show_end_trims(ui, panel_id, panel, actions);
+            });
         }
         ui.add_space(theme::STEP * 2.0);
-        ui.label(RichText::new(Message::SectionBevels.text(lang)).color(theme::text_dim(ui)));
-        self.show_bevels(ui, panel_id, panel, actions);
+        section(ui, "panel.shape.profiles", Message::SectionProfiles.text(lang), false, |ui| {
+            self.show_profiles(ui, panel_id, panel, actions);
+        });
         ui.add_space(theme::STEP * 2.0);
-        ui.label(RichText::new(Message::SectionProfiles.text(lang)).color(theme::text_dim(ui)));
-        self.show_profiles(ui, panel_id, panel, actions);
+        section(ui, "panel.shape.bevels", Message::SectionBevels.text(lang), false, |ui| {
+            self.show_bevels(ui, panel_id, panel, actions);
+        });
+        if !panel.is_contour() {
+            ui.add_space(theme::STEP * 2.0);
+            section(ui, "panel.shape.bows", Message::SectionBowedEdges.text(lang), false, |ui| {
+                self.show_bowed_edges(ui, panel_id, panel, actions);
+            });
+        }
         request
     }
 
@@ -1291,12 +1308,6 @@ impl PanelCard {
     fn show_end_trims(&self, ui: &mut Ui, panel_id: Id, panel: &Panel, actions: &mut Vec<Action>) {
         let lang = crate::language(ui.ctx());
         let kind = self.kind;
-        ui.add_space(theme::STEP * 2.0);
-        ui.label(RichText::new(Message::SectionEndTrims.text(lang)).color(theme::text_dim(ui)));
-        if panel.is_contour() {
-            ui.label(Message::PanelTrimNotARectangle.text(lang));
-            return;
-        }
         for edge in RectEdge::ALL {
             let edge_id = edge.id();
             let current = panel.trims().get(edge_id);
@@ -1973,10 +1984,10 @@ fn clear_bend(session: &mut Session, panel_id: Id) -> Result<(), String> {
 
 /// Draws the bend section: the flat/wall/arc choice and the chosen form's fields.
 ///
-/// The bend is an operation on the panel's own body, so the section sits in the card every panel
-/// has; applying it on a flat board uses a form fitted to the board's developed size so the act
-/// does not resize it. A bent panel's fields edit the operation in place, one command per edit in
-/// the shared edit scope, and Flat removes the operation leaving the developed straight board.
+/// Only a bent panel draws this section: a flat board has no make-bent conversion here, because
+/// bending a board is the standalone `furniture.panels.bent` tool's job (U223). A bent panel's
+/// fields edit the operation in place, one command per edit in the shared edit scope, and Flat
+/// removes the operation leaving the developed straight board with its bent class cleared.
 fn show_bend(
     ui: &mut Ui,
     session: &mut Session,
@@ -3519,12 +3530,17 @@ mod tests {
         let texts = drawn_texts(&context, &mut session, panel_id);
         assert!(!texts.iter().any(|text| text.contains("Made")), "the made row is gone: {texts:?}");
 
-        // A ring stores a curve, not four nominal ends, and the card says so instead of drawing fields.
+        // A ring stores a curve, not four nominal ends: the contour card omits the trims and bows
+        // sections entirely (U223).
         let (mut session, ringed) = contour_session();
         let texts = drawn_texts(&context, &mut session, ringed);
         assert!(
-            texts.iter().any(|text| text == Message::PanelTrimNotARectangle.text(crate::Lang::En)),
-            "a ring is told why it has no ends: {texts:?}"
+            !texts.iter().any(|text| text == Message::SectionEndTrims.text(crate::Lang::En)),
+            "a ring has no end-trims section: {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|text| text == Message::PanelTrimNotARectangle.text(crate::Lang::En)),
+            "and no refusal sentence for a field it does not draw: {texts:?}"
         );
     }
 
@@ -3565,26 +3581,29 @@ mod tests {
     }
 
     #[test]
-    fn a_flat_panel_card_offers_the_bend_operation_without_a_form_yet() {
+    fn a_flat_panel_card_offers_no_bent_conversion_control() {
+        // U223: bending a flat board is the standalone by-ends tool's job; the flat card has no
+        // Bend section, no Flat / Bent wall / Wall arc choice and no form fields.
         let mut session = Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
         let panel_id = Id::new(2).expect("panel id");
         let context = egui::Context::default();
         crate::set_language(&context, crate::Lang::En);
         let texts = drawn_texts(&context, &mut session, panel_id);
-        for message in
-            [Message::SectionBend, Message::BendFlat, Message::BendWall, Message::BendArc, Message::BendFlatHint]
-        {
-            assert!(
-                texts.iter().any(|text| text == message.text(crate::Lang::En)),
-                "a flat board offers the bend operation {message:?}: {texts:?}"
-            );
-        }
-        for message in
-            [Message::BentLegA, Message::BendAngle, Message::BendRadius, Message::BentChord, Message::BendSagitta]
-        {
+        for message in [
+            Message::SectionBend,
+            Message::BendFlat,
+            Message::BendWall,
+            Message::BendArc,
+            Message::BendFlatHint,
+            Message::BentLegA,
+            Message::BendAngle,
+            Message::BendRadius,
+            Message::BentChord,
+            Message::BendSagitta,
+        ] {
             assert!(
                 !texts.iter().any(|text| text == message.text(crate::Lang::En)),
-                "a flat board shows no bend form field {message:?}: {texts:?}"
+                "a flat board has no bent-conversion {message:?}: {texts:?}"
             );
         }
     }
@@ -3620,6 +3639,11 @@ mod tests {
     #[test]
     fn the_bent_panel_card_keeps_every_panel_family_and_switches_its_form_in_one_undo() {
         let (mut session, id) = bent_wall_session();
+        assert_eq!(
+            session.project().class(id).and_then(|class| class.slug()),
+            Some("bent-panel"),
+            "a bent panel carries the bent furnType 10.16"
+        );
         let context = egui::Context::default();
         crate::set_language(&context, crate::Lang::En);
         let texts = drawn_texts(&context, &mut session, id);
@@ -4572,13 +4596,17 @@ mod tests {
         let top = |text: &str| rows.iter().find(|(drawn, _)| drawn == text).map(|(_, rect)| rect.top());
         let outline = top("Outline").expect("the outline caption");
         let trims = top("End trims").expect("the trims caption");
+        let profiles = top("End profiles").expect("the profiles caption");
+        let bevels = top("End bevels").expect("the bevels caption");
         let bows = top("End bows").expect("the bows caption");
         assert!(outline < trims, "the trims follow the outline: {outline} {trims}");
-        assert!(trims < bows, "and stand before the bows: {trims} {bows}");
+        assert!(trims < profiles, "then the profiles: {trims} {profiles}");
+        assert!(profiles < bevels, "then the bevels: {profiles} {bevels}");
+        assert!(bevels < bows, "and the rare bows last: {bevels} {bows}");
         let ends = ["Rear (1)", "Left (2)", "Front (3)", "Right (4)"];
         let drawn_trims = rows
             .iter()
-            .filter(|(text, rect)| ends.contains(&text.as_str()) && rect.top() > trims && rect.top() < bows)
+            .filter(|(text, rect)| ends.contains(&text.as_str()) && rect.top() > trims && rect.top() < profiles)
             .count();
         assert_eq!(drawn_trims, 4, "one signed number per end, inside the shape: {rows:?}");
 
@@ -5015,6 +5043,12 @@ mod tests {
         context.enable_accesskit();
         crate::theme::install(&context);
         crate::set_language(&context, crate::Lang::En);
+        // The cutting tool sits in a folded row at the bottom of the family; open it first.
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(360.0, 520.0));
+        let _ = crate::section::opening::card(&context, screen, |ui| {
+            let mut card = PanelCard { category: PanelCategory::Machining, ..Default::default() };
+            let _ = card.show(ui, &mut session, Some(panel), None, true, egui::Rect::NOTHING);
+        });
         let mut frame = |events: Vec<egui::Event>| {
             let mut action = PanelAction::None;
             let output = context.run_ui(

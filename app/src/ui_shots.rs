@@ -2886,6 +2886,74 @@ fn the_panel_cards_two_material_positions_are_painted_offscreen() {
     }
 }
 
+/// Draws the audited flat panel card families in both themes (U223): Dimensions without any
+/// make-bent control, Shape with its secondary sections folded, Material with Picture placement
+/// folded and Machining with the Cut-by-contour tool at the bottom folded.
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/panel-audit-{dimensions,shape,material,machining}-{dark,light}.png"]
+fn the_panel_card_audit_is_painted_offscreen_in_both_themes() {
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    let canvas = egui::Rect::from_min_size(egui::Pos2::ZERO, CARD_CANVAS);
+    for (preference, variant) in [(egui::ThemePreference::Dark, "dark"), (egui::ThemePreference::Light, "light")] {
+        for (category, name) in [
+            (ui::PanelCategory::Dimensions, "dimensions"),
+            (ui::PanelCategory::Shape, "shape"),
+            (ui::PanelCategory::Material, "material"),
+            (ui::PanelCategory::Machining, "machining"),
+        ] {
+            let (mut session, panel) = long_named_card_session().expect("the card document builds");
+            let request = engine::PanelMaterialSet { panel, material: testkit::sample_material_id() };
+            session
+                .dispatch("panel.material.set", &serde_json::to_value(request).expect("parameters"))
+                .expect("the record lands");
+            // A decorated render material makes Picture placement present, folded at the bottom of
+            // the Material family.
+            let mm = |value: i64| units::Length::from_millimetres(value).expect("whole millimetres");
+            let decor = materials::Decor::mapped(
+                "textures/oak.png",
+                mm(600),
+                mm(600),
+                [mm(-40), mm(15)],
+                materials::Turns::ALONG,
+                materials::DecorProjection::Planar,
+            )
+            .expect("a decor");
+            let base =
+                materials::Base::new([0.6, 0.45, 0.25], Some(decor), 0.7, 0.0, 1.5, 0.0, [0.0; 3]).expect("a base");
+            let oak = materials::Material::of_base(materials::MaterialId::new(1).expect("id"), "Oak", base)
+                .expect("a material");
+            session.set_materials(std::sync::Arc::new(materials::Catalog::from(
+                materials::Library::new([oak]).expect("a library"),
+            )));
+            let surface = engine::NodeMaterialSet {
+                node: panel,
+                material: Some(model::MaterialRef::new(1).expect("a material ref")),
+                finish: None,
+            };
+            session
+                .dispatch(engine::node_cmds::NODE_MATERIAL_SET_ID, &serde_json::to_value(surface).expect("params"))
+                .expect("the render material lands");
+            let mut editor = ui::Editor::new();
+            editor.select_node(Some(panel));
+            editor.set_panel_category(category);
+            let ctx = egui::Context::default();
+            ui::theme::install_with(&ctx, preference, ThemePreset::GraphiteCopper, None);
+            ui::set_language(&ctx, ui::Lang::En);
+            let path = directory.join(format!("panel-audit-{name}-{variant}.png"));
+            let picture = paint_card(&render_state, &ctx, canvas, &mut editor, &mut session, &path);
+            assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+            println!("the audited panel card is in {}", path.display());
+        }
+    }
+}
+
 /// The panel card's document with the board named as long as a workshop stocks one, and that panel.
 ///
 /// A shot of `Chipboard` cannot show a surface that only a long record name breaks (X153).

@@ -51,7 +51,12 @@ No wording, artwork or data from it is copied.
   profiles and machining stay the panel's own records in the developed frame, and the mesh stage
   deforms the finished flat body and every band together; derived holes still follow the flat body
   for now. Bent plinths are stored as bent `Panel`s through the same form.
-- **Interface surface.** `panel.bend.set` and `panel.bend.clear` are Card and Palette rows;
+- **Interface surface (amended by U223).** The flat panel card carries no make-bent conversion:
+  the Bend section appears only on a panel that already has a bend, where its fields edit the form
+  and Flat removes it; bending a flat board is the standalone `furniture.panels.bent` tool.
+  `panel.create` with a bend always ends in class `10.16` bent-panel even if another class was
+  passed beside the form, and the card folds secondary section groups at the bottom. The original
+  interface rows remain: `panel.bend.set` and `panel.bend.clear` are Card and Palette rows;
   `furniture.panels.bent` carries the existing `scene/bent` artwork; `panel.bent.create` and
   `panel.bent.set` retire.
 

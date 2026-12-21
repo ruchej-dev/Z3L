@@ -3318,6 +3318,11 @@ mod tests {
         crate::theme::install(&ctx);
         crate::set_language(&ctx, Lang::En);
         let mut card = ObjectCard::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 600.0));
+        let _ = crate::section::opening::card(&ctx, screen, |ui| {
+            ui.set_max_width(300.0);
+            card.show(ui, &mut session, object, None, false, true);
+        });
         let mut draw = |session: &mut Session, events: Vec<egui::Event>| {
             let mut output = ctx.run_ui(
                 egui::RawInput {
