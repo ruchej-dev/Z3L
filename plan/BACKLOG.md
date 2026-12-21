@@ -47,6 +47,20 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
+- `[ ]` **N48** An array repeats one object with parametric count and spacing as linked instances or copies
+  Why: The owner planned an array feature for chairs, lamps, shelves and panels; today only
+   node.duplicate makes independent copies one at a time, with no parametric spacing or link
+   mode.
+  Shape: Add a typed array record or object command (parent, source node or asset/instance
+   reference, per-axis count and spacing, direction/frame, mode copies vs linked instances)
+   with validated limits, one preview and one undo entry; moving or editing the source updates
+   linked members, collapsing/baking copies materialises them; expose a tool/card with live
+   preview and inventory/UI audit; record an ADR.
+  Done: Tests create a 2 x 3 array from a chair, assert member positions and bounds, edit
+   count/spacing in one undo entry, verify linked members follow a source edit and copies do
+   not, refuse zero/negative counts and hostile totals, render/pick the result, and cargo xtask
+   ci is green.
+  `files: crates/model/src/project,crates/engine/src/node_cmds.rs,crates/engine/src/object_cmds.rs,crates/ui/src/placement_card.rs,crates/ui/src/scene_tree.rs,app/src/document.rs`
 
 ## Bugs
 
@@ -140,20 +154,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    at every step, cancels with no document left and commits one undo entry; the phantom is
    never a sphere; ribbon/inventory tests and cargo xtask ci are green.
   `files: crates/engine/src/object_cmds.rs,crates/ui/src/editor/drawing.rs,app/src/draw_gizmo.rs,app/src/extrude_gizmo.rs,crates/ui/src/draw.rs,crates/ui/src/toolbars/spec.rs,app/src/document.rs,crates/ui/src/object_card.rs`
-- `[ ]` **N48** An array repeats one object with parametric count and spacing as linked instances or copies
-  Why: The owner planned an array feature for chairs, lamps, shelves and panels; today only
-   node.duplicate makes independent copies one at a time, with no parametric spacing or link
-   mode.
-  Shape: Add a typed array record or object command (parent, source node or asset/instance
-   reference, per-axis count and spacing, direction/frame, mode copies vs linked instances)
-   with validated limits, one preview and one undo entry; moving or editing the source updates
-   linked members, collapsing/baking copies materialises them; expose a tool/card with live
-   preview and inventory/UI audit; record an ADR.
-  Done: Tests create a 2 x 3 array from a chair, assert member positions and bounds, edit
-   count/spacing in one undo entry, verify linked members follow a source edit and copies do
-   not, refuse zero/negative counts and hostile totals, render/pick the result, and cargo xtask
-   ci is green.
-  `files: crates/model/src/project,crates/engine/src/node_cmds.rs,crates/engine/src/object_cmds.rs,crates/ui/src/placement_card.rs,crates/ui/src/scene_tree.rs,app/src/document.rs`
 - `[ ]` **P36** A generated project knowledge base and capability lookup tells an agent every feature and where its detail lives
   Why: The owner asked for a persistent project knowledge/RAG memory after an agent missed an
    existing mechanism; the repository already has the map, decisions, domain docs, notes,
