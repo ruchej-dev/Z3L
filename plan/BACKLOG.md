@@ -124,23 +124,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    conventions, file anchors and diagnosis steps it teaches; no skill depends on a disabled pi
    MCP configuration; a new interface skill is listed in `AGENTS.md` §1.3 as the gate requires.
   `files: .pi/skills,crates/mcp/src/skills.rs,AGENTS.md`
-- `[ ]` **U226** Array proxy objects: share source geometry and instances in scene and evaluation
-  Why: The owner asks whether arrays use proxy-object technology to lighten the scene and the
-   render; today an array clones every member's full node tree, geometry and primitive data
-   into the document and scene frame, so memory and evaluation grow with the member count.
-  Shape: Audit the array representation and scene expansion in plan/notes/U226.md; for the
-   linked mode replace or augment full member clones with a proxy/instance reference to the
-   source plus per-member placement (keeping copies mode as independent content and preserving
-   stable ids, picking, bounds, undo and save compatibility as required by the schema rules);
-   let evaluation/scene building share one mesh/geometry per source instance and transform it
-   per member; define the scene-frame contract render can consume for shared geometry
-   instances; add tests for linked vs copies material edits, bounds, picking, round-trip and
-   mesh sharing.
-  Done: The audit records the current cost and chosen proxy design; linked array members share
-   source geometry via instances instead of duplicated full trees/meshes in scene and
-   evaluation; copies mode still keeps independent content; tests cover memory/geometry reuse
-   and round-trip; docs/map/kb updated; cargo xtask ci is green.
-  `files: crates/model/src/array.rs,crates/model/src/project/array_cmds.rs,crates/engine/src/array_cmds.rs,app/src/scene_build.rs,crates/scene/src/lib.rs`
 - `[ ]` **Y48** Array proxy instances in the final renderer
   Why: The owner asks whether arrays use proxy objects to lighten the render; final render
    currently expands each array member into its own soup/BVH work even when members share the
@@ -338,6 +321,24 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/ui/src/settings.rs,app/src/main.rs,crates/ui/src/section.rs,crates/ui/src/icons.rs,crates/text/src/messages.rs,app/src/frame_tests.rs`
 
 ## Done
+
+- `[x]` **U226** Array proxy objects: share source geometry and instances in scene and evaluation
+  Why: The owner asks whether arrays use proxy-object technology to lighten the scene and the
+   render; today an array clones every member's full node tree, geometry and primitive data
+   into the document and scene frame, so memory and evaluation grow with the member count.
+  Shape: Audit the array representation and scene expansion in plan/notes/U226.md; for the
+   linked mode replace or augment full member clones with a proxy/instance reference to the
+   source plus per-member placement (keeping copies mode as independent content and preserving
+   stable ids, picking, bounds, undo and save compatibility as required by the schema rules);
+   let evaluation/scene building share one mesh/geometry per source instance and transform it
+   per member; define the scene-frame contract render can consume for shared geometry
+   instances; add tests for linked vs copies material edits, bounds, picking, round-trip and
+   mesh sharing.
+  Done: The audit records the current cost and chosen proxy design; linked array members share
+   source geometry via instances instead of duplicated full trees/meshes in scene and
+   evaluation; copies mode still keeps independent content; tests cover memory/geometry reuse
+   and round-trip; docs/map/kb updated; cargo xtask ci is green.
+  `files: crates/model/src/array.rs,crates/model/src/project/array_cmds.rs,crates/engine/src/array_cmds.rs,app/src/scene_build.rs,crates/scene/src/lib.rs` — `2fe1230`
 
 - `[x]` **U225** Deterministic panel materials, array material bug and factory default materials
   Why: Created panels take an arbitrary/default material (observed as random and as a panel in
