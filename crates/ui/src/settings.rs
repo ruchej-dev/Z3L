@@ -132,6 +132,15 @@ pub const MAX_FLOOR_OPACITY: u32 = 100;
 /// person who wants to see a part through the ground lowers it.
 pub const DEFAULT_FLOOR_OPACITY: u32 = 100;
 
+/// The smallest size of the camera figure a workspace offers, in millimetres.
+pub const MIN_CAMERA_SIZE_MM: f32 = 40.0;
+
+/// The largest size of the camera figure a workspace offers, in millimetres.
+pub const MAX_CAMERA_SIZE_MM: f32 = 1600.0;
+
+/// The size a fresh workspace draws the camera figure at, in millimetres.
+pub const DEFAULT_CAMERA_SIZE_MM: f32 = 200.0;
+
 /// How many recent files the workspace remembers.
 pub const MAX_RECENT: usize = 10;
 
@@ -349,7 +358,9 @@ pub const MAX_WELD_UM: u32 = 1_000;
 pub const DEFAULT_WELD_UM: u32 = 1;
 
 /// The *Viewport* section: what a new viewport opens with.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// `camera_size_mm` is a `f32`, which carries no `Eq`, so the section itself cannot be `Eq`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ViewportSettings {
     /// The display style a viewport opens with.
@@ -380,6 +391,8 @@ pub struct ViewportSettings {
     pub opening_view: OpeningView,
     /// The step of a hand turn on the corner widget's roll ring, in degrees.
     pub roll_step_degrees: u32,
+    /// The size of the drawn camera figure, in millimetres; clamped to [`MIN_CAMERA_SIZE_MM`]..=[`MAX_CAMERA_SIZE_MM`].
+    pub camera_size_mm: f32,
 }
 
 impl Default for ViewportSettings {
@@ -395,6 +408,7 @@ impl Default for ViewportSettings {
             all_edges: false,
             opening_view: OpeningView::default(),
             roll_step_degrees: 1,
+            camera_size_mm: DEFAULT_CAMERA_SIZE_MM,
         }
     }
 }
@@ -1214,6 +1228,7 @@ impl Settings {
         self.viewport.edge_strength = self.viewport.edge_strength.min(MAX_DISPLAY_STRENGTH);
         self.viewport.shadow_strength = self.viewport.shadow_strength.min(MAX_DISPLAY_STRENGTH);
         self.viewport.floor_opacity = self.viewport.floor_opacity.clamp(MIN_FLOOR_OPACITY, MAX_FLOOR_OPACITY);
+        self.viewport.camera_size_mm = self.viewport.camera_size_mm.clamp(MIN_CAMERA_SIZE_MM, MAX_CAMERA_SIZE_MM);
         self.viewport.roll_step_degrees =
             self.viewport.roll_step_degrees.clamp(MIN_ROLL_STEP_DEGREES, MAX_ROLL_STEP_DEGREES);
         self.selection.sanitize();
@@ -1955,12 +1970,22 @@ fn viewport_ui(ui: &mut Ui, settings: &mut Settings, lang: Lang) -> bool {
         )
         .on_hover_text(Message::FloorOpacityHint.text(lang))
         .changed();
+    // The camera figure's fixed world size: zooming the viewport makes it grow and recede, so it
+    // reads as a real object in the scene rather than a screen-size glyph (U212).
+    changed |= ui
+        .add(
+            egui::Slider::new(&mut settings.viewport.camera_size_mm, MIN_CAMERA_SIZE_MM..=MAX_CAMERA_SIZE_MM)
+                .text(Message::CameraSize.text(lang)),
+        )
+        .on_hover_text(Message::CameraSizeHint.text(lang))
+        .changed();
     ui.horizontal(|ui| {
         if ui.button(Message::ResetDisplay.text(lang)).on_hover_text(Message::ResetDisplayHint.text(lang)).clicked() {
             settings.viewport.grid_strength = DEFAULT_GRID_STRENGTH;
             settings.viewport.edge_strength = DEFAULT_EDGE_STRENGTH;
             settings.viewport.shadow_strength = DEFAULT_SHADOW_STRENGTH;
             settings.viewport.floor_opacity = DEFAULT_FLOOR_OPACITY;
+            settings.viewport.camera_size_mm = DEFAULT_CAMERA_SIZE_MM;
             changed = true;
         }
         ui.label(egui::RichText::new(Message::ResetDisplayHint.text(lang)).small().color(theme::text_dim(ui)));
@@ -2156,6 +2181,7 @@ mod tests {
                 floor_opacity: 45,
                 all_edges: true,
                 opening_view: OpeningView::Top,
+                camera_size_mm: DEFAULT_CAMERA_SIZE_MM,
                 roll_step_degrees: 5,
             },
             selection: SelectionSettings { width_points: 3.0, color: Some([0xcc, 0x33, 0x22]) },

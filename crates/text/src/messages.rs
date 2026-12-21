@@ -345,6 +345,11 @@ messages! {
         "How solid the floor plate is; below 100 you see what stands under it through the tint, and 0 hides the plate and its shadow.",
         "Насколько плотна плита пола; ниже 100 сквозь неё видно то, что стоит под ней, а 0 скрывает плиту и её тень."
     ],
+    CameraSize = ["Camera figure size", "Размер фигуры камеры"],
+    CameraSizeHint = [
+        "The drawn camera object's fixed world size, in millimetres; it grows on screen as you zoom in.",
+        "Фиксированный размер фигуры камеры в миллиметрах; при зуме она растёт на экране."
+    ],
     DisplayConfigure = ["Configure…", "Настроить…"],
     DisplayConfigureHint = [
         "Opens Settings › View for the display strengths and the floor's opacity.",
@@ -352,8 +357,8 @@ messages! {
     ],
     ResetDisplay = ["Reset display", "Сбросить отображение"],
     ResetDisplayHint = [
-        "Restores the floor grid, outline, ground shadow and floor opacity to 60 / 70 / 40 / 100.",
-        "Возвращает силу сетки пола, контуров, тени и непрозрачность пола: 60 / 70 / 40 / 100."
+        "Restores the floor grid, outline, ground shadow, floor opacity and camera figure size to 60 / 70 / 40 / 100 / 200 mm.",
+        "Возвращает силу сетки пола, контуров, тени, непрозрачность пола и размер фигуры камеры: 60 / 70 / 40 / 100 / 200 мм."
     ],
     SelectionHeading = ["Selection", "Выделение"],
     SelectionWidth = ["Outline width", "Толщина обводки"],

@@ -100,6 +100,8 @@ pub(crate) struct Workspace {
     pub(crate) library: Arc<materials::Catalog>,
     /// The reader for the part documents the directory's records and interior assets carry (O13).
     pub(crate) parts: Option<Arc<dyn engine::PartSource>>,
+    /// The workspace's fixed world size for the drawn camera figure, in millimetres (U212).
+    pub(crate) camera_size_mm: f32,
 }
 
 /// Orbit sensitivity in radians per point dragged.
@@ -661,6 +663,9 @@ pub(crate) struct Document {
     /// this count travels beside it and the bar's sentence adds it to the reader's own (X154).
     import_dropped: usize,
     scene_revision: Revision,
+    /// The camera figure size the frame was built from, so a slider change rebuilds the figure
+    /// without touching the document revision (U212).
+    scene_camera_size_mm: f32,
     /// The editor's visibility revision the frame was built from. A hidden subtree changes the
     /// frame without touching the document revision, so the rebuild watches both (ADR 0065).
     scene_visibility: u64,
@@ -758,6 +763,8 @@ pub(crate) struct Document {
     /// The factory's numbers the scene was built with: the lap a front takes past the opening, and
     /// later the rest of the workshop's defaults (ADR 0240).
     settings: project::SceneSettings,
+    /// The camera figure's fixed world size, in millimetres, from the workspace settings (U212).
+    camera_size_mm: f32,
     translate_gizmo: TranslateGizmo,
     /// Whether the window is currently hiding the pointer for the carry (ADR 0156).
     cursor_hidden: bool,
@@ -913,6 +920,7 @@ pub(crate) struct Prepared {
     drilling_shapes: Vec<crate::drilling_paint::DrillingShape>,
     extra: PreservedSections,
     scene_settings: project::SceneSettings,
+    camera_size_mm: f32,
     path: Option<std::path::PathBuf>,
 }
 
@@ -932,7 +940,7 @@ impl Document {
         extra: PreservedSections,
         parts: Option<Arc<dyn engine::PartSource>>,
     ) -> Result<Self, String> {
-        let prepared = Self::prepare(session, extra, parts)?;
+        let prepared = Self::prepare(session, extra, parts, settings.viewport.camera_size_mm)?;
         Self::finish(prepared, render_state, settings, shell.colors)
     }
 
@@ -971,7 +979,7 @@ impl Document {
             .with_contact(crate::scene_build::contact_engine())
             .with_shapes(crate::contact_shapes::contact_shapes_engine())
             .with_mesh_boolean(crate::mesh_boolean::mesh_boolean_engine());
-        let mut prepared = Self::prepare(session, extra, workspace.parts)?;
+        let mut prepared = Self::prepare(session, extra, workspace.parts, workspace.camera_size_mm)?;
         prepared.scene_settings = scene_settings;
         prepared.path = Some(path.to_path_buf());
         Ok(prepared)
@@ -983,6 +991,7 @@ impl Document {
         session: Session,
         extra: PreservedSections,
         parts: Option<Arc<dyn engine::PartSource>>,
+        camera_size_mm: f32,
     ) -> Result<Prepared, String> {
         // The workshop's part documents are read before the first frame, so a hinge is drawn where
         // its record puts it instead of appearing a frame later (O13).
@@ -998,13 +1007,14 @@ impl Document {
         let mut decors = Decors::new();
         let source: &dyn materials::PictureSource = session.materials();
         let materials = crate::scene_build::FrameMaterials::new(session.materials(), Some(source), &mut decors);
-        let evaluated = crate::scene_build::evaluate_with(
+        let evaluated = crate::scene_build::evaluate_initial_with(
             &mut cache,
             &mut kernel,
             &session,
             &ViewFlags::default(),
             session.active_product(),
             materials,
+            Some(camera_size_mm),
         )?;
         // The drillings the file already holds are drawn from the first frame, exactly as a rebuild
         // draws them: a hole the document keeps must not wait for the first edit to appear (ADR 0272).
@@ -1018,6 +1028,7 @@ impl Document {
             scene_bounds: evaluated.bounds,
             level_bounds: evaluated.levels,
             scene_failures: evaluated.failures,
+            camera_size_mm,
             drilling_shapes,
             extra,
             scene_settings: project::SceneSettings::default(),
@@ -1043,6 +1054,7 @@ impl Document {
             level_bounds,
             scene_failures,
             drilling_shapes,
+            camera_size_mm,
             extra,
             scene_settings,
             path,
@@ -1072,6 +1084,7 @@ impl Document {
 
         let mut document = Self {
             scene_revision: session.project().revision(),
+            scene_camera_size_mm: camera_size_mm,
             scene_visibility: 0,
             scene_preview: session.preview_version(),
             scene_product: session.active_product(),
@@ -1110,6 +1123,7 @@ impl Document {
             file,
             extra,
             settings: scene_settings,
+            camera_size_mm,
             translate_gizmo: TranslateGizmo::default(),
             cursor_hidden: false,
             rotate_gizmo: RotateGizmo::default(),
@@ -2700,6 +2714,7 @@ impl Document {
             self.editor.flags(),
             self.session.active_product(),
             materials,
+            None,
         )?;
         let mut scene = evaluated.frame;
         self.layout.apply_frame_display(&mut scene);
@@ -2721,6 +2736,8 @@ impl Document {
     ) {
         let previous = self.display;
         self.display = Display::of(settings, shell.colors);
+        self.camera_size_mm =
+            settings.camera_size_mm.clamp(ui::settings::MIN_CAMERA_SIZE_MM, ui::settings::MAX_CAMERA_SIZE_MM);
         self.layout.set_active_style(settings.style);
         self.layout.apply_frame_display(&mut self.scene);
         self.display.apply(&mut self.scene);
@@ -2976,6 +2993,7 @@ impl Document {
     /// Whether the next [`Document::sync_scene`] will evaluate the scene.
     fn rebuild_pending(&self, viewport: &ViewportSettings, colors: SceneColors) -> bool {
         Display::of(viewport, colors).colors != self.display.colors
+            || self.camera_size_mm.to_bits() != self.scene_camera_size_mm.to_bits()
             || self.session.project().revision() != self.scene_revision
             || self.editor.visibility_revision() != self.scene_visibility
             || self.session.preview_version() != self.scene_preview
@@ -3199,6 +3217,7 @@ impl Document {
         let materials = self.session.materials_version();
         let interior = self.session.interior_version();
         if revision == self.scene_revision
+            && self.camera_size_mm.to_bits() == self.scene_camera_size_mm.to_bits()
             && visibility == self.scene_visibility
             && preview == self.scene_preview
             && product == self.scene_product
@@ -3237,6 +3256,7 @@ impl Document {
             product,
             view_eye,
             materials_source,
+            Some(self.camera_size_mm),
         )?;
         self.scene_bounds = evaluated.bounds;
         self.level_bounds = evaluated.levels;
@@ -3253,6 +3273,7 @@ impl Document {
         // own holes are derived from (ADR 0272).
         self.drilling_shapes = crate::drilling_paint::shapes_of(&self.session, self.editor.flags());
         self.scene_revision = revision;
+        self.scene_camera_size_mm = self.camera_size_mm;
         self.scene_visibility = visibility;
         self.scene_preview = preview;
         self.scene_product = product;
@@ -3685,8 +3706,9 @@ impl Document {
     ///
     /// A finished or cancelled drag also lands here with no preview, which restores the base
     /// upload. The key comparison keeps a still pointer from rebuilding the geometry every frame.
-    /// A camera or light drag moves no drawable, so it only updates the lighting uniform and the
-    /// glyphs; uploading the unchanged geometry again would cost a full vertex pass per frame.
+    /// A light drag moves no drawable, so it only updates the lighting uniform and the glyphs;
+    /// uploading the unchanged geometry again would cost a full vertex pass per frame. A camera's
+    /// wireframe is a polyline chain and moves through the drawables list (U212).
     fn sync_preview(&mut self) -> Result<(), String> {
         if self.preview_key() == self.uploaded_preview {
             return Ok(());
@@ -3839,10 +3861,12 @@ impl Document {
         hit
     }
 
-    /// The node an overlay glyph under `pointer` names: a camera, a light or a drilling's line.
+    /// The node an overlay glyph under `pointer` names: a light or a drilling's line.
     ///
-    /// The three have no body to ray-pick, so their picture is the target: a glyph within its own
-    /// radius and a drilling's line within the polyline's, whichever is nearer the hand (U131).
+    /// An authored camera is a solid scene object now, so the mesh ray picks it like any other body;
+    /// only lights and drilling lines have no body and are hit through their picture: a glyph
+    /// within its own radius and a drilling's line within the polyline's, whichever is nearer the
+    /// hand (U131).
     fn pick_overlay(&self, rect: egui::Rect, pointer: egui::Pos2, previewed: &[(Id, Placement)]) -> Option<Id> {
         scene_gizmo::pick(self.scene.camera, rect, self.session.project(), pointer, previewed, self.editor.flags())
             .or_else(|| crate::drilling_paint::pick(&self.drilling_shapes, &self.scene, rect, pointer))

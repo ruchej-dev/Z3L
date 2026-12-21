@@ -354,6 +354,34 @@ impl Project {
         Some(ids)
     }
 
+    /// The ids of the camera nodes at or below `id`, in tree order.
+    ///
+    /// A camera is drawn as a depth-tested polyline figure in the viewport, carrying its own id, so
+    /// a drag preview moves its chain with the drawables of the same node (U212). Returns `None` for
+    /// an unknown id; the list is empty for a container with no camera.
+    pub fn camera_ids_under(&self, id: Id) -> Option<Vec<Id>> {
+        fn collect(children: &[Node], ids: &mut Vec<Id>, depth: u32) {
+            if depth > Project::MAX_ASSEMBLY_DEPTH {
+                return;
+            }
+            for child in children {
+                match child {
+                    Node::Camera(camera) => ids.push(camera.id()),
+                    Node::Container(container) => collect(container.children(), ids, depth.saturating_add(1)),
+                    Node::Panel(_) | Node::Object(_) | Node::Instance(_) | Node::Light(_) | Node::Drilling(_) => {}
+                }
+            }
+        }
+
+        if let Some(camera) = self.camera(id) {
+            return Some(vec![camera.id()]);
+        }
+        let container = self.container(id)?;
+        let mut ids = Vec::new();
+        collect(container.children(), &mut ids, 0);
+        Some(ids)
+    }
+
     /// The parent-frame position of the node's local zero, the point its content is written around.
     ///
     /// The origin is implicit in [`Placement::translation`]: it is not a separately stored field.

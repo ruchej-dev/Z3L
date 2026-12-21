@@ -374,7 +374,7 @@ impl CameraCard {
             ui.label(Message::CameraSizeRange.text(lang));
         });
 
-        // The aim: a world target point the camera looks at with its local -Z (U177), typed as
+        // The aim: a world target point the camera looks at with its local +Y (U212), typed as
         // three millimetres instead of Euler angles and written by its own command.
         ui.separator();
         section(ui, "camera.aim", Message::SectionAim.text(lang), false, |ui| {
@@ -883,10 +883,16 @@ mod tests {
         let (mut session, camera) = camera_session();
         let world = session.project().world_placement(camera).expect("world");
         let draft = Draft::new(camera, CameraProjection::DEFAULT, CameraLens::PINHOLE, CameraSize::DEFAULT, world);
-        assert_eq!(draft.target, [0.0, 0.0, -1_000.0], "the aim shows one metre along local -Z");
+        // A fresh camera takes the default aim, so the target follows its local -Z.
+        let expected = world.translation() + world.transform_vector(-DVec3::Z) * 1_000.0;
+        assert_eq!(draft.target, [expected.x, expected.y, expected.z], "the aim shows one metre along local -Z");
         assert_eq!(
             target_from_draft(&draft, Lang::En),
-            Ok([Length::ZERO, Length::ZERO, Length::from_millimetres(-1_000).expect("mm")])
+            Ok([
+                Length::from_millimetres_f64(expected.x).expect("a target"),
+                Length::from_millimetres_f64(expected.y).expect("a target"),
+                Length::from_millimetres_f64(expected.z).expect("a target"),
+            ])
         );
 
         let aimed = Draft { target: [500.0, 0.0, 1_000.0], ..draft.clone() };
@@ -905,7 +911,8 @@ mod tests {
         assert!(error.contains("target"), "{error}");
         session.undo().expect("undo the aim");
         let forward = session.project().world_placement(camera).expect("world").transform_vector(-DVec3::Z);
-        assert!((forward + DVec3::Z).length() < 1.0e-9, "the old aim returns");
+        let default = DVec3::from_array(draft.target);
+        assert!(forward.dot(default.normalize()) > 1.0 - 1.0e-9, "the default aim returns");
     }
 
     #[test]

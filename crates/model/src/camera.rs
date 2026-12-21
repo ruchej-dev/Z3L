@@ -222,6 +222,10 @@ fn valid_sensor(sensor_height: Length) -> bool {
 /// it has a parent, a placement, typed properties, selection and undo, and the document may name
 /// one of them as its active camera ([ADR 0036]).
 ///
+/// The camera's local frame is `+X` right, `+Y` up and `-Z` the direction it looks; its placement
+/// orients that frame in the parent. The viewport draws the camera as a depth-tested wireframe in
+/// that frame, and an active authored camera renders along the same view direction.
+///
 /// [ADR 0036]: ../docs/decisions/0036-cameras-and-lights-are-scene-objects.md
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct CameraNode {

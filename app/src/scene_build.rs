@@ -36,6 +36,8 @@ use scene::{
 use std::f64::consts::FRAC_PI_2;
 use ui::ViewFlags;
 #[cfg(test)]
+use ui::settings::DEFAULT_CAMERA_SIZE_MM;
+#[cfg(test)]
 use units::Length;
 
 /// A panel's surface colour, taken in tree order, in linear RGB: v1 has no per-panel material
@@ -493,7 +495,7 @@ pub fn check_geometry(session: &Session) -> Result<GeometryCheck, String> {
     let materials = FrameMaterials::new(session.materials(), None, &mut decors);
     let flags = ViewFlags::default();
     let mut evaluation =
-        Evaluation::new(&mut cache, &mut kernel, session, &flags, None, Cutaway::view(None), materials);
+        Evaluation::new(&mut cache, &mut kernel, session, &flags, None, Cutaway::view(None), materials, None);
     let root_world = Placement::compose(Placement::IDENTITY, session.project().root().placement()).map_err(describe)?;
     let mut checked = 0_usize;
     for child in session.project().root().children() {
@@ -668,14 +670,16 @@ pub fn evaluate(
     // the library is the session's and the decors a frame decodes belong to whoever builds it.
     let mut decors = Decors::new();
     let materials = FrameMaterials::new(session.materials(), None, &mut decors);
-    evaluate_with(cache, kernel, session, flags, open_product, materials)
+    evaluate_with(cache, kernel, session, flags, open_product, materials, Some(DEFAULT_CAMERA_SIZE_MM))
 }
 
 /// Evaluates the scene with the workshop's pictures, so a board wears its decor (Y7).
 ///
 /// This is [`evaluate`] with `materials` in hand: the shell passes the folder a record's picture
 /// lives in and the cache the frame keeps it under. Everything else — the tree walk, the cache, the
-/// bounds — is the same one path.
+/// bounds — is the same one path. `camera_size_mm` is the camera figure's fixed world size; `None`
+/// hides the camera entirely, which is what the final render does (U212). An authored camera whose
+/// eye is the active camera is omitted because the frame looks through it.
 pub fn evaluate_with(
     cache: &mut EvaluationCache,
     kernel: &mut TruckKernel,
@@ -683,9 +687,28 @@ pub fn evaluate_with(
     flags: &ViewFlags,
     open_product: Option<Id>,
     materials: FrameMaterials<'_>,
+    camera_size_mm: Option<f32>,
 ) -> Result<EvaluatedScene, String> {
     let eye = active_camera_eye(session.project());
-    evaluate_eye(cache, kernel, session, flags, open_product, Cutaway::view(eye), materials)
+    evaluate_eye(cache, kernel, session, flags, open_product, Cutaway::view(eye), materials, camera_size_mm)
+}
+
+/// Evaluates the first frame of a document before any view has chosen its camera (U212).
+///
+/// The cutaway rule still reads the active camera eye, as [`evaluate_with`] does, but every
+/// authored camera figure is drawn: the initial viewport is a free view and should show the
+/// cameras it holds.
+pub fn evaluate_initial_with(
+    cache: &mut EvaluationCache,
+    kernel: &mut TruckKernel,
+    session: &Session,
+    flags: &ViewFlags,
+    open_product: Option<Id>,
+    materials: FrameMaterials<'_>,
+    camera_size_mm: Option<f32>,
+) -> Result<EvaluatedScene, String> {
+    let eye = active_camera_eye(session.project());
+    evaluate_eye(cache, kernel, session, flags, open_product, Cutaway::initial(eye), materials, camera_size_mm)
 }
 
 /// Evaluates the scene with a view's own eye for the cutaway rule (U184).
@@ -693,6 +716,7 @@ pub fn evaluate_with(
 /// A viewport leaf looks through its own or an authored camera and cuts a saved wall from that leaf's
 /// eye; the final render and the headless commands keep the document's active camera through
 /// [`evaluate_with`].
+#[allow(clippy::too_many_arguments, reason = "one evaluation's view, materials and camera figure")]
 pub fn evaluate_view_with(
     cache: &mut EvaluationCache,
     kernel: &mut TruckKernel,
@@ -701,15 +725,19 @@ pub fn evaluate_view_with(
     open_product: Option<Id>,
     eye: DVec3,
     materials: FrameMaterials<'_>,
+    camera_size_mm: Option<f32>,
 ) -> Result<EvaluatedScene, String> {
-    evaluate_eye(cache, kernel, session, flags, open_product, Cutaway::view(Some(eye)), materials)
+    evaluate_eye(cache, kernel, session, flags, open_product, Cutaway::view(Some(eye)), materials, camera_size_mm)
 }
 
 /// Evaluates the frame the final render traces (U211).
 ///
 /// The viewport's rule omits a marked branch from the frame while the camera stands on its outer
 /// side; the render's rule keeps every face in the BVH so shadows and secondary bounces meet the
-/// solid room, and marks the branches whose faces only a camera ray passes through.
+/// solid room, and marks the branches whose faces only a camera ray passes through. The camera
+/// figure itself is not part of the picture: `camera_size_mm` is `None` here, so the tracer never
+/// sees the camera (U212).
+#[allow(clippy::too_many_arguments, reason = "one evaluation's session, flags, materials and camera figure")]
 pub fn evaluate_render_with(
     cache: &mut EvaluationCache,
     kernel: &mut TruckKernel,
@@ -717,12 +745,14 @@ pub fn evaluate_render_with(
     flags: &ViewFlags,
     open_product: Option<Id>,
     materials: FrameMaterials<'_>,
+    camera_size_mm: Option<f32>,
 ) -> Result<EvaluatedScene, String> {
     let eye = active_camera_eye(session.project());
-    evaluate_eye(cache, kernel, session, flags, open_product, Cutaway::render(eye), materials)
+    evaluate_eye(cache, kernel, session, flags, open_product, Cutaway::render(eye), materials, camera_size_mm)
 }
 
 /// The one evaluation path with the cutaway rule and its eye resolved by its caller.
+#[allow(clippy::too_many_arguments, reason = "one evaluation's cache, session, flags, materials and camera figure")]
 fn evaluate_eye(
     cache: &mut EvaluationCache,
     kernel: &mut TruckKernel,
@@ -731,11 +761,13 @@ fn evaluate_eye(
     open_product: Option<Id>,
     cutaway: Cutaway,
     materials: FrameMaterials<'_>,
+    camera_size_mm: Option<f32>,
 ) -> Result<EvaluatedScene, String> {
     let project = session.project();
     let root_world = Placement::compose(Placement::IDENTITY, project.root().placement()).map_err(describe)?;
     cache.start();
-    let mut evaluation = Evaluation::new(cache, kernel, session, flags, open_product, cutaway, materials);
+    let mut evaluation =
+        Evaluation::new(cache, kernel, session, flags, open_product, cutaway, materials, camera_size_mm);
     let mut scene_bounds = Bounds::empty();
     for child in project.root().children() {
         scene_bounds.include_bounds(evaluation.collect(std::slice::from_ref(child), root_world));
@@ -1424,17 +1456,26 @@ enum CutawayRule {
 struct Cutaway {
     rule: CutawayRule,
     eye: Option<DVec3>,
+    /// Whether an authored camera standing exactly at `eye` is the view looking through it and is
+    /// omitted from the frame, so its figure never stands in front of its own lens (U212).
+    omit_eye_camera: bool,
 }
 
 impl Cutaway {
     /// The viewport rule read at `eye`, or no cutaway while there is no camera.
     const fn view(eye: Option<DVec3>) -> Self {
-        Self { rule: CutawayRule::View, eye }
+        Self { rule: CutawayRule::View, eye, omit_eye_camera: true }
+    }
+
+    /// The first frame before any view has chosen its camera: the same viewport cutaway rule, with
+    /// every authored camera figure drawn.
+    const fn initial(eye: Option<DVec3>) -> Self {
+        Self { rule: CutawayRule::View, eye, omit_eye_camera: false }
     }
 
     /// The final render's mark rule read at the active camera `eye`.
     const fn render(eye: Option<DVec3>) -> Self {
-        Self { rule: CutawayRule::Render, eye }
+        Self { rule: CutawayRule::Render, eye, omit_eye_camera: true }
     }
 
     /// Whether `id` is a saved cutaway node this eye stands outside of.
@@ -1488,9 +1529,13 @@ struct Evaluation<'a> {
     /// The materials every drawable is painted from (Y7).
     materials: FrameMaterials<'a>,
     palette_index: usize,
+    /// The camera figure's fixed world size, in millimetres; `None` hides the camera (the final
+    /// render), `Some(size)` draws it depth-tested like any other object (the viewport) (U212).
+    camera_size_mm: Option<f32>,
 }
 
 impl<'a> Evaluation<'a> {
+    #[allow(clippy::too_many_arguments, reason = "one evaluation's cache, session, flags, materials and camera figure")]
     fn new(
         cache: &'a mut EvaluationCache,
         kernel: &'a mut TruckKernel,
@@ -1499,6 +1544,7 @@ impl<'a> Evaluation<'a> {
         open_product: Option<Id>,
         cutaway: Cutaway,
         materials: FrameMaterials<'a>,
+        camera_size_mm: Option<f32>,
     ) -> Self {
         Self {
             cache,
@@ -1515,6 +1561,7 @@ impl<'a> Evaluation<'a> {
             failures: Vec::new(),
             materials,
             palette_index: 0,
+            camera_size_mm,
         }
     }
 
@@ -1590,7 +1637,8 @@ impl<'a> Evaluation<'a> {
                 }
                 1
             }
-            Node::Drilling(_) | Node::Camera(_) | Node::Light(_) => 0,
+            Node::Drilling(_) | Node::Light(_) => 0,
+            Node::Camera(_) => 1,
         }
     }
 
@@ -1613,7 +1661,8 @@ impl<'a> Evaluation<'a> {
             Node::Object(object) => self.collect_object(object, parent)?,
             Node::Instance(instance) => self.collect_instance(instance, parent)?,
             Node::Drilling(segment) => self.collect_drilling(segment, parent)?,
-            Node::Camera(_) | Node::Light(_) => Bounds::empty(),
+            Node::Camera(camera) => self.collect_camera(camera, parent)?,
+            Node::Light(_) => Bounds::empty(),
         })
     }
 
@@ -1829,6 +1878,89 @@ impl<'a> Evaluation<'a> {
         Ok(bounds)
     }
 
+    /// The colour a drawn camera wears: a clear blue that reads against wood and metal, the same ink
+    /// the old screen-space camera glyph used.
+    const CAMERA_COLOR: [f32; 4] = [0.47, 0.67, 1.0, 1.0];
+
+    /// Draws one authored camera as a Blender-style wireframe object: a pyramid whose apex is the
+    /// camera's back and whose rectangular base is its lens opening, plus a flat triangle above the
+    /// base pointing along the camera's up axis.
+    ///
+    /// It is not a body: it draws as depth-tested lines, so panels and furniture hide it and it
+    /// hides behind anything that stands in front of it, exactly like Blender's camera object. It
+    /// keeps a fixed world size, so zooming the viewport makes it grow and recede instead of
+    /// staying one screen size, and switching the viewport between perspective and orthographic
+    /// does not change its shape (U212). Its base rectangle keeps the camera's resolution aspect,
+    /// and its size comes from the workspace settings with min and max limits.
+    fn collect_camera(&mut self, camera: &model::CameraNode, parent: Placement) -> Result<Bounds, String> {
+        let Some(size) = self.camera_size_mm else {
+            return Ok(Bounds::empty());
+        };
+        if !size.is_finite() || size <= 0.0 {
+            return Ok(Bounds::empty());
+        }
+        let world = Placement::compose(parent, camera.placement()).map_err(describe)?;
+        // A camera whose origin is the eye the frame looks through is omitted: its own figure would
+        // otherwise stand in front of its lens and fill the picture (U212).
+        if self.cutaway.omit_eye_camera
+            && self.cutaway.eye.is_some_and(|eye| (world.translation() - eye).length_squared() < 1.0e-6)
+        {
+            return Ok(Bounds::empty());
+        }
+        let transform = DMat4::from_rotation_translation(world.rotation(), world.translation());
+        let size = size as f64;
+        let frame = camera.size();
+        let aspect = if frame.height() > 0 { frame.width() as f64 / frame.height() as f64 } else { 1.0 };
+        let mut bounds = Bounds::empty();
+        for chain in Self::camera_wire(size, aspect) {
+            if let Some(box_) = Aabb::of_points(chain.iter().copied()) {
+                bounds.include_aabb(box_, transform);
+            }
+            self.frame.push_polyline(Polyline::new(camera.id(), Arc::from(chain), transform, Self::CAMERA_COLOR));
+        }
+        Ok(bounds)
+    }
+
+    /// The camera figure's wireframe in its own millimetres: a rectangular lens outline and four
+    /// edges from the apex at the local origin, plus a separate flat up triangle above the lens
+    /// rectangle in the lens plane (U212).
+    ///
+    /// The camera's local frame is `+X` right, `+Y` up and `-Z` the direction it looks, so the lens
+    /// plane stands at `z = -length` and the triangle points along `+Y`. The base keeps `aspect`
+    /// (width over height from the camera's resolution) with its longer side `size`, so a 1920 by
+    /// 1080 camera draws a wide rectangle and a square frame draws a square one.
+    fn camera_wire(size: f64, aspect: f64) -> Vec<Vec<DVec3>> {
+        if !size.is_finite() || size <= 0.0 {
+            return Vec::new();
+        }
+        let aspect = if aspect.is_finite() && aspect > 0.0 { aspect } else { 1.0 };
+        let (width, height) = if aspect >= 1.0 { (size, size / aspect) } else { (size * aspect, size) };
+        let length = size * 1.2;
+        let half_width = width * 0.5;
+        let half_height = height * 0.5;
+        let lens = -length;
+        let apex = DVec3::ZERO;
+        let top_right = DVec3::new(half_width, half_height, lens);
+        let top_left = DVec3::new(-half_width, half_height, lens);
+        let bottom_left = DVec3::new(-half_width, -half_height, lens);
+        let bottom_right = DVec3::new(half_width, -half_height, lens);
+        let mut chains = Vec::with_capacity(6);
+        chains.push(vec![top_right, top_left, bottom_left, bottom_right, top_right]);
+        for corner in [top_right, top_left, bottom_left, bottom_right] {
+            chains.push(vec![apex, corner]);
+        }
+        // The up marker sits above the lens rectangle in the same plane, clear of the top edge,
+        // and is a flat triangle: a solid pyramid there would read as a different object and
+        // disappear into a blob from the side (U212).
+        let marker_width = width * 0.70;
+        let marker_height = width * 0.35;
+        let marker_base = half_height + width * 0.08;
+        let marker_left = DVec3::new(-marker_width * 0.5, marker_base, lens);
+        let marker_right = DVec3::new(marker_width * 0.5, marker_base, lens);
+        let marker_tip = DVec3::new(0.0, marker_base + marker_height, lens);
+        chains.push(vec![marker_left, marker_right, marker_tip, marker_left]);
+        chains
+    }
     fn collect_panel(&mut self, panel: &Panel, parent: Placement) -> Result<Bounds, String> {
         self.collect_panel_in(CacheOwner::Scene, self.session.project(), panel, parent, panel.id())
     }
@@ -2178,9 +2310,10 @@ const AUTHORED_CAMERA_DISTANCE_MM: f64 = 1_000.0;
 
 /// The authored camera the scene renders from, or `None` for the built-in camera.
 ///
-/// A camera node looks down its local `-Z` with `+Y` up. The projection is copied from the
-/// document; near and far stay at the scene defaults because the model does not store them yet.
-/// An authored camera pins an explicit basis, so viewport navigation leaves it alone.
+/// A camera node looks down its local `-Z` with `+Y` up; its placement orients that frame. The
+/// projection is copied from the document; near and far stay at the scene defaults because the
+/// model does not store them yet. An authored camera pins an explicit basis, so viewport navigation
+/// leaves it alone.
 pub fn authored_camera(project: &Project) -> Option<Camera> {
     let id = project.active_camera()?;
     camera_by_id(project, id)
@@ -2573,6 +2706,118 @@ mod tests {
     }
 
     #[test]
+    fn the_camera_wireframe_is_a_pyramid_with_a_flat_up_triangle() {
+        let chains = Evaluation::camera_wire(200.0, 16.0 / 9.0);
+        assert_eq!(chains.len(), 6, "the lens outline, four pyramid edges and the up marker");
+        let lens_height = 200.0 / (16.0 / 9.0);
+        let length = 200.0 * 1.2;
+        let base = chains.first().expect("the lens outline");
+        assert_eq!(base.len(), 5, "the lens outline is one closed chain");
+        assert_eq!(base.first(), base.last(), "the lens outline closes");
+        for point in base {
+            assert!((point.z + length).abs() < 1.0e-9, "the lens plane is ahead along local -Z: {point:?}");
+            assert!(point.x.abs() <= 100.0 + 1.0e-9, "the lens keeps its width: {point:?}");
+            assert!(point.y.abs() <= lens_height * 0.5 + 1.0e-9, "the lens keeps its resolution aspect: {point:?}");
+        }
+        for (index, chain) in chains.iter().enumerate().skip(1).take(4) {
+            assert_eq!(chain.len(), 2, "pyramid edge {index} is one segment");
+            assert_eq!(chain.first(), Some(&DVec3::ZERO), "every pyramid edge leaves the apex at the origin");
+            assert!((chain.last().expect("corner").z + length).abs() < 1.0e-9);
+        }
+        let marker = chains.get(5).expect("the up marker");
+        assert_eq!(marker.len(), 4, "the up marker is one closed triangle");
+        assert_eq!(marker.first(), marker.last(), "the triangle closes");
+        let top = lens_height * 0.5;
+        assert!(
+            marker.iter().all(|point| (point.z + length).abs() < 1.0e-9),
+            "the direction marker is a flat triangle in the lens plane, not a solid pyramid: {marker:?}"
+        );
+        assert!(
+            marker.iter().all(|point| point.y > top - 1.0e-9),
+            "the up marker sits above the lens rectangle: {marker:?}"
+        );
+        let tip = marker.iter().max_by(|a, b| a.y.total_cmp(&b.y)).expect("the triangle tip");
+        assert!((tip.x).abs() < 1.0e-9, "the up marker points along local +Y: {marker:?}");
+        assert!(tip.y > top, "the up marker rises above the lens rectangle");
+
+        // A square frame draws a square lens rectangle; an invalid size draws nothing.
+        let square = Evaluation::camera_wire(200.0, 1.0);
+        let square_base = square.first().expect("a square lens");
+        let width = square_base.iter().map(|point| point.x).fold(f64::MIN, f64::max)
+            - square_base.iter().map(|point| point.x).fold(f64::MAX, f64::min);
+        let height = square_base.iter().map(|point| point.y).fold(f64::MIN, f64::max)
+            - square_base.iter().map(|point| point.y).fold(f64::MAX, f64::min);
+        assert!((width - height).abs() < 1.0e-9, "aspect 1 draws a square: {width} by {height}");
+        assert!(Evaluation::camera_wire(0.0, 1.0).is_empty(), "a non-positive size draws no figure");
+    }
+
+    #[test]
+    fn an_authored_camera_draws_as_depth_tested_lines_unless_the_view_looks_through_it() {
+        let mut project = sample_project();
+        let root = project.root().id();
+        let camera =
+            project.add_camera(root, "Camera", Placement::IDENTITY, CameraProjection::DEFAULT).expect("camera");
+        let size = model::CameraSize::new(1920, 1080).expect("16:9 frame");
+        project.set_camera_size(camera, size).expect("frame size");
+        let session = Session::with_directory(project, sample_catalog());
+        let mut cache = EvaluationCache::new();
+        let mut kernel = TruckKernel::new();
+        let frame =
+            |session: &Session, cache: &mut EvaluationCache, kernel: &mut TruckKernel, thickness: Option<f32>| {
+                let mut decors = Decors::new();
+                let materials = FrameMaterials::new(session.materials(), None, &mut decors);
+                evaluate_with(cache, kernel, session, &ViewFlags::default(), None, materials, thickness)
+                    .expect("the scene evaluates")
+            };
+        let drawn = frame(&session, &mut cache, &mut kernel, Some(200.0));
+        let camera_lines: Vec<&Polyline> = drawn.frame.polylines().iter().filter(|line| line.id == camera).collect();
+        assert_eq!(camera_lines.len(), 6, "the camera draws its wireframe chains");
+        assert!(
+            camera_lines.iter().all(|line| line.color == Some(Evaluation::CAMERA_COLOR)),
+            "the camera figure wears its own ink"
+        );
+        let none = frame(&session, &mut cache, &mut kernel, None);
+        assert!(
+            none.frame.polylines().iter().all(|line| line.id != camera),
+            "the final render omits the camera figure"
+        );
+
+        // An active camera is the eye the frame looks through, so its own figure is omitted; the
+        // initial free-view evaluation still draws it.
+        let mut project = sample_project();
+        let root = project.root().id();
+        let camera =
+            project.add_camera(root, "Camera", Placement::IDENTITY, CameraProjection::DEFAULT).expect("camera");
+        project.set_active_camera(Some(camera)).expect("active camera");
+        let session = Session::with_directory(project, sample_catalog());
+        let mut decors = Decors::new();
+        let materials = FrameMaterials::new(session.materials(), None, &mut decors);
+        let through =
+            evaluate_with(&mut cache, &mut kernel, &session, &ViewFlags::default(), None, materials, Some(200.0))
+                .expect("the active-camera frame");
+        assert!(
+            through.frame.polylines().iter().all(|line| line.id != camera),
+            "the camera is not drawn in front of its own lens"
+        );
+        let mut decors = Decors::new();
+        let materials = FrameMaterials::new(session.materials(), None, &mut decors);
+        let initial = evaluate_initial_with(
+            &mut cache,
+            &mut kernel,
+            &session,
+            &ViewFlags::default(),
+            None,
+            materials,
+            Some(200.0),
+        )
+        .expect("the initial free view");
+        assert!(
+            initial.frame.polylines().iter().any(|line| line.id == camera),
+            "the initial free viewport still draws the authored camera"
+        );
+    }
+
+    #[test]
     fn an_authored_camera_carries_its_lens_into_the_frame() {
         // The clause about the document: the lens is saved with the camera and reaches the picture
         // through the frame, so a scene renders what its author framed from every door (Y11).
@@ -2801,8 +3046,16 @@ mod tests {
         let mut kernel = TruckKernel::new();
         let mut decors = Decors::new();
         let materials = FrameMaterials::new(session.materials(), None, &mut decors);
-        let evaluated = evaluate_with(&mut cache, &mut kernel, &session, &ViewFlags::default(), None, materials)
-            .expect("the scene evaluates");
+        let evaluated = evaluate_with(
+            &mut cache,
+            &mut kernel,
+            &session,
+            &ViewFlags::default(),
+            None,
+            materials,
+            Some(DEFAULT_CAMERA_SIZE_MM),
+        )
+        .expect("the scene evaluates");
         let frame = evaluated.frame;
         let pane = frame.drawables().iter().find(|drawable| drawable.id == window).expect("the pane");
         assert_eq!(pane.faces, scene::FaceShading::Source, "a source is drawn unlit and blended");
@@ -4107,7 +4360,16 @@ mod tests {
         let mut decors = Decors::new();
         decors.follow(session.materials_version());
         let materials = FrameMaterials::new(session.materials(), Some(store as &dyn PictureSource), &mut decors);
-        evaluate_with(&mut cache, &mut kernel, session, &ViewFlags::default(), None, materials).expect("a frame")
+        evaluate_with(
+            &mut cache,
+            &mut kernel,
+            session,
+            &ViewFlags::default(),
+            None,
+            materials,
+            Some(DEFAULT_CAMERA_SIZE_MM),
+        )
+        .expect("a frame")
     }
 
     #[test]
@@ -4263,11 +4525,14 @@ mod tests {
         let mut kernel = TruckKernel::new();
         let mut decors = Decors::new();
         decors.follow(session.materials_version());
-        let paint_once =
-            |session: &Session, cache: &mut EvaluationCache, kernel: &mut TruckKernel, decors: &mut Decors| {
-                let materials = FrameMaterials::new(session.materials(), Some(&store as &dyn PictureSource), decors);
-                evaluate_with(cache, kernel, session, &ViewFlags::default(), None, materials).expect("a frame")
-            };
+        let paint_once = |session: &Session,
+                          cache: &mut EvaluationCache,
+                          kernel: &mut TruckKernel,
+                          decors: &mut Decors| {
+            let materials = FrameMaterials::new(session.materials(), Some(&store as &dyn PictureSource), decors);
+            evaluate_with(cache, kernel, session, &ViewFlags::default(), None, materials, Some(DEFAULT_CAMERA_SIZE_MM))
+                .expect("a frame")
+        };
         let first = paint_once(&session, &mut cache, &mut kernel, &mut decors);
         let drawable = first.frame.drawables.first().expect("the shelf draws");
         let map = drawable.emboss.as_ref().expect("the record's emboss reaches the frame");
@@ -4548,6 +4813,7 @@ mod tests {
             &ViewFlags::default(),
             None,
             FrameMaterials::new(session.materials(), Some(&counted as &dyn PictureSource), &mut decors),
+            Some(DEFAULT_CAMERA_SIZE_MM),
         )
         .expect("the first frame");
         let second = evaluate_with(
@@ -4557,6 +4823,7 @@ mod tests {
             &ViewFlags::default(),
             None,
             FrameMaterials::new(session.materials(), Some(&counted as &dyn PictureSource), &mut decors),
+            Some(DEFAULT_CAMERA_SIZE_MM),
         )
         .expect("the second frame");
         assert_eq!(counted.reads.get(), 1, "the decor picture was read and decoded once, not per rebuild");
@@ -4584,8 +4851,16 @@ mod tests {
         let mut kernel = TruckKernel::new();
         let mut decors = Decors::new();
         let materials = FrameMaterials::new(session.materials(), Some(&store as &dyn PictureSource), &mut decors);
-        let scene =
-            evaluate_with(&mut cache, &mut kernel, &session, &ViewFlags::default(), None, materials).expect("a frame");
+        let scene = evaluate_with(
+            &mut cache,
+            &mut kernel,
+            &session,
+            &ViewFlags::default(),
+            None,
+            materials,
+            Some(DEFAULT_CAMERA_SIZE_MM),
+        )
+        .expect("a frame");
         let drawable = scene.frame.drawables.first().expect("the shelf draws");
         let first = drawable.decor.as_ref().expect("a decor");
         assert_eq!(first.image().texel(0, 0), Some([200, 100, 50, 255]));
@@ -4683,17 +4958,33 @@ mod tests {
         let mut decors = Decors::new();
         let materials = FrameMaterials::new(session.materials(), None, &mut decors);
         let outside_eye = DVec3::new(300.0, 900.0, 300.0);
-        let viewed =
-            evaluate_view_with(&mut cache, &mut kernel, &session, &ViewFlags::default(), None, outside_eye, materials)
-                .expect("the viewport frame");
+        let viewed = evaluate_view_with(
+            &mut cache,
+            &mut kernel,
+            &session,
+            &ViewFlags::default(),
+            None,
+            outside_eye,
+            materials,
+            Some(DEFAULT_CAMERA_SIZE_MM),
+        )
+        .expect("the viewport frame");
         assert!(drawn_for(&viewed.frame, wall).is_empty(), "the leaf outside the wall cuts it");
         assert_eq!(session.project().revision(), session.project().revision());
         let inside_eye = DVec3::new(300.0, 200.0, 300.0);
         let mut decors = Decors::new();
         let materials = FrameMaterials::new(session.materials(), None, &mut decors);
-        let viewed_inside =
-            evaluate_view_with(&mut cache, &mut kernel, &session, &ViewFlags::default(), None, inside_eye, materials)
-                .expect("the viewport frame inside");
+        let viewed_inside = evaluate_view_with(
+            &mut cache,
+            &mut kernel,
+            &session,
+            &ViewFlags::default(),
+            None,
+            inside_eye,
+            materials,
+            Some(DEFAULT_CAMERA_SIZE_MM),
+        )
+        .expect("the viewport frame inside");
         assert!(!drawn_for(&viewed_inside.frame, wall).is_empty(), "a leaf inside the room keeps the wall");
     }
 
@@ -4945,9 +5236,17 @@ mod tests {
         let mut cache = EvaluationCache::new();
         let mut decors = Decors::new();
         let materials = FrameMaterials::new(session.materials(), None, &mut decors);
-        let mut frame = evaluate_with(&mut cache, &mut kernel, &session, &ViewFlags::default(), None, materials)
-            .expect("the kitchen")
-            .frame;
+        let mut frame = evaluate_with(
+            &mut cache,
+            &mut kernel,
+            &session,
+            &ViewFlags::default(),
+            None,
+            materials,
+            Some(DEFAULT_CAMERA_SIZE_MM),
+        )
+        .expect("the kitchen")
+        .frame;
         frame.camera = scene_camera(session.project(), scene::Camera::default());
         let mut renderer = render::ViewportRenderer::new(&render_state.device, 1280, 800);
         let upload = |renderer: &mut render::ViewportRenderer, frame: &SceneFrame| {
@@ -4965,9 +5264,17 @@ mod tests {
         session.dispatch(engine::node_cmds::NODE_PLACEMENT_SET_ID, &params).expect("the panel moves");
         let mut decors = Decors::new();
         let materials = FrameMaterials::new(session.materials(), None, &mut decors);
-        let edited = evaluate_with(&mut cache, &mut kernel, &session, &ViewFlags::default(), None, materials)
-            .expect("the edited kitchen")
-            .frame;
+        let edited = evaluate_with(
+            &mut cache,
+            &mut kernel,
+            &session,
+            &ViewFlags::default(),
+            None,
+            materials,
+            Some(DEFAULT_CAMERA_SIZE_MM),
+        )
+        .expect("the edited kitchen")
+        .frame;
         let edit = upload(&mut renderer, &edited);
         let group = id(1250).expect("the large group");
         let ids = session.project().geometry_ids_under(group).unwrap_or_default();
@@ -5060,9 +5367,17 @@ mod tests {
         let mut cache = EvaluationCache::new();
         let mut decors = Decors::new();
         let materials = FrameMaterials::new(session.materials(), None, &mut decors);
-        let evaluated = evaluate_with(&mut cache, &mut kernel, &session, &ViewFlags::default(), None, materials)
-            .expect("the scene evaluates")
-            .frame;
+        let evaluated = evaluate_with(
+            &mut cache,
+            &mut kernel,
+            &session,
+            &ViewFlags::default(),
+            None,
+            materials,
+            Some(DEFAULT_CAMERA_SIZE_MM),
+        )
+        .expect("the scene evaluates")
+        .frame;
         let window = evaluated
             .lighting
             .areas
@@ -5253,9 +5568,17 @@ mod tests {
         for (eye, omitted) in views {
             let mut decors = Decors::new();
             let materials = FrameMaterials::new(session.materials(), None, &mut decors);
-            let viewed =
-                evaluate_view_with(&mut cache, &mut kernel, &session, &ViewFlags::default(), None, eye, materials)
-                    .expect("the viewport frame");
+            let viewed = evaluate_view_with(
+                &mut cache,
+                &mut kernel,
+                &session,
+                &ViewFlags::default(),
+                None,
+                eye,
+                materials,
+                Some(DEFAULT_CAMERA_SIZE_MM),
+            )
+            .expect("the viewport frame");
             assert!(viewed.failures.is_empty(), "the room evaluates: {:?}", viewed.failures);
             for (name, id) in &shell {
                 let drawn = !drawn_for(&viewed.frame, *id).is_empty();
@@ -5277,6 +5600,7 @@ mod tests {
             &ViewFlags::default(),
             None,
             FrameMaterials::new(session.materials(), None, &mut Decors::new()),
+            None,
         )
         .expect("the render frame");
         assert!(render.failures.is_empty(), "the render frame evaluates: {:?}", render.failures);

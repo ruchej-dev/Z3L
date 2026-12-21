@@ -46,6 +46,7 @@ pub struct CameraCreate {
     pub projection: CameraProjection,
     /// World point the camera is aimed at, in micrometres; when present the placement keeps its
     /// translation as the eye and takes the rotation whose local `-Z` points at this point (U177).
+    /// When absent the camera takes the default level photographic aim (U212).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub look_at: Option<[Length; 3]>,
 }
@@ -148,7 +149,23 @@ fn target_point(target: [Length; 3]) -> DVec3 {
     DVec3::new(x.millimetres_f64(), y.millimetres_f64(), z.millimetres_f64())
 }
 
+/// The default aim of a newly created camera.
+///
+/// A camera looks along local `-Z` with local `+Y` up, so an identity placement looks straight down
+/// at the floor. The default aim turns that rest pose about the right axis to look along world
+/// `+Y` pitched 20 degrees down: local `-Z` runs along `(0, cos 20°, -sin 20°)`, local `+Y` stays
+/// near world `+Z`, and local `+X` stays world `+X`, so the horizon is level and the camera is not
+/// banked about its lens axis. A fresh camera at eye height thus frames a 2000 by 1600 millimetre
+/// kitchen photographically instead of pointing at the floor (U212).
+fn camera_default_aim() -> DQuat {
+    let pitch = std::f64::consts::FRAC_PI_2 - 20.0_f64.to_radians();
+    DQuat::from_axis_angle(DVec3::X, pitch)
+}
+
 /// The world rotation that aims local `-Z` from `eye` at `target`, refusing a target on the eye.
+///
+/// Both a camera and a light use this one convention: a camera looks and a light emits along local
+/// `-Z` (U177).
 fn aim_rotation(eye: DVec3, target: [Length; 3], command: &'static str, field: &str) -> Result<DQuat, CommandError> {
     let point = target_point(target);
     if (point - eye).length_squared() <= 1.0e-12 {
@@ -165,7 +182,9 @@ fn aim_rotation(eye: DVec3, target: [Length; 3], command: &'static str, field: &
 }
 
 /// The placement a create command stores: as given, or — with `look_at` — the same eye in the
-/// parent frame carrying the rotation aimed at a world target (U177).
+/// parent frame carrying the rotation aimed at a world target (U177). A camera created without a
+/// target also takes [`camera_default_aim`] in its own frame, so a fresh camera frames the scene
+/// photographically instead of looking straight down (U212).
 fn aimed_placement(
     project: &Project,
     parent: Id,
@@ -174,6 +193,10 @@ fn aimed_placement(
     command: &'static str,
 ) -> Result<Placement, CommandError> {
     let Some(target) = look_at else {
+        if command == CAMERA_CREATE_ID {
+            return Placement::new(placement.translation(), placement.rotation() * camera_default_aim())
+                .map_err(|error| CommandError::InvalidParams { command, message: error.to_string() });
+        }
         return Ok(placement);
     };
     let parent_world = project.world_placement(parent).ok_or(ProjectError::NodeNotFound { id: parent })?;
@@ -1655,6 +1678,9 @@ mod tests {
             .expect("create light")
             .created_id()
             .expect("a light id");
+        // A fresh camera takes the default aim, so its created placement is the angled one, not
+        // the identity (U212).
+        let created_camera = session.project().camera(camera).expect("camera").placement();
 
         let value = serde_json::to_value(NodeRename { node: camera, name: "Presentation".to_owned() }).expect("params");
         session.dispatch(NODE_RENAME_ID, &value).expect("rename the camera");
@@ -1692,7 +1718,11 @@ mod tests {
         assert_eq!(session.project().light(light).expect("light").placement(), moved);
 
         session.undo().expect("undo the batch");
-        assert_eq!(session.project().camera(camera).expect("camera").placement(), Placement::IDENTITY);
+        assert_eq!(
+            session.project().camera(camera).expect("camera").placement(),
+            created_camera,
+            "undo restores the created placement"
+        );
     }
 
     fn room_params(parent: Id, name: &str) -> SceneRoomCreate {
@@ -1944,7 +1974,7 @@ mod tests {
         let wanted = (DVec3::new(1_000.0, 1_000.0, 1_000.0) - eye).normalize();
         assert!(forward.dot(wanted) > 1.0 - 1.0e-9, "the camera's local -Z points at the target");
         let up = world.transform_vector(DVec3::Y);
-        assert!(up.z > 0.0, "the camera's up is near world +Z: {up:?}");
+        assert!(up.z > 0.0, "the camera's local +Y is up: {up:?}");
 
         // camera.aim.set re-aims the same camera at another world point in one undo entry.
         let revision = session.project().revision();
@@ -1980,6 +2010,26 @@ mod tests {
             )
             .expect_err("a coincident aim is refused");
         assert!(error.to_string().contains("target"), "{error}");
+    }
+
+    #[test]
+    fn a_camera_created_without_a_target_takes_the_level_default_aim() {
+        let mut session = Session::with_directory(sample_project(), sample_catalog());
+        let camera = session
+            .dispatch(CAMERA_CREATE_ID, &camera_params(&session, "Camera"))
+            .expect("create camera")
+            .created_id()
+            .expect("a camera id");
+        let world = session.project().world_placement(camera).expect("the world placement");
+        // The default aim looks along +Y pitched 20 degrees down about the right axis: level, with
+        // no yaw and no bank about the lens normal (U212).
+        let forward = world.transform_vector(-DVec3::Z);
+        let wanted = DVec3::new(0.0, 20.0_f64.to_radians().cos(), -20.0_f64.to_radians().sin());
+        assert!((forward - wanted).length() < 1.0e-9, "the camera looks 20 degrees down: {forward:?}");
+        let right = world.transform_vector(DVec3::X);
+        assert!((right - DVec3::X).length() < 1.0e-9, "the right axis is horizontal: {right:?}");
+        let up = world.transform_vector(DVec3::Y);
+        assert!(up.z > 0.9, "the horizon stays level: {up:?}");
     }
 
     #[test]

@@ -1901,6 +1901,7 @@ impl App {
             interior: self.tabs.active().session.interior_shared(),
             library: self.tabs.active().session.materials_shared(),
             parts: self.settings_store.parts(),
+            camera_size_mm: self.settings.viewport.camera_size_mm,
         };
         self.opening = Some(crate::opening::Opening::start(path, workspace, Arc::clone(&self.scene_reader)));
         Ok(())

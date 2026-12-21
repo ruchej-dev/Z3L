@@ -30,6 +30,7 @@ use render::ViewportRenderer;
 use scene::SceneFrame;
 use scene::decor::Decors;
 use ui::ViewFlags;
+use ui::settings::DEFAULT_CAMERA_SIZE_MM;
 
 use crate::scene_build::{FrameMaterials, evaluate_with, home_camera, scene_camera};
 
@@ -150,8 +151,15 @@ pub(crate) fn draw(
     let mut decors = Decors::new();
     let source: &dyn PictureSource = session.materials();
     let materials = FrameMaterials::new(session.materials(), Some(source), &mut decors);
-    let evaluated =
-        evaluate_with(&mut cache, &mut kernel, session, &ViewFlags::default(), session.active_product(), materials)?;
+    let evaluated = evaluate_with(
+        &mut cache,
+        &mut kernel,
+        session,
+        &ViewFlags::default(),
+        session.active_product(),
+        materials,
+        Some(DEFAULT_CAMERA_SIZE_MM),
+    )?;
     let project = session.project();
     let mut frame: SceneFrame = evaluated.frame;
     crate::scene_build::filter_frame(project, &mut frame, selection);
@@ -425,8 +433,16 @@ mod tests {
         let mut decors = Decors::new();
         let source: &dyn PictureSource = session.materials();
         let materials = FrameMaterials::new(session.materials(), Some(source), &mut decors);
-        let evaluated = evaluate_with(&mut cache, &mut kernel, &session, &ViewFlags::default(), None, materials)
-            .expect("the frame evaluates");
+        let evaluated = evaluate_with(
+            &mut cache,
+            &mut kernel,
+            &session,
+            &ViewFlags::default(),
+            None,
+            materials,
+            Some(DEFAULT_CAMERA_SIZE_MM),
+        )
+        .expect("the frame evaluates");
         let fit = home_camera(evaluated.bounds).expect("a fitted view");
         let camera = scene_camera(session.project(), fit);
         let frame = evaluated.frame;
