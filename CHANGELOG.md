@@ -48,6 +48,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- A scene now carries factory material defaults for newly created panels — a board, an edge band and a render finish chosen in Settings › Scene — and panel creation, fill and the palette take them deterministically, naming and falling back readably when a chosen catalogue or render record is missing; the defaults save with the scene and an empty set leaves older files unchanged (U225, ADR 0391).
+
 - Saved render pictures (PNG, PNG16 and TIFF16) carry their render parameters and build version inside the file, and `z3l render-info <picture>` prints them (Y47, ADR 0389).
 
 - A bent panel is now its own node entity, class `10.16`, with a validated K3 bend form — bent wall (two straight legs joined by an arc: L1/L2, angle A, radius R, width W, symmetric, bend axis, concave) or chord-arc (chord C, sagitta H, width W, shift T, bend axis, concave) — wrapping the developed flat panel body so thickness, faces and edges, material, banding, cutouts and order counts remain panel properties; the straight panel loses its bend field and toggle, and the Furniture Panels group gains a Bent panel ribbon cell with the `scene/bent` icon, palette command `panel.bent.create`, and a bent-only card editing the form through `panel.bent.set` (U218, ADR 0386, supersedes ADR 0346).
@@ -826,6 +828,8 @@ already says what happened; history before this file is `git log --oneline`.
   record's numbers stay (O2, ADR 0259).
 
 ### Fixed
+
+- Creating panels no longer picks an arbitrary catalogue board, and arraying a panel no longer changes the displayed tone of a panel in another frame: panel fallback colours follow the node id instead of tree order, and new panels take the scene's configured board, edge band and render finish (U225, ADR 0391).
 
 - Bright indirect firefly specks on the etalon render are suppressed by the filter's uncertainty guard, while converged highlights stay crisp (Y45, ADR 0388).
 
