@@ -47,28 +47,6 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[ ]` **Y37** A shadow ray passes through glazing with its Fresnel and absorption, so a window lights the room
-  Why: The audit of 2026-12-20 named the first correctness gap: `occluded()` in the tracer is a
-   plain `trace()` over every face, so a pane lies in the BVH as an opaque wall and every
-   next-event-estimation shadow ray to a light behind glass returns blocked (`plan/debt.md`,
-   ADR 0247). The light then arrives only through rare BSDF paths, whose MIS weight still
-   divides by the area and portal densities that cannot produce the path, so a window is both
-   dimmer and noisier than it should be: Y26 measured about 3 percent of missing light and the
-   kitchen scene loses almost all of it.
-  Shape: A visibility function that carries transmittance instead of a boolean: at a
-   transmissive face it multiplies the running throughput by the Fresnel term for the ray angle
-   and by Beer-Lambert absorption over the path inside the panel, continues along the same
-   straight line and returns the product; an opaque face still stops it. The three strategies
-   in `area_light`/`portal_light` are re-weighted so a strategy that cannot realize a path
-   through the pane does not sit in the denominator, or the pane becomes a fourth sampling
-   strategy; the choice is measured on the kitchen scene. Reflected and refracted branches of a
-   specular path keep their own MIS.
-  Done: A test traces next-event estimation through a 16 mm pane at normal and grazing
-   incidence and its radiance matches the analytic Fresnel times Beer-Lambert value within
-   tolerance; the floor luminance under the kitchen window at 4096 samples matches the no-pane
-   render within a stated percentage; the glass-casts-a-black-shadow debt entry is removed.
-  `files: crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/mod.rs,app/src/cli.rs`
-
 ## Bugs
 
 ## Next
@@ -346,6 +324,28 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: app/src/scene_build.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs`
 
 ## Done
+
+- `[x]` **Y37** A shadow ray passes through glazing with its Fresnel and absorption, so a window lights the room
+  Why: The audit of 2026-12-20 named the first correctness gap: `occluded()` in the tracer is a
+   plain `trace()` over every face, so a pane lies in the BVH as an opaque wall and every
+   next-event-estimation shadow ray to a light behind glass returns blocked (`plan/debt.md`,
+   ADR 0247). The light then arrives only through rare BSDF paths, whose MIS weight still
+   divides by the area and portal densities that cannot produce the path, so a window is both
+   dimmer and noisier than it should be: Y26 measured about 3 percent of missing light and the
+   kitchen scene loses almost all of it.
+  Shape: A visibility function that carries transmittance instead of a boolean: at a
+   transmissive face it multiplies the running throughput by the Fresnel term for the ray angle
+   and by Beer-Lambert absorption over the path inside the panel, continues along the same
+   straight line and returns the product; an opaque face still stops it. The three strategies
+   in `area_light`/`portal_light` are re-weighted so a strategy that cannot realize a path
+   through the pane does not sit in the denominator, or the pane becomes a fourth sampling
+   strategy; the choice is measured on the kitchen scene. Reflected and refracted branches of a
+   specular path keep their own MIS.
+  Done: A test traces next-event estimation through a 16 mm pane at normal and grazing
+   incidence and its radiance matches the analytic Fresnel times Beer-Lambert value within
+   tolerance; the floor luminance under the kitchen window at 4096 samples matches the no-pane
+   render within a stated percentage; the glass-casts-a-black-shadow debt entry is removed.
+  `files: crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/mod.rs,app/src/cli.rs` — `140bc18`
 
 - `[x]` **U211** Room walls, floor and ceiling hide only in the viewport from their outer side while staying solid for light
   Why: The owner needs to orbit the viewport without near walls, ceiling or floor blocking the

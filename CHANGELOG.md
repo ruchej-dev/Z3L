@@ -775,6 +775,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Fixed
 
+- A glass pane no longer casts a black shadow: a shadow ray crosses glazing with its Fresnel reflectance and Beer-Lambert absorption, so daylight through a window lights the room and a floor under the pane reads its physical transmittance; an opaque face still stops the ray (Y37, ADR 0247).
+
 - The profile card now fits the narrowest inspector column in Russian, and a profile's section contour can be chosen from a catalogue profile record or a closed scene contour with a small preview; replacing it is one undo entry (`object.profile.contour.set`) (X170).
 
 - An edge band now draws in the material its catalogue record names — its own base and finish, decor, normal map and relief — instead of borrowing the board's surface; a band record with no appearance keeps the neutral band ink (X166).

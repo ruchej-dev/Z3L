@@ -482,12 +482,6 @@ module size, layer arrows and duplicated knowledge, `[plan]` the plan tool and i
   discrepancy grows with the tint, so it points at a further internal path or a path length the series
   does not model rather than at the absorption law (Y2, `plan/notes/Y2.md`).
 
-- `[render]` Glass casts a black shadow: a pane is a geometric occluder for every shadow ray, so a
-  floor lit through a window is in shadow rather than lit by the window. L2 gave the frame a
-  rectangular emitter sampled by solid angle, so half the shape is there; closing the rest needs a
-  shadow ray that knows what it crossed and an emitter that transmits, which is a decision of its own
-  and not a field on the one L2 landed.
-
 - `[scene]` The authored camera of `crates/project/tests/golden/scene.z3l` sits at the origin looking
   along `-Z` while the model it is meant to see stands in `+Z`, so a render from the scene's own camera
   is black and `z3l render` needs `--camera fit`. The fixture's camera is the defect, not the render:
