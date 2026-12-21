@@ -1362,9 +1362,9 @@ messages! {
     RenderLightSun = ["Sun", "Солнце"],
     RenderLightPoint = ["Point", "Точка"],
     RenderLightArea = ["Area", "Площадь"],
-    RenderArea = ["Area", "Область"],
-    RenderAreaFull = ["Whole frame", "Весь кадр"],
-    RenderAreaCrop = ["Crop rectangle", "Фрагмент"],
+    RenderArea = ["Frame area", "Область кадра"],
+    RenderAreaFull = ["Whole scene", "Вся сцена"],
+    RenderAreaCrop = ["Frame region", "Область кадра"],
     RenderAreaRegion = ["Around node", "Вокруг узла"],
     RenderCropX = ["X", "X"],
     RenderCropY = ["Y", "Y"],
@@ -1390,7 +1390,7 @@ messages! {
         "A crop side is at least {} pixels, and {}×{} was asked for",
         "Сторона фрагмента не меньше {} пикселей, а задано {}×{}"
     ],
-    RenderLightMix = ["Light mix", "Смесь света"],
+    RenderLightMix = ["Multilight", "Мультисвет"],
     RenderLightMixHint = [
         "The next render keeps each scene light separately, so the switches, strength and colour below recompose the kept picture without tracing again; the scene's lights are unchanged",
         "Следующий рендер сохраняет каждый источник отдельно: переключатели, сила и цвет ниже заново собирают готовое изображение без расчёта; источники сцены не меняются"
@@ -1520,6 +1520,15 @@ messages! {
     RenderCardQuality = ["Quality", "Качество"],
     RenderCardAdvanced = ["Advanced", "Дополнительно"],
     RenderCardLightEnvironment = ["Light & environment", "Свет и окружение"],
+    RenderRegionDragHint = [
+        "Choose Frame region and drag a rectangle over the picture to set it",
+        "Выберите «Область кадра» и протяните рамку по изображению"
+    ],
+    RenderCameraSelectToEdit = [
+        "Choose an authored camera to edit its projection, lens and focus here",
+        "Выберите камеру сцены, чтобы изменить её проекцию, объектив и фокус здесь"
+    ],
+    RenderCardCamera = ["Camera settings", "Настройки камеры"],
     RenderCardSave = ["Save", "Сохранение"],
     RenderPresetPreview = ["Preview", "Превью"],
     RenderPresetFinal = ["Final", "Финал"],

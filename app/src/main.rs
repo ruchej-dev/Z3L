@@ -372,6 +372,8 @@ struct App {
     palette: Palette,
     /// The product-frame card: window chrome, like the File dialogs, so it outlives a tab switch.
     product_card: ProductCard,
+    /// The camera card the Render settings edit the selected authored camera with (Y50).
+    render_camera_card: ui::CameraCard,
     /// Why the defaults were used instead of the saved workspace, shown in the status bar.
     settings_notice: Option<crate::settings_store::Notice>,
     /// The workshop's own numbers, as `standards.json` holds them (O2).
@@ -670,6 +672,7 @@ impl App {
             home_open: false,
             palette: Palette::new(),
             product_card: ProductCard::new(),
+            render_camera_card: ui::CameraCard::default(),
             settings_notice: standards.notice.or(loaded.notice),
             standards: standards.standards,
             picker: Picker::new(),
@@ -3041,6 +3044,14 @@ impl App {
                 ui::render_page::Action::ChooseCamera(choice) => {
                     self.tabs.active_mut().render_slot_mut(slot).set_camera_choice(choice);
                 }
+                ui::render_page::Action::Focus(request) => {
+                    let lang = ui::language(ctx);
+                    self.tabs.active_mut().apply_camera_focus_request(request, lang);
+                }
+                ui::render_page::Action::PathCopied => {
+                    self.tabs.active_mut().render_copied = true;
+                    self.tabs.active_mut().last_error = None;
+                }
                 ui::render_page::Action::SetEnvironment(environment) => {
                     let params = serde_json::json!({ "environment": environment });
                     if let Err(error) =
@@ -3226,6 +3237,11 @@ impl App {
                 cameras: &cameras,
                 lights: &lights,
                 regions: &regions,
+                camera_settings: Some(ui::render_page::CameraSettings {
+                    session: &mut document.session,
+                    card: &mut self.render_camera_card,
+                    focus_pick: document.focus_pick,
+                }),
                 region_frame,
                 camera_selected,
                 camera_size,
@@ -3268,6 +3284,15 @@ impl App {
             }
             Some(ui::render_page::Action::ChooseCamera(choice)) => {
                 self.tabs.active_mut().render_place.set_camera_choice(choice);
+            }
+            Some(ui::render_page::Action::Focus(request)) => {
+                let lang = ui::language(ui.ctx());
+                self.tabs.active_mut().apply_camera_focus_request(request, lang);
+            }
+            Some(ui::render_page::Action::PathCopied) => {
+                let document = self.tabs.active_mut();
+                document.render_copied = true;
+                document.last_error = None;
             }
             Some(ui::render_page::Action::SetEnvironment(environment)) => {
                 let document = self.tabs.active_mut();
