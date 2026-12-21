@@ -161,6 +161,15 @@ impl StatusSummary {
         }
         summary.name = Some(node.name().to_owned());
         match node {
+            Node::BentPanel(panel) => {
+                summary.kind = Some(Message::ToolBentPanel.text(lang).to_owned());
+                let nominal = panel.nominal_size();
+                summary.size = Some(
+                    Message::StatusSize.with(lang, [nominal.length(), nominal.width(), panel.last_known_thickness()]),
+                );
+                summary.material =
+                    panel.material().and_then(|id| directory.board(id)).map(|material| material.name.to_owned());
+            }
             Node::Panel(panel) => {
                 summary.kind = Some(Message::ToolPanel.text(lang).to_owned());
                 let nominal = panel.nominal_size();
@@ -246,9 +255,7 @@ fn warning_of(directory: &Catalogue, node: &Node, locked: Option<Id>, lang: Lang
             hint: Some(Message::UnlockHint.text(lang).to_owned()),
         });
     }
-    let Node::Panel(panel) = node else {
-        return None;
-    };
+    let panel = node.as_panel()?;
     match panel.material() {
         // A panel with no material is a board authored by its thickness, which is a legal panel (D8).
         None => None,

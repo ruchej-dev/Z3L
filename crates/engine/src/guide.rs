@@ -112,6 +112,7 @@ fn walk_brief(node: &Node, depth: usize, listed: &mut usize, rest: &mut usize, t
         Node::Container(container) if container.is_product() => "product",
         Node::Container(_) => "container",
         Node::Panel(_) => "panel",
+        Node::BentPanel(_) => "bent_panel",
         Node::Object(_) => "body",
         Node::Camera(_) => "camera",
         Node::Light(_) => "light",

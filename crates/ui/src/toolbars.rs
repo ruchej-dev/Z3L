@@ -140,6 +140,8 @@ pub enum ToolAction {
     CreateLight,
     /// Creates a profile linear member at the creation target (N42, X169).
     CreateProfile,
+    /// Creates one bent panel in the creation target (U218, ADR 0386).
+    CreateBentPanel,
     /// Arms the sweep tool behind the `model.create.sweep` cell (F1).
     Sweep,
     /// Arms the loft mode behind the `model.create.loft` cell (F2, ADR 0360).
@@ -1171,6 +1173,7 @@ mod tests {
                     "Clear contact plane",
                     // The drill's hint says what the two clicks do, in the domain's words (K10).
                     "Click the hole's centre, then a point along its axis",
+                    "Creates a bent panel of K3's two forms in the open product; edit its form on the card.",
                     "Detach",
                     "Panel by points: Three points",
                     "Panel from contour: click the outline, then close the ring",
@@ -2244,10 +2247,10 @@ mod tests {
     }
 
     #[test]
-    fn the_panels_group_is_four_cells_and_nothing_else() {
-        // The owner's group (U123): the panel, the contour board, the by-points board and K3's
-        // plinth (N43). The post, shelf, wall and niche cells and the three `.shape` rows retire,
-        // and a workspace that pinned one of them loads as no pin.
+    fn the_panels_group_is_five_cells_and_nothing_else() {
+        // The owner's group (U123): the panel, the bent panel (U218), the contour board, the
+        // by-points board and K3's plinth (N43). The post, shelf, wall and niche cells and the
+        // three `.shape` rows retire, and a workspace that pinned one of them loads as no pin.
         let group = spec::tabs()
             .iter()
             .flat_map(|tab| tab.groups)
@@ -2257,11 +2260,12 @@ mod tests {
             group.tools.iter().map(|tool| tool.id).collect::<Vec<_>>(),
             [
                 "furniture.panels.panel",
+                "furniture.panels.bent",
                 "furniture.panels.contour",
                 "furniture.panels.points",
                 "furniture.panels.plinth"
             ],
-            "four cells, in that order"
+            "five cells, in that order"
         );
         for retired in [
             "furniture.panels.post",

@@ -215,9 +215,6 @@ module size, layer arrows and duplicated knowledge, `[plan]` the plan tool and i
   segment in the viewport, so the user has to count segments to band the one they mean.
 - `[panel]` Command validation (`panel.resize`, `panel.edge_banding.set`) still uses stored fallbacks
   for some checks; rendering and diagnostics use the catalogue.
-- `[panel]` A bent panel is not implemented. The agreed construction is a flat panel with all its
-  machining, then a bend applied to the finished body; the operation pipeline needs a post/deform
-  stage and the panel card a bend section. No geometry is stored until that stage exists.
 - `[panel]` The saw rules an order package declares — a 4 mm kerf and a 10 mm trim per side — are
   constants in `crates/export/src/manifest.rs`, not workshop data. A shop with another blade gets the
   default in its package until a workspace setting (or the catalogue) carries the rule; the contract

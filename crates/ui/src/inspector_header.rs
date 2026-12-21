@@ -28,6 +28,7 @@ enum Kind {
     Group,
     Component,
     Panel,
+    BentPanel,
     Object,
     Camera,
     Light,
@@ -37,7 +38,9 @@ enum Kind {
 
 impl Kind {
     fn of(project: &Project, id: Id) -> Option<Self> {
-        if project.panel(id).is_some() {
+        if project.bent_panel(id).is_some() {
+            Some(Self::BentPanel)
+        } else if project.panel(id).is_some() {
             Some(Self::Panel)
         } else if id == project.root().id() {
             Some(Self::Group)
@@ -63,6 +66,7 @@ impl Kind {
             Self::Group => Message::ContainerRoleGroup,
             Self::Component => Message::ContainerRoleComponent,
             Self::Panel => Message::TreeFilterPanel,
+            Self::BentPanel => Message::TreeFilterBentPanel,
             Self::Object => Message::TreeFilterObject,
             Self::Camera => Message::TreeFilterCamera,
             Self::Light => Message::TreeFilterLight,
@@ -76,6 +80,7 @@ impl Kind {
             Self::Group => icons::scene::GROUP,
             Self::Component => icons::scene::ASSEMBLY,
             Self::Panel => icons::scene::PANEL,
+            Self::BentPanel => icons::scene::BENT,
             Self::Object => icons::scene::OBJECT,
             Self::Camera => icons::scene::CAMERA,
             Self::Light => icons::scene::LIGHT,
@@ -116,7 +121,7 @@ pub(crate) fn describe(session: &Session, id: Id, lang: Lang) -> Option<Header> 
 fn identity(session: &Session, id: Id, kind: Kind, lang: Lang) -> Option<String> {
     let project = session.project();
     match kind {
-        Kind::Panel => {
+        Kind::Panel | Kind::BentPanel => {
             let panel = project.panel(id)?;
             let thickness = session
                 .panel_geometry(id)

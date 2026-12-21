@@ -426,38 +426,52 @@ the nominal rectangle, outline or thickness.
   profile expands the shift, span and finish fields beside a two-corner section preview. ADR 0311
   carries the expanded record and schema 52.
 
-## 6.2 Bends
+## 6.2 Bent panels
 
-A panel may carry one **bend** record: K3-Mebel's two bent panels (ADR 0346):
+A bent panel is its own panel entity: the node kind `BentPanel` beside the straight `Panel`, born
+with semantic class `10.16` bent-panel (ADR 0386). A straight panel carries no bend record, no bend
+toggle and no bend command; an old scene whose straight panel stores the removed `bend` field is
+refused by name (schema 61). The entity wraps the flat *developed* panel body, so thickness,
+material, faces/edges, banding, cutouts, machining and order counts remain panel facts and are
+authored in the developed frame.
 
-- **Bent wall** (`kind: "wall"`) — two straight runs joined by an arc of a stated radius. The
-  first run ends at `start` along the developed length, the arc of `radius` turns through the
-  signed `angle` between the two directions, and the second straight run fills the rest of the
-  nominal length.
-- **Wall arc** (`kind: "arc"`) — one symmetric circular arc over the whole developed length with a
-  signed `sagitta`. The radius and half-angle are derived from the panel's nominal length and the
-  sagitta.
+K3-Mebel's two bent forms are stored in one validated `BentForm` record:
 
-The panel-local frame is kept: the developed length runs along `X`, the bend axis is parallel to
-`Y` (the panel's width) and the thickness along `Z`. A positive angle or sagitta bulges toward
-`+Z` (face `A`), a negative one toward `-Z`. The nominal length and width stay the *developed* flat
-size, so the cut list, the geometry and every machining coordinate keep their meaning.
+- **Bent wall** (`kind: "wall"`) — two straight legs joined by an arc: leg lengths `leg_a` (L1)
+  and `leg_b` (L2), `angle` (A, 0 < A < 360°), bend `radius` (R), `width` (W, the straight
+  dimension along the bend axis), `symmetric` (axial symmetry, requiring equal legs), `axis`
+  (`y` by default, `x` for K3's OX) and `concave`. The developed length is L1 + R·A + L2.
+- **Chord arc** (`kind: "arc"`) — one circular arc over the chord: `chord` (C), `sagitta` (H),
+  `width` (W), `shift` (T along the thickness), `axis` and `concave`. The radius, half-angle and
+  developed arc length are derived from C and H.
 
-- **Validation.** A wall refuses a non-positive radius or start, a zero or full-turn angle, and an
-  arc that leaves no positive second run. An arc refuses a zero sagitta and a sagitta deeper than a
-  semicircle of the developed length (`|sagitta| < length / π`). Both are typed `BendError`s; the
-  project wraps them with the panel id.
+The panel-local frame follows the form: with the bend axis along `Y` the developed length runs
+along `X` and W along `Y`; with the axis along `X` the developed length runs along `Y` and W along
+`X`; thickness always runs along `Z`. A convex bulge turns toward local `+Z` (face `A`), a concave
+one toward `-Z`, and `shift` moves the slab along its thickness axis. The flat panel's nominal size
+is the derived developed size, so the cutting numbers and every machining coordinate keep their
+meaning.
+
+- **Validation.** A wall refuses a non-positive leg, radius or width, an angle outside
+  `0 < A < 360°`, unequal legs when `symmetric` is set, and a developed length past the panel
+  ceiling. An arc refuses a non-positive chord, sagitta or width, a sagitta that is at least half
+  the chord (deeper than a semicircle), an out-of-range shift and an overlong developed length.
+  All are typed `BendError`s naming the number and the limit, and an edit validates the new
+  developed geometry against the stored machining before writing.
 - **Post-deform stage.** The flat body — core, machining, bevels, profiles and banding — is built
-  and tessellated as before, then mapped by the path: a flat point `(x, y, z)` becomes
-  `c(x) + n(x) · (z − t/2) + y · Ŷ`, where `c(x)` is the developed mid-surface path in the `X–Z`
-  plane and `n(x)` its normal. Triangles crossing the curved region are clipped at bend stations
-  (about 5° apart, capped) before the map so the mesh follows the arc; the body and every band
-  mesh get the same deformation and the mesh cache keys the bend record, so a changed radius or
-  sagitta rebuilds only that panel.
-- **Commands.** `panel.bend.set` (panel, bend) creates or replaces the record and
-  `panel.bend.clear` (panel) removes it, each one revision and one undo entry; the card's Shape
-  category has a Bend section with the kind choice and the K3 fields, live while dragging. A scene
-  file carries the record as `bend` (schema 53).
+  and tessellated as before, then mapped along the developed direction: a flat point `(u, v, z)`
+  becomes `c(u) + n(u) · (z − t/2) + v · V̂` in the `(u, z)` plane, where `c(u)` is the
+  mid-surface path of the form and `n(u)` its normal. Triangles crossing the curved region are
+  clipped at stations (about 5° apart, capped) before the map. The body and every band mesh get
+  the same deformation and the mesh cache keys the form, so a changed radius, angle, chord,
+  sagitta, axis, concavity or shift rebuilds only that panel.
+- **Commands and card.** `panel.bent.create` (parent, name, material, form, placement) creates the
+  bent-panel entity in one revision and one undo entry; `panel.bent.set` (panel, form) replaces its
+  form in one revision and one undo entry. A bent-panel card shows only the form choice and that
+  form's K3 fields, live while dragging; the straight panel card has no Bend section. The ribbon's
+  Furniture Panels group carries the `Bent panel` creation cell and the palette builds the same
+  default wall. A bent panel-type plinth is a `BentPanel` entity and decodes back to its run
+  through the wall form. Scene files carry the node kind and form at schema 61.
 
 ## 7. Machining and cutouts
 
@@ -625,10 +639,12 @@ All changes are `engine` commands with stable ids and typed parameters. The UI n
   The radius is positive and at most half the thickness; contour panels, bands, bevels, adjacent
   profiled edges and a third profile are refused.
 - `panel.edge_profile.clear` — panel and source. Refused when that edge has no profile.
-- `panel.bend.set` — panel and a bend record: `Wall { start, angle, radius }` or `Arc { sagitta }`.
-  Validated against the panel's developed length; an impossible arc is refused with the panel and
-  the reason. Creates or replaces the bend in one revision and one undo entry.
-- `panel.bend.clear` — panel whose bend is removed, one revision and one undo entry.
+- `panel.bent.create` — parent container, name, catalogue material, `BentForm` and placement.
+  Validates the form before allocating an id and creates a bent-panel entity of class `10.16` in
+  one revision and one undo entry. Refuses hostile legs, width, radius, angle, chord, sagitta or
+  shift by name.
+- `panel.bent.set` — bent panel and a new `BentForm`. Validates the form and the resulting developed
+  geometry against the stored machining, then replaces the form in one revision and one undo entry.
 - `assembly.create` — parent container, non-blank name, placement. Creates an empty assembly component.
 - `node.rename` — panel, group or assembly, and a non-blank name; the root group is included.
 - `node.delete` — panel, group or nested assembly. A container is removed with all of its children; the root is rejected.

@@ -29,7 +29,7 @@ impl Project {
         };
         match node {
             // A panel never reaches this arm: the check above refuses it before the revision moves.
-            Node::Panel(_) => return Err(ProjectError::PanelPivotIsDerived { panel: id }),
+            Node::Panel(_) | Node::BentPanel(_) => return Err(ProjectError::PanelPivotIsDerived { panel: id }),
             Node::Container(container) => container.set_pivot(pivot),
             Node::Object(object) => object.set_pivot(pivot),
             Node::Camera(camera) => camera.set_pivot(pivot),
@@ -98,6 +98,7 @@ impl Project {
         };
         match node {
             Node::Panel(panel) => panel.set_render_material(appearance),
+            Node::BentPanel(panel) => panel.set_render_material(appearance),
             Node::Object(object) => object.set_render_material(appearance),
             Node::Container(_) | Node::Camera(_) | Node::Light(_) | Node::Instance(_) | Node::Drilling(_) => {
                 return Err(ProjectError::NodeHasNoMaterial { id });
@@ -121,7 +122,7 @@ impl Project {
                 return Err(ProjectError::RootImmutable { id: *id });
             }
             match self.node(*id) {
-                Some(Node::Panel(_) | Node::Object(_)) => {}
+                Some(Node::Panel(_) | Node::BentPanel(_) | Node::Object(_)) => {}
                 Some(_) => return Err(ProjectError::NodeHasNoMaterial { id: *id }),
                 None => return Err(ProjectError::NodeNotFound { id: *id }),
             }
@@ -130,6 +131,7 @@ impl Project {
         for (id, appearance) in changes {
             match self.node_mut(*id) {
                 Some(Node::Panel(panel)) => panel.set_render_material(*appearance),
+                Some(Node::BentPanel(panel)) => panel.set_render_material(*appearance),
                 Some(Node::Object(object)) => object.set_render_material(*appearance),
                 Some(_) => return Err(ProjectError::NodeHasNoMaterial { id: *id }),
                 None => return Err(ProjectError::NodeNotFound { id: *id }),
@@ -158,6 +160,7 @@ impl Project {
         };
         match node {
             Node::Panel(panel) => panel.set_decor(decor),
+            Node::BentPanel(panel) => panel.set_decor(decor),
             Node::Object(object) => object.set_decor(decor),
             Node::Container(_) | Node::Camera(_) | Node::Light(_) | Node::Instance(_) | Node::Drilling(_) => {
                 return Err(ProjectError::NodeHasNoDecor { id });
@@ -188,6 +191,7 @@ impl Project {
         };
         match node {
             Node::Panel(panel) => panel.set_decor_direction(direction),
+            Node::BentPanel(panel) => panel.set_decor_direction(direction),
             Node::Object(_)
             | Node::Container(_)
             | Node::Camera(_)
@@ -790,9 +794,12 @@ fn rebase_node_origin(node: Node, strategy: FrameAnchor) -> Result<Node, Project
         // An instance's contents are written by the item's part document, so this document has no
         // vertex frame to re-base: the anchor arrives with the resolve (`plan/debt.md`, O13).
         // A drilling's origin is the position point itself, so there is no content frame to re-base.
-        Node::Panel(_) | Node::Camera(_) | Node::Light(_) | Node::Instance(_) | Node::Drilling(_) => {
-            Err(ProjectError::OriginRebase { id })
-        }
+        Node::Panel(_)
+        | Node::BentPanel(_)
+        | Node::Camera(_)
+        | Node::Light(_)
+        | Node::Instance(_)
+        | Node::Drilling(_) => Err(ProjectError::OriginRebase { id }),
     }
 }
 

@@ -3,7 +3,7 @@
 
 use crate::plinth::{
     PlinthError, PlinthKind, PlinthRun, PlinthSource, build_plinth_panel, build_plinth_profile, default_plinth_section,
-    is_plinth, run_of_panel, run_of_profile,
+    is_plinth, run_of_bent_panel, run_of_panel, run_of_profile,
 };
 use crate::*;
 
@@ -15,6 +15,7 @@ impl Project {
         }
         match self.node(id)? {
             Node::Panel(panel) => Some(PlinthKind::Panel { height: panel.nominal_size().width() }),
+            Node::BentPanel(panel) => Some(PlinthKind::Panel { height: panel.nominal_size().width() }),
             Node::Object(object) => {
                 object.geometry().as_profile().map(|member| PlinthKind::Profile { record: member.record() })
             }
@@ -29,6 +30,7 @@ impl Project {
         }
         match self.node(id) {
             Some(Node::Panel(panel)) => Ok(run_of_panel(panel)?),
+            Some(Node::BentPanel(panel)) => Ok(run_of_bent_panel(panel)?),
             Some(Node::Object(object)) => match object.geometry().as_profile() {
                 Some(member) => Ok(run_of_profile(object.placement(), member)?),
                 None => Err(PlinthError::UnsupportedEntity { id }.into()),
@@ -74,8 +76,7 @@ impl Project {
             let node_name = self.unique_child_name(parent, name);
             let node = match kind {
                 PlinthKind::Panel { height } => {
-                    let panel = build_plinth_panel(run, id, node_name, *height, panel_material, panel_thickness)?;
-                    Node::Panel(panel)
+                    build_plinth_panel(run, id, node_name, *height, panel_material, panel_thickness)?
                 }
                 PlinthKind::Profile { record } => {
                     let section =
@@ -117,16 +118,26 @@ impl Project {
         let properties = self.node(id).map(|node| node.properties().clone()).unwrap_or_default();
         let appearance = match self.node(id) {
             Some(Node::Panel(panel)) => panel.render_appearance(),
+            Some(Node::BentPanel(panel)) => panel.render_appearance(),
             Some(Node::Object(object)) => object.render_appearance(),
             _ => None,
         };
         let next_revision = self.next_revision()?;
         let node = match kind {
             PlinthKind::Panel { height } => {
-                let mut panel = build_plinth_panel(&run, id, name, *height, panel_material, panel_thickness)?;
-                apply_properties(panel.properties_mut(), &properties);
-                panel.set_render_material(appearance);
-                Node::Panel(panel)
+                let mut node = build_plinth_panel(&run, id, name, *height, panel_material, panel_thickness)?;
+                match &mut node {
+                    Node::Panel(panel) => {
+                        apply_properties(panel.properties_mut(), &properties);
+                        panel.set_render_material(appearance);
+                    }
+                    Node::BentPanel(panel) => {
+                        apply_properties(panel.properties_mut(), &properties);
+                        panel.set_render_material(appearance);
+                    }
+                    _ => {}
+                }
+                node
             }
             PlinthKind::Profile { record } => {
                 let section =

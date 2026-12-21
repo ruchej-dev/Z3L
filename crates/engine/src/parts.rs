@@ -576,6 +576,14 @@ impl Walk<'_> {
                         self.fasten(panel, placed);
                     }
                 }
+                Node::BentPanel(panel) => {
+                    if let Ok(frame) = panel.frame_placement()
+                        && let Ok(placed) = Placement::compose(world, frame)
+                    {
+                        self.worlds.insert(panel.id(), placed);
+                        self.fasten(panel.panel(), placed);
+                    }
+                }
                 Node::Object(_) | Node::Camera(_) | Node::Light(_) | Node::Drilling(_) => {}
             }
         }
@@ -864,7 +872,7 @@ impl Walk<'_> {
                             }
                         }
                     }
-                    Node::Panel(_) | Node::Object(_) | Node::Camera(_) | Node::Light(_) => None,
+                    Node::Panel(_) | Node::BentPanel(_) | Node::Object(_) | Node::Camera(_) | Node::Light(_) => None,
                 };
                 if broken.is_some() {
                     return broken;

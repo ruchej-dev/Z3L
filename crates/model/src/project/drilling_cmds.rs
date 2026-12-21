@@ -306,6 +306,11 @@ impl Project {
                             boxes.push((panel.id(), box_));
                         }
                     }
+                    Node::BentPanel(panel) => {
+                        if let Some(box_) = self.world_box(panel.id()) {
+                            boxes.push((panel.id(), box_));
+                        }
+                    }
                     Node::Object(_) | Node::Camera(_) | Node::Light(_) | Node::Instance(_) | Node::Drilling(_) => {}
                 }
             }
@@ -430,7 +435,12 @@ fn collect_drillings(children: &[Node], parent: Placement, out: &mut Vec<Drillin
                     far: segment.far(),
                 });
             }
-            Node::Panel(_) | Node::Object(_) | Node::Camera(_) | Node::Light(_) | Node::Instance(_) => {}
+            Node::Panel(_)
+            | Node::BentPanel(_)
+            | Node::Object(_)
+            | Node::Camera(_)
+            | Node::Light(_)
+            | Node::Instance(_) => {}
         }
     }
 }

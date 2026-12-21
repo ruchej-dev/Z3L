@@ -599,18 +599,45 @@ fn a_bent_panel_round_trips_through_the_scene_file() {
     let mm = Length::from_micrometres;
     let directory = TempDir::new("bent");
     let target = directory.path().join("bent.z3l");
-    let size = model::PanelNominalSize::new(mm(700_000), mm(500_000)).expect("size");
-    let panel = model::Panel::new(id(2), "Bent", size, None, mm(18_000), Placement::IDENTITY).expect("panel");
+    let form = model::BentForm::Wall {
+        leg_a: mm(200_000),
+        leg_b: mm(200_000),
+        angle: Degrees::from_millidegrees(90_000),
+        radius: mm(150_000),
+        width: mm(500_000),
+        symmetric: true,
+        axis: model::BendAxis::Y,
+        concave: false,
+    };
+    let panel = model::BentPanel::new(id(2), "Bent", form, None, mm(18_000), Placement::IDENTITY).expect("bent panel");
     let root = TreeContainer::new(id(1), "Root", Placement::IDENTITY, vec![panel.into()]);
-    let mut project = Project::new(root).expect("a valid project");
-    let bend = model::PanelBend::wall(mm(200_000), Degrees::from_millidegrees(90_000), mm(150_000)).expect("bend");
-    project.set_panel_bend(id(2), Some(bend)).expect("bend the panel");
+    let project = Project::new(root).expect("a valid project");
     SceneFile::new(project).write(&target).expect("write the scene");
     let loaded = SceneFile::read(&target).expect("read the scene");
-    assert_eq!(loaded.document().panel(id(2)).expect("the panel").bend(), Some(bend), "the bend survives the file");
+    let bent = loaded.document().bent_panel(id(2)).expect("the bent panel survives the file");
+    assert_eq!(bent.form(), form, "the form survives the file");
     assert_eq!(
-        loaded.document().panel(id(2)).expect("the panel").nominal_size().length(),
-        mm(700_000),
-        "the developed length survives"
+        loaded.document().panel(id(2)).expect("the developed panel").nominal_size(),
+        form.nominal_size().expect("developed size"),
+        "the developed size survives"
     );
+    assert_eq!(
+        loaded.document().class(id(2)).and_then(model::ClassCode::slug),
+        Some("bent-panel"),
+        "the bent-panel class survives"
+    );
+}
+
+#[test]
+fn an_old_straight_panel_bend_field_is_refused_by_name() {
+    let bytes = rebuild(|text| {
+        text.replacen(
+            "\"kind\": \"shelf\"",
+            "\"bend\": {\"kind\": \"arc\", \"sagitta\": 100000}, \"kind\": \"shelf\"",
+            1,
+        )
+    });
+    assert_ne!(bytes, GOLDEN, "the fixture carries a straight panel");
+    let error = SceneFile::parse(&bytes).expect_err("a straight panel with a bend field is refused");
+    assert!(error.to_string().contains("bend"), "the refusal names the old bend field: {error}");
 }

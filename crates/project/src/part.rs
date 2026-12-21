@@ -106,7 +106,7 @@ fn check_children(container: &Container, path: &Path, depth: u32) -> Result<(), 
             }
             // A part document may carry a drilling segment: a fastener's line lives in its own
             // model and drills on its own switch (O39, ADR 0272).
-            Node::Panel(_) | Node::Object(_) | Node::Instance(_) | Node::Drilling(_) => {}
+            Node::Panel(_) | Node::BentPanel(_) | Node::Object(_) | Node::Instance(_) | Node::Drilling(_) => {}
         }
     }
     Ok(())

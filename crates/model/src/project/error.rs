@@ -88,6 +88,18 @@ pub enum ProjectError {
         /// The missing container id.
         id: Id,
     },
+    /// The node is not a bent panel.
+    #[error("node {id} is not a bent panel")]
+    NotABentPanel {
+        /// The node that is not bent.
+        id: Id,
+    },
+    /// A bent panel's size follows its bend form.
+    #[error("bent panel {id} derives its size from its bend form")]
+    BentPanelSizeDerived {
+        /// The bent panel that was resized.
+        id: Id,
+    },
     /// The requested panel is not in the tree.
     #[error("panel {id} not found")]
     PanelNotFound {
@@ -469,6 +481,9 @@ pub enum ProjectError {
     /// A panel's stored fields or outline cannot be read as a panel.
     #[error(transparent)]
     Panel(#[from] PanelError),
+    /// A bent panel's form is not a usable bent panel.
+    #[error(transparent)]
+    BentPanel(#[from] BentPanelError),
     /// A document contour is not valid.
     #[error(transparent)]
     Contour(#[from] ContourError),

@@ -353,6 +353,7 @@ pub fn product(panels: usize, parts: usize, drillings: usize, guides: usize) -> 
 pub fn of_node(project: &Project, id: Id) -> String {
     match project.node(id) {
         Some(Node::Panel(panel_node)) => panel(panel_node.nominal_size(), panel_node.last_known_thickness()),
+        Some(Node::BentPanel(panel_node)) => panel(panel_node.nominal_size(), panel_node.last_known_thickness()),
         Some(Node::Object(object)) => match object.geometry() {
             Geometry::Mesh(asset) => mesh(asset.as_mesh()),
             Geometry::Constructive(body) => constructive(body),

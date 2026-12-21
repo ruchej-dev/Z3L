@@ -77,33 +77,59 @@ impl Project {
         if panel.bevel_violation(nominal_size, &geometry)?.is_some() {
             return Err(ProjectError::BevelRemovesBody { panel: id });
         }
-        if let Some(bend) = panel.bend() {
-            bend.shape(nominal_size.length()).map_err(|error| ProjectError::Bend { panel: id, error })?;
+        if self.bent_panel(id).is_some() {
+            return Err(ProjectError::BentPanelSizeDerived { id });
         }
         Ok(())
     }
 
-    /// Checks whether a panel can take this bend record, or none to stay flat.
-    ///
-    /// The panel's nominal length is the developed length, so the record is checked against it:
-    /// an arc that leaves no second straight run or a sagitta deeper than a semicircle refuses
-    /// with the panel and the bend error named (ADR 0346).
-    pub fn validate_panel_bend(&self, id: Id, bend: Option<PanelBend>) -> Result<(), ProjectError> {
-        let panel = self.panel(id).ok_or(ProjectError::PanelNotFound { id })?;
-        if let Some(bend) = bend {
-            bend.shape(panel.nominal_size().length()).map_err(|error| ProjectError::Bend { panel: id, error })?;
+    /// Adds a bent panel to an existing container and bumps the revision once.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_bent_panel(
+        &mut self,
+        parent: Id,
+        name: impl Into<String>,
+        form: BentForm,
+        material: Option<ItemId>,
+        last_known_thickness: Length,
+        placement: Placement,
+    ) -> Result<Id, ProjectError> {
+        if !self.is_container(parent) {
+            return Err(ProjectError::ContainerNotFound { id: parent });
         }
-        Ok(())
-    }
-
-    /// Sets or clears the bend on a panel and bumps the revision once.
-    pub fn set_panel_bend(&mut self, id: Id, bend: Option<PanelBend>) -> Result<Revision, ProjectError> {
-        self.validate_panel_bend(id, bend)?;
         let next_revision = self.next_revision()?;
-        let Some((_depth, panel)) = self.panel_mut(id) else {
-            return Err(ProjectError::PanelNotFound { id });
+        let id = self.allocate_id()?;
+        let panel = BentPanel::new(id, name, form, material, last_known_thickness, placement)?;
+        if self.attach(parent, None, Node::BentPanel(panel)).is_none() {
+            return Err(ProjectError::ContainerNotFound { id: parent });
+        }
+        self.revision = next_revision;
+        Ok(id)
+    }
+
+    /// Checks a bent panel's new form against the document's limits.
+    pub fn validate_bent_form(&self, id: Id, form: BentForm) -> Result<(), ProjectError> {
+        if self.bent_panel(id).is_none() {
+            return Err(ProjectError::NotABentPanel { id });
+        }
+        form.shape().map_err(|error| ProjectError::Bend { panel: id, error })?;
+        Ok(())
+    }
+
+    /// Replaces a bent panel's form and bumps the revision once.
+    pub fn set_bent_form(&mut self, id: Id, form: BentForm) -> Result<Revision, ProjectError> {
+        self.validate_bent_form(id, form)?;
+        // Validate the developed geometry against the existing machining before moving the size.
+        let mut candidate = self.bent_panel(id).cloned().ok_or(ProjectError::NotABentPanel { id })?;
+        candidate.replace_form(form).map_err(|error| ProjectError::Bend { panel: id, error })?;
+        validate_panel_banding(candidate.panel())?;
+        let geometry = candidate.panel().geometry_with_fallbacks()?;
+        validate_panel_machining(candidate.panel(), &geometry)?;
+        let next_revision = self.next_revision()?;
+        let Some((_depth, panel)) = self.bent_panel_mut(id) else {
+            return Err(ProjectError::NotABentPanel { id });
         };
-        panel.set_bend(bend);
+        panel.replace_form(form).map_err(|error| ProjectError::Bend { panel: id, error })?;
         self.revision = next_revision;
         Ok(next_revision)
     }
@@ -204,9 +230,6 @@ impl Project {
         candidate.set_outline(PanelOutline::Contour { contour: anchored });
         candidate.validate_bevels()?;
         candidate.validate_profiles()?;
-        if let Some(bend) = panel.bend() {
-            bend.shape(candidate.nominal_size().length()).map_err(|error| ProjectError::Bend { panel: id, error })?;
-        }
         Ok(())
     }
 

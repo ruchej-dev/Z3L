@@ -117,7 +117,7 @@ pub use object_cmds::{
     ObjectPathExtrude, ObjectPathReplace, ObjectPrimitiveCreate, ObjectPrimitiveReplace, ObjectToolSet, PrimitiveKind,
 };
 pub use panel_cmds::{
-    EdgeRule, PanelBendClear, PanelBendSet, PanelBevelClear, PanelBevelSet, PanelBowClear, PanelBowSet,
+    EdgeRule, PanelBentCreate, PanelBentSet, PanelBevelClear, PanelBevelSet, PanelBowClear, PanelBowSet,
     PanelCornerBandingClear, PanelCornerBandingSet, PanelCornerClear, PanelCornerSet, PanelCreate, PanelCutoutCut,
     PanelEdgeBandingClear, PanelEdgeBandingSet, PanelEdgeBandingSetMany, PanelEdgeProfileClear, PanelEdgeProfileSet,
     PanelFill, PanelMachiningAdd, PanelMachiningMove, PanelMachiningRemove, PanelMachiningUpdate, PanelMaterialSet,

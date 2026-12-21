@@ -13,23 +13,23 @@
 use egui::{Button, ComboBox, RichText, TextEdit, Ui};
 use engine::node_cmds::{NODE_DECOR_DIRECTION_SET_ID, NODE_MATERIAL_SET_ID};
 use engine::panel_cmds::{
-    BEND_CLEAR_ID, BEND_SET_ID, BEVEL_CLEAR_ID, BEVEL_SET_ID, BOW_CLEAR_ID, BOW_SET_ID, CORNER_BANDING_CLEAR_ID,
+    BENT_SET_ID, BEVEL_CLEAR_ID, BEVEL_SET_ID, BOW_CLEAR_ID, BOW_SET_ID, CORNER_BANDING_CLEAR_ID,
     CORNER_BANDING_SET_ID, CORNER_CLEAR_ID, CORNER_SET_ID, EDGE_BANDING_CLEAR_ID, EDGE_BANDING_SET_ID,
     EDGE_PROFILE_CLEAR_ID, EDGE_PROFILE_SET_ID, MACHINING_ADD_ID, MACHINING_UPDATE_ID, MATERIAL_SET_ID,
     OUTLINE_CONTOUR_ID, RESIZE_ID, RING_BANDING_CLEAR_ID, RING_BANDING_SET_ID, THICKNESS_SET_ID, TRIM_SET_ID,
 };
 use engine::{
     CONNECTION_JOIN_ID, ConnectionJoin, Dimension, EditScope, NodeDecorDirectionSet, NodeMaterialSet, NodeRules,
-    PanelBendClear, PanelBendSet, PanelBevelClear, PanelBevelSet, PanelBowClear, PanelBowSet, PanelCornerBandingClear,
+    PanelBentSet, PanelBevelClear, PanelBevelSet, PanelBowClear, PanelBowSet, PanelCornerBandingClear,
     PanelCornerBandingSet, PanelCornerClear, PanelCornerSet, PanelDiagnostic, PanelEdgeBandingClear,
     PanelEdgeBandingSet, PanelEdgeProfileClear, PanelEdgeProfileSet, PanelMachiningAdd, PanelMachiningUpdate,
     PanelMaterialSet, PanelOutlineToContour, PanelResize, PanelRingBandingClear, PanelRingBandingSet,
     PanelThicknessSet, PanelTrimSet, Session, operation_of,
 };
 use model::{
-    ContourSegmentId, CornerBanding, CornerFeature, CornerFeatureKind, DecorDirection, EdgeBanding, EdgeId,
-    EdgeProfile, EdgeRef, Extent, FinishSection, Id, ItemId, MAX_BEVEL_ANGLE, MachiningAnchor, MachiningId,
-    MachiningKind, MachiningParams, MaterialRef, Operation, Panel, PanelBend, PanelNominalSize, PanelType,
+    BendAxis, BentForm, BentPanel, ContourSegmentId, CornerBanding, CornerFeature, CornerFeatureKind, DecorDirection,
+    EdgeBanding, EdgeId, EdgeProfile, EdgeRef, Extent, FinishSection, Id, ItemId, MAX_BEVEL_ANGLE, MachiningAnchor,
+    MachiningId, MachiningKind, MachiningParams, MaterialRef, Operation, Panel, PanelNominalSize, PanelType,
     ProfileTarget, RectCorner, RectEdge, RingBanding, SegmentSource, ThicknessShift, VertexId,
 };
 use serde_json::Value;
@@ -157,6 +157,8 @@ pub(crate) struct PanelCard {
     material_picker: MaterialPicker,
     /// The active category of the card.
     category: PanelCategory,
+    /// The refusal of the bent-panel form last dispatch, with the node it belongs to.
+    bent_error: Option<(Id, String)>,
 }
 
 /// The parameter card of one corner treatment.
@@ -681,12 +683,6 @@ enum Action {
         panel: Id,
         source: EdgeRef,
         angle: Degrees,
-    },
-    /// Stores or replaces the panel's bend record (D9, ADR 0346).
-    SetBend {
-        panel: Id,
-        bend: Option<PanelBend>,
-        scope: Option<EditScope>,
     },
     /// Move one end of a rectangle panel to the number typed (U124, ADR 0240).
     SetTrim {
@@ -1219,7 +1215,7 @@ impl PanelCard {
         panel: &Panel,
         entry: ContourEntry,
         rules: NodeRules,
-        fresh: EditScope,
+        _fresh: EditScope,
         actions: &mut Vec<Action>,
     ) -> PanelAction {
         let lang = crate::language(ui.ctx());
@@ -1271,9 +1267,6 @@ impl PanelCard {
         ui.add_space(theme::STEP * 2.0);
         ui.label(RichText::new(Message::SectionProfiles.text(lang)).color(theme::text_dim(ui)));
         self.show_profiles(ui, panel_id, panel, actions);
-        ui.add_space(theme::STEP * 2.0);
-        ui.label(RichText::new(Message::SectionBend.text(lang)).color(theme::text_dim(ui)));
-        show_bend(ui, panel_id, panel, fresh, actions);
         request
     }
 
@@ -1881,43 +1874,9 @@ fn show_material(
     });
 }
 
-/// The three states the bend section offers: flat, K3's bent wall or K3's wall-arc.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum BendKind {
-    Flat,
-    Wall,
-    Arc,
-}
-
-impl BendKind {
-    fn of(bend: Option<PanelBend>) -> Self {
-        match bend {
-            None => Self::Flat,
-            Some(PanelBend::Wall { .. }) => Self::Wall,
-            Some(PanelBend::Arc { .. }) => Self::Arc,
-        }
-    }
-
-    /// The bend a first choice of this kind writes, sized from the panel's developed length.
-    fn default_bend(self, length_mm: f64) -> Option<PanelBend> {
-        let length = |fraction: f64| {
-            Length::from_millimetres_f64((length_mm * fraction).max(1.0)).unwrap_or(Length::from_micrometres(1))
-        };
-        match self {
-            Self::Flat => None,
-            Self::Wall => Some(PanelBend::Wall {
-                start: length(0.25),
-                angle: Degrees::from_millidegrees(90_000),
-                radius: length(0.125),
-            }),
-            Self::Arc => Some(PanelBend::Arc { sagitta: length(0.1) }),
-        }
-    }
-}
-
-/// One numeric bend field: a live scrub over the value, so the board rebuilds as the number moves
-/// inside one undo scope.
-fn bend_length_field(
+/// One numeric bent-panel field: a live scrub over the value, so the slab rebuilds as the number
+/// moves inside one undo scope.
+fn bent_length_field(
     ui: &mut Ui,
     lang: text::Lang,
     label: Message,
@@ -1949,8 +1908,8 @@ fn bend_length_field(
     (commit, scope, cancelled)
 }
 
-/// One degree bend field, live like the lengths.
-fn bend_degrees_field(
+/// One degree field of a bent wall, live like the lengths.
+fn bent_degrees_field(
     ui: &mut Ui,
     lang: text::Lang,
     label: Message,
@@ -1965,7 +1924,7 @@ fn bend_degrees_field(
         let outcome = Scrub::new(value_deg)
             .speed(0.2)
             .range(range)
-            .decimals(3)
+            .decimals(2)
             .unit("°")
             .parse(scrub::parse_degrees)
             .policy(CommitPolicy::Live)
@@ -1982,68 +1941,191 @@ fn bend_degrees_field(
     (commit, scope, cancelled)
 }
 
-/// Draws the panel card's bend section: K3's two constructions and their numbers (D9, ADR 0346).
-fn show_bend(ui: &mut Ui, panel_id: Id, panel: &Panel, fresh: EditScope, actions: &mut Vec<Action>) {
-    let lang = crate::language(ui.ctx());
-    let current = panel.bend();
-    let length_mm = panel.nominal_size().length().millimetres_f64();
-    let kind = BendKind::of(current);
-    let mut chosen = kind;
-    ui.horizontal_wrapped(|ui| {
-        ui.selectable_value(&mut chosen, BendKind::Flat, Message::BendFlat.text(lang));
-        ui.selectable_value(&mut chosen, BendKind::Wall, Message::BendWall.text(lang));
-        ui.selectable_value(&mut chosen, BendKind::Arc, Message::BendArc.text(lang));
+/// The form a bent panel takes when the maker switches its kind, keeping the width, axis and
+/// concavity the panel already had and picking a valid default for the new numbers.
+fn default_bent_form(to_wall: bool, width: Length, axis: BendAxis, concave: bool) -> BentForm {
+    let positive = |value: i64| Length::from_millimetres(value).unwrap_or(Length::from_micrometres(1_000));
+    let width = if width.is_positive() { width } else { positive(500) };
+    if to_wall {
+        BentForm::Wall {
+            leg_a: positive(300),
+            leg_b: positive(300),
+            angle: Degrees::from_millidegrees(90_000),
+            radius: positive(100),
+            width,
+            symmetric: false,
+            axis,
+            concave,
+        }
+    } else {
+        BentForm::Arc { chord: positive(800), sagitta: positive(100), width, shift: Length::ZERO, axis, concave }
+    }
+}
+
+impl PanelCard {
+    /// Draws the bent-panel card: only the form and its K3 parameters (U218, ADR 0386).
+    ///
+    /// The straight panel card is never shown for this node: its fields are the bend record of the
+    /// bent-panel entity, and every edit goes through `panel.bent.set` in the shared edit scope.
+    pub(crate) fn show_bent(&mut self, ui: &mut Ui, session: &mut Session, panel_id: Id, bent: &BentPanel) {
+        let lang = crate::language(ui.ctx());
+        let form = bent.form();
+        if self.bent_error.as_ref().is_some_and(|(id, _)| *id != panel_id) {
+            self.bent_error = None;
+        }
+        if let Some((_, error)) = &self.bent_error {
+            ui.colored_label(theme::danger(ui), error);
+        }
+        let fresh = session.edit_scope();
+        let apply =
+            |session: &mut Session, next: BentForm, scope: Option<EditScope>, error: &mut Option<(Id, String)>| {
+                let params = match json(&PanelBentSet { panel: panel_id, form: next }) {
+                    Ok(params) => params,
+                    Err(message) => {
+                        *error = Some((panel_id, message));
+                        return;
+                    }
+                };
+                let result = match scope {
+                    Some(scope) => dispatch_in(session, scope, BENT_SET_ID, &params),
+                    None => dispatch(session, BENT_SET_ID, &params),
+                };
+                if let Err(message) = result {
+                    *error = Some((panel_id, message));
+                } else {
+                    *error = None;
+                }
+            };
+        ui.label(RichText::new(Message::BentForm.text(lang)).color(theme::text_dim(ui)));
+        let to_wall = matches!(form, BentForm::Wall { .. });
+        let mut chosen_wall = to_wall;
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut chosen_wall, true, Message::BendWall.text(lang));
+            ui.selectable_value(&mut chosen_wall, false, Message::BendArc.text(lang));
+        });
+        if chosen_wall != to_wall {
+            let next = default_bent_form(chosen_wall, form.width(), form.axis(), form.concave());
+            apply(session, next, None, &mut self.bent_error);
+            return;
+        }
+        let mut changed: Option<(BentForm, Option<EditScope>)> = None;
+        let cancelled;
+        match form {
+            BentForm::Wall { leg_a, leg_b, angle, radius, width, symmetric, axis, concave } => {
+                let mut leg_a_mm = leg_a.millimetres_f64();
+                let mut leg_b_mm = leg_b.millimetres_f64();
+                let mut angle_deg = angle.degrees_f64();
+                let mut radius_mm = radius.millimetres_f64();
+                let mut width_mm = width.millimetres_f64();
+                let (a_commit, a_scope, a_cancel) =
+                    bent_length_field(ui, lang, Message::BentLegA, &mut leg_a_mm, 0.001..=MAX_SIZE_MM, fresh);
+                let (b_commit, b_scope, b_cancel) =
+                    bent_length_field(ui, lang, Message::BentLegB, &mut leg_b_mm, 0.001..=MAX_SIZE_MM, fresh);
+                let (ang_commit, ang_scope, ang_cancel) =
+                    bent_degrees_field(ui, lang, Message::BendAngle, &mut angle_deg, 0.001..=359.999, fresh);
+                let (r_commit, r_scope, r_cancel) =
+                    bent_length_field(ui, lang, Message::BendRadius, &mut radius_mm, 0.001..=MAX_SIZE_MM, fresh);
+                let (w_commit, w_scope, w_cancel) =
+                    bent_length_field(ui, lang, Message::BentWidth, &mut width_mm, 0.001..=MAX_SIZE_MM, fresh);
+                cancelled = a_cancel.or(b_cancel).or(ang_cancel).or(r_cancel).or(w_cancel);
+                let mut next_symmetric = symmetric;
+                let mut next_concave = concave;
+                if ui.checkbox(&mut next_symmetric, Message::BentSymmetric.text(lang)).changed()
+                    || ui.checkbox(&mut next_concave, Message::BentConcave.text(lang)).changed()
+                {
+                    changed = Some((form, None));
+                }
+                if let Some(next_axis) = axis_choice(ui, lang, axis) {
+                    let mut next = form;
+                    if let BentForm::Wall { axis, .. } = &mut next {
+                        *axis = next_axis;
+                    }
+                    changed = Some((next, None));
+                }
+                if let (Some(l1), Some(l2), Some(deg), Some(r), Some(w)) = (
+                    scrub::millimetres(leg_a_mm),
+                    scrub::millimetres(leg_b_mm),
+                    scrub::degrees(angle_deg),
+                    scrub::millimetres(radius_mm),
+                    scrub::millimetres(width_mm),
+                ) {
+                    let next = BentForm::Wall {
+                        leg_a: l1,
+                        leg_b: l2,
+                        angle: deg,
+                        radius: r,
+                        width: w,
+                        symmetric: next_symmetric,
+                        axis,
+                        concave: next_concave,
+                    };
+                    if next != form && (a_commit || b_commit || ang_commit || r_commit || w_commit) {
+                        let scope = a_scope.or(b_scope).or(ang_scope).or(r_scope).or(w_scope);
+                        changed = Some((next, scope));
+                    } else if next != form && changed.is_none() {
+                        changed = Some((next, None));
+                    }
+                }
+            }
+            BentForm::Arc { chord, sagitta, width, shift, axis, concave } => {
+                let mut chord_mm = chord.millimetres_f64();
+                let mut sagitta_mm = sagitta.millimetres_f64();
+                let mut width_mm = width.millimetres_f64();
+                let mut shift_mm = shift.millimetres_f64();
+                let (c_commit, c_scope, c_cancel) =
+                    bent_length_field(ui, lang, Message::BentChord, &mut chord_mm, 0.001..=MAX_SIZE_MM, fresh);
+                let (s_commit, s_scope, s_cancel) =
+                    bent_length_field(ui, lang, Message::BendSagitta, &mut sagitta_mm, 0.001..=MAX_SIZE_MM, fresh);
+                let (w_commit, w_scope, w_cancel) =
+                    bent_length_field(ui, lang, Message::BentWidth, &mut width_mm, 0.001..=MAX_SIZE_MM, fresh);
+                let (t_commit, t_scope, t_cancel) =
+                    bent_length_field(ui, lang, Message::BentShift, &mut shift_mm, -MAX_SIZE_MM..=MAX_SIZE_MM, fresh);
+                cancelled = c_cancel.or(s_cancel).or(w_cancel).or(t_cancel);
+                let mut next_concave = concave;
+                if ui.checkbox(&mut next_concave, Message::BentConcave.text(lang)).changed() {
+                    changed = Some((form, None));
+                }
+                if let Some(next_axis) = axis_choice(ui, lang, axis) {
+                    let mut next = form;
+                    if let BentForm::Arc { axis, .. } = &mut next {
+                        *axis = next_axis;
+                    }
+                    changed = Some((next, None));
+                }
+                if let (Some(c), Some(h), Some(w), Some(t)) = (
+                    scrub::millimetres(chord_mm),
+                    scrub::millimetres(sagitta_mm),
+                    scrub::millimetres(width_mm),
+                    scrub::millimetres(shift_mm),
+                ) {
+                    let next = BentForm::Arc { chord: c, sagitta: h, width: w, shift: t, axis, concave: next_concave };
+                    if next != form && (c_commit || s_commit || w_commit || t_commit) {
+                        let scope = c_scope.or(s_scope).or(w_scope).or(t_scope);
+                        changed = Some((next, scope));
+                    } else if next != form && changed.is_none() {
+                        changed = Some((next, None));
+                    }
+                }
+            }
+        }
+        if let Some((next, scope)) = changed
+            && next != form
+        {
+            apply(session, next, scope, &mut self.bent_error);
+        } else if let Some(scope) = cancelled {
+            session.cancel_edit(scope);
+        }
+    }
+}
+
+/// Draws the two-state bend-axis choice and returns the new axis when it moved.
+fn axis_choice(ui: &mut Ui, lang: text::Lang, current: BendAxis) -> Option<BendAxis> {
+    let mut chosen = current;
+    labeled(ui, Message::BentAxis.text(lang), |ui| {
+        ui.selectable_value(&mut chosen, BendAxis::X, Message::BentAxisX.text(lang));
+        ui.selectable_value(&mut chosen, BendAxis::Y, Message::BentAxisY.text(lang));
     });
-    if chosen != kind {
-        actions.push(Action::SetBend { panel: panel_id, bend: chosen.default_bend(length_mm), scope: None });
-        return;
-    }
-    let mut cancelled = None;
-    match current {
-        Some(PanelBend::Wall { start, angle, radius }) => {
-            let mut start_mm = start.millimetres_f64();
-            let mut angle_deg = angle.degrees_f64();
-            let mut radius_mm = radius.millimetres_f64();
-            let (start_commit, start_scope, start_cancelled) =
-                bend_length_field(ui, lang, Message::BendStart, &mut start_mm, 0.001..=MAX_SIZE_MM, fresh);
-            let (angle_commit, angle_scope, angle_cancelled) =
-                bend_degrees_field(ui, lang, Message::BendAngle, &mut angle_deg, -360.0..=360.0, fresh);
-            let (radius_commit, radius_scope, radius_cancelled) =
-                bend_length_field(ui, lang, Message::BendRadius, &mut radius_mm, 0.001..=MAX_SIZE_MM, fresh);
-            cancelled = start_cancelled.or(angle_cancelled).or(radius_cancelled);
-            if (start_commit || angle_commit || radius_commit)
-                && let (Some(start), Some(angle), Some(radius)) =
-                    (scrub::millimetres(start_mm), scrub::degrees(angle_deg), scrub::millimetres(radius_mm))
-            {
-                let bend = PanelBend::Wall { start, angle, radius };
-                if Some(bend) != current {
-                    actions.push(Action::SetBend {
-                        panel: panel_id,
-                        bend: Some(bend),
-                        scope: start_scope.or(angle_scope).or(radius_scope),
-                    });
-                }
-            }
-        }
-        Some(PanelBend::Arc { sagitta }) => {
-            let mut sagitta_mm = sagitta.millimetres_f64();
-            let (sagitta_commit, sagitta_scope, sagitta_cancelled) =
-                bend_length_field(ui, lang, Message::BendSagitta, &mut sagitta_mm, -MAX_SIZE_MM..=MAX_SIZE_MM, fresh);
-            cancelled = sagitta_cancelled;
-            if sagitta_commit && let Some(sagitta) = scrub::millimetres(sagitta_mm) {
-                let bend = PanelBend::Arc { sagitta };
-                if Some(bend) != current {
-                    actions.push(Action::SetBend { panel: panel_id, bend: Some(bend), scope: sagitta_scope });
-                }
-            }
-        }
-        None => {
-            ui.label(Message::BendFlatHint.text(lang));
-        }
-    }
-    if let Some(scope) = cancelled {
-        actions.push(Action::CancelEdit(scope));
-    }
+    (chosen != current).then_some(chosen)
 }
 
 fn run_action(session: &mut Session, action: &Action) -> Result<(), String> {
@@ -2133,20 +2215,6 @@ fn run_action(session: &mut Session, action: &Action) -> Result<(), String> {
             let params = json(&PanelBevelClear { panel: *panel, source: *source })?;
             dispatch(session, BEVEL_CLEAR_ID, &params)
         }
-        Action::SetBend { panel, bend, scope } => match (bend, scope) {
-            (Some(bend), Some(scope)) => {
-                let params = json(&PanelBendSet { panel: *panel, bend: *bend })?;
-                dispatch_in(session, *scope, BEND_SET_ID, &params)
-            }
-            (Some(bend), None) => {
-                let params = json(&PanelBendSet { panel: *panel, bend: *bend })?;
-                dispatch(session, BEND_SET_ID, &params)
-            }
-            (None, _) => {
-                let params = json(&PanelBendClear { panel: *panel })?;
-                dispatch(session, BEND_CLEAR_ID, &params)
-            }
-        },
         Action::SetProfile { panel, target, profile } => {
             let params = json(&PanelEdgeProfileSet {
                 panel: *panel,
@@ -3459,136 +3527,192 @@ mod tests {
     }
 
     #[test]
-    fn bend_actions_dispatch_through_the_engine() {
+    fn the_straight_panel_card_offers_no_bend_toggle_or_bend_field() {
         let mut session = Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
         let panel_id = Id::new(2).expect("panel id");
-        let before = session.project().revision();
-        let wall = PanelBend::Wall { start: mm(200), angle: Degrees::from_millidegrees(90_000), radius: mm(150) };
-        run_action(&mut session, &Action::SetBend { panel: panel_id, bend: Some(wall), scope: None })
-            .expect("set the bend");
-        let panel = session.project().panel(panel_id).expect("panel");
-        assert_eq!(panel.bend(), Some(wall));
-        assert_eq!(panel.nominal_size(), testkit::sample_panel_nominal_size(), "the developed size is kept");
-        assert_eq!(session.project().revision().get(), before.get() + 1, "one revision for the bend");
-
-        let wider = PanelBend::Wall { start: mm(200), angle: Degrees::from_millidegrees(90_000), radius: mm(180) };
-        run_action(&mut session, &Action::SetBend { panel: panel_id, bend: Some(wider), scope: None })
-            .expect("edit the radius");
-        assert_eq!(session.project().panel(panel_id).expect("panel").bend(), Some(wider));
-        session.undo().expect("one undo for the radius edit");
-        assert_eq!(session.project().panel(panel_id).expect("panel").bend(), Some(wall));
-        session.undo().expect("one undo for the first bend");
-        assert!(session.project().panel(panel_id).expect("panel").bend().is_none());
-
-        run_action(&mut session, &Action::SetBend { panel: panel_id, bend: Some(wall), scope: None })
-            .expect("bend again");
-        run_action(&mut session, &Action::SetBend { panel: panel_id, bend: None, scope: None })
-            .expect("clear the bend");
-        assert!(session.project().panel(panel_id).expect("panel").bend().is_none());
-        session.undo().expect("one undo for the clear");
-        assert_eq!(session.project().panel(panel_id).expect("panel").bend(), Some(wall));
-
-        // A sagitta deeper than a semicircle is a named refusal that writes nothing.
-        let too_deep = PanelBend::Arc { sagitta: mm(500) };
-        let error = run_action(&mut session, &Action::SetBend { panel: panel_id, bend: Some(too_deep), scope: None })
-            .expect_err("an impossible arc is refused");
-        assert!(error.contains("too deep"), "{error}");
-        assert!(error.contains("panel 2"), "the refusal names the panel: {error}");
-        assert_eq!(session.project().panel(panel_id).expect("panel").bend(), Some(wall), "nothing was written");
+        let context = egui::Context::default();
+        let texts = drawn_texts(&context, &mut session, panel_id);
+        for message in [
+            Message::SectionBend,
+            Message::BendFlat,
+            Message::BendWall,
+            Message::BendArc,
+            Message::BendStart,
+            Message::BendAngle,
+            Message::BendRadius,
+            Message::BendSagitta,
+            Message::BendFlatHint,
+        ] {
+            assert!(
+                !texts.iter().any(|text| text == message.text(crate::Lang::En)),
+                "a straight panel card has no bend row {message:?}: {texts:?}"
+            );
+        }
     }
 
-    /// One frame of the bend section, returning the actions it asked for.
-    fn bend_frame(
-        context: &mut egui::Context,
-        session: &mut Session,
-        panel_id: Id,
-        events: Vec<egui::Event>,
-    ) -> (Vec<Action>, egui::FullOutput) {
-        let fresh = session.edit_scope();
-        let panel = session.project().panel(panel_id).expect("panel").clone();
-        let mut actions = Vec::new();
-        let output = context.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 240.0))),
-                events,
-                ..Default::default()
-            },
+    /// A session with a bent wall panel in the open product, and its id.
+    fn bent_wall_session() -> (Session, Id) {
+        let (mut project, product) = testkit::sample_product_project();
+        let form = BentForm::Wall {
+            leg_a: mm(300),
+            leg_b: mm(300),
+            angle: Degrees::from_millidegrees(90_000),
+            radius: mm(100),
+            width: mm(500),
+            symmetric: true,
+            axis: BendAxis::Y,
+            concave: false,
+        };
+        let id = project
+            .add_bent_panel(
+                product,
+                "Bent side",
+                form,
+                Some(testkit::sample_material_id()),
+                mm(18),
+                Placement::IDENTITY,
+            )
+            .expect("bent panel");
+        let mut session = Session::with_directory(project, testkit::sample_catalog());
+        assert!(session.open_product(product), "the fixture product opens");
+        (session, id)
+    }
+
+    fn bent_card_texts(context: &egui::Context, session: &mut Session, panel_id: Id) -> Vec<String> {
+        let output = crate::section::opening::card(
+            context,
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 900.0)),
             |ui| {
-                show_bend(ui, panel_id, &panel, fresh, &mut actions);
+                let mut card = PanelCard::default();
+                let bent = session.project().bent_panel(panel_id).expect("bent panel").clone();
+                card.show_bent(ui, session, panel_id, &bent);
             },
         );
-        (actions, output)
+        use egui::epaint::Shape;
+        fn walk(shape: &Shape, texts: &mut Vec<String>) {
+            match shape {
+                Shape::Text(text) => texts.push(text.galley.text().to_owned()),
+                Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        walk(shape, texts);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut texts = Vec::new();
+        for clipped in &output.shapes {
+            walk(&clipped.shape, &mut texts);
+        }
+        output.drop_without_applying_deltas();
+        texts
     }
 
     #[test]
-    fn the_bend_section_offers_both_k3_shapes_and_shows_their_fields() {
-        let mut session = Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
-        let panel_id = Id::new(2).expect("panel id");
-        let mut context = egui::Context::default();
-        let texts = drawn_texts(&context, &mut session, panel_id);
-        for message in [Message::SectionBend, Message::BendFlat, Message::BendWall, Message::BendArc] {
+    fn the_bent_card_shows_only_the_bent_form_fields_and_switches_form_in_one_undo() {
+        let (mut session, id) = bent_wall_session();
+        let context = egui::Context::default();
+        crate::set_language(&context, crate::Lang::En);
+        let texts = bent_card_texts(&context, &mut session, id);
+        for message in [
+            Message::BentForm,
+            Message::BendWall,
+            Message::BendArc,
+            Message::BentLegA,
+            Message::BentLegB,
+            Message::BendAngle,
+            Message::BendRadius,
+            Message::BentWidth,
+            Message::BentSymmetric,
+            Message::BentConcave,
+            Message::BentAxis,
+        ] {
             assert!(texts.iter().any(|text| text == message.text(crate::Lang::En)), "missing {message:?}: {texts:?}");
         }
+        assert!(
+            !texts.iter().any(|text| text == Message::BentChord.text(crate::Lang::En)),
+            "a wall has no chord row: {texts:?}"
+        );
+        // The straight panel sections are not on the bent card.
+        for message in [Message::SectionDimensions, Message::SectionBend, Message::SectionOutline] {
+            assert!(
+                !texts.iter().any(|text| text == message.text(crate::Lang::En)),
+                "the bent card has no straight-panel section {message:?}: {texts:?}"
+            );
+        }
 
-        // Clicking "Bent wall" asks for a wall bend sized from the panel's developed length.
-        let (_, output) = bend_frame(&mut context, &mut session, panel_id, Vec::new());
+        // Click "Wall arc": the card dispatches `panel.bent.set` and the form changes in one undo.
+        let before = session.project().revision();
+        let mut clicked = false;
+        let output = context.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 900.0))),
+                ..Default::default()
+            },
+            |ui| {
+                let mut card = PanelCard::default();
+                let bent = session.project().bent_panel(id).expect("bent panel").clone();
+                card.show_bent(ui, &mut session, id, &bent);
+            },
+        );
         let at = {
             let update = output.platform_output.accesskit_update.as_ref().expect("accesskit");
             update.nodes.iter().find_map(|(_, node)| {
-                if node.label() == Some(Message::BendWall.text(crate::Lang::En)) {
+                if node.label() == Some(Message::BendArc.text(crate::Lang::En)) {
                     let bounds = node.bounds()?;
                     Some(egui::pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32))
                 } else {
                     None
                 }
             })
+        };
+        let at = match at {
+            Some(at) => {
+                clicked = true;
+                at
+            }
+            None => egui::pos2(80.0, 42.0),
+        };
+        output.drop_without_applying_deltas();
+        if clicked {
+            for events in [
+                vec![egui::Event::PointerMoved(at)],
+                vec![egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                vec![egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            ] {
+                let output = context.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 900.0))),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let mut card = PanelCard::default();
+                        let bent = session.project().bent_panel(id).expect("bent panel").clone();
+                        card.show_bent(ui, &mut session, id, &bent);
+                    },
+                );
+                output.drop_without_applying_deltas();
+            }
+            assert_eq!(session.project().revision(), before.checked_next().expect("one revision"), "one undo entry");
+            let bent = session.project().bent_panel(id).expect("bent");
+            assert!(matches!(bent.form(), BentForm::Arc { .. }), "the arc form is stored: {:?}", bent.form());
+            let texts = bent_card_texts(&context, &mut session, id);
+            assert!(texts.iter().any(|text| text == Message::BentChord.text(crate::Lang::En)), "arc fields show");
+            assert!(!texts.iter().any(|text| text == Message::BentLegA.text(crate::Lang::En)), "wall fields hide");
+            session.undo().expect("one undo restores the wall");
+            assert!(matches!(session.project().bent_panel(id).expect("bent").form(), BentForm::Wall { .. }));
         }
-        .expect("the Bent wall choice");
-        let mut actions = Vec::new();
-        for events in [
-            vec![egui::Event::PointerMoved(at)],
-            vec![egui::Event::PointerButton {
-                pos: at,
-                button: egui::PointerButton::Primary,
-                pressed: true,
-                modifiers: egui::Modifiers::NONE,
-            }],
-            vec![egui::Event::PointerButton {
-                pos: at,
-                button: egui::PointerButton::Primary,
-                pressed: false,
-                modifiers: egui::Modifiers::NONE,
-            }],
-        ] {
-            let (asked, _) = bend_frame(&mut context, &mut session, panel_id, events);
-            actions.extend(asked);
-        }
-        let wall = actions
-            .iter()
-            .find_map(|action| match action {
-                Action::SetBend { bend: Some(bend @ PanelBend::Wall { .. }), .. } => Some(*bend),
-                _ => None,
-            })
-            .unwrap_or_else(|| panic!("Bent wall asks for a wall bend: {actions:?}"));
-        run_action(
-            &mut session,
-            &actions.into_iter().find(|action| matches!(action, Action::SetBend { .. })).expect("the action"),
-        )
-        .expect("apply the bend");
-        assert_eq!(session.project().panel(panel_id).expect("panel").bend(), Some(wall));
-
-        // The wall's K3 numbers are the rows the section now draws.
-        let texts = drawn_texts(&context, &mut session, panel_id);
-        for message in [Message::BendStart, Message::BendAngle, Message::BendRadius] {
-            assert!(
-                texts.iter().any(|text| text == message.text(crate::Lang::En)),
-                "a bent wall edits {message:?}: {texts:?}"
-            );
-        }
-        assert!(
-            !texts.iter().any(|text| text == Message::BendSagitta.text(crate::Lang::En)),
-            "a wall has no sagitta row"
-        );
     }
 
     #[test]

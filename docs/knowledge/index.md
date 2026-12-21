@@ -114,8 +114,8 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `command:object.sweep.section.set` | command | Set sweep section / Задать сечение по траектории — object.sweep.section.set | `crates/engine/src/sweep_cmds.rs` |
 | `command:object.sweep.twist.set` | command | Set station twist / Задать поворот станции — object.sweep.twist.set | `crates/engine/src/sweep_cmds.rs` |
 | `command:object.tool.set` | command | Set tool mark / Пометить как инструмент — object.tool.set | `crates/engine/src/object_cmds.rs` |
-| `command:panel.bend.clear` | command | Remove bend / Убрать изгиб — panel.bend.clear | `crates/engine/src/panel_cmds/panel.rs` |
-| `command:panel.bend.set` | command | Bend panel / Согнуть панель — panel.bend.set | `crates/engine/src/panel_cmds/panel.rs` |
+| `command:panel.bent.create` | command | Create bent panel / Создать гнутую панель — panel.bent.create | `crates/engine/src/panel_cmds/panel.rs` |
+| `command:panel.bent.set` | command | Edit bent panel / Изменить гнутую панель — panel.bent.set | `crates/engine/src/panel_cmds/panel.rs` |
 | `command:panel.bevel.clear` | command | Clear end bevel / Убрать скос торца — panel.bevel.clear | `crates/engine/src/panel_cmds/panel.rs` |
 | `command:panel.bevel.set` | command | Set end bevel / Задать скос торца — panel.bevel.set | `crates/engine/src/panel_cmds/panel.rs` |
 | `command:panel.bow.clear` | command | Clear edge bow / Убрать прогиб кромки — panel.bow.clear | `crates/engine/src/panel_cmds/banding.rs` |
@@ -235,6 +235,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `map:assistant-panel-and-its-turn` | map | Assistant panel and its turn | `plan/map.md` |
 | `map:basis-mebelshchik-import` | map | Basis-Mebelshchik import | `plan/map.md` |
 | `map:basis-scene-import` | map | Basis scene import | `plan/map.md` |
+| `map:bent-panel` | map | Bent panel | `plan/map.md` |
 | `map:board-drawn-by-points` | map | Board drawn by points | `plan/map.md` |
 | `map:body-booleans` | map | Body booleans | `plan/map.md` |
 | `map:body-height-field` | map | Body height field | `plan/map.md` |
@@ -341,7 +342,6 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `map:order-package` | map | Order package | `plan/map.md` |
 | `map:origin-and-pivot` | map | Origin and pivot | `plan/map.md` |
 | `map:overlay-inks-of-a-working-copy` | map | Overlay inks of a working copy | `plan/map.md` |
-| `map:panel-bend` | map | Panel bend | `plan/map.md` |
 | `map:panel-card-ui` | map | Panel card UI | `plan/map.md` |
 | `map:panel-commands` | map | Panel commands | `plan/map.md` |
 | `map:panel-core-geometry` | map | Panel core geometry | `plan/map.md` |
@@ -819,6 +819,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `adr:0383` | adr | 0383. Contact planes are a per-body frame set and a pair mate | `docs/decisions/0383-contact-planes-are-a-per-body-frame-set-and-a-pair-mate.md` |
 | `adr:0384` | adr | 0384. Contact planes are one shared body panel with a depth-tested highlight | `docs/decisions/0384-contact-planes-are-one-shared-body-panel-with-a-depth-tested-highlight.md` |
 | `adr:0385` | adr | 0385. Contact planes snap as scored candidate pairs with hysteresis and an explicit mate tool | `docs/decisions/0385-contact-planes-snap-as-scored-candidate-pairs-with-hysteresis-and-an-explicit-mate-tool.md` |
+| `adr:0386` | adr | 0386. A bent panel is its own entity with a validated bend form | `docs/decisions/0386-a-bent-panel-is-its-own-entity-with-a-validated-bend-form.md` |
 | `domain:basis-file` | domain | The Basis-Mebelshchik files: container, documents and the objects they carry | `docs/domain/basis-file.md` |
 | `domain:basis-file#contours-and-trajectories` | domain | Contours and trajectories | `docs/domain/basis-file.md` |
 | `domain:basis-file#materials-the-catalogue-and-the-library-set` | domain | Materials, the catalogue and the library set | `docs/domain/basis-file.md` |
@@ -1025,7 +1026,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `domain:panels#5-5-inclusion-in-size` | domain | 5.5. Inclusion in size | `docs/domain/panels.md` |
 | `domain:panels#5-edge-banding` | domain | 5. Edge banding | `docs/domain/panels.md` |
 | `domain:panels#6-1-end-profiles` | domain | 6.1 End profiles | `docs/domain/panels.md` |
-| `domain:panels#6-2-bends` | domain | 6.2 Bends | `docs/domain/panels.md` |
+| `domain:panels#6-2-bent-panels` | domain | 6.2 Bent panels | `docs/domain/panels.md` |
 | `domain:panels#6-end-bevels` | domain | 6. End bevels | `docs/domain/panels.md` |
 | `domain:panels#7-1-derived-holes` | domain | 7.1. Derived holes | `docs/domain/panels.md` |
 | `domain:panels#7-machining-and-cutouts` | domain | 7. Machining and cutouts | `docs/domain/panels.md` |
