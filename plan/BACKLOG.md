@@ -71,6 +71,21 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    start meet thresholds stated in the note; a visual check confirms the interactive picture
    and the settled render; cargo xtask ci is green.
   `files: app/src/render_place.rs,app/src/preview.rs,app/src/document.rs,crates/final/src/job.rs,crates/final/src/lib.rs`
+- `[ ]` **N47** A node moves to another group without moving in the world
+  Why: The owner reported that an object cannot be moved into another group; node.group wraps
+   siblings and node.ungroup flattens, but no command reparents an existing node while
+   preserving its world placement, and the debt file records the gap and the missing host check
+   on reparent.
+  Shape: Add `node.reparent` taking nodes, a target container and an optional order index:
+   preserve world placement by converting to the new parent frame, refuse the
+   root/self-descendant/cycle/depth overflow, apply class host and mount rules, support
+   multiple nodes as one undo entry and update the scene tree UI with drag/drop and a Move to
+   group action. Add the missing host/class guards recorded in plan/debt.md.
+  Done: Tests move a panel and a multi-selection between groups with identical world bounds,
+   refuse reparenting a container into its own descendant and root, enforce host/class rules,
+   undo restores the old parent and order; the tree action dispatches the command and the
+   inventory/UI tests are green; cargo xtask ci is green.
+  `files: crates/model/src/project/node_cmds.rs,crates/engine/src/node_cmds.rs,crates/ui/src/scene_tree.rs,crates/ui/src/inventory.rs,app/src/document.rs`
 
 ## Bugs
 
@@ -164,21 +179,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    at every step, cancels with no document left and commits one undo entry; the phantom is
    never a sphere; ribbon/inventory tests and cargo xtask ci are green.
   `files: crates/engine/src/object_cmds.rs,crates/ui/src/editor/drawing.rs,app/src/draw_gizmo.rs,app/src/extrude_gizmo.rs,crates/ui/src/draw.rs,crates/ui/src/toolbars/spec.rs,app/src/document.rs,crates/ui/src/object_card.rs`
-- `[ ]` **N47** A node moves to another group without moving in the world
-  Why: The owner reported that an object cannot be moved into another group; node.group wraps
-   siblings and node.ungroup flattens, but no command reparents an existing node while
-   preserving its world placement, and the debt file records the gap and the missing host check
-   on reparent.
-  Shape: Add `node.reparent` taking nodes, a target container and an optional order index:
-   preserve world placement by converting to the new parent frame, refuse the
-   root/self-descendant/cycle/depth overflow, apply class host and mount rules, support
-   multiple nodes as one undo entry and update the scene tree UI with drag/drop and a Move to
-   group action. Add the missing host/class guards recorded in plan/debt.md.
-  Done: Tests move a panel and a multi-selection between groups with identical world bounds,
-   refuse reparenting a container into its own descendant and root, enforce host/class rules,
-   undo restores the old parent and order; the tree action dispatches the command and the
-   inventory/UI tests are green; cargo xtask ci is green.
-  `files: crates/model/src/project/node_cmds.rs,crates/engine/src/node_cmds.rs,crates/ui/src/scene_tree.rs,crates/ui/src/inventory.rs,app/src/document.rs`
 - `[ ]` **N48** An array repeats one object with parametric count and spacing as linked instances or copies
   Why: The owner planned an array feature for chairs, lamps, shelves and panels; today only
    node.duplicate makes independent copies one at a time, with no parametric spacing or link
