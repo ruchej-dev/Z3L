@@ -1,10 +1,11 @@
-//! The shared contact-planes panel every body or container card draws.
+//! The shared contact-planes panel every body and plain container card draws.
 //!
 //! A body's contact planes are one fact of the node, not of the kind card that happens to be open:
 //! the panel lists the set, selects one plane for the row actions, offers the face pick that adds a
 //! plane, the target pick that mates it, and the switch that decides whether the selected body's
-//! planes are drawn in the viewport. The highlight switch is view state and never writes a revision
-//! or an undo entry; every edit dispatches the engine command the ribbon drives too (U216, ADR 0384).
+//! planes are drawn in the viewport. A product frame is a reserved envelope, not a body, and is not
+//! eligible (U221). The highlight switch is view state and never writes a revision or an undo entry;
+//! every edit dispatches the engine command the ribbon drives too (U216, ADR 0384).
 //!
 //! Changes when: the contact-plane set gains a field a person edits, or the shared panel moves.
 
@@ -60,13 +61,16 @@ impl ContactCard {
         self.highlight = highlight;
     }
 
-    /// Whether `node` is a body or container that carries the shared contact panel.
+    /// Whether `node` is a body or plain container that carries the shared contact panel.
     ///
-    /// The root frame defines the world and carries no contact surface; cameras, lights and drilling
-    /// segments are not bodies, so they keep their own cards without this section.
+    /// The root frame defines the world and carries no contact surface; a product frame is an
+    /// authored reserved envelope rather than a body, so it carries no contact planes either (U221);
+    /// cameras, lights and drilling segments are not bodies, so they keep their own cards without
+    /// this section.
     pub(crate) fn eligible(project: &Project, node: Id) -> bool {
         node != project.root().id()
             && project.parent_of(node).is_some()
+            && !project.container(node).is_some_and(model::Container::is_product)
             && (project.panel(node).is_some()
                 || project.object(node).is_some()
                 || project.instance(node).is_some()
@@ -280,7 +284,7 @@ mod tests {
         let root = project.root().id();
         let panel = project.root().children()[0].id();
         assert!(ContactCard::eligible(&project, panel), "a panel is a body");
-        assert!(ContactCard::eligible(&project, product), "a product frame is a container");
+        assert!(!ContactCard::eligible(&project, product), "a product frame is an envelope, not a body");
         assert!(!ContactCard::eligible(&project, root), "the root frame is not a body");
     }
 

@@ -10,10 +10,14 @@
 //! belongs to the card of the node it acts on (U115, ADR 0056).
 
 use egui::{RichText, Ui};
-use engine::Session;
-use model::{Id, Project};
-use text::Message;
+use engine::product_cmds::{PRODUCT_ENVELOPE_SET_ID, ProductEnvelopeSet};
+use engine::{EditScope, Session};
+use model::{Envelope, Id, Project};
+use text::{Lang, Message};
 
+use crate::command::{dispatch_in, json};
+use crate::form::labeled_against;
+use crate::scrub::{self, CommitPolicy, Scrub};
 use crate::section::section;
 use crate::theme;
 
@@ -21,6 +25,57 @@ use crate::theme;
 #[derive(Debug, Default)]
 pub(crate) struct ContainerCard {
     error: Option<String>,
+    frame: Option<FrameDraft>,
+}
+
+/// The three envelope sides of one product frame, as the fields show them and the box they came from.
+#[derive(Clone, Debug, PartialEq)]
+struct FrameDraft {
+    node: Id,
+    base: Envelope,
+    width: f64,
+    depth: f64,
+    height: f64,
+}
+
+impl FrameDraft {
+    fn new(node: Id, envelope: &Envelope) -> Self {
+        let [width, depth, height] = envelope.components().map(|side| side.millimetres_f64());
+        Self { node, base: envelope.clone(), width, depth, height }
+    }
+
+    fn axis(&mut self, axis: FrameAxis) -> &mut f64 {
+        match axis {
+            FrameAxis::Width => &mut self.width,
+            FrameAxis::Depth => &mut self.depth,
+            FrameAxis::Height => &mut self.height,
+        }
+    }
+}
+
+/// One side of the frame envelope, in the product card's own order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FrameAxis {
+    Width,
+    Depth,
+    Height,
+}
+
+impl FrameAxis {
+    const ALL: [Self; 3] = [Self::Width, Self::Depth, Self::Height];
+
+    const fn label(self) -> Message {
+        match self {
+            Self::Width => Message::Width,
+            Self::Depth => Message::Depth,
+            Self::Height => Message::Height,
+        }
+    }
+}
+
+/// The largest side the field offers, matching the product card's range.
+fn max_side_mm() -> f64 {
+    Envelope::MAX_SIDE.micrometres() as f64 / 1_000.0
 }
 
 /// What the container card asks the editor to do beyond the edits it dispatches itself.
@@ -79,15 +134,21 @@ impl ContainerCard {
         container_id: Id,
         armed: bool,
     ) -> ContainerAction {
+        let lang = crate::language(ui.ctx());
         let Some((kind, name, children)) = container_summary(session.project(), container_id) else {
             self.error = None;
-            ui.label(Message::SelectNodeInTree.text(crate::language(ui.ctx())));
+            self.frame = None;
+            ui.label(Message::SelectNodeInTree.text(lang));
             return ContainerAction::None;
         };
         let name = name.to_owned();
         let is_root = container_id == session.project().root().id();
+        if !is_root && session.project().container(container_id).is_some_and(model::Container::is_product) {
+            self.show_frame(ui, session, container_id, lang);
+            return ContainerAction::None;
+        }
+        self.frame = None;
         let mut action = ContainerAction::None;
-        let lang = crate::language(ui.ctx());
         section(ui, "container.summary", Message::SectionContainer.text(lang), false, |ui| {
             ui.label(RichText::new(kind.label().text(lang)).strong());
             ui.label(if is_root {
@@ -129,6 +190,98 @@ impl ContainerCard {
             ui.colored_label(theme::danger(ui), error);
         }
         action
+    }
+
+    /// Draws a product frame's authored envelope as three editable sides.
+    ///
+    /// A frame is a product envelope, not a generic container: the card shows the three sides that
+    /// bound it (the same `product.envelope.set` the viewport grips drive), keeps the footprint the
+    /// frame was born with and dispatches one edit per gesture through the field's undo scope.
+    fn show_frame(&mut self, ui: &mut Ui, session: &mut Session, node: Id, lang: Lang) {
+        let fresh = session.edit_scope();
+        let Some(envelope) = session.project().container(node).and_then(|container| container.envelope()).cloned()
+        else {
+            self.frame = None;
+            ui.label(Message::SelectNodeInTree.text(lang));
+            return;
+        };
+        if self.frame.as_ref().is_none_or(|draft| draft.node != node || draft.base != envelope) {
+            self.error = None;
+            self.frame = Some(FrameDraft::new(node, &envelope));
+        }
+        let Some(draft) = self.frame.as_mut() else { return };
+        let mut edits: Vec<EditScope> = Vec::new();
+        let mut cancelled = Vec::new();
+        let mut refused: Option<String> = None;
+        ui.label(RichText::new(Message::SectionDimensions.text(lang)).strong());
+        for axis in FrameAxis::ALL {
+            labeled_against(ui, axis.label().text(lang), |ui| {
+                let outcome = Scrub::new(draft.axis(axis))
+                    .speed(0.5)
+                    .range(1.0..=max_side_mm())
+                    .decimals(0)
+                    .unit("mm")
+                    .policy(CommitPolicy::OnRelease)
+                    .edit(fresh)
+                    .show(ui);
+                if outcome.commit
+                    && let Some(scope) = outcome.scope
+                {
+                    edits.push(scope);
+                }
+                if let Some(message) = outcome.error {
+                    refused = Some(message.text(lang).to_owned());
+                }
+                cancelled.extend(outcome.cancelled);
+            });
+        }
+        for scope in cancelled {
+            session.cancel_edit(scope);
+        }
+        if let Some(message) = refused {
+            self.error = Some(message);
+        }
+        if !edits.is_empty() {
+            let sides = [draft.width, draft.depth, draft.height].map(scrub::millimetres);
+            let mut lengths = [units::Length::ZERO; 3];
+            let mut valid = true;
+            for (index, side) in sides.into_iter().enumerate() {
+                match side {
+                    Some(length) => {
+                        if let Some(slot) = lengths.get_mut(index) {
+                            *slot = length;
+                        }
+                    }
+                    None => valid = false,
+                }
+            }
+            let built = if valid {
+                Envelope::with_footprint(lengths[0], lengths[1], lengths[2], draft.base.footprint().clone())
+                    .map_err(|error| error.to_string())
+            } else {
+                Err(Message::LengthErrorOutOfRange.text(lang).to_owned())
+            };
+            match built {
+                Ok(envelope) => {
+                    let params = json(&ProductEnvelopeSet { node, envelope });
+                    let result = params.and_then(|params| {
+                        let scope = edits.first().copied();
+                        dispatch_in(scope, session, PRODUCT_ENVELOPE_SET_ID, &params)
+                    });
+                    match result {
+                        Ok(_) => {
+                            self.frame = None;
+                            self.error = None;
+                        }
+                        Err(error) => self.error = Some(error),
+                    }
+                }
+                Err(error) => self.error = Some(error),
+            }
+        }
+        if let Some(error) = &self.error {
+            ui.colored_label(theme::danger(ui), error);
+        }
     }
 }
 
@@ -221,6 +374,79 @@ mod tests {
         for clipped in shapes {
             walk(&clipped.shape, out);
         }
+    }
+
+    #[test]
+    fn the_frame_card_shows_and_edits_its_envelope_without_container_controls() {
+        let (project, product) = testkit::sample_product_project();
+        let mut session = Session::with_directory(project, sample_catalog());
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        crate::set_language(&ctx, crate::Lang::En);
+        ctx.enable_accesskit();
+        let mut card = ContainerCard::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(360.0, 800.0));
+        let output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+            card.show(ui, &mut session, product, false);
+        });
+        let mut texts = Vec::new();
+        collect_shape_text(&output.shapes, &mut texts);
+        for expected in ["Dimensions", "Width", "Depth", "Height", "600", "560", "720"] {
+            assert!(texts.iter().any(|text| text == expected), "the frame card draws `{expected}`: {texts:?}");
+        }
+        for removed in ["Container", "Create inside", "Array", "Contact planes"] {
+            assert!(texts.iter().all(|text| text != removed), "the frame card drops `{removed}`: {texts:?}");
+        }
+        let at = output
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .and_then(|update| {
+                update.nodes.iter().find_map(|(_, node)| {
+                    if node.role() != egui::accesskit::Role::SpinButton {
+                        return None;
+                    }
+                    if (node.numeric_value()? - 600.0).abs() > 1.0e-6 {
+                        return None;
+                    }
+                    let bounds = node.bounds()?;
+                    Some(egui::pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32))
+                })
+            })
+            .expect("the width field shows 600 mm");
+        output.drop_without_applying_deltas();
+        let press = |pressed, pos| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let revision = session.project().revision();
+        for events in [
+            vec![egui::Event::PointerMoved(at)],
+            vec![press(true, at)],
+            vec![press(false, at)],
+            vec![egui::Event::Text("900".to_owned())],
+            vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            Vec::new(),
+        ] {
+            let drawn = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                card.show(ui, &mut session, product, false);
+            });
+            drawn.drop_without_applying_deltas();
+        }
+        let envelope = session.project().container(product).and_then(|container| container.envelope()).expect("frame");
+        assert_eq!(envelope.components()[0].millimetres_f64(), 900.0, "the typed width lands in the envelope");
+        assert_eq!(session.project().revision(), revision.checked_next().expect("one revision"));
+        session.undo().expect("one undo restores the frame");
+        let envelope = session.project().container(product).and_then(|container| container.envelope()).expect("frame");
+        assert_eq!(envelope.components()[0].millimetres_f64(), 600.0, "the whole edit is one undo entry");
     }
 
     #[test]

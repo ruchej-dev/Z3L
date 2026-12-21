@@ -150,7 +150,8 @@ pub struct Editor {
     name_field: NameField,
     card: PanelCard,
     container_card: ContainerCard,
-    /// The shared contact-planes panel every body and container card draws (U216).
+    /// The shared contact-planes panel every body and plain container card draws (U216; a product
+    /// frame is an envelope and not eligible, U221).
     contact_card: ContactCard,
     object_card: ObjectCard,
     camera_card: CameraCard,
