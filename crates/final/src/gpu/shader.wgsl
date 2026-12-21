@@ -310,6 +310,15 @@ struct Uniform {
 // is the count, and each slot after it is [face index, probability bits, the slot it aliases to,
 // share bits].
 @group(0) @binding(7) var<storage, read> emitters: array<vec4<u32>>;
+// Shared-geometry instances (Y48): the local axes of a template frame in world, its origin and its
+// template root / emitter base. Ordinary expanded frames bind one zeroed instance and never read it.
+struct Instance {
+    fwd_x: vec4<f32>,
+    fwd_y: vec4<f32>,
+    fwd_z: vec4<f32>,
+    translation: vec4<f32>,
+    info: vec4<u32>,
+};
 // One strip's pixels: their sums, their second moment and their guide, in one buffer.
 @group(1) @binding(0) var<storage, read_write> pixels: array<Pixel>;
 // Light mix (Y27): per pixel, `camera.mix.x` consecutive vec4 sums — the world channel first,
@@ -329,6 +338,7 @@ struct Hit {
     normal: vec3<f32>,
     geometric: vec3<f32>,
     face: u32,
+    instance: u32,
 };
 
 // What a surface is made of, in the shading frame.
@@ -526,6 +536,7 @@ fn intersect_face(ray: Ray, face: Face, t_max: f32) -> Hit {
     miss.normal = vec3<f32>(0.0);
     miss.geometric = vec3<f32>(0.0);
     miss.face = 0u;
+    miss.instance = 0u;
     let v0 = face.a.xyz;
     let edge1 = face.b.xyz - v0;
     let edge2 = face.c.xyz - v0;
@@ -566,6 +577,264 @@ fn intersect_face(ray: Ray, face: Face, t_max: f32) -> Hit {
     hit.normal = normal;
     hit.geometric = geometric;
     hit.face = 0u;
+    hit.instance = 0u;
+    return hit;
+}
+
+// The shared-geometry instance helpers: a rigid transform maps template points and directions to
+// world, and its inverse is the three dot products because the axes are orthonormal (Y48). The
+// instance records live at the end of `tables` (binding 3), because a compute stage already spends
+// all eight storage bindings on the frame's faces, nodes, tables, decors, photon grid, emitters,
+// accumulator and light mix.
+fn instance_word_f32(index: u32) -> f32 {
+    return bitcast<f32>(tables[index]);
+}
+
+fn instance_at(index: u32) -> Instance {
+    let base = camera.area_count.y + index * 20u;
+    var inst: Instance;
+    inst.fwd_x = vec4<f32>(
+        instance_word_f32(base),
+        instance_word_f32(base + 1u),
+        instance_word_f32(base + 2u),
+        instance_word_f32(base + 3u),
+    );
+    inst.fwd_y = vec4<f32>(
+        instance_word_f32(base + 4u),
+        instance_word_f32(base + 5u),
+        instance_word_f32(base + 6u),
+        instance_word_f32(base + 7u),
+    );
+    inst.fwd_z = vec4<f32>(
+        instance_word_f32(base + 8u),
+        instance_word_f32(base + 9u),
+        instance_word_f32(base + 10u),
+        instance_word_f32(base + 11u),
+    );
+    inst.translation = vec4<f32>(
+        instance_word_f32(base + 12u),
+        instance_word_f32(base + 13u),
+        instance_word_f32(base + 14u),
+        instance_word_f32(base + 15u),
+    );
+    inst.info = vec4<u32>(
+        tables[base + 16u],
+        tables[base + 17u],
+        tables[base + 18u],
+        tables[base + 19u],
+    );
+    return inst;
+}
+
+fn instance_point(inst: Instance, local: vec3<f32>) -> vec3<f32> {
+    return inst.fwd_x.xyz * local.x + inst.fwd_y.xyz * local.y + inst.fwd_z.xyz * local.z + inst.translation.xyz;
+}
+
+fn instance_direction(inst: Instance, local: vec3<f32>) -> vec3<f32> {
+    return inst.fwd_x.xyz * local.x + inst.fwd_y.xyz * local.y + inst.fwd_z.xyz * local.z;
+}
+
+fn instance_local_point(inst: Instance, world: vec3<f32>) -> vec3<f32> {
+    let relative = world - inst.translation.xyz;
+    return vec3<f32>(dot(relative, inst.fwd_x.xyz), dot(relative, inst.fwd_y.xyz), dot(relative, inst.fwd_z.xyz));
+}
+
+fn instance_local_direction(inst: Instance, world: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(dot(world, inst.fwd_x.xyz), dot(world, inst.fwd_y.xyz), dot(world, inst.fwd_z.xyz));
+}
+
+// The world-space view of a template face placed by an instance: positions, shading normals and the
+// grain axis turn by the rigid transform; UVs, material and finish are invariant under it.
+fn world_face(face_index: u32, instance_index: u32) -> Face {
+    if (camera.strip.w == 0u || instance_index >= camera.area_count.z) {
+        return faces[face_index];
+    }
+    let inst = instance_at(instance_index);
+    let face = faces[face_index];
+    var out = face;
+    let grain = instance_direction(inst, vec3<f32>(face.a.w, face.b.w, face.c.w));
+    out.a = vec4<f32>(instance_point(inst, face.a.xyz), grain.x);
+    out.b = vec4<f32>(instance_point(inst, face.b.xyz), grain.y);
+    out.c = vec4<f32>(instance_point(inst, face.c.xyz), grain.z);
+    out.normal_a = vec4<f32>(instance_direction(inst, face.normal_a.xyz), face.normal_a.w);
+    out.normal_b = vec4<f32>(instance_direction(inst, face.normal_b.xyz), face.normal_b.w);
+    out.normal_c = vec4<f32>(instance_direction(inst, face.normal_c.xyz), face.normal_c.w);
+    if (face.emitter.y > 0u) {
+        out.emitter = vec4<u32>(face.emitter.x, face.emitter.y + inst.info.y, face.emitter.z, face.emitter.w);
+    }
+    return out;
+}
+
+fn hit_face(hit: Hit) -> Face {
+    return world_face(hit.face, hit.instance);
+}
+
+// The nearest hit of one template subtree in its own frame.
+fn trace_template(template_root: u32, ray: Ray, t_max: f32, decline: bool) -> Hit {
+    var miss: Hit;
+    miss.t = -1.0;
+    miss.normal = vec3<f32>(0.0);
+    miss.geometric = vec3<f32>(0.0);
+    miss.face = 0u;
+    miss.instance = 0u;
+    var stack: array<u32, MAX_STACK>;
+    stack[0] = template_root;
+    var top = 1u;
+    var best = t_max;
+    var best_face = -1;
+    var best_normal = vec3<f32>(0.0);
+    var best_geometric = vec3<f32>(0.0);
+    while (top > 0u) {
+        top = top - 1u;
+        let index = stack[top];
+        if (index >= camera.counts.y) {
+            continue;
+        }
+        let node = nodes[index];
+        if (bounds_entry(ray, node.min.xyz, node.max.xyz, best) < 0.0) {
+            continue;
+        }
+        if (node.info.y > 0u) {
+            let end = min(node.info.x + node.info.y, camera.counts.x);
+            for (var face = node.info.x; face < end; face = face + 1u) {
+                if (decline && faces[face].flags.x != 0u) {
+                    continue;
+                }
+                let hit = intersect_face(ray, faces[face], best);
+                if (hit.t > 0.0) {
+                    best = hit.t;
+                    best_face = i32(face);
+                    best_normal = hit.normal;
+                    best_geometric = hit.geometric;
+                }
+            }
+            continue;
+        }
+        let left = node.info.x;
+        if (left + 1u >= camera.counts.y) {
+            continue;
+        }
+        if (top + 2u > MAX_STACK) {
+            break;
+        }
+        let left_entry = bounds_entry(ray, nodes[left].min.xyz, nodes[left].max.xyz, best);
+        let right_entry = bounds_entry(ray, nodes[left + 1u].min.xyz, nodes[left + 1u].max.xyz, best);
+        let left_hit = left_entry >= 0.0;
+        let right_hit = right_entry >= 0.0;
+        if (left_hit && right_hit) {
+            if (left_entry <= right_entry) {
+                stack[top] = left + 1u;
+                stack[top + 1u] = left;
+            } else {
+                stack[top] = left;
+                stack[top + 1u] = left + 1u;
+            }
+            top = top + 2u;
+        } else if (left_hit) {
+            stack[top] = left;
+            top = top + 1u;
+        } else if (right_hit) {
+            stack[top] = left + 1u;
+            top = top + 1u;
+        }
+    }
+    if (best_face < 0) {
+        return miss;
+    }
+    var hit: Hit;
+    hit.t = best;
+    hit.normal = best_normal;
+    hit.geometric = best_geometric;
+    hit.face = u32(best_face);
+    hit.instance = 0u;
+    return hit;
+}
+
+// The nearest hit of the two-level instanced frame: walk the top-level instance tree in world space,
+// transform the ray into each candidate instance's template frame, traverse that template's tree,
+// and carry the hit back to world. The template face buffer holds each source geometry once.
+fn trace_instanced(ray: Ray, t_max: f32, decline: bool) -> Hit {
+    var miss: Hit;
+    miss.t = -1.0;
+    miss.normal = vec3<f32>(0.0);
+    miss.geometric = vec3<f32>(0.0);
+    miss.face = 0u;
+    miss.instance = 0u;
+    var stack: array<u32, MAX_STACK>;
+    stack[0] = 0u;
+    var top = 1u;
+    var best = t_max;
+    var best_face = -1;
+    var best_instance = 0u;
+    var best_normal = vec3<f32>(0.0);
+    var best_geometric = vec3<f32>(0.0);
+    let instance_count = camera.area_count.z;
+    while (top > 0u) {
+        top = top - 1u;
+        let index = stack[top];
+        if (index >= camera.counts.y) {
+            continue;
+        }
+        let node = nodes[index];
+        if (bounds_entry(ray, node.min.xyz, node.max.xyz, best) < 0.0) {
+            continue;
+        }
+        if (node.info.y > 0u) {
+            let end = min(node.info.x + node.info.y, instance_count);
+            for (var ii = node.info.x; ii < end; ii = ii + 1u) {
+                let inst = instance_at(ii);
+                var local_ray: Ray;
+                local_ray.origin = instance_local_point(inst, ray.origin);
+                local_ray.direction = instance_local_direction(inst, ray.direction);
+                local_ray.inverse = vec3<f32>(1.0) / local_ray.direction;
+                let local = trace_template(inst.info.x, local_ray, best, decline);
+                if (local.t > 0.0) {
+                    best = local.t;
+                    best_face = i32(local.face);
+                    best_instance = ii;
+                    best_normal = instance_direction(inst, local.normal);
+                    best_geometric = instance_direction(inst, local.geometric);
+                }
+            }
+            continue;
+        }
+        let left = node.info.x;
+        if (left + 1u >= camera.counts.y) {
+            continue;
+        }
+        if (top + 2u > MAX_STACK) {
+            break;
+        }
+        let left_entry = bounds_entry(ray, nodes[left].min.xyz, nodes[left].max.xyz, best);
+        let right_entry = bounds_entry(ray, nodes[left + 1u].min.xyz, nodes[left + 1u].max.xyz, best);
+        let left_hit = left_entry >= 0.0;
+        let right_hit = right_entry >= 0.0;
+        if (left_hit && right_hit) {
+            if (left_entry <= right_entry) {
+                stack[top] = left + 1u;
+                stack[top + 1u] = left;
+            } else {
+                stack[top] = left;
+                stack[top + 1u] = left + 1u;
+            }
+            top = top + 2u;
+        } else if (left_hit) {
+            stack[top] = left;
+            top = top + 1u;
+        } else if (right_hit) {
+            stack[top] = left + 1u;
+            top = top + 1u;
+        }
+    }
+    if (best_face < 0) {
+        return miss;
+    }
+    var hit: Hit;
+    hit.t = best;
+    hit.normal = best_normal;
+    hit.geometric = best_geometric;
+    hit.face = u32(best_face);
+    hit.instance = best_instance;
     return hit;
 }
 
@@ -575,8 +844,12 @@ fn trace(ray: Ray, t_max: f32, decline: bool) -> Hit {
     miss.normal = vec3<f32>(0.0);
     miss.geometric = vec3<f32>(0.0);
     miss.face = 0u;
+    miss.instance = 0u;
     if (camera.counts.y == 0u) {
         return miss;
+    }
+    if (camera.strip.w != 0u) {
+        return trace_instanced(ray, t_max, decline);
     }
     var stack: array<u32, MAX_STACK>;
     stack[0] = 0u;
@@ -647,6 +920,7 @@ fn trace(ray: Ray, t_max: f32, decline: bool) -> Hit {
     hit.normal = best_normal;
     hit.geometric = best_geometric;
     hit.face = u32(best_face);
+    hit.instance = 0u;
     return hit;
 }
 
@@ -1609,7 +1883,7 @@ fn visibility(
             through = through * exp(-tint * hit.t * scale);
         }
         let position = origin + direction * (travelled + hit.t);
-        let face = faces[hit.face];
+        let face = hit_face(hit);
         let material = material_of(face, position);
         if (!is_pane(material)) {
             return note_visibility(vec3<f32>(0.0));
@@ -3021,19 +3295,23 @@ fn emitter_count() -> u32 {
 }
 
 fn emitter_face(slot: u32) -> u32 {
-    return emitters[slot].x;
+    return emitters[slot * 2u].x;
+}
+
+fn emitter_instance(slot: u32) -> u32 {
+    return emitters[slot * 2u + 1u].x;
 }
 
 fn emitter_probability(slot: u32) -> f32 {
-    return bitcast<f32>(emitters[slot].y);
+    return bitcast<f32>(emitters[slot * 2u].y);
 }
 
 fn emitter_alias(slot: u32) -> u32 {
-    return emitters[slot].z;
+    return emitters[slot * 2u].z;
 }
 
 fn emitter_share(slot: u32) -> f32 {
-    return bitcast<f32>(emitters[slot].w);
+    return bitcast<f32>(emitters[slot * 2u].w);
 }
 
 // The same alias draw the point lights and rectangles use, over the emitting faces' power.
@@ -3155,7 +3433,7 @@ fn emitter_light(
     if (!(share > 0.0)) {
         return vec3<f32>(0.0);
     }
-    let face = faces[emitter_face(slot)];
+    let face = world_face(emitter_face(slot), emitter_instance(slot));
     if (!(face_area(face) > 0.0)) {
         return vec3<f32>(0.0);
     }
@@ -3559,7 +3837,7 @@ fn write_guide(pixel: u32, guide_ray: Ray) {
     }
     if (hit.t > 0.0) {
         let point = guide_ray.origin + guide_ray.direction * hit.t;
-        let face = faces[hit.face];
+        let face = hit_face(hit);
         let material = material_of(face, point);
         pixels[pixel].albedo = vec4<f32>(material.albedo, hit.t);
         pixels[pixel].normal = vec4<f32>(hit.normal, material.roughness);
@@ -4288,7 +4566,7 @@ fn photons(@builtin(global_invocation_id) id: vec3<u32>) {
         let slot = pick_emitter(pick);
         if (slot != NO_LIGHT && slot <= emitter_count()) {
             let share = emitter_share(slot);
-            let face = faces[emitter_face(slot)];
+            let face = world_face(emitter_face(slot), emitter_instance(slot));
             let area = face_area(face);
             if (share > 0.0 && area > 0.0) {
                 let root = sqrt(clamp(corners.x, 0.0, 1.0));
@@ -4346,7 +4624,7 @@ fn photons(@builtin(global_invocation_id) id: vec3<u32>) {
             break;
         }
         weight = weight * exp(-extinction * hit.t);
-        let face = faces[hit.face];
+        let face = hit_face(hit);
         let position = ray.origin + ray.direction * hit.t;
         var material = material_of(face, position);
         let shading = shading_normal(face, position, hit.normal, material);
@@ -4549,7 +4827,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         }
         // Beer and Lambert: the beam lost this much on the way to the surface it just met.
         throughput = throughput * exp(-extinction * hit.t);
-        let face = faces[hit.face];
+        let face = hit_face(hit);
         let position = ray.origin + ray.direction * hit.t;
         var material = material_of(face, position);
         // The emitted light the path meets: the camera sees the emitter itself, untouched by the near

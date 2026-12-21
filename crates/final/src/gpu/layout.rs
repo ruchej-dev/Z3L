@@ -299,6 +299,23 @@ pub(crate) struct GpuNode {
     pub(crate) info: [u32; 4],
 }
 
+/// One shared-geometry instance as the shader reads it (Y48).
+///
+/// The three `fwd` vectors are the local axes of the template's frame in world space; a local point
+/// maps to world as `fwd_x * x + fwd_y * y + fwd_z * z + translation`, and the inverse is the dot
+/// products with those axes because an instance transform is rigid. `info.x` is the template's node
+/// root, `info.y` the emitter-slot base of this instance (zero when the template has no emitters),
+/// and `info.z` the template index.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct GpuInstance {
+    pub(crate) fwd_x: [f32; 4],
+    pub(crate) fwd_y: [f32; 4],
+    pub(crate) fwd_z: [f32; 4],
+    pub(crate) translation: [f32; 4],
+    pub(crate) info: [u32; 4],
+}
+
 /// Everything the shader reads that is not a face or a node: the camera, the lights and the count.
 ///
 /// The camera's basis travels as three unit vectors and a projection kind rather than as a matrix,
@@ -597,12 +614,40 @@ fn roughness_pattern_code(pattern: scene::RoughnessPattern) -> u32 {
 /// The emitting faces of one frame as the shader's light sampling reads them (Y18).
 pub(crate) struct Emitters {
     /// The table: slot zero is the count, and each slot after it names one face and its alias
-    /// column — `[face_index, probability bits, the slot it aliases to, share bits]`.
-    pub(crate) table: Vec<[u32; 4]>,
-    /// Per face in the tree's order, the slot plus one, or zero for a face that does not emit.
+    /// column — `[face_index, probability bits, the slot it aliases to, share bits, instance, 0, 0, 0]`.
+    pub(crate) table: Vec<[u32; 8]>,
+    /// Per face in the tree's order, the slot plus one (ordinary tree), or the face's ordinal
+    /// within its template's emitting faces (instanced tree), or zero for a face that does not emit.
     pub(crate) slots: Vec<u32>,
+    /// Per instance, the number of logical emitters in earlier instances (instanced tree only).
+    pub(crate) instance_bases: Vec<u32>,
     /// The emitting faces' total emitted flux per linear channel, in the tracer's units (Y33).
     pub(crate) flux: [f64; 3],
+}
+
+/// The power weight and flux contribution of one emitting face, or `None` when it is not an emitter.
+fn emission_of(face: &crate::soup::Face) -> Option<(f32, [f64; 3])> {
+    let surface = face.surface;
+    let colour = surface.emission;
+    let strength = surface.emission_strength;
+    if !colour.iter().all(|channel| channel.is_finite()) || !strength.is_finite() || strength <= 0.0 {
+        return None;
+    }
+    let luminance =
+        0.2126 * colour[0].clamp(0.0, 1.0) + 0.7152 * colour[1].clamp(0.0, 1.0) + 0.0722 * colour[2].clamp(0.0, 1.0);
+    let (a, b, c) = (face.triangle.v0, face.triangle.v1, face.triangle.v2);
+    let area = 0.5 * (b - a).cross(c - a).length();
+    let weight = f64::from(luminance) * f64::from(strength) * area;
+    if !weight.is_finite() || weight <= 0.0 {
+        return None;
+    }
+    let sides = if surface.emission_two_sided { 2.0 } else { 1.0 };
+    let scale = f64::from(strength) * area * std::f64::consts::PI * sides;
+    let mut flux = [0.0f64; 3];
+    for (sum, value) in flux.iter_mut().zip(colour) {
+        *sum = f64::from(value.clamp(0.0, 1.0)) * scale;
+    }
+    Some((weight.min(1.0e30) as f32, flux))
 }
 
 /// The emitting faces of `bvh` and the alias table by emitted power that samples one of them.
@@ -610,56 +655,91 @@ pub(crate) struct Emitters {
 /// A face emits when its surface names a positive emission strength and a colour with luminance: its
 /// weight is `luminance(colour) · strength · area`, the light it gives over its own face. Any
 /// non-aliased distribution would be unbiased; power is what spends the samples where the light is.
+/// An instanced template's emitting faces are expanded once per instance in the alias table, because
+/// each instance is one physical light with its own slot; the geometry itself stays unique.
 pub(crate) fn emitters(bvh: &Bvh) -> Result<Emitters, FinalError> {
     let faces = bvh.faces();
     let mut slots = vec![0u32; faces.len()];
-    let mut weights: Vec<f32> = Vec::new();
-    let mut indices: Vec<u32> = Vec::new();
+    let mut logical: Vec<(u32, u32, f32)> = Vec::new();
+    let mut instance_bases = vec![0u32; bvh.instance_count()];
     let mut flux = [0.0f64; 3];
-    for (index, face) in faces.iter().enumerate() {
-        let surface = face.surface;
-        let colour = surface.emission;
-        let strength = surface.emission_strength;
-        if !colour.iter().all(|channel| channel.is_finite()) || !strength.is_finite() || strength <= 0.0 {
-            continue;
+    if bvh.is_instanced() {
+        // The ordinal of each emitting face within its template: the shader adds the instance base.
+        for template in bvh.templates() {
+            let mut ordinal = 0u32;
+            for face_index in template.face_start..template.face_start.saturating_add(template.face_count) {
+                if faces.get(face_index).and_then(emission_of).is_some() {
+                    ordinal = ordinal.saturating_add(1);
+                    if let Some(slot) = slots.get_mut(face_index) {
+                        *slot = ordinal;
+                    }
+                }
+            }
         }
-        let luminance = 0.2126 * colour[0].clamp(0.0, 1.0)
-            + 0.7152 * colour[1].clamp(0.0, 1.0)
-            + 0.0722 * colour[2].clamp(0.0, 1.0);
-        let (a, b, c) = (face.triangle.v0, face.triangle.v1, face.triangle.v2);
-        let area = 0.5 * (b - a).cross(c - a).length();
-        let weight = f64::from(luminance) * f64::from(strength) * area;
-        if !weight.is_finite() || weight <= 0.0 {
-            continue;
+        for (instance_index, instance) in bvh.instances().iter().enumerate() {
+            let Some(template) = bvh.templates().get(instance.template) else { continue };
+            let base = u32::try_from(logical.len()).unwrap_or(u32::MAX);
+            if let Some(slot) = instance_bases.get_mut(instance_index) {
+                *slot = base;
+            }
+            for face_index in template.face_start..template.face_start.saturating_add(template.face_count) {
+                let Some(face) = faces.get(face_index) else { continue };
+                let Some((weight, contribution)) = emission_of(face) else { continue };
+                for (sum, value) in flux.iter_mut().zip(contribution) {
+                    *sum += value;
+                }
+                let Ok(face_index) = u32::try_from(face_index) else {
+                    return Err(FinalError::Device {
+                        reason: "the frame has more faces than a slot can name".to_owned(),
+                    });
+                };
+                let Ok(instance_index) = u32::try_from(instance_index) else {
+                    return Err(FinalError::Device {
+                        reason: "the frame has more instances than a slot can name".to_owned(),
+                    });
+                };
+                logical.push((face_index, instance_index, weight));
+            }
         }
-        let sides = if surface.emission_two_sided { 2.0 } else { 1.0 };
-        let scale = f64::from(strength) * area * std::f64::consts::PI * sides;
-        for (sum, value) in flux.iter_mut().zip(colour) {
-            *sum += f64::from(value.clamp(0.0, 1.0)) * scale;
+    } else {
+        for (face_index, face) in faces.iter().enumerate() {
+            let Some((weight, contribution)) = emission_of(face) else { continue };
+            for (sum, value) in flux.iter_mut().zip(contribution) {
+                *sum += value;
+            }
+            let Ok(index) = u32::try_from(face_index) else {
+                return Err(FinalError::Device { reason: "the frame has more faces than a slot can name".to_owned() });
+            };
+            let slot = u32::try_from(logical.len().saturating_add(1)).unwrap_or(u32::MAX);
+            if let Some(entry) = slots.get_mut(face_index) {
+                *entry = slot;
+            }
+            logical.push((index, 0, weight));
         }
-        let Ok(index) = u32::try_from(index) else {
-            return Err(FinalError::Device { reason: "the frame has more faces than a slot can name".to_owned() });
-        };
-        indices.push(index);
-        weights.push(weight.min(1.0e30) as f32);
     }
-    let count = u32::try_from(indices.len()).unwrap_or(u32::MAX);
-    let mut table = Vec::with_capacity(indices.len().saturating_add(1));
-    table.push([count, 0, 0, 0]);
+    let count = u32::try_from(logical.len()).unwrap_or(u32::MAX);
+    let weights: Vec<f32> = logical.iter().map(|(_, _, weight)| *weight).collect();
     let alias = crate::light::AliasTable::build(&weights);
-    for (local, face_index) in indices.iter().enumerate() {
-        let slot = u32::try_from(local.saturating_add(1)).unwrap_or(u32::MAX);
-        if let Some(entry) = slots.get_mut(*face_index as usize) {
-            *entry = slot;
-        }
+    let mut table = Vec::with_capacity(logical.len().saturating_add(1));
+    table.push([count, 0, 0, 0, 0, 0, 0, 0]);
+    for (local, (face_index, instance_index, _)) in logical.iter().enumerate() {
         let (probability, instead) = match &alias {
             Some(table) => table.column(local),
             None => (0.0, local as u32),
         };
         let share = alias.as_ref().map_or(0.0, |table| table.share(local) as f32);
-        table.push([*face_index, probability.clamp(0.0, 1.0).to_bits(), instead.saturating_add(1), share.to_bits()]);
+        table.push([
+            *face_index,
+            probability.clamp(0.0, 1.0).to_bits(),
+            instead.saturating_add(1),
+            share.to_bits(),
+            *instance_index,
+            0,
+            0,
+            0,
+        ]);
     }
-    Ok(Emitters { table, slots, flux })
+    Ok(Emitters { table, slots, instance_bases, flux })
 }
 
 /// The frame's faces as the shader reads them, in the tree's order.
@@ -767,6 +847,33 @@ pub(crate) fn nodes(bvh: &Bvh) -> Result<Vec<GpuNode>, FinalError> {
         });
     }
     Ok(nodes)
+}
+
+/// The frame's instances as the shader reads them, or one zero instance for an ordinary tree.
+pub(crate) fn instances(bvh: &Bvh, emitters: &Emitters) -> Vec<GpuInstance> {
+    if !bvh.is_instanced() {
+        return vec![GpuInstance::default()];
+    }
+    let mut out = Vec::with_capacity(bvh.instances().len());
+    for (index, instance) in bvh.instances().iter().enumerate() {
+        let transform = instance.transform;
+        let x = transform.x_axis;
+        let y = transform.y_axis;
+        let z = transform.z_axis;
+        let origin = transform.w_axis;
+        let template = bvh.templates().get(instance.template);
+        let root = template.map_or(0, |template| template.node_root) as u32;
+        let base = emitters.instance_bases.get(index).copied().unwrap_or(0);
+        let template_index = u32::try_from(instance.template).unwrap_or(u32::MAX);
+        out.push(GpuInstance {
+            fwd_x: [x.x as f32, x.y as f32, x.z as f32, 0.0],
+            fwd_y: [y.x as f32, y.y as f32, y.z as f32, 0.0],
+            fwd_z: [z.x as f32, z.y as f32, z.z as f32, 0.0],
+            translation: [origin.x as f32, origin.y as f32, origin.z as f32, 0.0],
+            info: [root, base, template_index, 0],
+        });
+    }
+    out
 }
 
 /// The uniform for one sample of one strip of one image.
@@ -988,6 +1095,11 @@ pub(crate) struct Quality {
     pub(crate) min_samples: u32,
     /// Whether early retirement is enabled (Y39); false traces every pixel to the full request.
     pub(crate) retire: bool,
+    /// Whether the frame uploads shared-geometry instances (Y48).
+    pub(crate) instanced: bool,
+    /// The word offset in `tables` where the instance records start, and how many there are (Y48).
+    pub(crate) instance_base: u32,
+    pub(crate) instance_count: u32,
 }
 
 impl Default for Quality {
@@ -1004,6 +1116,9 @@ impl Default for Quality {
             spectral: false,
             min_samples: crate::denoise::MIN_SAMPLES,
             retire: true,
+            instanced: false,
+            instance_base: 0,
+            instance_count: 0,
         }
     }
 }
@@ -1527,7 +1642,7 @@ pub(crate) fn uniform_quality(
         forward: [forward.x as f32, forward.y as f32, forward.z as f32, 0.0],
         view: [half_height as f32, aspect as f32, request.width() as f32, request.height() as f32],
         counts: [face_count, node_count, sample, light_count],
-        strip: [strip.0, strip.1, u32::from(quality.retire), 0],
+        strip: [strip.0, strip.1, u32::from(quality.retire), u32::from(quality.instanced)],
         denoise: [
             quality.min_samples.max(1) as f32,
             crate::denoise::TARGET_RELATIVE_ERROR,
@@ -1551,7 +1666,7 @@ pub(crate) fn uniform_quality(
         area_half_width: areas.half_width,
         area_half_height: areas.half_height,
         area_radiance: areas.radiance,
-        area_count: [areas.count, 0, 0, 0],
+        area_count: [areas.count, quality.instance_base, quality.instance_count, 0],
         area_probability: area_table.probability,
         area_alias: area_table.alias,
         area_share: area_table.share,
@@ -1892,6 +2007,37 @@ mod tests {
         assert_eq!(table.table[1][0], 1, "the slot names the face's index in the tree's order");
         assert_eq!(table.table[1][2], 1, "one emitter aliases to itself");
         assert_eq!(f32::from_bits(table.table[1][3]), 1.0, "and carries the whole share");
+    }
+
+    #[test]
+    fn an_instanced_emitter_gets_one_alias_slot_per_instance_and_its_template_once() {
+        // Y48: the template stores the emitting face once; every instance is one light with its own
+        // alias slot and its own emitter base, so the shader resolves its face through the instance.
+        let mesh = std::sync::Arc::new(geom::MeshData {
+            positions: vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 10.0, 0.0]],
+            normals: Vec::new(),
+            indices: vec![0, 1, 2],
+        });
+        let surface = scene::Surface { emission: [1.0, 0.5, 0.25], emission_strength: 2.0, ..scene::Surface::MATTE };
+        let id = |value: u64| model::Id::new(value).expect("an id");
+        let mut frame = SceneFrame::default();
+        frame.push(scene::Drawable::new(id(1), mesh.clone(), geom::DMat4::IDENTITY, [0.0; 4]).with_surface(surface));
+        frame.push(
+            scene::Drawable::new(id(2), mesh, geom::DMat4::from_translation(DVec3::new(50.0, 0.0, 0.0)), [0.0; 4])
+                .with_surface(surface)
+                .with_geometry_source(id(1)),
+        );
+        let soup = crate::soup::faces_of(&frame).expect("the frame flattens");
+        let tree = Bvh::from_soup(&soup);
+        let emitters = emitters(&tree).expect("the emitter table builds");
+        assert_eq!(emitters.table[0][0], 2, "two instances are two emitting lights");
+        assert_eq!(emitters.table.len(), 3, "header plus one slot per instance");
+        assert_eq!(emitters.table[1][0], emitters.table[2][0], "both slots name the one template face");
+        assert_ne!(emitters.table[1][4], emitters.table[2][4], "and each names its own instance");
+        assert_eq!(emitters.instance_bases, vec![0, 1], "the second instance's emitter base is one");
+        let packed = instances(&tree, &emitters);
+        assert_eq!(packed.len(), 2);
+        assert_eq!(packed[1].info[1], 1, "the second instance carries its emitter base");
     }
 
     #[test]

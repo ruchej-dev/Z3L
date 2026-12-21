@@ -21,10 +21,10 @@
 //!
 //! Changes when: the split heuristic, the node layout or the traversal order changes.
 
-use geom::{Aabb, DVec3};
+use geom::{Aabb, DMat4, DVec3};
 
 use crate::ray::{Hit, Ray};
-use crate::soup::Face;
+use crate::soup::{Face, Soup};
 
 /// How many bins each axis is divided into while a split is chosen.
 const BINS: usize = 16;
@@ -99,13 +99,44 @@ struct Split {
     bin: usize,
 }
 
-/// A bounding volume hierarchy over a face list.
+/// One unique template in an instanced [`Bvh`]: its reordered faces in [`Bvh::faces`] and its tree
+/// root in the combined node list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BvhTemplate {
+    pub(crate) face_start: usize,
+    pub(crate) face_count: usize,
+    pub(crate) node_root: usize,
+}
+
+/// One rigid instance in an instanced [`Bvh`], referencing a template and its world transform.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BvhInstance {
+    pub(crate) template: usize,
+    pub(crate) transform: DMat4,
+}
+
+/// A bounding volume hierarchy over a face list, with optional shared-geometry instances (Y48).
+///
+/// An ordinary tree is the old one-level structure: `faces` are world-space and `nodes` is their
+/// tree. An instanced tree keeps every unique template's faces once, appends each template's own
+/// tree after the top-level instance tree, and stores one [`BvhInstance`] per placement. The
+/// top-level tree's leaves name runs of instances; an instance's template root names that
+/// template's subtree whose leaves name runs of unique faces. Memory and build work therefore scale
+/// with unique geometry plus instance count, not with the member count times the vertex count.
 #[derive(Clone, Debug, Default)]
 pub struct Bvh {
-    /// The faces, reordered so every leaf owns a contiguous run.
+    /// The faces: world-space for an ordinary tree, template-space unique faces for an instanced one.
     faces: Vec<Face>,
-    /// The nodes, the root first, children of a node adjacent.
+    /// The nodes: ordinary tree, or instance tree then template trees in an instanced tree.
     nodes: Vec<Node>,
+    /// The instances, in the order the top-level tree's leaves name them.
+    instances: Vec<BvhInstance>,
+    /// The unique templates of an instanced tree.
+    templates: Vec<BvhTemplate>,
+    /// How many leading nodes belong to the top-level instance tree (zero for ordinary).
+    instance_nodes: usize,
+    /// Whether this tree uses the two-level instance layout.
+    instanced: bool,
 }
 
 impl Bvh {
@@ -115,49 +146,98 @@ impl Bvh {
         // children and by the traversal, and computing them once here is the difference between a
         // kitchen's tree in tens of milliseconds and in hundreds: one triangle's box used to be
         // rebuilt three times per tree level.
-        let mut items: Vec<Item> = Vec::with_capacity(faces.len());
+        let mut items: Vec<Item<Face>> = Vec::with_capacity(faces.len());
         for face in faces {
             let Some(bounds) = face.triangle.bounds() else { continue };
-            items.push(Item { face, bounds, centroid: face.triangle.centroid() });
+            items.push(Item { payload: face, bounds, centroid: face.triangle.centroid() });
         }
-        let count = items.len();
-        let Some(root_bounds) = bounds_of(&items, 0, count) else {
-            return Self::default();
-        };
-        let mut nodes = vec![Node { bounds: root_bounds, first: 0, count, axis: AXIS_NONE }];
-        // An explicit work list rather than recursion: the depth is bounded anyway, and a session
-        // thread's stack is not this crate's to spend.
-        let mut work: Vec<(usize, usize, usize, u32)> = Vec::with_capacity(64);
-        work.push((0, 0, count, 0));
-        while let Some((node_index, first, count, depth)) = work.pop() {
-            let Some(node) = nodes.get(node_index) else { continue };
-            let bounds = node.bounds;
-            if count <= MAX_LEAF || depth >= MAX_DEPTH {
-                continue;
-            }
-            let spread = centroids_range(&items, first, count);
-            let Some(split) = best_split(&items, first, count, bounds) else { continue };
-            let mid = partition(&mut items, first, count, spread, split);
-            if mid == first || mid == first + count {
-                continue;
-            }
-            let (Some(left_bounds), Some(right_bounds)) =
-                (bounds_of(&items, first, mid), bounds_of(&items, mid, first + count))
-            else {
-                continue;
-            };
-            let left = nodes.len();
-            nodes.push(Node { bounds: left_bounds, first, count: mid - first, axis: AXIS_NONE });
-            nodes.push(Node { bounds: right_bounds, first: mid, count: first + count - mid, axis: AXIS_NONE });
-            if let Some(father) = nodes.get_mut(node_index) {
-                father.first = left;
-                father.count = 0;
-                father.axis = split.axis;
-            }
-            work.push((left + 1, mid, first + count - mid, depth + 1));
-            work.push((left, first, mid - first, depth + 1));
+        let (faces, nodes) = build_layout(items);
+        Self { faces, nodes, ..Self::default() }
+    }
+
+    /// Builds the tree over a flattened soup, keeping shared-geometry templates unique when the
+    /// soup carries instances and taking the ordinary expanded path otherwise.
+    pub fn from_soup(soup: &Soup) -> Self {
+        if soup.instances.is_empty() || soup.templates.is_empty() {
+            return Self::build(soup.faces.clone());
         }
-        Self { faces: items.into_iter().map(|item| item.face).collect(), nodes }
+        let mut all_faces: Vec<Face> = Vec::new();
+        let mut template_parts: Vec<(BvhTemplate, Vec<Node>)> = Vec::with_capacity(soup.templates.len());
+        for template in &soup.templates {
+            let slice = soup.faces.get(template.faces.clone()).unwrap_or_default();
+            let mut items: Vec<Item<Face>> = Vec::with_capacity(slice.len());
+            for face in slice.iter().copied() {
+                let Some(bounds) = face.triangle.bounds() else { continue };
+                items.push(Item { payload: face, bounds, centroid: face.triangle.centroid() });
+            }
+            let (faces, nodes) = build_layout(items);
+            // The template's faces are appended in their tree order; its leaf face indices start
+            // at zero and are shifted to the concatenated list once every template is placed.
+            let part = BvhTemplate { face_start: all_faces.len(), face_count: faces.len(), node_root: 0 };
+            all_faces.extend(faces);
+            template_parts.push((part, nodes));
+        }
+        // The instance boxes in world space, in soup instance order.
+        let mut instance_items: Vec<Item<(usize, DMat4)>> = Vec::with_capacity(soup.instances.len());
+        for instance in &soup.instances {
+            let Some(template) = template_parts.get(instance.template as usize) else { continue };
+            let source = template.0.face_start..template.0.face_start + template.0.face_count;
+            let Some(faces) = all_faces.get(source) else { continue };
+            let Some(local_bounds) = faces_bounds(faces) else { continue };
+            let bounds = transform_bounds(local_bounds, instance.transform);
+            instance_items.push(Item {
+                payload: (instance.template as usize, instance.transform),
+                bounds,
+                centroid: (bounds.min() + bounds.max()) * 0.5,
+            });
+        }
+        let (placed, instance_nodes) = build_layout(instance_items);
+        let instances: Vec<BvhInstance> =
+            placed.into_iter().map(|(template, transform)| BvhInstance { template, transform }).collect();
+        let mut nodes = instance_nodes;
+        let instance_nodes_len = nodes.len();
+        let mut templates = Vec::with_capacity(template_parts.len());
+        for (index, (mut part, mut template_nodes)) in template_parts.into_iter().enumerate() {
+            let node_buffer = nodes.len();
+            part.node_root = node_buffer;
+            for node in &mut template_nodes {
+                if node.count > 0 {
+                    node.first = node.first.saturating_add(part.face_start);
+                } else {
+                    node.first = node.first.saturating_add(node_buffer);
+                }
+            }
+            // Keep the index consistent with the parts vector even if a template was empty.
+            let _ = index;
+            templates.push(part);
+            nodes.extend(template_nodes);
+        }
+        Self { faces: all_faces, nodes, instances, templates, instance_nodes: instance_nodes_len, instanced: true }
+    }
+
+    /// Whether the tree uses the shared-geometry instance layout.
+    pub fn is_instanced(&self) -> bool {
+        self.instanced
+    }
+
+    /// How many unique templates the tree carries; zero for an ordinary tree.
+    pub fn template_count(&self) -> usize {
+        self.templates.len()
+    }
+
+    /// How many instances the tree carries; zero for an ordinary tree.
+    pub fn instance_count(&self) -> usize {
+        self.instances.len()
+    }
+
+    /// The templates of an instanced tree, in face-buffer order.
+    pub fn templates(&self) -> &[BvhTemplate] {
+        &self.templates
+    }
+
+    /// The instances of an instanced tree, in instance-tree leaf order.
+    pub fn instances(&self) -> &[BvhInstance] {
+        &self.instances
     }
 
     /// The faces the tree holds, in tree order.
@@ -208,6 +288,9 @@ impl Bvh {
     /// the work falls away as soon as something is in front: the order is what makes a primary ray
     /// cheap, and it changes no answer.
     pub fn intersect(&self, ray: Ray, t_min: f64, t_max: f64) -> Option<(usize, Hit)> {
+        if self.instanced {
+            return self.intersect_instanced(ray, t_min, t_max);
+        }
         let root = self.nodes.first()?;
         ray.bounds_entry(root.bounds, t_min, t_max)?;
         let mut best: Option<(usize, Hit)> = None;
@@ -256,21 +339,197 @@ impl Bvh {
         }
         best
     }
+    /// The nearest hit of an instanced tree: walk the top-level instance tree in world space, then
+    /// each candidate instance's template tree in the template's frame, returning the unique face
+    /// index in the concatenated face buffer and a world-space hit.
+    fn intersect_instanced(&self, ray: Ray, t_min: f64, t_max: f64) -> Option<(usize, Hit)> {
+        let root = self.nodes.first()?;
+        ray.bounds_entry(root.bounds, t_min, t_max)?;
+        let mut best: Option<(usize, Hit)> = None;
+        let mut far = t_max;
+        let mut stack: [(usize, f64); MAX_STACK] = [(0, 0.0); MAX_STACK];
+        let mut len = 0usize;
+        stack[0] = (0, t_min);
+        len += 1;
+        while len > 0 {
+            len -= 1;
+            let Some(&(node_index, entry)) = stack.get(len) else { continue };
+            if entry > far || node_index >= self.instance_nodes {
+                continue;
+            }
+            let Some(node) = self.nodes.get(node_index) else { continue };
+            if node.is_leaf() {
+                for index in node.first..node.first + node.count {
+                    let Some(instance) = self.instances.get(index) else { continue };
+                    let Some(template) = self.templates.get(instance.template) else { continue };
+                    let inverse = instance.transform.inverse();
+                    let local_origin = inverse.transform_point3(ray.origin());
+                    let local_direction = inverse.transform_vector3(ray.direction());
+                    let Some(local_ray) = Ray::new(local_origin, local_direction) else { continue };
+                    let Some((face_index, local_hit)) = self.intersect_template(template, local_ray, t_min, far) else {
+                        continue;
+                    };
+                    far = local_hit.t;
+                    let normal = instance.transform.transform_vector3(local_hit.normal);
+                    best = Some((face_index, Hit { t: local_hit.t, normal, ..local_hit }));
+                }
+                continue;
+            }
+            let mut children: [(usize, f64); 2] = [(node.first, 0.0), (node.first + 1, 0.0)];
+            let mut entered = 0usize;
+            for child in [node.first, node.first + 1] {
+                let Some(child_node) = self.nodes.get(child) else { continue };
+                let Some(entry) = ray.bounds_entry(child_node.bounds, t_min, far) else { continue };
+                if let Some(slot) = children.get_mut(entered) {
+                    *slot = (child, entry);
+                    entered += 1;
+                }
+            }
+            if entered == 2 && children[0].1 > children[1].1 {
+                children.swap(0, 1);
+            }
+            for &(child, entry) in children.iter().take(entered) {
+                if let Some(slot) = stack.get_mut(len) {
+                    *slot = (child, entry);
+                    len += 1;
+                }
+            }
+        }
+        best
+    }
+
+    /// The nearest hit of one template's subtree in its own frame.
+    fn intersect_template(&self, template: &BvhTemplate, ray: Ray, t_min: f64, t_max: f64) -> Option<(usize, Hit)> {
+        let root = self.nodes.get(template.node_root)?;
+        ray.bounds_entry(root.bounds, t_min, t_max)?;
+        let mut best: Option<(usize, Hit)> = None;
+        let mut far = t_max;
+        let mut stack: [(usize, f64); MAX_STACK] = [(0, 0.0); MAX_STACK];
+        let mut len = 0usize;
+        stack[0] = (template.node_root, t_min);
+        len += 1;
+        while len > 0 {
+            len -= 1;
+            let Some(&(node_index, entry)) = stack.get(len) else { continue };
+            if entry > far {
+                continue;
+            }
+            let Some(node) = self.nodes.get(node_index) else { continue };
+            if node.is_leaf() {
+                for index in node.first..node.first + node.count {
+                    let Some(face) = self.faces.get(index) else { continue };
+                    if let Some(hit) = face.triangle.intersect(ray, t_min, far) {
+                        far = hit.t;
+                        best = Some((index, hit));
+                    }
+                }
+                continue;
+            }
+            let mut children: [(usize, f64); 2] = [(node.first, 0.0), (node.first + 1, 0.0)];
+            let mut entered = 0usize;
+            for child in [node.first, node.first + 1] {
+                let Some(child_node) = self.nodes.get(child) else { continue };
+                let Some(entry) = ray.bounds_entry(child_node.bounds, t_min, far) else { continue };
+                if let Some(slot) = children.get_mut(entered) {
+                    *slot = (child, entry);
+                    entered += 1;
+                }
+            }
+            if entered == 2 && children[0].1 > children[1].1 {
+                children.swap(0, 1);
+            }
+            for &(child, entry) in children.iter().take(entered) {
+                if let Some(slot) = stack.get_mut(len) {
+                    *slot = (child, entry);
+                    len += 1;
+                }
+            }
+        }
+        best
+    }
 }
 
-/// One face with the two numbers the build reads again and again.
+/// One build item with the two numbers the build reads again and again.
 #[derive(Clone, Copy, Debug)]
-struct Item {
-    /// The face itself.
-    face: Face,
+struct Item<T> {
+    /// The payload carried through the reorder (a face, or an instance).
+    payload: T,
     /// The box around it, measured once.
     bounds: Aabb,
-    /// The average of its vertices, which the split bins by.
+    /// The average of its geometry, which the split bins by.
     centroid: DVec3,
 }
 
+/// Reorders `items` into leaves and builds a binary binned-SAH tree over them.
+fn build_layout<T>(mut items: Vec<Item<T>>) -> (Vec<T>, Vec<Node>) {
+    let count = items.len();
+    let Some(root_bounds) = bounds_of(&items, 0, count) else {
+        return (Vec::new(), Vec::new());
+    };
+    let mut nodes = vec![Node { bounds: root_bounds, first: 0, count, axis: AXIS_NONE }];
+    // An explicit work list rather than recursion: the depth is bounded anyway, and a session
+    // thread's stack is not this crate's to spend.
+    let mut work: Vec<(usize, usize, usize, u32)> = Vec::with_capacity(64);
+    work.push((0, 0, count, 0));
+    while let Some((node_index, first, count, depth)) = work.pop() {
+        let Some(node) = nodes.get(node_index) else { continue };
+        let bounds = node.bounds;
+        if count <= MAX_LEAF || depth >= MAX_DEPTH {
+            continue;
+        }
+        let spread = centroids_range(&items, first, count);
+        let Some(split) = best_split(&items, first, count, bounds) else { continue };
+        let mid = partition(&mut items, first, count, spread, split);
+        if mid == first || mid == first + count {
+            continue;
+        }
+        let (Some(left_bounds), Some(right_bounds)) =
+            (bounds_of(&items, first, mid), bounds_of(&items, mid, first + count))
+        else {
+            continue;
+        };
+        let left = nodes.len();
+        nodes.push(Node { bounds: left_bounds, first, count: mid - first, axis: AXIS_NONE });
+        nodes.push(Node { bounds: right_bounds, first: mid, count: first + count - mid, axis: AXIS_NONE });
+        if let Some(father) = nodes.get_mut(node_index) {
+            father.first = left;
+            father.count = 0;
+            father.axis = split.axis;
+        }
+        work.push((left + 1, mid, first + count - mid, depth + 1));
+        work.push((left, first, mid - first, depth + 1));
+    }
+    (items.into_iter().map(|item| item.payload).collect(), nodes)
+}
+
+/// The box around a list of faces, or `None` when none has a finite box.
+fn faces_bounds(faces: &[Face]) -> Option<Aabb> {
+    let mut bounds: Option<Aabb> = None;
+    for face in faces {
+        let Some(face_bounds) = face.triangle.bounds() else { continue };
+        bounds = Some(bounds.map_or(face_bounds, |current: Aabb| current.union(face_bounds)));
+    }
+    bounds
+}
+
+/// The box around a box after a rigid transform, from its eight corners.
+fn transform_bounds(bounds: Aabb, transform: DMat4) -> Aabb {
+    let (min, max) = (bounds.min(), bounds.max());
+    let corners = [
+        DVec3::new(min.x, min.y, min.z),
+        DVec3::new(max.x, min.y, min.z),
+        DVec3::new(min.x, max.y, min.z),
+        DVec3::new(max.x, max.y, min.z),
+        DVec3::new(min.x, min.y, max.z),
+        DVec3::new(max.x, min.y, max.z),
+        DVec3::new(min.x, max.y, max.z),
+        DVec3::new(max.x, max.y, max.z),
+    ];
+    Aabb::of_points(corners.map(|corner| transform.transform_point3(corner))).unwrap_or(bounds)
+}
+
 /// The box around a range of faces, or `None` when the range holds none.
-fn bounds_of(items: &[Item], first: usize, end: usize) -> Option<Aabb> {
+fn bounds_of<T>(items: &[Item<T>], first: usize, end: usize) -> Option<Aabb> {
     let mut bounds: Option<Aabb> = None;
     for item in items.get(first..end).unwrap_or_default() {
         bounds = Some(bounds.map_or(item.bounds, |current: Aabb| current.union(item.bounds)));
@@ -285,12 +544,12 @@ fn surface_area(bounds: Aabb) -> f64 {
 }
 
 /// The box around the centroids of a range, which is the space a split divides.
-fn centroids_range(items: &[Item], first: usize, count: usize) -> Option<Aabb> {
+fn centroids_range<T>(items: &[Item<T>], first: usize, count: usize) -> Option<Aabb> {
     Aabb::of_points(items.iter().skip(first).take(count).map(|item| item.centroid))
 }
 
 /// The cheapest split of a node, or `None` when no split beats testing the faces where they are.
-fn best_split(items: &[Item], first: usize, count: usize, bounds: Aabb) -> Option<Split> {
+fn best_split<T>(items: &[Item<T>], first: usize, count: usize, bounds: Aabb) -> Option<Split> {
     let parent_area = surface_area(bounds);
     if parent_area <= 0.0 || parent_area.is_nan() {
         return None;
@@ -372,7 +631,7 @@ fn bin_of(value: f64, origin: f64, scale: f64) -> usize {
 }
 
 /// Reorders the range so the faces before the returned index are on the left of the split.
-fn partition(items: &mut [Item], first: usize, count: usize, spread: Option<Aabb>, split: Split) -> usize {
+fn partition<T>(items: &mut [Item<T>], first: usize, count: usize, spread: Option<Aabb>, split: Split) -> usize {
     let axis_index = usize::from(split.axis);
     let Some(spread) = spread else { return first };
     let extent = spread.max()[axis_index] - spread.min()[axis_index];
