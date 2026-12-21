@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- **File format:** A scene or part `.z3l` file written before this build (schema 59) and an interior asset library at version 1 no longer open; this build reads schema 60 and interior library version 2 only, and the checked-in golden and recipe fixtures were regenerated (U215, ADR 0383).
+
 - Box and Cylinder are presented as primitive aliases over ordinary constructive bodies and gain `object.cylinder.create` (radius, height and segments) beside `object.cuboid.create`, while the ribbon cells keep their drawing gestures; the cone pull now takes its base circle, then height (`H`), then top radius (`R`) with a cone-specific apex phantom, Enter or click advancing between steps and Escape cancelling in one scope (V7, ADR 0141 amended).
 
 - The live render now answers a camera move with a cheap raw draft at once (480 pixels, four samples, no host filter), waits one second after the hand settles before the full-quality redraw, shows the first render's first picture from sample one with a tracer warmed in the background, caches the render frame and HDRI decode, and cancels a running render at the next filter row (Y43, ADR 0380).
@@ -35,6 +37,8 @@ already says what happened; history before this file is `git log --oneline`.
 - Deleting a node that carries a contact host also detaches every surviving item bound to that host in the same revision, keeping each placement; before the fix a removed host left its bound items dangling and their next move failed with a non-finite host error (H5, ADR 0369).
 
 ### Added
+
+- A body now carries a set of contact planes instead of one: a node or part root can hold several planes (a cube top, bottom and side face), each with a stable id, origin, outward normal, tangent frame `(u, v)`, optional support/cutline and an optional primary flag; `node.contact_plane.add`, `.set`, `.remove`, `.primary` and `.clear` spend one undo entry each, mating two planes aligns anti-parallel normals (a same-direction source flips 180 degrees) and leaves in-plane slide and spin, a binding names the host, source and target plane ids and follows host motion or detaches when either plane goes, and a cutline derives its cutout against the named target plane (U215, ADR 0383).
 
 - A generated project knowledge index and `cargo xtask kb <words>` lookup now search every registered command, class row, map row, ADR, domain chapter and skill offline and print ranked anchors, source paths and citations; `cargo xtask kb --write` regenerates `docs/knowledge/index.md`, `cargo xtask kb --check` runs in the gate, and `.pi/skills/project-knowledge/SKILL.md` documents the procedure (P36, ADR 0382).
 
