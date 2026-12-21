@@ -1816,6 +1816,9 @@ impl App {
             HeaderAction::Render => {
                 let document = self.tabs.active_mut();
                 document.render_open = !document.render_open;
+                if !document.render_open {
+                    document.forget_render_frame();
+                }
             }
             HeaderAction::CloseTab(id) => self.close_tab(id, lang),
         }
@@ -2886,8 +2889,20 @@ impl App {
     /// button is pressed and cloned into the worker, so an edit made while it runs does not change the
     /// image under it (ADR 0210, ADR 0211).
     fn render_page(&mut self, ui: &mut egui::Ui) {
+        self.tabs.active_mut().render_place.warm(self.render_state.as_ref());
         let lang = ui::language(ui.ctx());
-        let (scene, camera_free, cameras, camera_selected, camera_size, camera_base, lights, regions, environment) = {
+        let (
+            scene,
+            camera_free,
+            cameras,
+            camera_selected,
+            camera_size,
+            camera_base,
+            lights,
+            regions,
+            region_frame,
+            environment,
+        ) = {
             let document = self.tabs.active();
             let project = document.session.project();
             let mut cameras: Vec<ui::render_page::CameraOption> = project
@@ -2912,6 +2927,10 @@ impl App {
                 ui::render_page::CameraChoice::View => None,
             };
             let camera_base = render_camera_base(project, document.camera(), camera_selected);
+            // Y44: the Region area's box projected by the camera the render uses, for the frame the
+            // Render place draws around the chosen node.
+            let region_camera = document.render_place.camera_for(camera_base);
+            let region_frame = document.render_place.region_frame(region_camera, Some(project));
             let flags = document.editor.flags();
             let lights: Vec<ui::render_page::LightOption> = project
                 .query(&model::NodeQuery::any().with_kind(model::StructuralKind::Light))
@@ -2968,6 +2987,7 @@ impl App {
                 camera_base,
                 lights,
                 regions,
+                region_frame,
                 project.environment().clone(),
             )
         };
@@ -2986,6 +3006,7 @@ impl App {
                 cameras: &cameras,
                 lights: &lights,
                 regions: &regions,
+                region_frame,
                 camera_selected,
                 camera_size,
                 camera_free,
@@ -3056,7 +3077,11 @@ impl App {
             }
             Some(ui::render_page::Action::SetMode(mode)) => self.tabs.active_mut().render_place.set_mode(mode),
             Some(ui::render_page::Action::ResetCamera) => self.tabs.active_mut().render_place.reset_camera(),
-            Some(ui::render_page::Action::Close) => self.tabs.active_mut().render_open = false,
+            Some(ui::render_page::Action::Close) => {
+                let document = self.tabs.active_mut();
+                document.render_open = false;
+                document.forget_render_frame();
+            }
             None => {}
         }
     }
@@ -3095,8 +3120,10 @@ impl App {
         document.render_place.set_light_bases(light_bases);
         document.render_place.set_plan(plan);
         let state = self.render_state.clone();
-        match crate::environment_load::load_environment_map(document.path(), document.session.project().environment()) {
-            Ok(map) => document.render_place.set_environment_map(map),
+        let scene_path = document.path().map(std::path::Path::to_path_buf);
+        let environment = document.session.project().environment().clone();
+        match document.render_place.prepare_environment(scene_path.as_deref(), &environment) {
+            Ok(()) => {}
             Err(reason) => {
                 document.render_place.failed(reason);
                 return;
@@ -3136,8 +3163,10 @@ impl App {
             (camera, project.revision().get())
         };
         let state = self.render_state.clone();
-        match crate::environment_load::load_environment_map(document.path(), document.session.project().environment()) {
-            Ok(map) => document.render_place.set_environment_map(map),
+        let scene_path = document.path().map(std::path::Path::to_path_buf);
+        let environment = document.session.project().environment().clone();
+        match document.render_place.prepare_environment(scene_path.as_deref(), &environment) {
+            Ok(()) => {}
             Err(reason) => {
                 log::warn!(target: "z3l::shell", "the camera draft has no environment map: {reason}");
                 return;

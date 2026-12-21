@@ -328,6 +328,32 @@ the other 926), and a preview moving the 64 drawables of the 635-node group `125
 sphere field; the renderer's `SlotCache` keys unchanged buffers by mesh, transform and colour
 (X57), and a group preview rebuilds only the drawables whose transforms changed.
 
+### 1.3 A live render
+
+Y43 measured the Render place's live Camera mode on the demonstration scene in the development
+profile, best of the probe `interactive_and_first_render_timings_meet_the_budget`
+(`app/src/render_place.rs`; run with `-- --ignored --nocapture`). The first render is 880 × 600 at
+8 samples unless stated; the numbers are the host-side budget the UI sees, not a print benchmark.
+
+| Cost | Before Y43 | After Y43 | Budget |
+|---|---|---|---|
+| Interactive draft latency per camera move | 150–260 ms | 27–55 ms | ≤ 100 ms |
+| First full render's first picture (one sample) | 1.6–2.3 s | 45–55 ms | ≤ 150 ms |
+| Preview after moving during a running 64-sample render | cancelled only after 0.5–1 s host filter | 48–141 ms | ≤ 250 ms |
+| Worst headless UI frame during a draft or full run | — | 0.4–0.5 ms | ≤ 33 ms |
+
+The old draft paid the split direct/indirect à-trous filter on the host for every pointer move
+(the GPU trace was a minor part); the new draft is 480 pixels at 4 raw samples and the raw run
+skips the host filter (`final::job::run` passes zero levels when Denoise is off). `Tracer::new`
+plus the driver's first dispatch costs about 1.5–1.7 s when cold, so the document opens a
+background warm thread that also traces one 16 × 16 sample of an empty frame; the worker joins it
+and the first real picture arrives with the settled pipeline. `Checkpoints` publishes sample 1 at
+once. The full redraw waits `FULL_REDRAW_DELAY = 1000 ms` after the hand settles, and the host
+filter checks the cancel flag per row and between à-trous levels so a new gesture stops a running
+render at the next row instead of the end of the picture. `Document::render_frame` returns a cached
+`Arc<SceneFrame>` keyed by the document state, and the HDRI map is decoded only when its path or
+setting moves.
+
 ## 2. Memory layout and alignment
 
 ### 2.1 The four mechanisms, and what each is good for

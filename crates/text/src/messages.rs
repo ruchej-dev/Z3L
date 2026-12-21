@@ -1223,6 +1223,7 @@ messages! {
     ],
     RenderModeView = ["View", "Просмотр"],
     RenderModeCamera = ["Camera", "Камера"],
+    RenderModeRegion = ["Region", "Область"],
     RenderModeViewHint = [
         "Move and zoom the picture; the camera and the render stay as they are",
         "Двигать и приближать картинку; камера и рендер не меняются"
@@ -1231,9 +1232,17 @@ messages! {
         "Orbit the scene; releasing the drag redraws the picture",
         "Вращать сцену; после отпускания изображение перерисуется"
     ],
+    RenderModeRegionHint = [
+        "Drag a rectangle on the picture to set the render area; the Frame card fields follow, Escape cancels the drag",
+        "Проведите прямоугольник по изображению, чтобы задать область рендера; поля карточки «Кадр» следуют за ней, Escape отменяет"
+    ],
     RenderViewHint = [
         "Drag to move the picture, wheel to zoom",
         "Тяните, чтобы двигать картинку, колесом — приблизить"
+    ],
+    RenderRegionHint = [
+        "Drag a rectangle to set the render area; wheel zooms, right-drag moves the picture",
+        "Проведите прямоугольник, чтобы задать область рендера; колесо приближает, правая кнопка двигает картинку"
     ],
     RenderDraftBadge = ["Draft preview", "Черновик"],
     RenderDraftNote = [

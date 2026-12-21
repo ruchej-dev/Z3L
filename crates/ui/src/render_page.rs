@@ -619,6 +619,27 @@ impl Settings {
         self.crop_height = self.crop_height.min(bounds.max_side);
     }
 
+    /// Makes `rect` the crop area and selects it (Y44): a region drag writes the same four fields
+    /// the Frame card edits, so the frame and the fields stay one value.
+    pub fn set_crop_rect(&mut self, rect: FrameRect) {
+        self.area = RenderArea::Crop;
+        self.crop_x = rect.x;
+        self.crop_y = rect.y;
+        self.crop_width = rect.width;
+        self.crop_height = rect.height;
+    }
+
+    /// The rectangle of the frame the page draws as the active area, if one is chosen (Y44).
+    fn area_rect(&self, region_frame: Option<FrameRect>) -> Option<FrameRect> {
+        match self.area {
+            RenderArea::Full => None,
+            RenderArea::Crop => {
+                Some(FrameRect { x: self.crop_x, y: self.crop_y, width: self.crop_width, height: self.crop_height })
+            }
+            RenderArea::Region => region_frame,
+        }
+    }
+
     /// Why the chosen crop or region cannot be rendered, as a readable sentence (Y28).
     ///
     /// A rectangle outside the frame or with a side under the tracer's floor, and a region with no
@@ -683,6 +704,49 @@ pub struct Picture {
     /// The picture's width in pixels.
     pub width: u32,
     /// The picture's height in pixels.
+    pub height: u32,
+    /// Where these pixels sit inside the render frame (Y44).
+    pub frame: PictureFrame,
+}
+
+/// The rectangle of the full render frame a shown picture covers, in frame pixels (Y44).
+///
+/// A whole-frame picture covers the full frame; a crop or region run's picture covers the requested
+/// rectangle, so a drag or the drawn area frame maps through the picture's own cover rather than
+/// assuming the picture is always the whole frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PictureFrame {
+    /// The first frame column the picture covers.
+    pub x: u32,
+    /// The first frame row the picture covers.
+    pub y: u32,
+    /// The width the picture covers, in frame pixels.
+    pub width: u32,
+    /// The height the picture covers, in frame pixels.
+    pub height: u32,
+    /// The full render frame's width in pixels.
+    pub frame_width: u32,
+    /// The full render frame's height in pixels.
+    pub frame_height: u32,
+}
+
+impl PictureFrame {
+    /// The whole frame `width × height`, with the picture covering all of it.
+    pub const fn full(width: u32, height: u32) -> Self {
+        Self { x: 0, y: 0, width, height, frame_width: width, frame_height: height }
+    }
+}
+
+/// A rectangle of the full render frame, in whole pixels from its top-left corner (Y44).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FrameRect {
+    /// The first column.
+    pub x: u32,
+    /// The first row.
+    pub y: u32,
+    /// The width.
+    pub width: u32,
+    /// The height.
     pub height: u32,
 }
 
@@ -763,6 +827,9 @@ pub enum PictureMode {
     View,
     /// Orbit, pan and zoom the render's own camera; a draft preview follows and release redraws.
     Camera,
+    /// Drag a rectangle over the picture to set the render area (Y44); right-drag still pans and
+    /// the wheel still zooms the picture.
+    Region,
 }
 
 /// One scene camera the render place can draw from.
@@ -830,11 +897,53 @@ pub struct PictureView {
     pub zoom: f32,
     /// Pan offset from the room's centre, in screen points.
     pub pan: egui::Vec2,
+    /// The live region drag, if one is in progress (Y44).
+    drag: Option<RegionDrag>,
+}
+
+/// The area settings before a region drag, so Escape restores them bit for bit (Y44).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct RegionBaseline {
+    area: RenderArea,
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+}
+
+impl RegionBaseline {
+    /// Captures the page's current area settings.
+    fn of(settings: &Settings) -> Self {
+        Self {
+            area: settings.area,
+            x: settings.crop_x,
+            y: settings.crop_y,
+            width: settings.crop_width,
+            height: settings.crop_height,
+        }
+    }
+
+    /// Puts the captured area settings back.
+    fn restore(self, settings: &mut Settings) {
+        settings.area = self.area;
+        settings.crop_x = self.x;
+        settings.crop_y = self.y;
+        settings.crop_width = self.width;
+        settings.crop_height = self.height;
+    }
+}
+
+/// One Region tool drag: where the pointer pressed and the area to return to on escape (Y44).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct RegionDrag {
+    anchor: egui::Pos2,
+    baseline: RegionBaseline,
+    cancelled: bool,
 }
 
 impl Default for PictureView {
     fn default() -> Self {
-        Self { zoom: 1.0, pan: egui::Vec2::ZERO }
+        Self { zoom: 1.0, pan: egui::Vec2::ZERO, drag: None }
     }
 }
 
@@ -843,6 +952,28 @@ impl PictureView {
     pub fn fit(&mut self) {
         self.zoom = 1.0;
         self.pan = egui::Vec2::ZERO;
+    }
+
+    /// Cancels a live region drag and restores the area it started from; returns whether a drag
+    /// was active (Y44). The drag stays suppressed until the pointer is released.
+    pub fn cancel_region_drag(&mut self, settings: &mut Settings) -> bool {
+        let Some(drag) = self.drag.as_mut() else {
+            return false;
+        };
+        if !drag.cancelled {
+            drag.baseline.restore(settings);
+            drag.cancelled = true;
+        }
+        true
+    }
+
+    /// Forgets a region drag whose pointer the page no longer follows (Y44).
+    pub fn clear_region_drag(&mut self, settings: &mut Settings) {
+        if let Some(drag) = self.drag.take()
+            && !drag.cancelled
+        {
+            drag.baseline.restore(settings);
+        }
     }
 
     /// Sets the picture to one image pixel per screen pixel at the display's scale.
@@ -920,6 +1051,9 @@ pub struct Page<'a> {
     pub lights: &'a [LightOption],
     /// Every scene node the region selector can frame, in tree order (Y28).
     pub regions: &'a [RegionOption],
+    /// The rectangle the chosen region node projects to in the frame, when Region is selected
+    /// (Y44); the shell computes it from the camera and project.
+    pub region_frame: Option<FrameRect>,
     /// The camera the render is currently from.
     pub camera_selected: CameraChoice,
     /// The chosen authored camera's own pixel frame, when the choice is a scene camera.
@@ -1089,6 +1223,7 @@ pub fn show(ui: &mut Ui, page: Page<'_>) -> Option<Action> {
         cameras,
         lights,
         regions,
+        region_frame,
         camera_selected,
         camera_size,
         camera_free,
@@ -1129,9 +1264,11 @@ pub fn show(ui: &mut Ui, page: Page<'_>) -> Option<Action> {
         if let Some(next) = picture_toolbar(ui, toolbar_rect(area), picture, base, mode, view, ppp, lang) {
             action = Some(next);
         }
-        if let Some(rect) = paint_picture(ui, room, base, picture, draft, view, lang)
+        if let Some(rect) = paint_picture(ui, room, base, picture, draft, view, settings, region_frame, lang)
             && let Some(base) = base
-            && let Some(next) = picture_navigation(ui, rect, room, base, mode, view)
+            && let Some(picture) = picture
+            && let Some(next) =
+                picture_navigation(ui, rect, room, base, mode, PictureInput { settings, bounds, view, picture })
         {
             action = Some(next);
         }
@@ -1163,9 +1300,14 @@ pub fn show(ui: &mut Ui, page: Page<'_>) -> Option<Action> {
         );
     });
     if ui.ctx().input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-        // Escape leaves the camera mode first and the place second: a person who turned the view by
-        // accident should not lose the render place with one key (U167).
-        action = Some(if mode == PictureMode::Camera { Action::SetMode(PictureMode::View) } else { Action::Close });
+        // Escape cancels a live region drag first, then leaves the active tool mode, then the place:
+        // a person who turned the view or armed the region tool by accident should not lose the
+        // render place with one key (U167, Y44).
+        if mode == PictureMode::Region && view.cancel_region_drag(settings) {
+            action = None;
+        } else {
+            action = Some(if mode == PictureMode::View { Action::Close } else { Action::SetMode(PictureMode::View) });
+        }
     }
     if stage.is_running() {
         // The counter moves on the worker's thread; the page asks for the next frame itself so the
@@ -1252,7 +1394,7 @@ fn native_window(room: egui::Rect, width: u32, height: u32, pixels_per_point: f3
     if shrink < 1.0 { egui::Rect::from_center_size(rect.center(), rect.size() * shrink) } else { rect }
 }
 
-/// The strip above the picture: View / Camera on the left, Fit / 1:1 and the camera reset beside it.
+/// The strip above the picture: View / Camera / Region on the left, Fit / 1:1 beside them.
 #[allow(clippy::too_many_arguments)]
 fn picture_toolbar(
     ui: &mut Ui,
@@ -1270,6 +1412,7 @@ fn picture_toolbar(
         |ui| {
             ui.set_clip_rect(ui.clip_rect().intersect(rect));
             ui.spacing_mut().item_spacing.x = theme::STEP * 1.5;
+            let has_picture = picture.is_some() && base.is_some();
             let view_mode = ui
                 .add(
                     egui::Button::new(Message::RenderModeView.text(lang))
@@ -1290,8 +1433,23 @@ fn picture_toolbar(
             if camera_mode.clicked() {
                 action = Some(Action::SetMode(PictureMode::Camera));
             }
+            // Y44: the region tool drags a rectangle over the picture; without a picture there is
+            // nothing to drag over, so it is disabled with the same reason Fit carries.
+            let region_mode = ui.add_enabled(
+                has_picture,
+                egui::Button::new(Message::RenderModeRegion.text(lang))
+                    .selected(mode == PictureMode::Region)
+                    .min_size(egui::vec2(0.0, TOOLBAR_HEIGHT)),
+            );
+            let region_mode = if has_picture {
+                region_mode.on_hover_text(Message::RenderModeRegionHint.text(lang))
+            } else {
+                region_mode.on_disabled_hover_text(Message::RefusalRenderNoPicture.text(lang))
+            };
+            if region_mode.clicked() {
+                action = Some(Action::SetMode(PictureMode::Region));
+            }
             theme::divider_of_height(ui, TOOLBAR_HEIGHT - theme::STEP * 2.0);
-            let has_picture = picture.is_some() && base.is_some();
             let fit = ui.add_enabled(
                 has_picture,
                 egui::Button::new(Message::RenderPreviewFit.text(lang)).min_size(egui::vec2(0.0, TOOLBAR_HEIGHT)),
@@ -1325,6 +1483,11 @@ fn picture_toolbar(
 
 /// Paints the picture in its room, or the word that says there is none yet, and returns the
 /// rectangle the picture occupies.
+///
+/// Since Y44 the active render area is drawn over the picture: the area the next run will render is
+/// outlined and the rest of the picture is dimmed, and the drawing follows the Frame card's fields
+/// as they are typed or dragged.
+#[allow(clippy::too_many_arguments)]
 fn paint_picture(
     ui: &Ui,
     room: egui::Rect,
@@ -1332,6 +1495,8 @@ fn paint_picture(
     picture: Option<Picture>,
     draft: bool,
     view: &PictureView,
+    settings: &Settings,
+    region_frame: Option<FrameRect>,
     lang: text::Lang,
 ) -> Option<egui::Rect> {
     let Some(picture) = picture else {
@@ -1349,6 +1514,9 @@ fn paint_picture(
     let painter = ui.painter().with_clip_rect(room);
     let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
     painter.image(picture.texture, rect, uv, theme::picture(ui));
+    if let Some(area) = settings.area_rect(region_frame) {
+        paint_render_area(ui, &painter, rect, effective_frame(&picture, settings), area);
+    }
     if draft {
         // A draft is temporary and visibly not the plate: the badge says so while the camera moves.
         let font = egui::FontId::proportional(11.0);
@@ -1370,23 +1538,151 @@ fn paint_picture(
     Some(rect)
 }
 
+/// The picture's own cover of the frame when it still describes the same frame size; a picture of
+/// another frame size (the settings moved after it was drawn) is treated as the whole frame (Y44).
+fn effective_frame(picture: &Picture, settings: &Settings) -> PictureFrame {
+    let frame = picture.frame;
+    let width = settings.width.max(1);
+    let height = settings.height.max(1);
+    if frame.width > 0 && frame.height > 0 && frame.frame_width == width && frame.frame_height == height {
+        frame
+    } else {
+        PictureFrame::full(width, height)
+    }
+}
+
+/// Maps a frame-pixel rectangle to screen points inside the shown picture, clipped to what the
+/// picture covers; `None` when the rectangle lies outside the picture (Y44).
+fn frame_to_screen(picture_rect: egui::Rect, coverage: PictureFrame, rect: FrameRect) -> Option<egui::Rect> {
+    let coverage_width = coverage.width.max(1);
+    let coverage_height = coverage.height.max(1);
+    let coverage_right = coverage.x.checked_add(coverage_width)?;
+    let coverage_bottom = coverage.y.checked_add(coverage_height)?;
+    let right = rect.x.checked_add(rect.width)?;
+    let bottom = rect.y.checked_add(rect.height)?;
+    let left = rect.x.max(coverage.x);
+    let top = rect.y.max(coverage.y);
+    let right = right.min(coverage_right);
+    let bottom = bottom.min(coverage_bottom);
+    if right <= left || bottom <= top {
+        return None;
+    }
+    let x_of = |column: u32| {
+        let fraction = (column.saturating_sub(coverage.x)) as f32 / coverage_width as f32;
+        picture_rect.left() + fraction * picture_rect.width()
+    };
+    let y_of = |row: u32| {
+        let fraction = (row.saturating_sub(coverage.y)) as f32 / coverage_height as f32;
+        picture_rect.top() + fraction * picture_rect.height()
+    };
+    Some(egui::Rect::from_min_max(egui::pos2(x_of(left), y_of(top)), egui::pos2(x_of(right), y_of(bottom))))
+}
+
+/// The frame-pixel rectangle a drag between `from` and `to` selects on the shown picture (Y44).
+///
+/// The drag is clamped to the picture and the frame and keeps at least `min_side` pixels on each
+/// side, so a small drag still produces a rectangle the tracer accepts. `None` when the picture
+/// has no size.
+fn drag_frame_rect(
+    picture_rect: egui::Rect,
+    coverage: PictureFrame,
+    from: egui::Pos2,
+    to: egui::Pos2,
+    frame_width: u32,
+    frame_height: u32,
+    min_side: u32,
+) -> Option<FrameRect> {
+    if !picture_rect.is_positive() || frame_width == 0 || frame_height == 0 {
+        return None;
+    }
+    let width = picture_rect.width();
+    let height = picture_rect.height();
+    let coverage_width = coverage.width.max(1) as f32;
+    let coverage_height = coverage.height.max(1) as f32;
+    let frame_point = |point: egui::Pos2| -> (f32, f32) {
+        let u = ((point.x - picture_rect.left()) / width.max(f32::EPSILON)).clamp(0.0, 1.0);
+        let v = ((point.y - picture_rect.top()) / height.max(f32::EPSILON)).clamp(0.0, 1.0);
+        (coverage.x as f32 + u * coverage_width, coverage.y as f32 + v * coverage_height)
+    };
+    let (ax, ay) = frame_point(from);
+    let (bx, by) = frame_point(to);
+    let max_x = frame_width as f32;
+    let max_y = frame_height as f32;
+    let mut left = ax.min(bx).floor().clamp(0.0, max_x) as u32;
+    let mut right = ax.max(bx).ceil().clamp(0.0, max_x) as u32;
+    let mut top = ay.min(by).floor().clamp(0.0, max_y) as u32;
+    let mut bottom = ay.max(by).ceil().clamp(0.0, max_y) as u32;
+    let min_width = min_side.max(1).min(frame_width);
+    let min_height = min_side.max(1).min(frame_height);
+    right = right.max(left.saturating_add(min_width)).min(frame_width);
+    left = left.min(right.saturating_sub(min_width));
+    bottom = bottom.max(top.saturating_add(min_height)).min(frame_height);
+    top = top.min(bottom.saturating_sub(min_height));
+    Some(FrameRect { x: left, y: top, width: right.saturating_sub(left), height: bottom.saturating_sub(top) })
+}
+
+/// Paints the frame's chosen area over the picture: everything outside it is dimmed and the area's
+/// edge takes the guide ink over a dark casing, so it reads over a bright or a dark picture (Y44).
+fn paint_render_area(
+    ui: &Ui,
+    painter: &egui::Painter,
+    picture_rect: egui::Rect,
+    coverage: PictureFrame,
+    area: FrameRect,
+) {
+    let Some(area) = frame_to_screen(picture_rect, coverage, area) else {
+        return;
+    };
+    let area = area.intersect(picture_rect);
+    if !area.is_positive() {
+        return;
+    }
+    let dim = theme::at_opacity(theme::scrim(), 55);
+    let outside = [
+        egui::Rect::from_min_max(picture_rect.min, egui::pos2(picture_rect.right(), area.top())),
+        egui::Rect::from_min_max(egui::pos2(picture_rect.left(), area.bottom()), picture_rect.max),
+        egui::Rect::from_min_max(egui::pos2(picture_rect.left(), area.top()), egui::pos2(area.left(), area.bottom())),
+        egui::Rect::from_min_max(egui::pos2(area.right(), area.top()), egui::pos2(picture_rect.right(), area.bottom())),
+    ];
+    for part in outside {
+        if part.width() > 0.0 && part.height() > 0.0 {
+            painter.rect_filled(part, egui::CornerRadius::ZERO, dim);
+        }
+    }
+    let casing = egui::Stroke::new(theme::HELPER_STROKE + 2.0, theme::scrim());
+    let edge = egui::Stroke::new(theme::HELPER_STROKE, theme::helper(ui));
+    painter.rect_stroke(area, egui::CornerRadius::ZERO, casing, egui::StrokeKind::Inside);
+    painter.rect_stroke(area, egui::CornerRadius::ZERO, edge, egui::StrokeKind::Inside);
+}
+
+/// One picture gesture's inputs besides the pointer: the settings it edits and the picture whose
+/// frame the pointer maps into (Y44).
+struct PictureInput<'a> {
+    settings: &'a mut Settings,
+    bounds: Bounds,
+    view: &'a mut PictureView,
+    picture: Picture,
+}
+
 /// The mouse gestures over the picture: a picture viewer in View mode, the render's camera in
-/// Camera mode.
+/// Camera mode, and a render-area rectangle drag in Region mode (Y44).
 ///
 /// View mode pans the frozen picture with any drag and zooms around the wheel's pointer; it never
 /// asks the shell for a camera move and never starts a render (U167). Camera mode keeps the
 /// viewport's conventions — primary drag orbits, right or Shift drag pans, the wheel zooms — and
 /// returns one move per frame; the release is its own answer so the shell redraws after the hand
 /// settles. In Camera mode the shell shows a draft preview while the hand moves and replaces it
-/// with the full render on release.
+/// with the full render on release. Region mode's primary drag writes the crop rectangle into the
+/// same settings the Frame card fields edit; right-drag pans and the wheel zooms the picture.
 fn picture_navigation(
     ui: &mut Ui,
     rect: egui::Rect,
     room: egui::Rect,
     base: egui::Rect,
     mode: PictureMode,
-    view: &mut PictureView,
+    input: PictureInput<'_>,
 ) -> Option<Action> {
+    let PictureInput { settings, bounds, view, picture } = input;
     // A zoomed picture is larger than its room; its hit area is clipped to the room so it can never
     // steal a drag or a wheel from the toolbar above or the rail beside it.
     let hit = rect.intersect(room);
@@ -1438,6 +1734,51 @@ fn picture_navigation(
             }
             None
         }
+        PictureMode::Region => {
+            if response.hovered() || response.dragged_by(egui::PointerButton::Primary) {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+            }
+            let coverage = effective_frame(&picture, settings);
+            if response.drag_started_by(egui::PointerButton::Primary) {
+                let anchor = ui.input(|input| input.pointer.press_origin()).or_else(|| response.interact_pointer_pos());
+                if let Some(anchor) = anchor {
+                    view.drag = Some(RegionDrag { anchor, baseline: RegionBaseline::of(settings), cancelled: false });
+                }
+            }
+            if response.dragged_by(egui::PointerButton::Primary)
+                && let Some(drag) = view.drag
+                && !drag.cancelled
+                && let Some(pointer) =
+                    response.interact_pointer_pos().or_else(|| ui.input(|input| input.pointer.latest_pos()))
+                && let Some(rect) = drag_frame_rect(
+                    rect,
+                    coverage,
+                    drag.anchor,
+                    pointer,
+                    settings.width,
+                    settings.height,
+                    bounds.min_side,
+                )
+            {
+                settings.set_crop_rect(rect);
+            }
+            // Egui aborts a drag when Escape is pressed, but the pointer may still be down: that
+            // is our cancel, so keep the drag state until the button is actually released (Y44).
+            if !ui.input(|input| input.pointer.primary_down()) {
+                view.drag = None;
+            }
+            if response.dragged_by(egui::PointerButton::Middle) || response.dragged_by(egui::PointerButton::Secondary) {
+                view.pan_by(delta, base, room);
+            }
+            let scroll = ui.input(|input| input.smooth_scroll_delta.y);
+            if response.hovered()
+                && scroll != 0.0
+                && let Some(pointer) = response.hover_pos()
+            {
+                view.zoom_at(pointer, (scroll * VIEW_ZOOM_PER_SCROLL_POINT).exp(), base, room);
+            }
+            None
+        }
     }
 }
 
@@ -1476,6 +1817,7 @@ fn status_row(
                     let hint = match mode {
                         PictureMode::View => Message::RenderViewHint,
                         PictureMode::Camera => Message::RenderCameraHint,
+                        PictureMode::Region => Message::RenderRegionHint,
                     };
                     (hint.text(lang).to_owned(), theme::text_dim(ui))
                 }
@@ -2420,7 +2762,7 @@ mod tests {
     }
 
     fn picture(width: u32, height: u32) -> Picture {
-        Picture { texture: egui::TextureId::Managed(7), width, height }
+        Picture { texture: egui::TextureId::Managed(7), width, height, frame: PictureFrame::full(width, height) }
     }
 
     fn run(done: u32, total: u32) -> Run {
@@ -2503,6 +2845,7 @@ mod tests {
         cameras: Vec<CameraOption>,
         lights: Vec<LightOption>,
         regions: Vec<RegionOption>,
+        region_frame: Option<FrameRect>,
         camera_selected: CameraChoice,
         camera_size: Option<model::CameraSize>,
         environment: model::Environment,
@@ -2529,6 +2872,7 @@ mod tests {
                 cameras,
                 lights: Vec::new(),
                 regions: Vec::new(),
+                region_frame: None,
                 camera_selected: CameraChoice::View,
                 camera_size: None,
                 environment: model::Environment::None,
@@ -2548,6 +2892,7 @@ mod tests {
                         cameras: &self.cameras,
                         lights: &self.lights,
                         regions: &self.regions,
+                        region_frame: self.region_frame,
                         camera_selected: self.camera_selected,
                         camera_size: self.camera_size,
                         camera_free: false,
@@ -2781,6 +3126,7 @@ mod tests {
                         cameras: &[],
                         lights: &[],
                         regions: &[],
+                        region_frame: None,
                         camera_selected: CameraChoice::View,
                         camera_size: None,
                         camera_free: false,
@@ -2788,7 +3134,12 @@ mod tests {
                         settings: &mut settings,
                         bounds: bounds(),
                         stage: &stage,
-                        picture: Some(Picture { texture, width: 1600, height: 800 }),
+                        picture: Some(Picture {
+                            texture,
+                            width: 1600,
+                            height: 800,
+                            frame: PictureFrame::full(1600, 800),
+                        }),
                         has_image: true,
                         saved: None,
                         mode: PictureMode::View,
@@ -2835,6 +3186,7 @@ mod tests {
                             cameras: &[],
                             lights: &[],
                             regions: &[],
+                            region_frame: None,
                             camera_selected: CameraChoice::View,
                             camera_size: None,
                             camera_free: false,
@@ -2862,7 +3214,12 @@ mod tests {
         // it, with no camera move and no re-render. Camera mode is the extra mode that asks the
         // shell to turn the scene, and its release is its own answer so the shell redraws once.
         let mut page = PageRun::new(Stage::Done(run(4, 4)), true);
-        page.picture = Some(Picture { texture: egui::TextureId::Managed(7), width: 1_200, height: 800 });
+        page.picture = Some(Picture {
+            texture: egui::TextureId::Managed(7),
+            width: 1_200,
+            height: 800,
+            frame: PictureFrame::full(1_200, 800),
+        });
         let start = egui::pos2(380.0, 300.0);
         let middle = egui::pos2(396.0, 311.0);
         let end = egui::pos2(414.0, 322.0);
@@ -2915,7 +3272,12 @@ mod tests {
     fn the_toolbar_switches_modes_and_fits_or_shows_one_to_one() {
         // U167: the toolbar names the two modes and offers Fit and 1:1 for the picture itself.
         let mut page = PageRun::new(Stage::Done(run(4, 4)), true);
-        page.picture = Some(Picture { texture: egui::TextureId::Managed(7), width: 1200, height: 800 });
+        page.picture = Some(Picture {
+            texture: egui::TextureId::Managed(7),
+            width: 1200,
+            height: 800,
+            frame: PictureFrame::full(1200, 800),
+        });
         assert_eq!(
             page.click(Message::RenderModeCamera.text(text::Lang::En)),
             Some(Action::SetMode(PictureMode::Camera))
@@ -3087,6 +3449,7 @@ mod tests {
                             cameras: &cameras,
                             lights: &lights,
                             regions: &[],
+                            region_frame: None,
                             camera_selected: CameraChoice::View,
                             camera_size: None,
                             camera_free: false,
@@ -3123,6 +3486,200 @@ mod tests {
                 assert!(right <= screen.x + 0.5, "mix row painted to {right} past {} in {lang:?}", screen.x);
             }
         }
+    }
+
+    #[test]
+    fn the_render_frame_maps_between_frame_pixels_and_the_shown_picture() {
+        // Y44: the area frame is in frame pixels and the picture occupies points in the room; the
+        // mapping clips to what the picture covers and maps a drag back into frame pixels.
+        let picture = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(480.0, 360.0));
+        let coverage = PictureFrame::full(64, 48);
+        let area = FrameRect { x: 16, y: 8, width: 32, height: 24 };
+        let screen = frame_to_screen(picture, coverage, area).expect("the area maps inside the picture");
+        assert!((screen.left() - 130.0).abs() < 1.0e-4, "{screen:?}");
+        assert!((screen.top() - 80.0).abs() < 1.0e-4, "{screen:?}");
+        assert!((screen.width() - 240.0).abs() < 1.0e-4, "{screen:?}");
+        assert!((screen.height() - 180.0).abs() < 1.0e-4, "{screen:?}");
+        assert_eq!(
+            frame_to_screen(picture, coverage, FrameRect { x: 64, y: 0, width: 4, height: 4 }),
+            None,
+            "an area past the frame edge has no screen rectangle"
+        );
+
+        // A cropped picture covers its own frame rectangle; the matching area fills the picture.
+        let crop = PictureFrame { x: 16, y: 8, width: 32, height: 24, frame_width: 64, frame_height: 48 };
+        let crop_picture = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 240.0));
+        let whole = frame_to_screen(crop_picture, crop, FrameRect { x: 16, y: 8, width: 32, height: 24 })
+            .expect("the crop covers the picture");
+        assert_eq!(whole, crop_picture);
+        let sub = drag_frame_rect(crop_picture, crop, egui::pos2(0.0, 0.0), egui::pos2(320.0, 240.0), 64, 48, 16)
+            .expect("a drag inside the crop maps");
+        assert_eq!(sub, FrameRect { x: 16, y: 8, width: 32, height: 24 });
+
+        // A quarter-to-three-quarters drag on the full picture is 32 x 24 at 16, 12.
+        let rect = drag_frame_rect(picture, coverage, egui::pos2(130.0, 110.0), egui::pos2(370.0, 290.0), 64, 48, 16)
+            .expect("the drag maps");
+        assert_eq!(rect, FrameRect { x: 16, y: 12, width: 32, height: 24 });
+        // A tiny drag keeps the tracer's minimum side; a drag past the picture clamps to the frame.
+        let tiny = drag_frame_rect(picture, coverage, egui::pos2(200.0, 200.0), egui::pos2(201.0, 201.0), 64, 48, 16)
+            .expect("the tiny drag maps");
+        assert!(tiny.width >= 16 && tiny.height >= 16, "{tiny:?}");
+        let edge =
+            drag_frame_rect(picture, coverage, egui::pos2(-100.0, -100.0), egui::pos2(1000.0, 1000.0), 64, 48, 16)
+                .expect("the edge drag maps");
+        assert_eq!(edge, FrameRect { x: 0, y: 0, width: 64, height: 48 });
+
+        // The settings setter writes the same four fields the Frame card edits; Region follows the
+        // shell's projected rectangle and Full draws no frame.
+        let mut settings = Settings::draft();
+        settings.width = 64;
+        settings.height = 48;
+        settings.set_crop_rect(rect);
+        assert_eq!(settings.area, RenderArea::Crop);
+        assert_eq!((settings.crop_x, settings.crop_y, settings.crop_width, settings.crop_height), (16, 12, 32, 24));
+        assert_eq!(settings.area_rect(None), Some(rect));
+        settings.area = RenderArea::Region;
+        let around = FrameRect { x: 2, y: 4, width: 20, height: 10 };
+        assert_eq!(settings.area_rect(Some(around)), Some(around));
+        assert_eq!(settings.area_rect(None), None, "a region with no node has no frame");
+        settings.area = RenderArea::Full;
+        assert_eq!(settings.area_rect(Some(around)), None);
+    }
+
+    #[test]
+    fn the_region_tool_drags_a_crop_rectangle_and_the_fields_stay_synchronized() {
+        // Y44: a primary drag in Region mode writes the crop fields live; Escape mid-drag restores
+        // the previous area, and a second Escape leaves the mode.
+        let texture = egui::TextureId::Managed(7);
+        let mut page = PageRun::new(Stage::Done(run(4, 4)), true);
+        page.settings.width = 64;
+        page.settings.height = 48;
+        page.settings.samples = 4;
+        page.settings.auto_size = false;
+        assert_eq!(
+            page.click(Message::RenderModeRegion.text(text::Lang::En)),
+            Some(Action::SetMode(PictureMode::Region))
+        );
+        page.mode = PictureMode::Region;
+        let (_, output) = page.frame(Vec::new());
+        let picture_rect = painted_with(&output, texture).into_iter().next().expect("the picture is painted");
+        let press = |pressed: bool, pos: egui::Pos2| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let start = egui::pos2(
+            picture_rect.left() + picture_rect.width() * 0.25,
+            picture_rect.top() + picture_rect.height() * 0.25,
+        );
+        let middle = picture_rect.center();
+        let end = egui::pos2(
+            picture_rect.left() + picture_rect.width() * 0.75,
+            picture_rect.top() + picture_rect.height() * 0.75,
+        );
+        let _ = page.frame(vec![egui::Event::PointerMoved(start)]);
+        let _ = page.frame(vec![press(true, start)]);
+        let _ = page.frame(vec![egui::Event::PointerMoved(middle)]);
+        assert_eq!(page.settings.area, RenderArea::Crop, "the drag selects the crop area live");
+        assert!(
+            page.settings.crop_width >= 16 && page.settings.crop_height >= 16,
+            "the live drag keeps the minimum side"
+        );
+        let _ = page.frame(vec![egui::Event::PointerMoved(end)]);
+        assert_eq!(
+            (page.settings.crop_x, page.settings.crop_y, page.settings.crop_width, page.settings.crop_height),
+            (16, 12, 32, 24),
+            "a quarter-to-three-quarters drag on 64 x 48 is 32 x 24 at 16, 12"
+        );
+        let _ = page.frame(vec![press(false, end)]);
+        assert!(page.view.drag.is_none(), "letting go ends the drag");
+
+        // A typed crop uses the same settings the frame maps: the full frame fills the picture.
+        page.settings.set_crop_rect(FrameRect { x: 0, y: 0, width: 64, height: 48 });
+        let drawn = page.settings.area_rect(None).expect("a crop area");
+        let screen = frame_to_screen(picture_rect, PictureFrame::full(64, 48), drawn).expect("maps");
+        assert_eq!(screen, picture_rect);
+
+        // Start a second drag from a known crop, then cancel it with Escape before letting go.
+        let previous = FrameRect { x: 4, y: 3, width: 32, height: 24 };
+        page.settings.set_crop_rect(previous);
+        let _ = page.frame(vec![egui::Event::PointerMoved(start)]);
+        let _ = page.frame(vec![press(true, start)]);
+        let _ = page.frame(vec![egui::Event::PointerMoved(end)]);
+        assert_ne!(
+            (page.settings.crop_x, page.settings.crop_y, page.settings.crop_width, page.settings.crop_height),
+            (previous.x, previous.y, previous.width, previous.height)
+        );
+        let escape = || egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let (action, _) = page.frame(vec![escape()]);
+        assert_eq!(action, None, "Escape cancels the drag and keeps Region mode");
+        assert_eq!(page.settings.area, RenderArea::Crop);
+        assert_eq!(
+            (page.settings.crop_x, page.settings.crop_y, page.settings.crop_width, page.settings.crop_height),
+            (previous.x, previous.y, previous.width, previous.height),
+            "the cancelled drag restored the crop before it"
+        );
+        let _ = page.frame(vec![press(false, start)]);
+        assert!(page.view.drag.is_none());
+        let (action, _) = page.frame(vec![escape()]);
+        assert_eq!(action, Some(Action::SetMode(PictureMode::View)), "the next Escape leaves Region mode");
+
+        // With no picture there is nothing to drag over, so the Region button is disabled.
+        let mut idle = PageRun::new(Stage::Idle, false);
+        assert_eq!(idle.click(Message::RenderModeRegion.text(text::Lang::En)), None);
+    }
+
+    #[test]
+    fn the_render_area_frame_dims_the_outside_and_outlines_the_chosen_rectangle() {
+        // Y44: the frame overlay paints the chosen rectangle with four outside dim fills and a
+        // casing + guide stroke, and draws nothing when the area is outside the picture.
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0));
+        let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+        let paint = |area: FrameRect| -> (usize, usize) {
+            let mut output = ctx.run_ui(input.clone(), |ui| {
+                let painter = ui.painter().with_clip_rect(screen);
+                let picture = egui::Rect::from_min_size(egui::pos2(20.0, 30.0), egui::vec2(320.0, 240.0));
+                paint_render_area(ui, &painter, picture, PictureFrame::full(64, 48), area);
+            });
+            output.textures_delta.clear();
+            let mut filled = 0;
+            let mut stroked = 0;
+            fn walk(shape: &egui::Shape, filled: &mut usize, stroked: &mut usize) {
+                match shape {
+                    egui::Shape::Rect(rect) => {
+                        if rect.fill.a() > 0 {
+                            *filled += 1;
+                        }
+                        if rect.stroke.width > 0.0 {
+                            *stroked += 1;
+                        }
+                    }
+                    egui::Shape::Vec(shapes) => {
+                        for shape in shapes {
+                            walk(shape, filled, stroked);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for clipped in &output.shapes {
+                walk(&clipped.shape, &mut filled, &mut stroked);
+            }
+            (filled, stroked)
+        };
+        let (filled, stroked) = paint(FrameRect { x: 16, y: 12, width: 32, height: 24 });
+        assert_eq!(filled, 4, "the four sides outside the area are dimmed");
+        assert_eq!(stroked, 2, "the area edge has a casing and the guide stroke");
+        let (filled, stroked) = paint(FrameRect { x: 64, y: 0, width: 8, height: 8 });
+        assert_eq!((filled, stroked), (0, 0), "an area outside the picture draws no frame");
     }
 
     #[test]
@@ -3660,6 +4217,7 @@ mod tests {
                                 cameras: &cameras,
                                 lights: &[],
                                 regions: &[],
+                                region_frame: None,
                                 camera_selected: CameraChoice::Camera(camera_id),
                                 camera_size: Some(model::CameraSize::DEFAULT),
                                 camera_free: true,
@@ -3671,6 +4229,7 @@ mod tests {
                                     texture: egui::TextureId::Managed(3),
                                     width: 2480,
                                     height: 3508,
+                                    frame: PictureFrame::full(2480, 3508),
                                 }),
                                 has_image: true,
                                 saved: Some(&saved),

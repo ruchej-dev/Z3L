@@ -3352,6 +3352,197 @@ fn a_picked_open_frame_is_painted_offscreen_with_its_outline_alone() {
 /// The camera is born 1920 x 1080 while the window is 1280 x 840, so the film is pillarboxed: the
 /// dashed frame runs full width with bands above and below it, exactly as Blender's camera frame in
 /// camera view. The picture is for the eye, not for a pixel comparison.
+/// Draws the Render place with a finished picture and a dragged render region: the chosen crop
+/// rectangle is outlined in guide ink with the outside dimmed, and the toolbar shows the Region
+/// tool active (Y44). The picture is for the eye, not for a pixel comparison.
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/render-region-frame.png"]
+fn the_render_place_draws_the_dragged_region_frame() {
+    for (variant, name) in
+        [(ThemeChoice::Dark, "render-region-frame.png"), (ThemeChoice::Light, "render-region-frame-light.png")]
+    {
+        let render_state = match render_state() {
+            Ok(render_state) => render_state,
+            Err(reason) => {
+                println!("{reason}");
+                return;
+            }
+        };
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let workspace = testkit::scratch_dir("ui-shots").join(name.replace(".png", ".json"));
+        let session = crate::scene_build::demo_session().expect("the demo session builds");
+        let mut settings = Settings::default();
+        settings.appearance.panel_opacity = 0;
+        settings.appearance.theme = variant;
+        let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, settings, session)
+            .expect("the application builds");
+        let document = app.tabs.active_mut();
+        document.render_open = true;
+        let frame = document.render_frame().expect("the demo scene has a frame");
+        let camera = document.camera();
+        let revision = document.session.project().revision().get();
+        {
+            let (render, _, _, _) = document.render_place.page_parts();
+            render.width = 320;
+            render.height = 200;
+            render.samples = 4;
+            render.auto_size = false;
+            render.global_light = true;
+            render.studio = 40.0;
+            render.denoise = false;
+        }
+        document
+            .render_place
+            .start(&ctx, Some(&render_state), frame, camera, revision)
+            .expect("the preview render starts");
+        document.render_place.wait(&ctx, Some(&render_state));
+        {
+            let (render, _, _, _) = document.render_place.page_parts();
+            render.set_crop_rect(ui::render_page::FrameRect { x: 60, y: 35, width: 180, height: 120 });
+        }
+        document.render_place.set_mode(ui::render_page::PictureMode::Region);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+        let jobs = settle(&mut app, &ctx, &render_state, screen);
+        let pixels_per_point = ctx.pixels_per_point();
+        let size = [
+            (WINDOW.x * pixels_per_point).round().max(1.0) as u32,
+            (WINDOW.y * pixels_per_point).round().max(1.0) as u32,
+        ];
+        let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the render place paints");
+        let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+        let path = directory.join(name);
+        testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+        app.tabs.active_mut().release_target();
+        let picture = Picture { width: size[0], height: size[1], rgba };
+        assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+        println!("the render place's region frame is in {}", path.display());
+    }
+}
+
+/// Draws the Render place's live camera mode twice: the cheap interactive draft while the hand
+/// turns the view, then the full settled render after the one-second debounce (Y43).
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/render-live-draft.png and render-live-settled.png"]
+fn the_live_render_shows_a_cheap_draft_and_then_the_settled_render() {
+    use std::time::{Duration, Instant};
+    for (variant, suffix) in [(ThemeChoice::Dark, ""), (ThemeChoice::Light, "-light")] {
+        let render_state = match render_state() {
+            Ok(render_state) => render_state,
+            Err(reason) => {
+                println!("{reason}");
+                return;
+            }
+        };
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let workspace = testkit::scratch_dir("ui-shots").join(format!("render-live{suffix}.json"));
+        let session = crate::scene_build::demo_session().expect("the demo session builds");
+        let mut settings = Settings::default();
+        settings.appearance.panel_opacity = 0;
+        settings.appearance.theme = variant;
+        let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, settings, session)
+            .expect("the application builds");
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+        let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+        let paint_and_write = |app: &mut App, name: &str| {
+            let jobs = settle(app, &ctx, &render_state, screen);
+            let pixels_per_point = ctx.pixels_per_point();
+            let size = [
+                (WINDOW.x * pixels_per_point).round().max(1.0) as u32,
+                (WINDOW.y * pixels_per_point).round().max(1.0) as u32,
+            ];
+            let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the render place paints");
+            let path = directory.join(name);
+            testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+            let picture = Picture { width: size[0], height: size[1], rgba };
+            assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+            println!("the live render place is in {}", path.display());
+            picture
+        };
+        let (frame, camera, revision) = {
+            let document = app.tabs.active_mut();
+            document.render_open = true;
+            let waited = Instant::now();
+            while !document.render_place.is_tracer_ready() && waited.elapsed() < Duration::from_secs(10) {
+                document.render_place.poll(&ctx, Some(&render_state));
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let frame = document.render_frame().expect("the demo scene has a frame");
+            let camera = document.camera();
+            let revision = document.session.project().revision().get();
+            {
+                let (render, _, _, _) = document.render_place.page_parts();
+                render.width = 640;
+                render.height = 400;
+                render.samples = 16;
+                render.auto_size = false;
+                render.global_light = true;
+                render.studio = 40.0;
+                render.denoise = true;
+            }
+            (frame, camera, revision)
+        };
+        {
+            let document = app.tabs.active_mut();
+            let plan = document.render_place.plan(camera, None).expect("the first plan");
+            document.render_place.set_plan(Ok(plan));
+            document
+                .render_place
+                .start(&ctx, Some(&render_state), frame.clone(), camera, revision)
+                .expect("the first full render starts");
+            document.render_place.wait(&ctx, Some(&render_state));
+            document.render_place.set_mode(ui::render_page::PictureMode::Camera);
+        }
+        // Turn the live camera and let the cheap interactive pass answer.
+        let draft_camera = {
+            let document = app.tabs.active_mut();
+            document.render_place.orbit(camera, 24.0, 9.0);
+            let camera_now = document.render_place.camera_for(camera);
+            assert!(document.render_place.take_due_draft(Instant::now()), "the camera move asks for a draft");
+            document
+                .render_place
+                .start_draft(&ctx, Some(&render_state), frame.clone(), camera_now, revision)
+                .expect("the interactive draft starts");
+            let waited = Instant::now();
+            while !document.render_place.is_draft_shown() && waited.elapsed() < Duration::from_secs(10) {
+                document.render_place.poll(&ctx, Some(&render_state));
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert!(document.render_place.is_draft_shown(), "the interactive draft is the picture");
+            camera_now
+        };
+        let draft = paint_and_write(&mut app, &format!("render-live-draft{suffix}.png"));
+        // Release the hand: the full redraw waits out its one-second debounce (Y43), then starts and
+        // settles on the full-quality picture.
+        {
+            let document = app.tabs.active_mut();
+            document.render_place.settle_camera();
+            assert!(!document.render_place.take_due_re_render(Instant::now()), "the full redraw is debounced");
+            assert!(
+                document.render_place.take_due_re_render(Instant::now() + Duration::from_millis(1100)),
+                "the full redraw is due after about a second"
+            );
+            assert!(document.render_place.is_draft_shown(), "the interactive picture holds during the full run");
+            let plan = document.render_place.plan(draft_camera, None).expect("the settled plan");
+            document.render_place.set_plan(Ok(plan));
+            document
+                .render_place
+                .start(&ctx, Some(&render_state), frame, draft_camera, revision)
+                .expect("the settled full render starts");
+            document.render_place.wait(&ctx, Some(&render_state));
+            assert!(!document.render_place.is_draft_shown(), "the settled run replaces the draft");
+        }
+        let settled = paint_and_write(&mut app, &format!("render-live-settled{suffix}.png"));
+        assert!(
+            draft.differing_pixels(&settled) > 500,
+            "the interactive draft and the settled render are visibly different pictures"
+        );
+        app.tabs.active_mut().render_place.release(&render_state);
+        app.tabs.active_mut().release_target();
+    }
+}
+
 #[test]
 #[ignore = "needs a GPU adapter; writes target/ui-shots/camera-view-passepartout.png"]
 fn the_camera_view_draws_the_render_field_as_a_dashed_frame() {

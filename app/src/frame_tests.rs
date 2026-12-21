@@ -14220,3 +14220,29 @@ fn a_bound_item_turns_only_about_its_contact_normal_with_the_host_face_highlight
     assert!((restored.translation() - before.translation()).length() < 0.05);
     assert!(2.0 * restored.rotation().z.atan2(restored.rotation().w) < 0.05);
 }
+
+#[test]
+fn the_render_frame_is_shared_until_the_document_or_visibility_moves() {
+    // Y43: the render frame is the tracer's input, shared across camera moves and draft passes
+    // until a document fact in its key moves.
+    let mut harness = Harness::new("frame-render-cache");
+    let document = harness.app.tabs.active_mut();
+    let revision = document.session.project().revision();
+    let first = document.render_frame().expect("the render frame evaluates");
+    let second = document.render_frame().expect("the second call reuses it");
+    assert!(std::sync::Arc::ptr_eq(&first, &second), "an unchanged document shares one render frame");
+    assert_eq!(document.session.project().revision(), revision, "reading the frame writes no revision");
+
+    let root = document.session.project().root().id();
+    let some = document
+        .session
+        .project()
+        .query(&model::NodeQuery::any())
+        .into_iter()
+        .find(|id| *id != root)
+        .expect("the demo scene has a node");
+    document.editor.set_hidden(some, true);
+    let hidden = document.render_frame().expect("visibility builds another frame");
+    assert!(!std::sync::Arc::ptr_eq(&first, &hidden), "a hidden node is a new tracer input");
+    assert_eq!(document.session.project().revision(), revision, "hiding is session view state");
+}
