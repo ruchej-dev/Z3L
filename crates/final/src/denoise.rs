@@ -9,26 +9,32 @@
 //!
 //! Three things travel beside a pixel's radiance. Its **variance** is tracked by the sample loop
 //! (`gpu/shader.wgsl` accumulates the sum of squares beside the sum) and is the error bar everything
-//! here reasons with. Its **guide** is what the primary ray met — the surface's albedo, the shading
-//! normal that faced it and how far away it was — and it is where an edge lives: two neighbouring
-//! pixels belong to one surface only when all three agree. The **edge-avoiding à-trous wavelet**
-//! (Dammertz et al. 2010) then widens its kernel level by level, and since Y20 the brightness stop is
-//! paired with a variance-guided stop: two noisy pixels of one surface differ by their own error bar
-//! and still average, while a converged pixel holds its edge. The default filter runs three levels;
-//! the learned denoiser refines the same variance-guided prior and restores the detail a wider kernel
-//! softens.
+//! here reasons with. Its **guide** is what the primary ray met — the surface's albedo, shading and
+//! geometric normals, distance, roughness, material id and primary shadow visibility — and it is
+//! where an edge lives: two neighbouring pixels belong to one surface only when those agree. The
+//! **edge-avoiding à-trous wavelet** (Dammertz et al. 2010) then widens its kernel level by level, and
+//! since Y20 the brightness stop is paired with a variance-guided stop: two noisy pixels of one
+//! surface differ by their own error bar and still average, while a converged pixel holds its edge.
+//! The default filter runs [`LEVELS`] levels; the learned denoiser refines the same variance-guided
+//! prior and restores the detail a wider kernel softens.
 //!
-//! The blend is ours: `α = r² / (r² + t²)`, where `r` is the pixel's own relative error and `t` is the
-//! error a catalogue image tolerates. A converged pixel keeps its raw value, so the filter leaves no
-//! permanent blur behind it — the floor a fixed blend would put under every image — and a noisy pixel
-//! takes the filtered value. The same test, `r < t` after [`MIN_SAMPLES`], is what lets the tracer
-//! retire a pixel early: one threshold, one meaning, two savings.
+//! Since Y41 direct light and diffuse indirect light are filtered apart for every render: the direct
+//! frame keeps the ordinary filter, the indirect frame is demodulated by the primary albedo
+//! ([`Frame::demodulate`]), filtered with a wider signal stop and multiplied back. The split keeps a
+//! noisy bounce from deciding how much a sharp shadow is blurred, and the extended guide keeps a
+//! shadow edge a step in its own right even on a uniform wall.
 //!
-//! What this is not: there is no temporal history (a final render is one image, not a sequence), no
-//! albedo demodulation (the guide is an edge stop, which is enough for a picture made of flat boards)
-//! and no learned model (a denoiser we cannot explain is a denoiser we cannot debug). The reference
-//! project's filter was measured before this was written — `plan/notes/Y1.md` and the note of Y4 — and
-//! its numbers are a hypothesis, not a specification.
+//! The blend is ours: `α = 1 - (t/r)²` above the target, zero at and below it, where `r` is the
+//! pixel's own relative error and `t` is [`TARGET_RELATIVE_ERROR`]. A pixel at the target error keeps
+//! its raw samples, a converged pixel under it keeps them too so the filter leaves no permanent blur,
+//! and a pixel whose quality is below the target takes the filter. The same test, `r < t` after
+//! [`MIN_SAMPLES`], is what lets the tracer retire a pixel early: one threshold, one meaning, two
+//! savings.
+//!
+//! What this is not: there is no temporal history (a final render is one image, not a sequence) and no
+//! learned model (a denoiser we cannot explain is a denoiser we cannot debug). The reference project's
+//! filter was measured before this was written — `plan/notes/Y1.md` and the note of Y4 — and its
+//! numbers are a hypothesis, not a specification.
 //!
 //! Refuses: a frame whose pixel or guide count does not match its size is a [`FinalError::Accumulation`]
 //! sentence, never a shifted image. A value that is not finite is treated as no light (a NaN radiance
@@ -39,13 +45,20 @@
 
 use crate::FinalError;
 
-/// How many à-trous levels the filter runs.
+/// How many à-trous levels the default filter runs (Y41).
 ///
-/// The noise of a path tracer is white — one pixel's error says nothing about its neighbour's — so the
-/// first level takes most of it; three levels reach sixteen pixels and, with the variance-guided stop
-/// below, take the low-frequency indirect blotches out of a thirty-two sample picture while the guide
-/// keeps every board edge and grain line. The learned denoiser refines this same prior.
-pub const LEVELS: u32 = 3;
+/// The Y36 reference bench measures one level best on its four fixtures at 32 and 64 samples
+/// (interior daylight 0.299/0.288 RMSE against 0.305/0.295 for two and 0.317/0.305 for three; the
+/// caustic through the pane 0.0130/0.0066 against 0.0135/0.0075 and 0.0140/0.0084; wood and parquet
+/// 0.00125/0.00088 against 0.00199/0.00144 and 0.00239/0.00178), but the owner's kitchen at the
+/// working 32-sample crop measures 26.72 dB at one level, 27.40 at two and 27.38 at three against the
+/// 512-sample reference (old default 27.07). Two levels therefore beat the old render on the kitchen
+/// and still beat it on every bench fixture, so two is the measured default; a diagnostic may ask
+/// for zero to [`MAX_LEVELS`].
+pub const LEVELS: u32 = 2;
+
+/// The most à-trous levels a diagnostic may ask for (Y40, Y41).
+pub const MAX_LEVELS: u32 = 3;
 
 /// The fewest samples a pixel takes before it may retire early.
 ///
@@ -55,13 +68,17 @@ pub const LEVELS: u32 = 3;
 /// black has no error bar yet either and never retires on that zero spread.
 pub const MIN_SAMPLES: u32 = 32;
 
-/// The relative error a catalogued image tolerates: a fiftieth of a code value, a fifth of a percent.
+/// The relative error at which the blend hands the pixel its raw samples (Y41).
 ///
-/// The file this crate writes has eight bits per channel, and one code value of a mid grey is about
-/// four tenths of a percent of its own light, so a fifth of a percent is under a tenth of a code value
-/// — the quantisation of the file hides it. Below this the filter stops replacing a pixel and the
-/// tracer stops tracing it: one threshold, one meaning, two savings.
-pub const TARGET_RELATIVE_ERROR: f32 = 0.002;
+/// A pixel at this error keeps the samples it was traced with; a converged pixel under it keeps
+/// them too, and a pixel whose error is above it takes `blend_weight = 1 - (t / r)²` of the filter.
+/// The old value was a fifth of a percent — the file's quantisation — which made the weight about one
+/// at every working sample count, so the filtered picture all but replaced the samples. This value is
+/// measured from the Y40 matrix at thirty-two samples: the median pixel of the studio still life
+/// carries a relative error of 3.7 % and the ninetieth percentile 8.9 %, so the blend boundary sits
+/// at 2 % and the working range lies above it — `1 - (t/r)²` is 0.71 at the median and 0.95 at the
+/// ninetieth percentile rather than 1.000 (`plan/notes/Y41.md`).
+pub const TARGET_RELATIVE_ERROR: f32 = 0.02;
 
 /// The brightness-stop sigma of the demodulated diffuse-indirect filter (Y21).
 ///
@@ -124,6 +141,28 @@ pub const SIGMA_ALBEDO: f32 = 0.012;
 /// ninety degrees keeps nothing, so a cabinet's corners are never blurred while a curved shell is.
 pub const SIGMA_NORMAL: i32 = 32;
 
+/// How fast a turn of the geometric normal stops the filter (Y41).
+///
+/// A smooth primitive's triangles turn a few degrees each, so this power is gentler than the shading
+/// normal's: ten degrees keep 0.90 of the weight, thirty keep 0.43 and a ninety-degree fold keeps
+/// nothing. The geometric normal stays beside the shading one so a bumped or mapped surface cannot
+/// hide a real geometric edge from the filter.
+pub const SIGMA_GEOMETRIC_NORMAL: i32 = 8;
+
+/// How different two roughnesses may be before they are two finishes (Y41).
+///
+/// A roughness step of 0.05 halves the weight and one of 0.25 keeps a twenty-sixth; a board and the
+/// lacquer beside it never average their radiance into one another.
+pub const SIGMA_ROUGHNESS: f32 = 0.05;
+
+/// How different two primary-vertex shadow visibilities may be before the shadow edge stops the filter
+/// (Y41).
+///
+/// Visibility is the averaged luminance of the primary shadow rays, zero blocked and one clear. A
+/// shadow step of one keeps `1 / (1 + (1 / 0.05)²) = 0.0025`, a penumbra step of a tenth keeps 0.2,
+/// and the sample noise of a visibility estimate (a few hundredths) still averages.
+pub const SIGMA_VISIBILITY: f32 = 0.05;
+
 /// How far a neighbour may sit off the plane the centre pixel's depth implies.
 ///
 /// A distance in millimetres would be wrong on a surface seen at a glancing angle, whose depth changes
@@ -164,9 +203,14 @@ const FIREFLY_FLOOR: f32 = 0.02;
 /// glass around it. Without a stop on the signal itself the filter averaged a softbox's reflection
 /// into the glass like so much noise — the blurred, low-resolution look the owner saw beside
 /// Cycles' crisp highlight (U166). The stop is relative to the brighter of the two, so it is the
-/// same on a lamp-lit board and in a dark corner, and it is wide enough that ordinary sample noise
-/// still passes through the filter.
-pub const SIGMA_RADIANCE: f32 = 0.4;
+/// same on a lamp-lit board and in a dark corner.
+///
+/// Both ends are written (Y41): a 20 % step between neighbours keeps `1 / (1 + (0.2 / 0.1)²) = 0.20`
+/// of its weight — barely a fifth, where the old `0.4` kept four fifths — while a 2 % difference of
+/// ordinary sample noise keeps `0.96`, so the variance-guided stop beside it still averages one
+/// surface. The demodulated indirect frame uses [`DEMODULATED_SIGNAL_SIGMA`] instead, because its
+/// irradiance is smooth and its noise is the signal to average.
+pub const SIGMA_RADIANCE: f32 = 0.1;
 
 /// The width of the variance-guided brightness stop in the default filter.
 ///
@@ -194,31 +238,51 @@ const RADIANCE_FLOOR: f32 = 0.02;
 /// B3-spline weights of one tap, the kernel of the à-trous pass; they sum to one.
 const KERNEL: [f32; 5] = [1.0 / 16.0, 1.0 / 4.0, 3.0 / 8.0, 1.0 / 4.0, 1.0 / 16.0];
 
-/// What the primary ray met at one pixel: the surface's albedo, its normal and its distance.
+/// What the primary ray met at one pixel: its surface, finish and shadow.
 ///
-/// This is the whole of the filter's knowledge of the scene, and it is deliberately small: a filter
-/// that knows the material stops at a paint line, and a filter that knows the geometry stops at a
-/// fold. A ray that met nothing reports the studio's own colour, its own direction and [`FAR_AWAY`].
+/// This is the whole of the filter's knowledge of the scene: the albedo, shading and geometric
+/// normals and distance say where one surface ends, the material id and roughness keep two finishes
+/// apart, and the visibility is the primary-vertex shadow term that makes a shadow edge an edge even
+/// on a uniform wall (Y41). A ray that met nothing reports the studio's own colour, its own
+/// directions, [`FAR_AWAY`], the studio's finish and zero visibility.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Guide {
     /// The linear albedo of the surface, or the studio the ray saw.
     pub albedo: [f32; 3],
     /// The shading normal that faced the ray; [`Guide::unit_normal`] makes it a unit vector.
     pub normal: [f32; 3],
+    /// The geometric normal of the face the ray met (Y41).
+    pub geometric_normal: [f32; 3],
     /// How far the primary ray travelled, in millimetres.
     pub distance: f32,
+    /// The surface's roughness after decor and noise, or the studio's own.
+    pub roughness: f32,
+    /// A stable id of the face's material: finish, coat, decor pictures and relief (Y41).
+    pub material_id: u32,
+    /// The averaged primary-vertex shadow visibility: zero blocked, one clear (Y41).
+    pub visibility: f32,
 }
 
 impl Guide {
     /// The same guide with its normal scaled to unit length, a zero vector taken as the `+Z` axis.
     pub fn unit_normal(&self) -> [f32; 3] {
-        let [x, y, z] = self.normal;
-        let length = (x * x + y * y + z * z).sqrt();
-        if !length.is_finite() || length <= 0.0 {
-            return [0.0, 0.0, 1.0];
-        }
-        [x / length, y / length, z / length]
+        unit_or_z(self.normal)
     }
+
+    /// The same for the geometric normal, a zero vector taken as the `+Z` axis.
+    pub fn unit_geometric_normal(&self) -> [f32; 3] {
+        unit_or_z(self.geometric_normal)
+    }
+}
+
+/// One normal made unit length, a zero or broken vector taken as the `+Z` axis.
+fn unit_or_z(normal: [f32; 3]) -> [f32; 3] {
+    let [x, y, z] = normal;
+    let length = (x * x + y * y + z * z).sqrt();
+    if !length.is_finite() || length <= 0.0 {
+        return [0.0, 0.0, 1.0];
+    }
+    [x / length, y / length, z / length]
 }
 
 /// One pixel's samples as the filter reads them: their mean, the variance of that mean, and how many.
@@ -354,6 +418,7 @@ impl Frame {
         // The normals are made unit once instead of once per tap, which is a square root per pixel
         // and level rather than twenty-five.
         let normals: Vec<[f32; 3]> = self.guides.iter().map(Guide::unit_normal).collect();
+        let geometric_normals: Vec<[f32; 3]> = self.guides.iter().map(Guide::unit_geometric_normal).collect();
         let variances: Vec<f32> = self.pixels.iter().map(|pixel| luminance(finite(pixel.variance)).max(0.0)).collect();
         let gradients: Vec<(f32, f32)> = (0..self.height)
             .flat_map(|y| (0..self.width).map(move |x| (x, y)))
@@ -361,7 +426,7 @@ impl Frame {
             .collect();
         let width = self.width as usize;
         // A level is one pass over the whole image and every row of it is independent, so the rows are
-        // shared out: a megapixel of three levels is a second of one core and a fraction of that on
+        // shared out: a megapixel of the configured levels is a fraction of one core's second on
         // several, and the render beside it has the frames' worth of work. A picture too small to pay
         // for a thread's own start-up keeps one thread.
         let cores = if source.len() >= PARALLEL_PIXELS {
@@ -381,6 +446,7 @@ impl Frame {
                         *slot = self.filter_at(
                             source_now,
                             &normals,
+                            &geometric_normals,
                             &variances,
                             &gradients,
                             x as u32,
@@ -516,6 +582,7 @@ impl Frame {
         &self,
         source: &[[f32; 3]],
         normals: &[[f32; 3]],
+        geometric_normals: &[[f32; 3]],
         variances: &[f32],
         gradients: &[(f32, f32)],
         x: u32,
@@ -527,6 +594,7 @@ impl Frame {
         let Some(centre_at) = self.index(x, y) else { return [0.0; 3] };
         let centre = self.guides.get(centre_at).copied().unwrap_or_default();
         let centre_normal = normals.get(centre_at).copied().unwrap_or([0.0, 0.0, 1.0]);
+        let centre_geometric = geometric_normals.get(centre_at).copied().unwrap_or([0.0, 0.0, 1.0]);
         let raw = finite(source.get(centre_at).copied().unwrap_or([0.0; 3]));
         // The depth a neighbour is compared against is the one the centre's own surface predicts, not
         // the centre's depth: on a floor seen at a glancing angle a neighbour sixteen pixels away is
@@ -559,9 +627,10 @@ impl Frame {
                 if offset_x != 0 || offset_y != 0 {
                     let other = self.guides.get(other_at).copied().unwrap_or_default();
                     let other_normal = normals.get(other_at).copied().unwrap_or([0.0, 0.0, 1.0]);
+                    let other_geometric = geometric_normals.get(other_at).copied().unwrap_or([0.0, 0.0, 1.0]);
                     weight *= edge_weight(
-                        (&centre, &centre_normal),
-                        (&other, &other_normal),
+                        (&centre, &centre_normal, &centre_geometric),
+                        (&other, &other_normal, &other_geometric),
                         (gradient_x, gradient_y),
                         (offset_x, offset_y),
                         tolerance,
@@ -639,6 +708,45 @@ impl Frame {
     }
 }
 
+/// Filters the direct and the diffuse indirect light apart and returns their sum (Y21, Y41).
+///
+/// The direct frame takes the ordinary edge-avoiding filter; the indirect frame is demodulated by
+/// the primary albedo, filtered with [`DEMODULATED_SIGNAL_SIGMA`] and multiplied back. Both frames
+/// must hold one picture's pixels and guides. The combined result is what a render writes, and a
+/// synthetic step-edge fixture calls this same function so the test measures the shipped split.
+pub fn denoise_split(
+    direct: &Frame,
+    indirect: &Frame,
+    levels: u32,
+    variance_gain: f32,
+) -> Result<Vec<[f32; 3]>, FinalError> {
+    if (direct.width, direct.height) != (indirect.width, indirect.height)
+        || direct.pixels.len() != indirect.pixels.len()
+    {
+        return Err(FinalError::MismatchedPictures {
+            width: direct.width,
+            height: direct.height,
+            other_width: indirect.width,
+            other_height: indirect.height,
+        });
+    }
+    let direct_picture = direct.denoise_with(SIGMA_RADIANCE, levels, variance_gain);
+    let (demodulated, albedo) = indirect.demodulate();
+    let indirect_picture = demodulated.denoise_with(DEMODULATED_SIGNAL_SIGMA, levels, variance_gain);
+    Ok(direct_picture
+        .iter()
+        .zip(&indirect_picture)
+        .zip(&albedo)
+        .map(|((direct, indirect), albedo)| {
+            [
+                direct[0] + indirect[0] * albedo[0],
+                direct[1] + indirect[1] * albedo[1],
+                direct[2] + indirect[2] * albedo[2],
+            ]
+        })
+        .collect())
+}
+
 /// The variance of a mean of `count` samples from the sum and the sum of squares.
 ///
 /// The unbiased estimator of the sample variance is `(Σx² − (Σx)²/n) / (n − 1)`, and the variance of
@@ -697,53 +805,70 @@ pub fn retires(count: f32, mean: [f32; 3], variance: [f32; 3]) -> bool {
     count >= MIN_SAMPLES as f32 && relative_error(mean, variance) < RETIRE_ERROR_BAR
 }
 
-/// How much of the filtered pixel replaces the raw one: `α = r² / (r² + t²)`.
+/// How much of the filtered pixel replaces the raw one: `α = 1 - (t / r)²` above the target (Y41).
 ///
-/// Zero for a converged pixel, one for a pixel whose error is far above the target, and one half at
-/// the target itself. A pixel that has taken fewer than [`MIN_SAMPLES`] has no error bar yet, and a
-/// few samples are too thin to average across a sixteen-pixel kernel: there the raw grain is shown
-/// whole rather than smeared into a blotch.
+/// At the target error the pixel keeps its samples whole (`α = 0`); a converged pixel under it keeps
+/// them too, so the filter leaves no permanent blur. A pixel whose quality is below the target — its
+/// error `r` above `t` — takes the filter, all of it when the error is far above. A pixel that has
+/// taken fewer than [`MIN_SAMPLES`] has no error bar yet, and a few samples are too thin to average
+/// across a sixteen-pixel kernel: there the raw grain is shown whole. A broken error bar and a
+/// zero-spread black pixel take the filter whole, because a sample of nothing has no grain to keep.
 pub fn blend_weight(count: u32, mean: [f32; 3], variance: [f32; 3]) -> f32 {
     if count < MIN_SAMPLES {
         return 0.0;
     }
     let error = relative_error(mean, variance);
-    let target = TARGET_RELATIVE_ERROR;
-    let (squared, tolerance) = (error * error, target * target);
-    if !squared.is_finite() {
+    if !error.is_finite() {
         return 1.0;
     }
-    (squared / (squared + tolerance)).clamp(0.0, 1.0)
+    if error <= TARGET_RELATIVE_ERROR {
+        return 0.0;
+    }
+    let ratio = TARGET_RELATIVE_ERROR / error;
+    (1.0 - ratio * ratio).clamp(0.0, 1.0)
 }
 
-/// How much a neighbouring pixel belongs to the centre one: the three guides that separate them.
+/// How much a neighbouring pixel belongs to the centre one: the guides that separate them (Y4, Y41).
 ///
-/// Three stops, each ours: the albedo's difference, the cosine between the normals raised to
-/// [`SIGMA_NORMAL`], and the distance's residual against the plane the centre's gradient predicts.
-/// Each is a rational falloff rather than an exponential, because this filter runs on the host and a
-/// picture is millions of taps: `1/(1+x)` is four operations where `exp(-x)` is thirty.
+/// The stops are ours: the albedo's difference, the cosines between the shading and the geometric
+/// normals raised to [`SIGMA_NORMAL`] and [`SIGMA_GEOMETRIC_NORMAL`], the distance's residual against
+/// the plane the centre's gradient predicts, the material id, the roughness difference and the shadow
+/// visibility difference. Each falloff is rational rather than exponential, because this filter runs
+/// on the host and a picture is millions of taps: `1/(1+x)` is four operations where `exp(-x)` is
+/// thirty.
 fn edge_weight(
-    centre: (&Guide, &[f32; 3]),
-    other: (&Guide, &[f32; 3]),
+    centre: (&Guide, &[f32; 3], &[f32; 3]),
+    other: (&Guide, &[f32; 3], &[f32; 3]),
     gradient: (f32, f32),
     offset: (i32, i32),
     tolerance: f32,
 ) -> f32 {
-    let (centre, centre_normal) = centre;
-    let (other, other_normal) = other;
+    let (centre, centre_normal, centre_geometric) = centre;
+    let (other, other_normal, other_geometric) = other;
+    if centre.material_id != other.material_id {
+        return 0.0;
+    }
     let mut difference = 0.0f32;
     for channel in 0..3 {
         difference = difference.max((centre.albedo[channel] - other.albedo[channel]).abs());
     }
     let step = difference / SIGMA_ALBEDO;
     let albedo = 1.0 / (1.0 + step * step);
-    let cosine =
-        (centre_normal[0] * other_normal[0] + centre_normal[1] * other_normal[1] + centre_normal[2] * other_normal[2])
-            .clamp(0.0, 1.0);
-    let normal = cosine.powi(SIGMA_NORMAL);
+    let normal = cosine_stop(centre_normal, other_normal, SIGMA_NORMAL);
+    let geometric = cosine_stop(centre_geometric, other_geometric, SIGMA_GEOMETRIC_NORMAL);
     let predicted = centre.distance + gradient.0 * offset.0 as f32 + gradient.1 * offset.1 as f32;
     let distance = 1.0 / (1.0 + (other.distance - predicted).abs() / tolerance);
-    albedo * normal * distance
+    let rough_step = (centre.roughness - other.roughness).abs() / SIGMA_ROUGHNESS;
+    let roughness = 1.0 / (1.0 + rough_step * rough_step);
+    let visible_step = (centre.visibility - other.visibility).abs() / SIGMA_VISIBILITY;
+    let visibility = 1.0 / (1.0 + visible_step * visible_step);
+    albedo * normal * geometric * distance * roughness * visibility
+}
+
+/// The stop of two unit normals: the cosine raised to `power`, zero when either is turned away.
+fn cosine_stop(one: &[f32; 3], other: &[f32; 3], power: i32) -> f32 {
+    let cosine = (one[0] * other[0] + one[1] * other[1] + one[2] * other[2]).clamp(0.0, 1.0);
+    cosine.powi(power)
 }
 
 /// One colour with every channel a finite non-negative number: a NaN is no light to protect.
@@ -815,7 +940,15 @@ mod tests {
 
     /// A guide of one flat surface facing the camera at `distance` millimetres.
     fn flat(albedo: f32, distance: f32) -> Guide {
-        Guide { albedo: [albedo; 3], normal: [0.0, 0.0, 1.0], distance }
+        Guide {
+            albedo: [albedo; 3],
+            normal: [0.0, 0.0, 1.0],
+            geometric_normal: [0.0, 0.0, 1.0],
+            distance,
+            roughness: 0.5,
+            material_id: 0,
+            visibility: 1.0,
+        }
     }
 
     /// A frame of `width` by `height` uniform pixels of `radiance` plus noise of `amplitude`.
@@ -971,13 +1104,18 @@ mod tests {
     }
 
     #[test]
-    fn the_blend_keeps_a_converged_pixel_and_hands_a_noisy_one_to_the_filter() {
+    fn the_blend_keeps_the_samples_at_the_target_and_hands_a_noisier_pixel_to_the_filter() {
         let mean = [0.5f32; 3];
         let width = TARGET_RELATIVE_ERROR * luminance(mean);
-        // At the target the two values are equally trusted; a tenth of it keeps almost the raw pixel.
-        assert!((blend_weight(64, mean, [width * width; 3]) - 0.5).abs() < 1.0e-6);
-        assert!(blend_weight(64, mean, [width * 0.1 * width * 0.1; 3]) < 0.01);
-        assert!(blend_weight(64, mean, [width * 10.0 * width * 10.0; 3]) > 0.99);
+        // The target error itself keeps the samples whole (Y41); a converged pixel keeps them too.
+        assert_eq!(blend_weight(64, mean, [width * width; 3]), 0.0, "at the target the samples win");
+        assert_eq!(blend_weight(64, mean, [width * 0.5 * width * 0.5; 3]), 0.0, "and under it the samples stay");
+        assert_eq!(blend_weight(64, mean, [0.0; 3]), 0.0);
+        // Quality below the target — error above it — takes the filter, more as the error grows.
+        let twice = blend_weight(64, mean, [width * 2.0 * width * 2.0; 3]);
+        let ten_times = blend_weight(64, mean, [width * 10.0 * width * 10.0; 3]);
+        assert!((twice - 0.75).abs() < 1.0e-6, "twice the target takes three quarters: {twice}");
+        assert!(ten_times > 0.98, "ten times the target takes the filter whole: {ten_times}");
         // A pixel with no error bar yet keeps its grain, and a broken error bar takes the filter whole.
         assert_eq!(blend_weight(1, mean, [0.0; 3]), 0.0, "a one-sample picture keeps its grain, not a blotch");
         assert_eq!(blend_weight(MIN_SAMPLES - 1, mean, [0.0; 3]), 0.0);
@@ -1182,7 +1320,11 @@ mod tests {
                 guides.push(Guide {
                     albedo: [0.5; 3],
                     normal: if left { [0.0, 0.0, 1.0] } else { [1.0, 0.0, 0.0] },
+                    geometric_normal: if left { [0.0, 0.0, 1.0] } else { [1.0, 0.0, 0.0] },
                     distance: 1000.0,
+                    roughness: 0.5,
+                    material_id: 0,
+                    visibility: 1.0,
                 });
                 pixels.push(Sample { mean: [if left { 0.5 } else { 0.1 }; 3], variance: [0.0; 3], count: 256 });
             }
@@ -1363,6 +1505,113 @@ mod tests {
         );
         assert!(rms(&demodulated) < rms(&single), "and it is closer to the true radiance");
     }
+    #[test]
+    fn a_shadow_step_on_a_uniform_wall_survives_the_split_filter_while_indirect_noise_averages() {
+        // Y41's synthetic step edge: one uniform wall with a sharp shadow (the guide's visibility
+        // steps from 0 to 1 at the middle column) and noisy indirect light of the same mean on both
+        // sides. The direct and indirect frames are filtered apart — direct keeps its edge within the
+        // stated tolerance and indirect loses more than half its spread — and their sum keeps the
+        // edge even though the indirect noise was much the larger part.
+        let (width, height) = (64u32, 16u32);
+        let middle = (width / 2) as usize;
+        let mut seed = 0x4242_1337_u64;
+        let mut direct_pixels = Vec::new();
+        let mut indirect_pixels = Vec::new();
+        let mut guides = Vec::new();
+        for _y in 0..height {
+            for x in 0..width {
+                let lit = x as usize >= middle;
+                guides.push(Guide {
+                    albedo: [0.7; 3],
+                    normal: [0.0, 0.0, 1.0],
+                    geometric_normal: [0.0, 0.0, 1.0],
+                    distance: 2000.0,
+                    roughness: 0.4,
+                    material_id: 7,
+                    visibility: if lit { 1.0 } else { 0.0 },
+                });
+                let direct_value = if lit { 0.72 } else { 0.08 } + 0.004 * noise(&mut seed);
+                direct_pixels.push(Sample { mean: [direct_value; 3], variance: [0.004 * 0.004; 3], count: 64 });
+                let indirect_value = 0.30 + 0.04 * noise(&mut seed);
+                indirect_pixels.push(Sample { mean: [indirect_value; 3], variance: [0.04 * 0.04; 3], count: 64 });
+            }
+        }
+        let direct = Frame::new(width, height, direct_pixels, guides.clone()).expect("direct frame");
+        let indirect = Frame::new(width, height, indirect_pixels, guides).expect("indirect frame");
+        let zero_direct =
+            Frame::new(width, height, vec![Sample::default(); guides_len(width, height)], direct.guides().to_vec())
+                .expect("zero direct");
+        let zero_indirect =
+            Frame::new(width, height, vec![Sample::default(); guides_len(width, height)], direct.guides().to_vec())
+                .expect("zero indirect");
+        let levels = LEVELS;
+        let direct_only = denoise_split(&direct, &zero_indirect, levels, SIGMA_VARIANCE).expect("direct split");
+        let indirect_only = denoise_split(&zero_direct, &indirect, levels, SIGMA_VARIANCE).expect("indirect split");
+        let combined = denoise_split(&direct, &indirect, levels, SIGMA_VARIANCE).expect("combined split");
+        let row = 8usize;
+        let at = |picture: &[[f32; 3]], x: usize| picture[row * width as usize + x][0];
+        let raw_edge = at(direct.pixels().iter().map(|p| p.mean).collect::<Vec<_>>().as_slice(), middle + 4)
+            - at(direct.pixels().iter().map(|p| p.mean).collect::<Vec<_>>().as_slice(), middle - 4);
+        let direct_edge = at(&direct_only, middle + 4) - at(&direct_only, middle - 4);
+        let combined_edge = at(&combined, middle + 4) - at(&combined, middle - 4);
+        let raw_spread = deviation(&indirect.pixels().iter().map(|p| p.mean).collect::<Vec<_>>(), width, 8, 24, 4, 12);
+        let filtered_spread = deviation(&indirect_only, width, 8, 24, 4, 12);
+        println!(
+            "shadow step: raw edge {raw_edge:.4}, direct-only edge {direct_edge:.4}, combined edge {combined_edge:.4}; indirect spread {raw_spread:.4} -> {filtered_spread:.4}"
+        );
+        assert!(raw_edge > 0.6, "the fixture has a shadow step: {raw_edge}");
+        assert!(
+            direct_edge > raw_edge * 0.98,
+            "the direct shadow edge keeps 98 % of its contrast: {raw_edge} became {direct_edge}"
+        );
+        assert!(
+            combined_edge > raw_edge * 0.95,
+            "the combined picture keeps 95 % of the shadow edge: {raw_edge} became {combined_edge}"
+        );
+        assert!(
+            filtered_spread < raw_spread * 0.5,
+            "the indirect part loses more than half its spread: {raw_spread} became {filtered_spread}"
+        );
+    }
+
+    /// The number of pixels a `width` by `height` synthetic frame holds.
+    fn guides_len(width: u32, height: u32) -> usize {
+        (width * height) as usize
+    }
+
+    #[test]
+    fn the_extended_guide_stops_on_material_roughness_and_visibility() {
+        let base = Guide {
+            albedo: [0.5; 3],
+            normal: [0.0, 0.0, 1.0],
+            geometric_normal: [0.0, 0.0, 1.0],
+            distance: 1000.0,
+            roughness: 0.4,
+            material_id: 3,
+            visibility: 1.0,
+        };
+        let normal = [0.0, 0.0, 1.0];
+        let geometric = [0.0, 0.0, 1.0];
+        let weight = |other: Guide| {
+            edge_weight(
+                (&base, &normal, &geometric),
+                (&other, &other.unit_normal(), &other.unit_geometric_normal()),
+                (0.0, 0.0),
+                (1, 0),
+                20.0,
+            )
+        };
+        assert!((weight(base) - 1.0).abs() < 1.0e-6, "an identical guide keeps the whole weight");
+        assert_eq!(weight(Guide { material_id: 4, ..base }), 0.0, "another material is another surface");
+        assert!(weight(Guide { roughness: 0.6, ..base }) < 0.25, "a roughness step of 0.2 stops most of the weight");
+        assert!(weight(Guide { visibility: 0.0, ..base }) < 0.01, "a hard shadow visibility step stops the filter");
+        assert_eq!(
+            weight(Guide { geometric_normal: [0.0, 1.0, 0.0], ..base }),
+            0.0,
+            "a geometric fold is a surface edge even under one shading normal"
+        );
+    }
+
     #[test]
     fn zero_filter_levels_returns_the_samples_unchanged_even_with_a_spike() {
         // A bright spike is what the firefly guard would change; level zero skips both the guard
