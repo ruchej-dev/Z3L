@@ -9075,7 +9075,9 @@ fn the_settings_scene_page_edits_the_active_scenes_factory_material_defaults() {
     }
     assert!(harness.drew(board.name.as_str()), "the configured board is named");
     assert!(harness.drew(edge.name.as_str()), "the configured edge band is named");
-    let reset = harness.text_rect("Reset defaults").center();
+    let reset = harness
+        .control(egui::accesskit::Role::Button, Message::ResetSceneDefaults.text(Lang::En))
+        .expect("the Scene page offers the reset action as an icon button");
     harness.click(reset, egui::PointerButton::Primary);
     harness.settle();
     assert!(harness.app.tabs.active().scene_settings().panel.is_empty(), "Reset clears all three defaults");
@@ -9324,11 +9326,23 @@ fn the_settings_view_page_scrolls_to_the_selection_group_and_offers_its_controls
         harness.run(vec![egui::Event::PointerMoved(page), wheel(-240.0)]);
         harness.settle();
     }
-    for text in ["Selection", "Outline width", "Selection colour", "Reset selection"] {
-        assert!(harness.drew(text), "the scrolled View page draws `{text}`");
+    // The Selection group is one of the rare groups folded at the bottom of the View page.
+    let header = harness.text_rect(Message::SelectionHeading.text(Lang::En)).center();
+    harness.click(header, egui::PointerButton::Primary);
+    harness.settle();
+    for _ in 0..4 {
+        harness.run(vec![egui::Event::PointerMoved(page), wheel(-240.0)]);
+        harness.settle();
+    }
+    for text in ["Outline width", "Selection colour"] {
+        assert!(harness.drew(text), "the opened Selection group draws `{text}`");
         let rect = harness.text_rect(text);
         assert!(screen().contains_rect(rect), "`{text}` is on screen after scrolling: {rect:?}");
     }
+    assert!(
+        harness.control(egui::accesskit::Role::Button, Message::ResetSelection.text(Lang::En)).is_some(),
+        "the Selection reset is an icon button with an accessible label"
+    );
     assert!(harness.drew("1.5"), "the default outline width is shown in its field");
     assert_eq!(harness.revision(), revision, "reading the Selection group writes no document");
 }
@@ -9781,12 +9795,17 @@ fn a_remembered_address_is_one_click_away_from_the_settings_page() {
         harness.run(vec![egui::Event::PointerMoved(egui::pos2(760.0, 420.0)), wheel.clone()]);
         harness.settle();
     }
+    // The consent list is a rare group, folded at the bottom of the Assistant page (U231).
+    let header = harness.text_rect(Message::AssistantConsentList.text(Lang::En)).center();
+    harness.click(header, egui::PointerButton::Primary);
+    harness.settle();
+    for _ in 0..4 {
+        harness.run(vec![egui::Event::PointerMoved(egui::pos2(760.0, 420.0)), wheel.clone()]);
+        harness.settle();
+    }
     let point = harness
-        .drawn_rects
-        .iter()
-        .find(|(_, text)| text == Message::AssistantConsentUse.text(Lang::En))
-        .map(|(rect, _)| rect.center())
-        .expect("the remembered list draws *Use again*");
+        .control(egui::accesskit::Role::Button, Message::AssistantConsentUse.text(Lang::En))
+        .expect("the remembered list draws *Use again* as an icon button");
     harness.click(point, egui::PointerButton::Primary);
     harness.frame();
     assert_eq!(harness.app.settings.assistant.endpoint, remembered, "the remembered address is back in the field");

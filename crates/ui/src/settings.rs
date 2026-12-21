@@ -27,6 +27,28 @@ use crate::{theme, ui_scale};
 /// The settings schema this build writes and reads.
 pub const SETTINGS_VERSION: u32 = 1;
 
+/// The fixed width of the Settings modal content, in points (U231).
+///
+/// The modal never follows its page: every section, language and scrollbar state draws inside this
+/// rectangle, clamped only when the window itself is narrower than the modal.
+pub const SETTINGS_WIDTH: f32 = 860.0;
+
+/// The fixed height of the Settings modal content, in points (U231).
+pub const SETTINGS_HEIGHT: f32 = 620.0;
+
+/// The fixed navigation column width, in points (U231).
+const SETTINGS_NAV_WIDTH: f32 = 170.0;
+
+/// Gutter reserved for the page scrollbar, in points, so its appearance never changes the width of
+/// the page or the modal (U231).
+const SETTINGS_SCROLL_GUTTER: f32 = 16.0;
+
+/// The height reserved for the title row and its separator, in points (U231).
+const SETTINGS_HEADER_HEIGHT: f32 = 48.0;
+
+/// The shortest a page body may shrink to on a tiny window, in points (U231).
+const SETTINGS_MIN_BODY: f32 = 140.0;
+
 /// The smallest grid step the settings offer, in millimetres.
 pub const MIN_GRID_STEP_MM: u32 = 1;
 
@@ -1309,16 +1331,12 @@ fn migrate_accent(value: &mut serde_json::Value) {
 /// Which section of the settings window is open.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SettingsSection {
-    /// Theme, palette, accent and UI scale.
+    /// Theme, palette, accent, language, scale, icons and the side panels.
     #[default]
     Appearance,
-    /// Display style, grid, edges and opening view.
+    /// View defaults, grid, snapping, gizmos, cursor, display and selection.
     Viewport,
-    /// Which side panels are shown and how opaque the chrome is.
-    Panels,
-    /// How an imported model is read.
-    Files,
-    /// The active scene's factory material defaults (U225).
+    /// The active scene's factory material defaults and the rare file-import tolerance.
     Scene,
     /// The shortcut table.
     Shortcuts,
@@ -1327,17 +1345,14 @@ pub enum SettingsSection {
 }
 
 impl SettingsSection {
-    /// Every section in the order the window lists them.
-    pub const ALL: [Self; 7] =
-        [Self::Appearance, Self::Viewport, Self::Panels, Self::Files, Self::Scene, Self::Shortcuts, Self::Assistant];
+    /// Every section in the order the window lists them, frequent sections first (U231).
+    pub const ALL: [Self; 5] = [Self::Appearance, Self::Viewport, Self::Scene, Self::Shortcuts, Self::Assistant];
 
     /// The user-visible name.
     pub const fn label(self) -> Message {
         match self {
             Self::Appearance => Message::SectionAppearance,
             Self::Viewport => Message::SectionViewport,
-            Self::Panels => Message::SectionPanels,
-            Self::Files => Message::SectionFiles,
             Self::Scene => Message::SectionScene,
             Self::Shortcuts => Message::SectionShortcuts,
             Self::Assistant => Message::SectionAssistant,
@@ -1346,7 +1361,7 @@ impl SettingsSection {
 }
 
 /// What the settings window reports back to the shell.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct SettingsOutcome {
     /// A workspace value changed and has to be applied and persisted.
     pub changed: bool,
@@ -1354,6 +1369,8 @@ pub struct SettingsOutcome {
     pub scene_changed: bool,
     /// The window asked to close.
     pub close: bool,
+    /// The outer rectangle the modal drew, for the geometry test that proves it never moves (U231).
+    pub rect: Option<egui::Rect>,
     /// The address whose model list the page asked for, if the button was pressed this frame.
     ///
     /// The page cannot ask: `ureq` lives in `mcp` and this crate may not depend on it, so the shell
@@ -1391,66 +1408,81 @@ pub fn show(
 ) -> SettingsOutcome {
     let mut outcome = SettingsOutcome::default();
     let lang = settings.appearance.language.lang();
-    // The pages outgrew the window (the Viewport page alone carries four groups), so the right
-    // column scrolls inside the modal instead of pushing its own top and bottom off the screen.
-    let page_height = (ctx.content_rect().height() - 180.0).clamp(240.0, 660.0);
+    let content = ctx.content_rect();
+    let modal_width = SETTINGS_WIDTH.min((content.width() - 32.0).max(360.0));
+    let modal_height = SETTINGS_HEIGHT.min((content.height() - 32.0).max(240.0));
+    let body_height = (modal_height - SETTINGS_HEADER_HEIGHT).max(SETTINGS_MIN_BODY);
+    let page_width = (modal_width - SETTINGS_NAV_WIDTH - theme::STEP * 3.0 - SETTINGS_SCROLL_GUTTER - 8.0).max(200.0);
     let response = Modal::new(Id::unique("settings_window")).show(ctx, |ui| {
-        ui.set_width(760.0);
+        // Reserve the exact modal rectangle in the frame, so the Modal's size follows this
+        // rectangle and never the page content inside it (U231).
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(modal_width, modal_height), egui::Sense::hover());
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(Layout::top_down(Align::LEFT)));
+        let ui = &mut child;
+        ui.set_width(modal_width);
+        ui.set_height(modal_height);
         ui.horizontal(|ui| {
             ui.heading(crate::text(ui.ctx(), Message::SettingsTitle));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button(crate::text(ui.ctx(), Message::Done)).clicked() {
+                if icon_action(ui, crate::icons::actions::CONFIRM, Message::Done, lang) {
                     outcome.close = true;
                 }
             });
         });
         ui.separator();
         ui.horizontal_top(|ui| {
-            ui.vertical(|ui| {
-                ui.set_width(150.0);
-                for entry in SettingsSection::ALL {
-                    ui.selectable_value(section, entry, entry.label().text(lang));
-                }
-            });
+            ui.allocate_ui_with_layout(
+                egui::vec2(SETTINGS_NAV_WIDTH, body_height),
+                Layout::top_down(Align::LEFT),
+                |ui| {
+                    ui.set_width(SETTINGS_NAV_WIDTH);
+                    ui.set_height(body_height);
+                    for entry in SettingsSection::ALL {
+                        ui.selectable_value(section, entry, entry.label().text(lang));
+                    }
+                },
+            );
             ui.separator();
-            ui.vertical(|ui| {
-                ui.set_min_width(540.0);
-                ui.set_min_height(420.0_f32.min(page_height));
-                egui::ScrollArea::vertical()
-                    .id_salt("settings_page")
-                    .max_height(page_height)
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        ui.set_min_width(540.0);
-                        match *section {
-                            SettingsSection::Appearance => {
-                                outcome.changed |= appearance_ui(ui, settings, lang);
-                            }
-                            SettingsSection::Viewport => {
-                                outcome.changed |= viewport_ui(ui, settings, lang);
-                            }
-                            SettingsSection::Panels => {
-                                outcome.changed |= panels_ui(ui, settings, lang);
-                            }
-                            SettingsSection::Files => {
-                                outcome.changed |= files_ui(ui, settings, lang);
-                            }
-                            SettingsSection::Scene => {
-                                if let Some(mut view) = scene {
-                                    outcome.scene_changed |= scene_ui(ui, &mut view, lang);
+            ui.allocate_ui_with_layout(
+                egui::vec2(page_width + SETTINGS_SCROLL_GUTTER, body_height),
+                Layout::top_down(Align::LEFT),
+                |ui| {
+                    ui.set_width(page_width + SETTINGS_SCROLL_GUTTER);
+                    ui.set_height(body_height);
+                    egui::ScrollArea::vertical()
+                        .id_salt("settings_page")
+                        .max_height(body_height)
+                        .min_scrolled_height(body_height)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.set_width(page_width);
+                            ui.set_max_width(page_width);
+                            match *section {
+                                SettingsSection::Appearance => {
+                                    outcome.changed |= appearance_ui(ui, settings, lang);
+                                }
+                                SettingsSection::Viewport => {
+                                    outcome.changed |= viewport_ui(ui, settings, lang);
+                                }
+                                SettingsSection::Scene => {
+                                    if let Some(mut view) = scene {
+                                        outcome.scene_changed |= scene_ui(ui, settings, &mut view, lang);
+                                    }
+                                }
+                                SettingsSection::Shortcuts => {
+                                    outcome.changed |= shortcuts_ui(ui, lang);
+                                }
+                                SettingsSection::Assistant => {
+                                    outcome.changed |=
+                                        assistant_ui(ui, settings, models, lang, &mut outcome.list_models);
                                 }
                             }
-                            SettingsSection::Shortcuts => {
-                                outcome.changed |= shortcuts_ui(ui, lang);
-                            }
-                            SettingsSection::Assistant => {
-                                outcome.changed |= assistant_ui(ui, settings, models, lang, &mut outcome.list_models);
-                            }
-                        }
-                    });
-            });
+                        });
+                },
+            );
         });
     });
+    outcome.rect = Some(response.response.rect);
     if response.should_close() {
         outcome.close = true;
     }
@@ -1460,77 +1492,100 @@ pub fn show(
     outcome
 }
 
-/// The *Appearance* page: theme, palette, accent, opacity, icons, language and scale.
+/// One icon-only action with its accessible label and hover tooltip.
+fn icon_action(ui: &mut Ui, icon: crate::icons::Icon, label: Message, lang: Lang) -> bool {
+    let text = label.text(lang);
+    crate::icons::icon_button_sized(ui, icon, 24.0, 14.0, text, true, false).clicked()
+}
+
+/// The *Appearance* page: theme, palette, accent, language, scale, icons and the side panels.
 fn appearance_ui(ui: &mut Ui, settings: &mut Settings, lang: Lang) -> bool {
     let mut changed = false;
     ui.heading(Message::SectionAppearance.text(lang));
-    ui.label(egui::RichText::new(Message::Theme.text(lang)).color(theme::text_dim(ui)));
-    ui.horizontal(|ui| {
-        for choice in ThemeChoice::ALL {
-            changed |= ui.radio_value(&mut settings.appearance.theme, choice, choice.label().text(lang)).changed();
-        }
-    });
-    ui.add_space(theme::STEP);
-    ui.label(egui::RichText::new(Message::Palette.text(lang)).color(theme::text_dim(ui)));
-    ui.horizontal(|ui| {
-        for preset in theme::ThemePreset::ALL {
-            changed |= preset_card(ui, settings, preset, lang);
-        }
-    });
-    ui.label(egui::RichText::new(Message::PaletteHint.text(lang)).small().color(theme::text_dim(ui)));
-    ui.add_space(theme::STEP);
-    ui.horizontal(|ui| {
-        ui.label(Message::Accent.text(lang));
-        // The button shows the colour the window actually draws with, so a palette's own accent is
-        // the starting point rather than a placeholder; a pick replaces it for both variants.
-        let drawn = settings.appearance.drawn_accent(ui.visuals().dark_mode).to_array();
-        let mut bytes = [drawn[0], drawn[1], drawn[2]];
-        // The colour well sizes itself from `interact_size`, which this theme keeps at zero width so
-        // a text button is as wide as its caption; a well has to be told it is a square.
-        let picked = ui
-            .scope(|ui| {
-                ui.spacing_mut().interact_size = egui::vec2(theme::HEADER_CONTROL_HEIGHT, theme::HEADER_CONTROL_HEIGHT);
-                ui.color_edit_button_srgb(&mut bytes)
+    changed |=
+        crate::section::section(ui, "settings.appearance.look", Message::SettingsGroupLook.text(lang), true, |ui| {
+            let mut changed = false;
+            ui.label(egui::RichText::new(Message::Theme.text(lang)).color(theme::text_dim(ui)));
+            ui.horizontal(|ui| {
+                for choice in ThemeChoice::ALL {
+                    changed |=
+                        ui.radio_value(&mut settings.appearance.theme, choice, choice.label().text(lang)).changed();
+                }
+            });
+            ui.add_space(theme::STEP);
+            ui.label(egui::RichText::new(Message::Palette.text(lang)).color(theme::text_dim(ui)));
+            ui.horizontal(|ui| {
+                for preset in theme::ThemePreset::ALL {
+                    changed |= preset_card(ui, settings, preset, lang);
+                }
+            });
+            ui.label(egui::RichText::new(Message::PaletteHint.text(lang)).small().color(theme::text_dim(ui)));
+            ui.add_space(theme::STEP);
+            ui.horizontal(|ui| {
+                ui.label(Message::Accent.text(lang));
+                let drawn = settings.appearance.drawn_accent(ui.visuals().dark_mode).to_array();
+                let mut bytes = [drawn[0], drawn[1], drawn[2]];
+                let picked = ui
+                    .scope(|ui| {
+                        ui.spacing_mut().interact_size =
+                            egui::vec2(theme::HEADER_CONTROL_HEIGHT, theme::HEADER_CONTROL_HEIGHT);
+                        ui.color_edit_button_srgb(&mut bytes)
+                    })
+                    .inner;
+                if picked.changed() {
+                    settings.appearance.accent = Some(bytes);
+                    changed = true;
+                }
             })
-            .inner;
-        if picked.changed() {
-            settings.appearance.accent = Some(bytes);
-            changed = true;
-        }
-    })
-    .response
-    .on_hover_text(Message::AccentHint.text(lang));
-    ui.add_space(theme::STEP);
-    ui.horizontal(|ui| {
-        ui.label(Message::IconColor.text(lang));
-        for mode in IconColor::ALL {
-            changed |= ui.radio_value(&mut settings.appearance.icon_color, mode, mode.label().text(lang)).changed();
-        }
-    });
-    ui.label(egui::RichText::new(Message::IconColorHint.text(lang)).small().color(theme::text_dim(ui)));
-    ui.add_space(theme::STEP);
-    ui.label(egui::RichText::new(Message::Language.text(lang)).color(theme::text_dim(ui)));
-    ui.horizontal(|ui| {
-        for choice in Language::ALL {
-            changed |= ui.radio_value(&mut settings.appearance.language, choice, choice.label().text(lang)).changed();
-        }
-    });
-    ui.add_space(theme::STEP);
-    // The control edits `egui`'s zoom factor and writes back the percentage it applied; the stored
-    // scale follows the live value, so the next launch opens at the scale the user sees.
-    changed |= ui_scale::show(ui, &mut settings.appearance.ui_scale).changed();
-    ui.label(egui::RichText::new(Message::ScaleHint.text(lang)).small().color(theme::text_dim(ui)));
-    ui.add_space(theme::STEP * 2.0);
-    // Reset is the way back from a colour picked by hand; it keeps the language and the scale, which
-    // are not part of the look and which the user tuned for their own screen.
-    if ui.button(Message::ResetAppearance.text(lang)).on_hover_text(Message::ResetAppearanceHint.text(lang)).clicked() {
-        settings.appearance = Appearance {
-            language: settings.appearance.language,
-            ui_scale: settings.appearance.ui_scale,
-            ..Appearance::default()
-        };
-        changed = true;
-    }
+            .response
+            .on_hover_text(Message::AccentHint.text(lang));
+            ui.add_space(theme::STEP);
+            if icon_action(ui, crate::icons::view::RESTORE, Message::ResetAppearance, lang) {
+                settings.appearance = Appearance {
+                    language: settings.appearance.language,
+                    ui_scale: settings.appearance.ui_scale,
+                    ..Appearance::default()
+                };
+                changed = true;
+            }
+            changed
+        })
+        .unwrap_or(false);
+    changed |= crate::section::section(
+        ui,
+        "settings.appearance.interface",
+        Message::SettingsGroupInterface.text(lang),
+        true,
+        |ui| {
+            let mut changed = false;
+            ui.horizontal(|ui| {
+                ui.label(Message::IconColor.text(lang));
+                for mode in IconColor::ALL {
+                    changed |=
+                        ui.radio_value(&mut settings.appearance.icon_color, mode, mode.label().text(lang)).changed();
+                }
+            });
+            ui.label(egui::RichText::new(Message::IconColorHint.text(lang)).small().color(theme::text_dim(ui)));
+            ui.add_space(theme::STEP);
+            ui.horizontal(|ui| {
+                ui.label(Message::Language.text(lang));
+                for choice in Language::ALL {
+                    changed |=
+                        ui.radio_value(&mut settings.appearance.language, choice, choice.label().text(lang)).changed();
+                }
+            });
+            ui.add_space(theme::STEP);
+            changed |= ui_scale::show(ui, &mut settings.appearance.ui_scale).changed();
+            ui.label(egui::RichText::new(Message::ScaleHint.text(lang)).small().color(theme::text_dim(ui)));
+            changed
+        },
+    )
+    .unwrap_or(false);
+    changed |=
+        crate::section::section(ui, "settings.appearance.panels", Message::SectionPanels.text(lang), true, |ui| {
+            panels_ui(ui, settings, lang)
+        })
+        .unwrap_or(false);
     changed
 }
 
@@ -1575,15 +1630,7 @@ fn swatch(ui: &mut Ui, fill: egui::Color32) {
     ui.painter().rect_filled(rect, egui::CornerRadius::same(2), fill);
 }
 
-/// The *Assistant* page: the door an agent attaches to, the process it starts, the endpoint it asks
-/// and the endpoints a person has agreed to send to.
-///
-/// The page names both places a support question lands — the channel switch and the token file in the
-/// settings folder — because a person answering "my agent cannot see the window" has to know which of
-/// the two is the door (ADR 0188). It also names the key's two homes and the one file the key is
-/// never in, so "why is it not configured" has an answer a person can read (ADR 0189). Nothing here
-/// reaches the network by itself: the channel binds loopback, and a message leaves only after the
-/// panel has asked once per endpoint.
+/// The *Assistant* page: address and process open, the consent list folded below (U231).
 fn assistant_ui(
     ui: &mut Ui,
     settings: &mut Settings,
@@ -1591,129 +1638,142 @@ fn assistant_ui(
     lang: Lang,
     list_models: &mut Option<String>,
 ) -> bool {
+    let mut changed = false;
     ui.heading(Message::SectionAssistant.text(lang));
     ui.label(Message::AssistantWays.text(lang));
-
-    // The address first: it is the path a person without an agent installation takes, and the
-    // process is the advanced one. A single field per line and a full-width box keep a pasted URL
-    // visible, which is where the doubled address of J22 came from.
-    ui.add_space(theme::STEP * 2.0);
-    ui.label(egui::RichText::new(Message::AssistantByAddress.text(lang)).strong());
-    let mut changed = provider_ui(ui, settings, lang);
-    ui.label(egui::RichText::new(Message::AssistantProviderHint.text(lang)).small().color(theme::text_dim(ui)));
-    ui.label(Message::AssistantEndpoint.text(lang));
-    changed |= ui
-        .add(
-            egui::TextEdit::singleline(&mut settings.assistant.endpoint)
-                .hint_text(Message::AssistantEndpointHint.text(lang))
-                .desired_width(ui.available_width()),
-        )
-        .changed();
-    if let Some(problem) = settings.assistant.endpoint_problem() {
-        let sentence = Message::AssistantEndpointProblem.with(lang, [problem.message().text(lang)]);
-        ui.label(egui::RichText::new(sentence).color(theme::warn(ui)));
-    } else {
-        ui.label(egui::RichText::new(Message::AssistantEndpointHint.text(lang)).small().color(theme::text_dim(ui)));
-    }
-    // The model and its listing share a row: the field is still the truth (a model the endpoint does
-    // not list yet is typed here), and the button asks the address what it answers. The picker below
-    // is drawn from what came back and writes the field, so a person chooses an id they cannot
-    // misspell instead of one they remember (ADR 0235).
-    let mut listed = false;
-    ui.horizontal(|ui| {
-        ui.label(Message::AssistantModel.text(lang));
-        let field = (ui.available_width() - 96.0).max(160.0);
-        changed |= ui
-            .add(
-                egui::TextEdit::singleline(&mut settings.assistant.model)
-                    .hint_text(Message::AssistantModelHint.text(lang))
-                    .desired_width(field),
-            )
-            .changed();
-        let askable = settings.assistant.endpoint_problem().is_none() && !settings.assistant.endpoint.trim().is_empty();
-        let button = ui.add_enabled(askable, egui::Button::new(Message::AssistantModelsList.text(lang)));
-        let hint = if askable { Message::AssistantModelsListHint } else { Message::RefusalAssistantEndpoint };
-        let button = crate::icons::hinted(button, hint.text(lang), askable);
-        if button.clicked() {
-            listed = true;
-        }
-    });
-    if listed {
-        *list_models = Some(settings.assistant.endpoint.trim().to_owned());
-    }
-    let address = settings.assistant.endpoint.trim();
-    if let Some(note) = models.note(address, lang) {
-        let ink = if models.failed.is_some() && models.is_for(address) { theme::warn(ui) } else { theme::text_dim(ui) };
-        ui.label(egui::RichText::new(note).small().color(ink));
-    }
-    if models.is_for(address) && !models.rows.is_empty() {
-        ui.horizontal(|ui| {
-            egui::ComboBox::from_id_salt("settings_assistant_models")
-                .selected_text(Message::AssistantModelsPick.text(lang))
-                .show_ui(ui, |ui| {
-                    for row in &models.rows {
-                        let label = if row.name == row.id {
-                            row.id.clone()
-                        } else {
-                            Message::AssistantModelNamed.with(lang, [row.name.clone(), row.id.clone()])
-                        };
-                        changed |= ui.selectable_value(&mut settings.assistant.model, row.id.clone(), label).changed();
+    changed |=
+        crate::section::section(ui, "settings.assistant.address", Message::AssistantByAddress.text(lang), true, |ui| {
+            let mut changed = provider_ui(ui, settings, lang);
+            ui.label(egui::RichText::new(Message::AssistantProviderHint.text(lang)).small().color(theme::text_dim(ui)));
+            ui.label(Message::AssistantEndpoint.text(lang));
+            changed |= ui
+                .add(
+                    egui::TextEdit::singleline(&mut settings.assistant.endpoint)
+                        .hint_text(Message::AssistantEndpointHint.text(lang))
+                        .desired_width(ui.available_width()),
+                )
+                .changed();
+            if let Some(problem) = settings.assistant.endpoint_problem() {
+                let sentence = Message::AssistantEndpointProblem.with(lang, [problem.message().text(lang)]);
+                ui.label(egui::RichText::new(sentence).color(theme::warn(ui)));
+            } else {
+                ui.label(
+                    egui::RichText::new(Message::AssistantEndpointHint.text(lang)).small().color(theme::text_dim(ui)),
+                );
+            }
+            let mut listed = false;
+            ui.horizontal(|ui| {
+                ui.label(Message::AssistantModel.text(lang));
+                let field = (ui.available_width() - 110.0).max(140.0);
+                changed |= ui
+                    .add(
+                        egui::TextEdit::singleline(&mut settings.assistant.model)
+                            .hint_text(Message::AssistantModelHint.text(lang))
+                            .desired_width(field),
+                    )
+                    .changed();
+                let askable =
+                    settings.assistant.endpoint_problem().is_none() && !settings.assistant.endpoint.trim().is_empty();
+                let button = ui.add_enabled(askable, egui::Button::new(Message::AssistantModelsList.text(lang)));
+                let hint = if askable { Message::AssistantModelsListHint } else { Message::RefusalAssistantEndpoint };
+                let button = crate::icons::hinted(button, hint.text(lang), askable);
+                if button.clicked() {
+                    listed = true;
+                }
+            });
+            if listed {
+                *list_models = Some(settings.assistant.endpoint.trim().to_owned());
+            }
+            let address = settings.assistant.endpoint.trim();
+            if let Some(note) = models.note(address, lang) {
+                let ink = if models.failed.is_some() && models.is_for(address) {
+                    theme::warn(ui)
+                } else {
+                    theme::text_dim(ui)
+                };
+                ui.label(egui::RichText::new(note).small().color(ink));
+            }
+            if models.is_for(address) && !models.rows.is_empty() {
+                ui.horizontal(|ui| {
+                    egui::ComboBox::from_id_salt("settings_assistant_models")
+                        .selected_text(Message::AssistantModelsPick.text(lang))
+                        .show_ui(ui, |ui| {
+                            for row in &models.rows {
+                                let label = if row.name == row.id {
+                                    row.id.clone()
+                                } else {
+                                    Message::AssistantModelNamed.with(lang, [row.name.clone(), row.id.clone()])
+                                };
+                                changed |=
+                                    ui.selectable_value(&mut settings.assistant.model, row.id.clone(), label).changed();
+                            }
+                        });
+                });
+            }
+            ui.label(egui::RichText::new(Message::AssistantModelHint.text(lang)).small().color(theme::text_dim(ui)));
+            ui.label(egui::RichText::new(Message::AssistantKeyHint.text(lang)).small().color(theme::text_dim(ui)));
+            ui.label(egui::RichText::new(Message::AssistantWhatNext.text(lang)).small().color(theme::text_dim(ui)));
+            changed
+        })
+        .unwrap_or(false);
+    changed |=
+        crate::section::section(ui, "settings.assistant.process", Message::AssistantByProcess.text(lang), true, |ui| {
+            let mut changed = false;
+            changed |= ui
+                .checkbox(&mut settings.assistant.attach, Message::AttachChannel.text(lang))
+                .on_hover_text(Message::AttachChannelHint.text(lang))
+                .changed();
+            ui.label(egui::RichText::new(Message::AttachChannelHint.text(lang)).small().color(theme::text_dim(ui)));
+            ui.label(Message::AgentCommand.text(lang));
+            changed |= ui
+                .add(
+                    egui::TextEdit::singleline(&mut settings.assistant.agent)
+                        .hint_text(Message::AgentCommandHint.text(lang))
+                        .desired_width(ui.available_width()),
+                )
+                .changed();
+            ui.label(egui::RichText::new(Message::AgentCommandHint.text(lang)).small().color(theme::text_dim(ui)));
+            ui.label(egui::RichText::new(Message::AssistantProcessWins.text(lang)).small().color(theme::text_dim(ui)));
+            changed
+        })
+        .unwrap_or(false);
+    changed |= crate::section::section(
+        ui,
+        "settings.assistant.consent",
+        Message::AssistantConsentList.text(lang),
+        false,
+        |ui| {
+            let mut changed = false;
+            if settings.assistant.consent.is_empty() {
+                ui.label(
+                    egui::RichText::new(Message::AssistantConsentNone.text(lang)).small().color(theme::text_dim(ui)),
+                );
+            }
+            let mut forget = None;
+            let mut again = None;
+            for endpoint in &settings.assistant.consent {
+                ui.horizontal(|ui| {
+                    ui.label(endpoint.as_str());
+                    if icon_action(ui, crate::icons::view::RESTORE, Message::AssistantConsentUse, lang) {
+                        again = Some(endpoint.clone());
+                    }
+                    if icon_action(ui, crate::icons::actions::REMOVE, Message::AssistantConsentForget, lang) {
+                        forget = Some(endpoint.clone());
                     }
                 });
-        });
-    }
-    ui.label(egui::RichText::new(Message::AssistantModelHint.text(lang)).small().color(theme::text_dim(ui)));
-    ui.label(egui::RichText::new(Message::AssistantKeyHint.text(lang)).small().color(theme::text_dim(ui)));
-    ui.label(egui::RichText::new(Message::AssistantWhatNext.text(lang)).small().color(theme::text_dim(ui)));
-
-    ui.add_space(theme::STEP * 2.0);
-    ui.label(egui::RichText::new(Message::AssistantByProcess.text(lang)).strong());
-    changed |= ui
-        .checkbox(&mut settings.assistant.attach, Message::AttachChannel.text(lang))
-        .on_hover_text(Message::AttachChannelHint.text(lang))
-        .changed();
-    ui.label(egui::RichText::new(Message::AttachChannelHint.text(lang)).small().color(theme::text_dim(ui)));
-    ui.label(Message::AgentCommand.text(lang));
-    changed |= ui
-        .add(
-            egui::TextEdit::singleline(&mut settings.assistant.agent)
-                .hint_text(Message::AgentCommandHint.text(lang))
-                .desired_width(ui.available_width()),
-        )
-        .changed();
-    ui.label(egui::RichText::new(Message::AgentCommandHint.text(lang)).small().color(theme::text_dim(ui)));
-    ui.label(egui::RichText::new(Message::AssistantProcessWins.text(lang)).small().color(theme::text_dim(ui)));
-
-    ui.add_space(theme::STEP * 2.0);
-    ui.label(Message::AssistantConsentList.text(lang));
-    if settings.assistant.consent.is_empty() {
-        ui.label(egui::RichText::new(Message::AssistantConsentNone.text(lang)).small().color(theme::text_dim(ui)));
-    }
-    // The list is read before it is written: a forget clicked this frame lands after the rows that
-    // drew, so the row under the pointer is the row that disappears and no other. A row is also the
-    // fastest way back from a mistyped address: *Use again* puts the remembered one in the field,
-    // which is the first-run help a workshop already has without naming a provider in code.
-    let mut forget = None;
-    let mut again = None;
-    for endpoint in &settings.assistant.consent {
-        ui.horizontal(|ui| {
-            ui.label(endpoint.as_str());
-            if ui.button(Message::AssistantConsentUse.text(lang)).clicked() {
-                again = Some(endpoint.clone());
             }
-            if ui.button(Message::AssistantConsentForget.text(lang)).clicked() {
-                forget = Some(endpoint.clone());
+            if let Some(endpoint) = again {
+                settings.assistant.endpoint = endpoint;
+                changed = true;
             }
-        });
-    }
-    if let Some(endpoint) = again {
-        settings.assistant.endpoint = endpoint;
-        changed = true;
-    }
-    if let Some(endpoint) = forget {
-        settings.assistant.forget_consent(&endpoint);
-        changed = true;
-    }
+            if let Some(endpoint) = forget {
+                settings.assistant.forget_consent(&endpoint);
+                changed = true;
+            }
+            changed
+        },
+    )
+    .unwrap_or(false);
     changed
 }
 
@@ -1750,7 +1810,6 @@ fn provider_ui(ui: &mut Ui, settings: &mut Settings, lang: Lang) -> bool {
 /// The *Panels* page: the two floating side panels and the opacity they share with the chrome.
 fn panels_ui(ui: &mut Ui, settings: &mut Settings, lang: Lang) -> bool {
     let mut changed = false;
-    ui.heading(Message::SectionPanels.text(lang));
     changed |= ui.checkbox(&mut settings.panels.scene.visible, Message::ScenePanelVisible.text(lang)).changed();
     changed |= ui.checkbox(&mut settings.panels.inspector.visible, Message::InspectorPanelVisible.text(lang)).changed();
     ui.add_space(theme::STEP);
@@ -1767,143 +1826,156 @@ fn panels_ui(ui: &mut Ui, settings: &mut Settings, lang: Lang) -> bool {
     ui.add_space(theme::STEP);
     ui.label(egui::RichText::new(Message::PanelsHint.text(lang)).small().color(theme::text_dim(ui)));
     ui.add_space(theme::STEP * 2.0);
-    if ui.button(Message::ResetPanels.text(lang)).clicked() {
+    if icon_action(ui, crate::icons::view::RESTORE, Message::ResetPanels, lang) {
         settings.panels = PanelsSettings::default();
         changed = true;
     }
     changed
 }
 
-/// The *Scene* page: the active scene's factory material defaults for newly created panels (U225).
-fn scene_ui(ui: &mut Ui, scene: &mut SceneMaterialDefaults<'_>, lang: Lang) -> bool {
+/// The *Scene* page: the active scene's factory material defaults and the rare file-import setting.
+fn scene_ui(ui: &mut Ui, settings: &mut Settings, scene: &mut SceneMaterialDefaults<'_>, lang: Lang) -> bool {
     let mut changed = false;
     ui.heading(Message::SectionScene.text(lang));
-    ui.label(egui::RichText::new(Message::SceneDefaultMaterials.text(lang)).strong());
-    ui.label(egui::RichText::new(Message::SceneDefaultsHint.text(lang)).small().color(theme::text_dim(ui)));
-    ui.add_space(theme::STEP);
-    let boards: Vec<catalog::BoardView> = scene.catalogue.boards().collect();
-    let edges: Vec<catalog::BandingView> = scene.catalogue.bandings().collect();
-    let finishes: Vec<(model::MaterialRef, String)> = scene
-        .materials
-        .records()
-        .filter_map(|record| {
-            model::MaterialRef::new(record.id().get()).map(|reference| (reference, record.name().to_owned()))
+    changed |=
+        crate::section::section(ui, "settings.scene.defaults", Message::SceneDefaultMaterials.text(lang), true, |ui| {
+            let mut changed = false;
+            ui.label(egui::RichText::new(Message::SceneDefaultsHint.text(lang)).small().color(theme::text_dim(ui)));
+            ui.add_space(theme::STEP);
+            let boards: Vec<catalog::BoardView> = scene.catalogue.boards().collect();
+            let edges: Vec<catalog::BandingView> = scene.catalogue.bandings().collect();
+            let finishes: Vec<(model::MaterialRef, String)> = scene
+                .materials
+                .records()
+                .filter_map(|record| {
+                    model::MaterialRef::new(record.id().get()).map(|reference| (reference, record.name().to_owned()))
+                })
+                .collect();
+            egui::Grid::new("settings_scene_defaults").num_columns(2).spacing([theme::STEP * 2.0, theme::STEP]).show(
+                ui,
+                |ui| {
+                    ui.label(Message::SceneDefaultBoard.text(lang));
+                    let board_text = match scene.panel.board.and_then(|id| scene.catalogue.board(id)) {
+                        Some(board) => board.name,
+                        None => Message::SceneDefaultNone.text(lang).to_owned(),
+                    };
+                    let mut board = scene.panel.board;
+                    egui::ComboBox::from_id_salt("settings_scene_board")
+                        .width(300.0)
+                        .selected_text(board_text)
+                        .show_ui(ui, |ui| {
+                            changed |=
+                                ui.selectable_value(&mut board, None, Message::SceneDefaultNone.text(lang)).changed();
+                            for candidate in &boards {
+                                changed |= ui
+                                    .selectable_value(&mut board, Some(candidate.id), candidate.name.as_str())
+                                    .changed();
+                            }
+                        });
+                    if board != scene.panel.board {
+                        scene.panel.board = board;
+                        changed = true;
+                    }
+                    ui.end_row();
+                    if let Some(id) = scene.panel.board.filter(|id| scene.catalogue.board(*id).is_none()) {
+                        ui.label("");
+                        ui.label(
+                            egui::RichText::new(Message::SceneDefaultMissing.with(lang, [id.to_string()]))
+                                .small()
+                                .color(theme::warn(ui)),
+                        );
+                        ui.end_row();
+                    }
+
+                    ui.label(Message::SceneDefaultEdge.text(lang));
+                    let edge_text = match scene.panel.edge.and_then(|id| scene.catalogue.banding(id)) {
+                        Some(edge) => edge.name,
+                        None => Message::SceneDefaultNone.text(lang).to_owned(),
+                    };
+                    let mut edge = scene.panel.edge;
+                    egui::ComboBox::from_id_salt("settings_scene_edge").width(300.0).selected_text(edge_text).show_ui(
+                        ui,
+                        |ui| {
+                            changed |=
+                                ui.selectable_value(&mut edge, None, Message::SceneDefaultNone.text(lang)).changed();
+                            for candidate in &edges {
+                                changed |= ui
+                                    .selectable_value(&mut edge, Some(candidate.id), candidate.name.as_str())
+                                    .changed();
+                            }
+                        },
+                    );
+                    if edge != scene.panel.edge {
+                        scene.panel.edge = edge;
+                        changed = true;
+                    }
+                    ui.end_row();
+                    if let Some(id) = scene.panel.edge.filter(|id| scene.catalogue.banding(*id).is_none()) {
+                        ui.label("");
+                        ui.label(
+                            egui::RichText::new(Message::SceneDefaultMissing.with(lang, [id.to_string()]))
+                                .small()
+                                .color(theme::warn(ui)),
+                        );
+                        ui.end_row();
+                    }
+
+                    ui.label(Message::SceneDefaultFinish.text(lang));
+                    let finish_text = match scene.panel.finish.and_then(|reference| {
+                        materials::MaterialId::new(reference.get())
+                            .and_then(|id| scene.materials.get(id))
+                            .map(|record| record.name().to_owned())
+                    }) {
+                        Some(name) => name,
+                        None => Message::SceneDefaultNone.text(lang).to_owned(),
+                    };
+                    let mut finish = scene.panel.finish;
+                    egui::ComboBox::from_id_salt("settings_scene_finish")
+                        .width(300.0)
+                        .selected_text(finish_text)
+                        .show_ui(ui, |ui| {
+                            changed |=
+                                ui.selectable_value(&mut finish, None, Message::SceneDefaultNone.text(lang)).changed();
+                            for (reference, name) in &finishes {
+                                changed |= ui.selectable_value(&mut finish, Some(*reference), name.as_str()).changed();
+                            }
+                        });
+                    if finish != scene.panel.finish {
+                        scene.panel.finish = finish;
+                        changed = true;
+                    }
+                    ui.end_row();
+                    if let Some(id) = scene.panel.finish.filter(|reference| {
+                        materials::MaterialId::new(reference.get()).and_then(|id| scene.materials.get(id)).is_none()
+                    }) {
+                        ui.label("");
+                        ui.label(
+                            egui::RichText::new(Message::SceneDefaultFinishMissing.with(lang, [id.get().to_string()]))
+                                .small()
+                                .color(theme::warn(ui)),
+                        );
+                        ui.end_row();
+                    }
+                },
+            );
+            ui.add_space(theme::STEP);
+            if icon_action(ui, crate::icons::view::RESTORE, Message::ResetSceneDefaults, lang) {
+                *scene.panel = model::PanelMaterialDefaults::default();
+                changed = true;
+            }
+            changed
         })
-        .collect();
-    egui::Grid::new("settings_scene_defaults").num_columns(2).spacing([theme::STEP * 2.0, theme::STEP]).show(
-        ui,
-        |ui| {
-            ui.label(Message::SceneDefaultBoard.text(lang));
-            let board_text = match scene.panel.board.and_then(|id| scene.catalogue.board(id)) {
-                Some(board) => board.name,
-                None => Message::SceneDefaultNone.text(lang).to_owned(),
-            };
-            let mut board = scene.panel.board;
-            egui::ComboBox::from_id_salt("settings_scene_board").width(300.0).selected_text(board_text).show_ui(
-                ui,
-                |ui| {
-                    changed |= ui.selectable_value(&mut board, None, Message::SceneDefaultNone.text(lang)).changed();
-                    for candidate in &boards {
-                        changed |=
-                            ui.selectable_value(&mut board, Some(candidate.id), candidate.name.as_str()).changed();
-                    }
-                },
-            );
-            if board != scene.panel.board {
-                scene.panel.board = board;
-                changed = true;
-            }
-            ui.end_row();
-            if let Some(id) = scene.panel.board.filter(|id| scene.catalogue.board(*id).is_none()) {
-                ui.label("");
-                ui.label(
-                    egui::RichText::new(Message::SceneDefaultMissing.with(lang, [id.to_string()]))
-                        .small()
-                        .color(theme::warn(ui)),
-                );
-                ui.end_row();
-            }
-
-            ui.label(Message::SceneDefaultEdge.text(lang));
-            let edge_text = match scene.panel.edge.and_then(|id| scene.catalogue.banding(id)) {
-                Some(edge) => edge.name,
-                None => Message::SceneDefaultNone.text(lang).to_owned(),
-            };
-            let mut edge = scene.panel.edge;
-            egui::ComboBox::from_id_salt("settings_scene_edge").width(300.0).selected_text(edge_text).show_ui(
-                ui,
-                |ui| {
-                    changed |= ui.selectable_value(&mut edge, None, Message::SceneDefaultNone.text(lang)).changed();
-                    for candidate in &edges {
-                        changed |=
-                            ui.selectable_value(&mut edge, Some(candidate.id), candidate.name.as_str()).changed();
-                    }
-                },
-            );
-            if edge != scene.panel.edge {
-                scene.panel.edge = edge;
-                changed = true;
-            }
-            ui.end_row();
-            if let Some(id) = scene.panel.edge.filter(|id| scene.catalogue.banding(*id).is_none()) {
-                ui.label("");
-                ui.label(
-                    egui::RichText::new(Message::SceneDefaultMissing.with(lang, [id.to_string()]))
-                        .small()
-                        .color(theme::warn(ui)),
-                );
-                ui.end_row();
-            }
-
-            ui.label(Message::SceneDefaultFinish.text(lang));
-            let finish_text = match scene.panel.finish.and_then(|reference| {
-                materials::MaterialId::new(reference.get())
-                    .and_then(|id| scene.materials.get(id))
-                    .map(|record| record.name().to_owned())
-            }) {
-                Some(name) => name,
-                None => Message::SceneDefaultNone.text(lang).to_owned(),
-            };
-            let mut finish = scene.panel.finish;
-            egui::ComboBox::from_id_salt("settings_scene_finish").width(300.0).selected_text(finish_text).show_ui(
-                ui,
-                |ui| {
-                    changed |= ui.selectable_value(&mut finish, None, Message::SceneDefaultNone.text(lang)).changed();
-                    for (reference, name) in &finishes {
-                        changed |= ui.selectable_value(&mut finish, Some(*reference), name.as_str()).changed();
-                    }
-                },
-            );
-            if finish != scene.panel.finish {
-                scene.panel.finish = finish;
-                changed = true;
-            }
-            ui.end_row();
-            if let Some(id) = scene.panel.finish.filter(|reference| {
-                materials::MaterialId::new(reference.get()).and_then(|id| scene.materials.get(id)).is_none()
-            }) {
-                ui.label("");
-                ui.label(
-                    egui::RichText::new(Message::SceneDefaultFinishMissing.with(lang, [id.get().to_string()]))
-                        .small()
-                        .color(theme::warn(ui)),
-                );
-                ui.end_row();
-            }
-        },
-    );
-    ui.add_space(theme::STEP * 2.0);
-    if ui.button(Message::ResetSceneDefaults.text(lang)).clicked() {
-        *scene.panel = model::PanelMaterialDefaults::default();
-        changed = true;
-    }
+        .unwrap_or(false);
+    changed |= crate::section::section(ui, "settings.scene.files", Message::SectionFiles.text(lang), false, |ui| {
+        files_ui(ui, settings, lang)
+    })
+    .unwrap_or(false);
     changed
 }
 
 /// The *File import* page: the one number a reader of another program's model is given.
 fn files_ui(ui: &mut Ui, settings: &mut Settings, lang: Lang) -> bool {
     let mut changed = false;
-    ui.heading(Message::SectionFiles.text(lang));
     ui.horizontal(|ui| {
         ui.label(Message::WeldTolerance.text(lang));
         changed |= ui
@@ -1913,7 +1985,7 @@ fn files_ui(ui: &mut Ui, settings: &mut Settings, lang: Lang) -> bool {
     });
     ui.label(egui::RichText::new(Message::FilesHint.text(lang)).small().color(theme::text_dim(ui)));
     ui.add_space(theme::STEP * 2.0);
-    if ui.button(Message::ResetFiles.text(lang)).clicked() {
+    if icon_action(ui, crate::icons::view::RESTORE, Message::ResetFiles, lang) {
         settings.files = FilesSettings::default();
         changed = true;
     }
@@ -1950,271 +2022,280 @@ pub fn step_rows(ui: &mut Ui, snaps: &mut SnapSettings, lang: Lang) -> bool {
     changed
 }
 
-/// The *Viewport* page: the defaults a new viewport opens with.
+/// The *Viewport* page: frequent view/grid/snapping groups open, rare groups folded below.
 fn viewport_ui(ui: &mut Ui, settings: &mut Settings, lang: Lang) -> bool {
     let mut changed = false;
     ui.heading(Message::SectionViewport.text(lang));
-    ui.horizontal(|ui| {
-        ui.label(Message::DisplayStyle.text(lang));
-        egui::ComboBox::from_id_salt("settings_style")
-            .selected_text(shading_label(settings.viewport.style, lang))
-            .show_ui(ui, |ui| {
-                for style in ShadingStyle::ALL {
-                    changed |=
-                        ui.selectable_value(&mut settings.viewport.style, style, shading_label(style, lang)).changed();
+    changed |=
+        crate::section::section(ui, "settings.viewport.view", Message::SettingsGroupView.text(lang), true, |ui| {
+            let mut changed = false;
+            ui.horizontal(|ui| {
+                ui.label(Message::DisplayStyle.text(lang));
+                egui::ComboBox::from_id_salt("settings_style")
+                    .selected_text(shading_label(settings.viewport.style, lang))
+                    .show_ui(ui, |ui| {
+                        for style in ShadingStyle::ALL {
+                            changed |= ui
+                                .selectable_value(&mut settings.viewport.style, style, shading_label(style, lang))
+                                .changed();
+                        }
+                    });
+            });
+            ui.horizontal(|ui| {
+                ui.label(Message::OpeningView.text(lang));
+                egui::ComboBox::from_id_salt("settings_opening_view")
+                    .selected_text(settings.viewport.opening_view.label(lang))
+                    .show_ui(ui, |ui| {
+                        for view in OpeningView::ALL {
+                            changed |= ui
+                                .selectable_value(&mut settings.viewport.opening_view, view, view.label(lang))
+                                .changed();
+                        }
+                    });
+            });
+            ui.horizontal(|ui| {
+                ui.label(Message::RollRingStep.text(lang));
+                changed |= ui
+                    .add(
+                        Scrub::new(&mut settings.viewport.roll_step_degrees)
+                            .range(MIN_ROLL_STEP_DEGREES..=MAX_ROLL_STEP_DEGREES)
+                            .unit("°")
+                            .speed(0.2),
+                    )
+                    .on_hover_text(Message::RollRingStepHint.text(lang))
+                    .changed();
+            });
+            changed
+        })
+        .unwrap_or(false);
+    changed |= crate::section::section(
+        ui,
+        "settings.viewport.grid_snapping",
+        Message::SettingsGroupGrid.text(lang),
+        true,
+        |ui| {
+            let mut changed = false;
+            changed |= ui.checkbox(&mut settings.viewport.grid, Message::ShowFloorGrid.text(lang)).changed();
+            ui.horizontal(|ui| {
+                changed |= ui
+                    .add(
+                        Scrub::new(&mut settings.viewport.grid_step_mm)
+                            .range(MIN_GRID_STEP_MM..=MAX_GRID_STEP_MM)
+                            .unit("mm")
+                            .speed(5.0),
+                    )
+                    .changed();
+            });
+            ui.add_space(theme::STEP);
+            ui.label(egui::RichText::new(Message::Snapping.text(lang)).strong());
+            changed |= step_rows(ui, &mut settings.snaps, lang);
+            ui.horizontal(|ui| {
+                ui.label(Message::SnapMode.text(lang));
+                for mode in model::SnapMode::ALL {
+                    changed |= ui
+                        .radio_value(&mut settings.snaps.mode, mode, crate::snap::mode_word(mode).text(lang))
+                        .on_hover_text(crate::snap::mode_hint(mode).text(lang))
+                        .changed();
                 }
             });
-    });
-    ui.horizontal(|ui| {
-        ui.label(Message::OpeningView.text(lang));
-        egui::ComboBox::from_id_salt("settings_opening_view")
-            .selected_text(settings.viewport.opening_view.label(lang))
-            .show_ui(ui, |ui| {
-                for view in OpeningView::ALL {
-                    changed |=
-                        ui.selectable_value(&mut settings.viewport.opening_view, view, view.label(lang)).changed();
-                }
-            });
-    });
-    ui.add_space(theme::STEP);
-    ui.horizontal(|ui| {
-        ui.label(Message::RollRingStep.text(lang));
-        changed |= ui
-            .add(
-                Scrub::new(&mut settings.viewport.roll_step_degrees)
-                    .range(MIN_ROLL_STEP_DEGREES..=MAX_ROLL_STEP_DEGREES)
-                    .unit("°")
-                    .speed(0.2),
-            )
-            .on_hover_text(Message::RollRingStepHint.text(lang))
-            .changed();
-    });
-    // The transform gizmos are sized by hand and apply at once, so they get their own heading
-    // inside the view page instead of widening the viewport defaults above (U86).
-    ui.add_space(theme::STEP);
-    ui.label(egui::RichText::new(Message::Gizmo.text(lang)).strong());
-    ui.horizontal(|ui| {
-        ui.label(Message::GizmoHandleLength.text(lang));
-        changed |= ui
-            .add(
-                Scrub::new(&mut settings.gizmo.handle_points)
-                    .range(MIN_HANDLE_POINTS..=MAX_HANDLE_POINTS)
-                    .unit("pt")
-                    .speed(2.0),
-            )
-            .on_hover_text(Message::GizmoHandleLengthHint.text(lang))
-            .changed();
-    });
-    ui.horizontal(|ui| {
-        ui.label(Message::GizmoRingRadius.text(lang));
-        changed |= ui
-            .add(
-                Scrub::new(&mut settings.gizmo.ring_percent)
-                    .range(MIN_RING_PERCENT..=MAX_RING_PERCENT)
-                    .unit("%")
-                    .speed(0.2),
-            )
-            .on_hover_text(Message::GizmoRingRadiusHint.text(lang))
-            .changed();
-    });
-    changed |= ui
-        .checkbox(&mut settings.gizmo.contact_move, Message::ContactConsiderMove.text(lang))
-        .on_hover_text(Message::ContactConsiderHint.text(lang))
-        .changed();
-    changed |= ui
-        .checkbox(&mut settings.gizmo.contact_rotate, Message::ContactConsiderRotate.text(lang))
-        .on_hover_text(Message::ContactConsiderHint.text(lang))
-        .changed();
-    // The pointer wears its own size and its own crosshair switch, beside the gizmos it shares a
-    // hand with (U88).
-    ui.add_space(theme::STEP);
-    ui.label(egui::RichText::new(Message::WorkCursor.text(lang)).strong());
-    ui.horizontal(|ui| {
-        ui.label(Message::CursorSize.text(lang));
-        changed |= ui
-            .add(
-                Scrub::new(&mut settings.pointer.cursor_size)
-                    .range(MIN_CURSOR_POINTS..=MAX_CURSOR_POINTS)
-                    .unit("pt")
-                    .speed(0.5),
-            )
-            .on_hover_text(Message::CursorSizeHint.text(lang))
-            .changed();
-    });
-    changed |= ui
-        .checkbox(&mut settings.pointer.crosshair, Message::CursorCrosshair.text(lang))
-        .on_hover_text(Message::CursorCrosshairHint.text(lang))
-        .changed();
-    ui.label(egui::RichText::new(Message::CursorHint.text(lang)).small().color(theme::text_dim(ui)));
-    changed |= ui.checkbox(&mut settings.viewport.grid, Message::ShowFloorGrid.text(lang)).changed();
-    changed |= ui
-        .add(
-            Scrub::new(&mut settings.viewport.grid_step_mm)
-                .range(MIN_GRID_STEP_MM..=MAX_GRID_STEP_MM)
-                .unit("mm")
-                .speed(5.0),
-        )
-        .changed();
-    // Snapping sits beside the grid because it is the other half of the same question: what a
-    // piece lands on when it is dragged (N21, ADR 0146).
-    ui.add_space(theme::STEP);
-    ui.label(egui::RichText::new(Message::Snapping.text(lang)).strong());
-    // The two steps come first: they are what a hand lands on, and a capture is the finer answer
-    // only after the step has been taken (U151, ADR 0279). The rows are the cluster popover's too,
-    // so they are drawn once and read the same section of the workspace (U156).
-    changed |= step_rows(ui, &mut settings.snaps, lang);
-    ui.add_space(theme::STEP);
-    // How a capture reads a corner above the plane is the section's first choice: the switches
-    // below decide what may capture, this decides what the capture is (U119).
-    ui.horizontal(|ui| {
-        ui.label(Message::SnapMode.text(lang));
-        for mode in model::SnapMode::ALL {
             changed |= ui
-                .radio_value(&mut settings.snaps.mode, mode, crate::snap::mode_word(mode).text(lang))
-                .on_hover_text(crate::snap::mode_hint(mode).text(lang))
+                .checkbox(&mut settings.snaps.planes, Message::SnapPlanes.text(lang))
+                .on_hover_text(Message::SnapPlanesHint.text(lang))
                 .changed();
-        }
-    });
-    changed |= ui
-        .checkbox(&mut settings.snaps.planes, Message::SnapPlanes.text(lang))
-        .on_hover_text(Message::SnapPlanesHint.text(lang))
-        .changed();
-    changed |= ui
-        .checkbox(&mut settings.snaps.frames, Message::SnapFrames.text(lang))
-        .on_hover_text(Message::SnapFramesHint.text(lang))
-        .changed();
-    // The pointer's kinds, one row each: the same ten the View tab's Snaps group switches, so a
-    // maker who learns the set in one place finds it in the other (U116). The coordinate planes
-    // above are the `axis` kind and are not repeated here.
-    for kind in model::SnapKind::ALL.into_iter().filter(|kind| *kind != model::SnapKind::Axis) {
-        let slot = match kind {
-            model::SnapKind::Vertex => &mut settings.snaps.kinds.vertex,
-            model::SnapKind::Intersection => &mut settings.snaps.kinds.intersection,
-            model::SnapKind::Midpoint => &mut settings.snaps.kinds.midpoint,
-            model::SnapKind::Centre => &mut settings.snaps.kinds.centre,
-            model::SnapKind::Perpendicular => &mut settings.snaps.kinds.perpendicular,
-            model::SnapKind::Tangent => &mut settings.snaps.kinds.tangent,
-            model::SnapKind::Edge => &mut settings.snaps.kinds.edge,
-            model::SnapKind::Face => &mut settings.snaps.kinds.face,
-            model::SnapKind::Grid => &mut settings.snaps.kinds.grid,
-            model::SnapKind::Axis => continue,
-        };
+            changed |= ui
+                .checkbox(&mut settings.snaps.frames, Message::SnapFrames.text(lang))
+                .on_hover_text(Message::SnapFramesHint.text(lang))
+                .changed();
+            for kind in model::SnapKind::ALL.into_iter().filter(|kind| *kind != model::SnapKind::Axis) {
+                let slot = match kind {
+                    model::SnapKind::Vertex => &mut settings.snaps.kinds.vertex,
+                    model::SnapKind::Intersection => &mut settings.snaps.kinds.intersection,
+                    model::SnapKind::Midpoint => &mut settings.snaps.kinds.midpoint,
+                    model::SnapKind::Centre => &mut settings.snaps.kinds.centre,
+                    model::SnapKind::Perpendicular => &mut settings.snaps.kinds.perpendicular,
+                    model::SnapKind::Tangent => &mut settings.snaps.kinds.tangent,
+                    model::SnapKind::Edge => &mut settings.snaps.kinds.edge,
+                    model::SnapKind::Face => &mut settings.snaps.kinds.face,
+                    model::SnapKind::Grid => &mut settings.snaps.kinds.grid,
+                    model::SnapKind::Axis => continue,
+                };
+                changed |= ui
+                    .checkbox(slot, crate::snap::word(kind).text(lang))
+                    .on_hover_text(crate::snap::hint(kind).text(lang))
+                    .changed();
+            }
+            ui.horizontal(|ui| {
+                ui.label(Message::SnapTolerance.text(lang));
+                changed |= ui
+                    .add(
+                        Scrub::new(&mut settings.snaps.tolerance_mm)
+                            .range(MIN_SNAP_MM..=MAX_SNAP_MM)
+                            .unit("mm")
+                            .speed(0.5),
+                    )
+                    .on_hover_text(Message::SnapToleranceHint.text(lang))
+                    .changed();
+            });
+            changed |= ui
+                .checkbox(&mut settings.snaps.floor, Message::FloorStop.text(lang))
+                .on_hover_text(Message::FloorStopHint.text(lang))
+                .changed();
+            changed
+        },
+    )
+    .unwrap_or(false);
+    changed |= crate::section::section(ui, "settings.viewport.gizmo", Message::Gizmo.text(lang), false, |ui| {
+        let mut changed = false;
+        ui.horizontal(|ui| {
+            ui.label(Message::GizmoHandleLength.text(lang));
+            changed |= ui
+                .add(
+                    Scrub::new(&mut settings.gizmo.handle_points)
+                        .range(MIN_HANDLE_POINTS..=MAX_HANDLE_POINTS)
+                        .unit("pt")
+                        .speed(2.0),
+                )
+                .on_hover_text(Message::GizmoHandleLengthHint.text(lang))
+                .changed();
+        });
+        ui.horizontal(|ui| {
+            ui.label(Message::GizmoRingRadius.text(lang));
+            changed |= ui
+                .add(
+                    Scrub::new(&mut settings.gizmo.ring_percent)
+                        .range(MIN_RING_PERCENT..=MAX_RING_PERCENT)
+                        .unit("%")
+                        .speed(0.2),
+                )
+                .on_hover_text(Message::GizmoRingRadiusHint.text(lang))
+                .changed();
+        });
         changed |= ui
-            .checkbox(slot, crate::snap::word(kind).text(lang))
-            .on_hover_text(crate::snap::hint(kind).text(lang))
+            .checkbox(&mut settings.gizmo.contact_move, Message::ContactConsiderMove.text(lang))
+            .on_hover_text(Message::ContactConsiderHint.text(lang))
             .changed();
-    }
-    ui.horizontal(|ui| {
-        ui.label(Message::SnapTolerance.text(lang));
         changed |= ui
-            .add(Scrub::new(&mut settings.snaps.tolerance_mm).range(MIN_SNAP_MM..=MAX_SNAP_MM).unit("mm").speed(0.5))
-            .on_hover_text(Message::SnapToleranceHint.text(lang))
+            .checkbox(&mut settings.gizmo.contact_rotate, Message::ContactConsiderRotate.text(lang))
+            .on_hover_text(Message::ContactConsiderHint.text(lang))
             .changed();
-    });
-    // The floor follows the captures because it answers the same question, and is one line apart
-    // from them because it is not a capture: a body is not carried under the bench by accident, and
-    // a workspace with no floor says so here (X87, ADR 0177).
-    changed |= ui
-        .checkbox(&mut settings.snaps.floor, Message::FloorStop.text(lang))
-        .on_hover_text(Message::FloorStopHint.text(lang))
-        .changed();
-    ui.separator();
-    // The strengths the floating cluster used to draw: they describe how a view is painted, so
-    // they live with the other display defaults and the cluster keeps only its switches (U64). The
-    // shadow's intensity is here alone: its *switch* is the view's, which is why the View tab draws
-    // the switch and no number (U107, U110). The floor's opacity joined them because the ground is
-    // painted, not modelled: it is the fourth answer to "how is this view drawn" (U109).
-    ui.label(egui::RichText::new(Message::DisplayHeading.text(lang)).strong());
-    for (value, label, hint) in [
-        (&mut settings.viewport.grid_strength, Message::GridStrength, Message::GridStrengthHint),
-        (&mut settings.viewport.edge_strength, Message::EdgesStrength, Message::EdgesStrengthHint),
-        (&mut settings.viewport.shadow_strength, Message::ShadowStrength, Message::ShadowStrengthHint),
-    ] {
-        changed |= ui
-            .add(egui::Slider::new(value, 0..=MAX_DISPLAY_STRENGTH).text(label.text(lang)))
-            .on_hover_text(hint.text(lang))
-            .changed();
-    }
-    // The floor's own value has its own endpoints, because zero means something here that it does
-    // not mean for a strength: no plate and no shadow at all (U109).
-    changed |= ui
-        .add(
-            egui::Slider::new(&mut settings.viewport.floor_opacity, MIN_FLOOR_OPACITY..=MAX_FLOOR_OPACITY)
-                .text(Message::FloorOpacity.text(lang)),
-        )
-        .on_hover_text(Message::FloorOpacityHint.text(lang))
-        .changed();
-    // The camera figure's fixed world size: zooming the viewport makes it grow and recede, so it
-    // reads as a real object in the scene rather than a screen-size glyph (U212).
-    changed |= ui
-        .add(
-            egui::Slider::new(&mut settings.viewport.camera_size_mm, MIN_CAMERA_SIZE_MM..=MAX_CAMERA_SIZE_MM)
-                .text(Message::CameraSize.text(lang)),
-        )
-        .on_hover_text(Message::CameraSizeHint.text(lang))
-        .changed();
-    ui.horizontal(|ui| {
-        if ui.button(Message::ResetDisplay.text(lang)).on_hover_text(Message::ResetDisplayHint.text(lang)).clicked() {
-            settings.viewport.grid_strength = DEFAULT_GRID_STRENGTH;
-            settings.viewport.edge_strength = DEFAULT_EDGE_STRENGTH;
-            settings.viewport.shadow_strength = DEFAULT_SHADOW_STRENGTH;
-            settings.viewport.floor_opacity = DEFAULT_FLOOR_OPACITY;
-            settings.viewport.camera_size_mm = DEFAULT_CAMERA_SIZE_MM;
-            changed = true;
-        }
-        ui.label(egui::RichText::new(Message::ResetDisplayHint.text(lang)).small().color(theme::text_dim(ui)));
-    });
-    ui.separator();
-    // The selection's own width and ink: the highlight is drawn over the model by both the renderer
-    // and the shell, so a stroke too heavy for a board is a taste the workspace owns (U196).
-    ui.label(egui::RichText::new(Message::SelectionHeading.text(lang)).strong());
-    ui.horizontal(|ui| {
-        ui.label(Message::SelectionWidth.text(lang));
-        changed |= ui
-            .add(
-                Scrub::new(&mut settings.selection.width_points)
-                    .range(MIN_SELECTION_WIDTH_POINTS..=MAX_SELECTION_WIDTH_POINTS)
-                    .unit("pt")
-                    .decimals(1)
-                    .speed(0.1),
-            )
-            .on_hover_text(Message::SelectionWidthHint.text(lang))
-            .changed();
-    });
-    ui.horizontal(|ui| {
-        ui.label(Message::SelectionColor.text(lang));
-        let drawn = settings.selection.ink().map(|channel| (channel * 255.0).round().clamp(0.0, 255.0) as u8);
-        let mut bytes = [drawn[0], drawn[1], drawn[2]];
-        let picked = ui
-            .scope(|ui| {
-                ui.spacing_mut().interact_size = egui::vec2(theme::HEADER_CONTROL_HEIGHT, theme::HEADER_CONTROL_HEIGHT);
-                ui.color_edit_button_srgb(&mut bytes)
-            })
-            .inner;
-        if picked.changed() {
-            settings.selection.color = Some(bytes);
-            changed = true;
-        }
+        changed
     })
-    .response
-    .on_hover_text(Message::SelectionColorHint.text(lang));
-    ui.horizontal(|ui| {
-        if ui.button(Message::ResetSelection.text(lang)).on_hover_text(Message::ResetSelectionHint.text(lang)).clicked()
-        {
-            settings.selection = SelectionSettings::default();
-            changed = true;
-        }
-        ui.label(egui::RichText::new(Message::ResetSelectionHint.text(lang)).small().color(theme::text_dim(ui)));
-    });
-    ui.separator();
-    // A diagnostic, not a user setting: it draws the triangulation diagonals the form-edge view
-    // hides, so it sits behind the one fold a user has to open (U64).
-    egui::CollapsingHeader::new(Message::SectionAdditional.text(lang)).default_open(false).show(ui, |ui| {
+    .unwrap_or(false);
+    changed |= crate::section::section(ui, "settings.viewport.cursor", Message::WorkCursor.text(lang), false, |ui| {
+        let mut changed = false;
+        ui.horizontal(|ui| {
+            ui.label(Message::CursorSize.text(lang));
+            changed |= ui
+                .add(
+                    Scrub::new(&mut settings.pointer.cursor_size)
+                        .range(MIN_CURSOR_POINTS..=MAX_CURSOR_POINTS)
+                        .unit("pt")
+                        .speed(0.5),
+                )
+                .on_hover_text(Message::CursorSizeHint.text(lang))
+                .changed();
+        });
         changed |= ui
-            .checkbox(&mut settings.viewport.all_edges, Message::ShowEveryTriangleEdge.text(lang))
-            .on_hover_text(Message::AllEdgesHint.text(lang))
+            .checkbox(&mut settings.pointer.crosshair, Message::CursorCrosshair.text(lang))
+            .on_hover_text(Message::CursorCrosshairHint.text(lang))
             .changed();
-    });
+        ui.label(egui::RichText::new(Message::CursorHint.text(lang)).small().color(theme::text_dim(ui)));
+        changed
+    })
+    .unwrap_or(false);
+    changed |=
+        crate::section::section(ui, "settings.viewport.display", Message::DisplayHeading.text(lang), false, |ui| {
+            let mut changed = false;
+            for (value, label, hint) in [
+                (&mut settings.viewport.grid_strength, Message::GridStrength, Message::GridStrengthHint),
+                (&mut settings.viewport.edge_strength, Message::EdgesStrength, Message::EdgesStrengthHint),
+                (&mut settings.viewport.shadow_strength, Message::ShadowStrength, Message::ShadowStrengthHint),
+            ] {
+                changed |= ui
+                    .add(egui::Slider::new(value, 0..=MAX_DISPLAY_STRENGTH).text(label.text(lang)))
+                    .on_hover_text(hint.text(lang))
+                    .changed();
+            }
+            changed |= ui
+                .add(
+                    egui::Slider::new(&mut settings.viewport.floor_opacity, MIN_FLOOR_OPACITY..=MAX_FLOOR_OPACITY)
+                        .text(Message::FloorOpacity.text(lang)),
+                )
+                .on_hover_text(Message::FloorOpacityHint.text(lang))
+                .changed();
+            changed |= ui
+                .add(
+                    egui::Slider::new(&mut settings.viewport.camera_size_mm, MIN_CAMERA_SIZE_MM..=MAX_CAMERA_SIZE_MM)
+                        .text(Message::CameraSize.text(lang)),
+                )
+                .on_hover_text(Message::CameraSizeHint.text(lang))
+                .changed();
+            if icon_action(ui, crate::icons::view::RESTORE, Message::ResetDisplay, lang) {
+                settings.viewport.grid_strength = DEFAULT_GRID_STRENGTH;
+                settings.viewport.edge_strength = DEFAULT_EDGE_STRENGTH;
+                settings.viewport.shadow_strength = DEFAULT_SHADOW_STRENGTH;
+                settings.viewport.floor_opacity = DEFAULT_FLOOR_OPACITY;
+                settings.viewport.camera_size_mm = DEFAULT_CAMERA_SIZE_MM;
+                changed = true;
+            }
+            ui.label(egui::RichText::new(Message::ResetDisplayHint.text(lang)).small().color(theme::text_dim(ui)));
+            changed
+        })
+        .unwrap_or(false);
+    changed |=
+        crate::section::section(ui, "settings.viewport.selection", Message::SelectionHeading.text(lang), false, |ui| {
+            let mut changed = false;
+            ui.horizontal(|ui| {
+                ui.label(Message::SelectionWidth.text(lang));
+                changed |= ui
+                    .add(
+                        Scrub::new(&mut settings.selection.width_points)
+                            .range(MIN_SELECTION_WIDTH_POINTS..=MAX_SELECTION_WIDTH_POINTS)
+                            .unit("pt")
+                            .decimals(1)
+                            .speed(0.1),
+                    )
+                    .on_hover_text(Message::SelectionWidthHint.text(lang))
+                    .changed();
+            });
+            ui.horizontal(|ui| {
+                ui.label(Message::SelectionColor.text(lang));
+                let drawn = settings.selection.ink().map(|channel| (channel * 255.0).round().clamp(0.0, 255.0) as u8);
+                let mut bytes = [drawn[0], drawn[1], drawn[2]];
+                let picked = ui
+                    .scope(|ui| {
+                        ui.spacing_mut().interact_size =
+                            egui::vec2(theme::HEADER_CONTROL_HEIGHT, theme::HEADER_CONTROL_HEIGHT);
+                        ui.color_edit_button_srgb(&mut bytes)
+                    })
+                    .inner;
+                if picked.changed() {
+                    settings.selection.color = Some(bytes);
+                    changed = true;
+                }
+            })
+            .response
+            .on_hover_text(Message::SelectionColorHint.text(lang));
+            if icon_action(ui, crate::icons::view::RESTORE, Message::ResetSelection, lang) {
+                settings.selection = SelectionSettings::default();
+                changed = true;
+            }
+            ui.label(egui::RichText::new(Message::ResetSelectionHint.text(lang)).small().color(theme::text_dim(ui)));
+            changed
+        })
+        .unwrap_or(false);
+    changed |= crate::section::section(
+        ui,
+        "settings.viewport.additional",
+        Message::SectionAdditional.text(lang),
+        false,
+        |ui| {
+            ui.checkbox(&mut settings.viewport.all_edges, Message::ShowEveryTriangleEdge.text(lang))
+                .on_hover_text(Message::AllEdgesHint.text(lang))
+                .changed()
+        },
+    )
+    .unwrap_or(false);
     ui.label(egui::RichText::new(Message::ViewportDefaultsHint.text(lang)).small().color(theme::text_dim(ui)));
     changed
 }
@@ -3120,5 +3201,39 @@ mod tests {
         value.as_object_mut().expect("an object").remove("selection");
         let settings: Settings = serde_json::from_value(value).expect("an older file parses");
         assert_eq!(settings.selection, SelectionSettings::default());
+    }
+
+    #[test]
+    fn the_settings_modal_keeps_one_rect_across_every_section_and_language() {
+        // U231: the modal is one fixed rectangle; a short page, a long page, a scrollbar and Russian
+        // text never change its outer rect.
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 840.0));
+        let mut expected: Option<egui::Rect> = None;
+        for choice in Language::ALL {
+            for section in SettingsSection::ALL {
+                let ctx = egui::Context::default();
+                ctx.all_styles_mut(|style| style.animation_time = 0.0);
+                crate::theme::install(&ctx);
+                let mut settings = Settings::default();
+                settings.appearance.language = choice;
+                let mut selected = section;
+                let mut outcome = SettingsOutcome::default();
+                for _ in 0..3 {
+                    let mut output =
+                        ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+                            outcome = show(ui.ctx(), &mut settings, &mut selected, &ListedModels::default(), None);
+                        });
+                    output.textures_delta.clear();
+                }
+                let rect = outcome.rect.expect("the modal draws a rectangle");
+                assert!(rect.width() > 0.0 && rect.height() > 0.0, "{section:?} in {choice:?}: {rect:?}");
+                assert!(screen.contains_rect(rect), "{section:?} in {choice:?} stays on screen: {rect:?}");
+                if let Some(wanted) = expected {
+                    assert_eq!(rect, wanted, "{section:?} in {choice:?} moved the modal");
+                } else {
+                    expected = Some(rect);
+                }
+            }
+        }
     }
 }
