@@ -189,7 +189,10 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    timestamps, scroll affordance and clear error recovery work and are tested; shortcuts and
    focus do not steal typing; visual checks pass; cargo xtask ci is green.
   `files: app/src/chat.rs,crates/mcp/src/chat.rs,crates/mcp/src/openai.rs,app/src/file_picker.rs,crates/text/src/messages.rs`
-- `[ ]` **Y53** Standard built-in HDRI map set in the environment picker
+
+## Done
+
+- `[x]` **Y53** Standard built-in HDRI map set in the environment picker
   Why: The owner moved the eight standard equirectangular HDRI maps into assets/hdr and wants
    them offered as a built-in standard set in addition to choosing a custom .hdr file; today
    the Render place only accepts a typed or browsed file path, so the bundled maps cannot be
@@ -211,9 +214,7 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    alternative to a custom .hdr path; selecting one applies it in one undo entry and reloads
    from the bundle regardless of the scene folder; custom files still work; every bundled map
    decodes in tests; docs/ADR/attribution updated; cargo xtask ci is green.
-  `files: app/src/environment_load.rs,crates/ui/src/render_page.rs,crates/model/src/environment.rs,crates/text/src/messages.rs,assets/hdr`
-
-## Done
+  `files: app/src/environment_load.rs,crates/ui/src/render_page.rs,crates/model/src/environment.rs,crates/text/src/messages.rs,assets/hdr` — `6d622f0`
 
 - `[x]` **J37** Assistant UI control with visible clicks and plan-mode navigation
   Why: The owner wants the in-app agent to work like a person at the program: open windows and

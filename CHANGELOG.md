@@ -63,6 +63,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- The Render place environment card now offers the fourteen bundled standard HDRI maps in a grouped Standard map list beside a custom .hdr path; choosing one applies it in one undo entry and saved scenes reload it from the program with no external asset folder (Y53, ADR 0393).
+
 - A scene now carries factory material defaults for newly created panels — a board, an edge band and a render finish chosen in Settings › Scene — and panel creation, fill and the palette take them deterministically, naming and falling back readably when a chosen catalogue or render record is missing; the defaults save with the scene and an empty set leaves older files unchanged (U225, ADR 0391).
 
 - Saved render pictures (PNG, PNG16 and TIFF16) carry their render parameters and build version inside the file, and `z3l render-info <picture>` prints them (Y47, ADR 0389).
