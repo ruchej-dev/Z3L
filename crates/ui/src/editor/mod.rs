@@ -16,10 +16,11 @@
 
 use std::collections::HashSet;
 
-use model::Id;
+use model::{Id, Project};
 
 use crate::box_tool::BoxDraft;
 use crate::camera_card::{CameraCard, ViewCameraRequest, ViewCameraState};
+use crate::contact_card::ContactCard;
 use crate::container_card::ContainerCard;
 use crate::contour_edit::ContourEdit;
 use crate::draw::{DrawDraft, DrawIntent};
@@ -149,6 +150,8 @@ pub struct Editor {
     name_field: NameField,
     card: PanelCard,
     container_card: ContainerCard,
+    /// The shared contact-planes panel every body and container card draws (U216).
+    contact_card: ContactCard,
     object_card: ObjectCard,
     camera_card: CameraCard,
     /// The active view's camera mode the camera card reads (U184); the shell sets it before the card
@@ -180,6 +183,26 @@ impl Editor {
     /// The scene tree's search and filters, as the tree edits them.
     pub fn tree_filter_mut(&mut self) -> &mut crate::scene_tree::Filter {
         &mut self.tree_filter
+    }
+
+    /// Whether the selected body's contact planes are highlighted in the viewport (U216).
+    pub fn contact_highlight(&self) -> bool {
+        self.contact_card.highlight()
+    }
+
+    /// Switches the selected body's contact-plane highlight; view state only (U216).
+    pub fn set_contact_highlight(&mut self, highlight: bool) {
+        self.contact_card.set_highlight(highlight);
+    }
+
+    /// The contact plane the shared panel has selected on `node`, else its primary/first plane.
+    pub fn contact_selected_plane(&self, project: &Project, node: Id) -> Option<model::ContactPlaneId> {
+        self.contact_card.selected_plane(project, node)
+    }
+
+    /// The contact-plane row under the pointer this frame, if it belongs to `node`.
+    pub fn contact_hovered_plane(&self, node: Id) -> Option<model::ContactPlaneId> {
+        self.contact_card.hovered_plane(node)
     }
 
     /// The ribbon's view state, for a test that asserts opening its variant list writes nothing.

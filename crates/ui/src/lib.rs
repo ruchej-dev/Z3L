@@ -21,6 +21,7 @@ mod camera_card;
 mod catalogue;
 mod class_picker;
 mod command;
+mod contact_card;
 mod container_card;
 mod contour_edit;
 mod contour_grips;

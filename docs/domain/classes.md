@@ -623,13 +623,16 @@ host-local face normal, the face offset, the 2D contact coordinates and the item
 host frame. A bound item may slide on that face plane or turn about its normal but never lift off
 it; moving the host re-derives every bound item's placement in the same revision. Removing the host
 detaches every surviving bound item, and removing a target plane detaches only the items bound to
-that plane while the other planes and bindings of the host stay distinct (U215). The ribbon's
-`furniture.contact` group on the Furniture tab authors and maintains the surface: *Set contact
-plane* arms a click on the object surface with a plane preview (writing `node.contact_plane.add`
-with the picked face's outward normal), *Place on contact* arms a host-face pick that names the
-matching target plane on the host and writes `node.contact.place`, *Detach from host* writes
-`node.contact.detach` and *Clear contact plane* writes `node.contact_plane.clear`; the status bar
-names each armed step and Escape drops an arm with no write. The insertion arm reads the asset's
+that plane while the other planes and bindings of the host stay distinct (U215). Every body and
+container card draws the shared `Contact planes` panel: it lists the set with `Plane N` labels,
+selects one plane for *Set primary* and *Remove plane*, offers *Add from face* (`node.contact_plane.add`
+with the picked face's outward normal), *Move to…* (`node.contact.place` on the selected source
+plane), *Detach* on a bound target (`node.contact.detach`), and the view-state `Highlight contact
+plane` switch; the ribbon's `furniture.contact` group on the Furniture tab drives the same commands
+and selected plane, *Clear contact plane* writes `node.contact_plane.clear`, and the status bar names
+each armed step (`Click to mate, Tab changes plane, Esc cancels`) while Escape drops an arm with no
+write. The selected body's planes draw as quiet depth-tested geometry and occluded planes are named
+in the status bar (U216, ADR 0384). The insertion arm reads the asset's
 plane set from its part document, hangs the item by its primary plane and writes the binding with
 the instance. A bound item dragged by the translate tool slides in its host face plane and jumps to
 another opposing allowed target face under the pointer (one `node.contact.place`, one undo); an

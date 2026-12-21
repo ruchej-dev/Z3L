@@ -516,8 +516,17 @@ pub struct ViewportRenderer {
     solid: Vec<usize>,
     /// The visible drawables that are sources: a light's own face, drawn blended and back to front.
     sources: Vec<usize>,
+    /// The selected body's contact planes, uploaded apart from the scene so a view-state switch
+    /// costs no scene rebuild (U216).
+    plane_drawables: Vec<Drawn>,
+    /// World-space centres parallel to `plane_drawables`.
+    plane_centres: Vec<DVec3>,
+    /// The reusable back-to-front order of `plane_drawables`.
+    plane_order: Vec<usize>,
     /// Face buffers kept between uploads, keyed by the mesh, transform, colour and decor they hold.
     faces: SlotCache<FaceKey, GpuMesh>,
+    /// Face buffers of the contact-plane overlay, kept apart so a plane upload never sweeps a scene.
+    plane_faces: SlotCache<FaceKey, GpuMesh>,
     /// The layout the face pipelines bind their decor in, and the rule every decor is read with.
     decor_layout: wgpu::BindGroupLayout,
     decor_sampler: wgpu::Sampler,
@@ -682,7 +691,11 @@ impl ViewportRenderer {
             visible: Vec::new(),
             solid: Vec::new(),
             sources: Vec::new(),
+            plane_drawables: Vec::new(),
+            plane_centres: Vec::new(),
+            plane_order: Vec::new(),
             faces: SlotCache::new(),
+            plane_faces: SlotCache::new(),
             decor_layout: decor_layout.clone(),
             decor_sampler,
             decors: SlotCache::new(),
@@ -925,6 +938,71 @@ impl ViewportRenderer {
         self.draw_order.clear();
         self.draw_order.extend(0..drawables.len());
         self.drawables = drawables;
+        Ok(())
+    }
+
+    /// Rebuilds only the selected body's contact-plane overlay (U216).
+    ///
+    /// The planes are source drawables: the source pass tests depth, writes none, casts no shadow
+    /// and is ignored by picking, so a plane behind a body stays hidden while the switch that turns
+    /// it on stays view state with no document revision or undo entry.
+    pub fn upload_planes(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        planes: &[scene::Drawable],
+    ) -> Result<(), RenderError> {
+        if planes.is_empty() {
+            self.plane_drawables.clear();
+            self.plane_centres.clear();
+            self.plane_order.clear();
+            return Ok(());
+        }
+        let decor_layout = self.decor_layout.clone();
+        let decor_sampler = self.decor_sampler.clone();
+        let white = Arc::clone(
+            self.white_decor
+                .get_or_insert_with(|| Arc::new(DecorGroup::white(device, queue, &decor_layout, &decor_sampler))),
+        );
+        self.plane_faces.begin();
+        let mut drawn = Vec::with_capacity(planes.len());
+        for (index, drawable) in planes.iter().enumerate() {
+            let emission = [
+                drawable.surface.emission[0],
+                drawable.surface.emission[1],
+                drawable.surface.emission[2],
+                drawable.surface.emission_strength,
+            ];
+            let faces = self.plane_faces.slot(
+                FaceKey::new(&drawable.mesh, drawable.world_transform, drawable.color, drawable.faced())
+                    .with_emission(emission),
+                || {
+                    build_mesh(
+                        device,
+                        index,
+                        &drawable.mesh,
+                        drawable.world_transform,
+                        drawable.color,
+                        emission,
+                        drawable.faced(),
+                    )
+                },
+            )?;
+            drawn.push(Drawn {
+                faces,
+                edges: None,
+                source: true,
+                decor: Arc::clone(&white),
+                stencil_reference: 0,
+                bounds: drawable.world_bounds(),
+            });
+        }
+        self.plane_faces.sweep();
+        self.plane_centres.clear();
+        self.plane_centres.extend(drawn.iter().map(|drawn| drawn.faces.centre));
+        self.plane_order.clear();
+        self.plane_order.extend(0..drawn.len());
+        self.plane_drawables = drawn;
         Ok(())
     }
 
@@ -1202,6 +1280,23 @@ impl ViewportRenderer {
                 pass.set_pipeline(&self.source_pipeline);
                 for &index in &self.draw_order {
                     let Some(drawn) = self.drawables.get(index) else {
+                        continue;
+                    };
+                    pass.set_bind_group(2, drawn.decor.group(), &[]);
+                    pass.set_vertex_buffer(0, drawn.faces.vertex_buffer.slice(..));
+                    pass.set_index_buffer(drawn.faces.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..drawn.faces.index_count, 0, 0..1);
+                }
+            }
+
+            // The selected body's contact planes are source geometry too: blended over the scene,
+            // depth-tested against what the opaque pass wrote, and writing no depth or stencil, so
+            // an occluded plane stays hidden and no plane hides the model (U216).
+            if !self.plane_drawables.is_empty() {
+                sort_subset_back_to_front(&self.plane_centres, camera.eye(), &mut self.plane_order);
+                pass.set_pipeline(&self.source_pipeline);
+                for &index in &self.plane_order {
+                    let Some(drawn) = self.plane_drawables.get(index) else {
                         continue;
                     };
                     pass.set_bind_group(2, drawn.decor.group(), &[]);

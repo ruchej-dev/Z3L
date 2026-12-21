@@ -56,6 +56,8 @@ struct StatusInfo {
     preview_error: Option<String>,
     /// The step an armed tool of the viewport waits for, as its own draft states it (U133).
     step: Option<Step>,
+    /// The selected body's contact planes hidden behind geometry, by their plane labels (U216).
+    hidden_contact_planes: Vec<String>,
     /// The armed ruler: the step it waits for and the length it shows, if it has one.
     measure: Option<(MeasureStage, Option<Length>)>,
     /// The armed niche: the cell's three sides, or the reason the pointer names none.
@@ -440,6 +442,11 @@ fn status_command_ui(ui: &mut egui::Ui, info: &StatusInfo, center: f32) {
         // The piece follows the pointer rather than a button, so the left zone says what ends the
         // hold: a click puts it down and Escape puts it back (ADR 0151).
         hint(ui, Message::ObjectHold.text(lang), center);
+    } else if !info.hidden_contact_planes.is_empty() {
+        // The depth test hides a plane behind a body, and the bar names what the eye cannot see
+        // (U216): the maker still knows the plane is there and can turn the highlight off.
+        let names = info.hidden_contact_planes.join(", ");
+        hint(ui, &Message::ContactPlanesHidden.with(lang, [names.as_str()]), center);
     } else {
         hint(ui, Message::ViewportHint.text(lang), center);
     }
@@ -772,6 +779,7 @@ impl Document {
             drawing: self.editor.drawing().map(|draft| (draft.tool(), draft.len(), draft.arc_mode())),
             preview_error: self.draw_gizmo.preview_error().map(str::to_owned),
             step: self.armed_step(),
+            hidden_contact_planes: self.occluded_contact_planes(lang),
             measure: self.editor.measure().map(|measure| (measure.stage(), measure.value())),
             // The report row reads the same atom the fill ghost and the part are built from, never a
             // second measurement of the space under the pointer (ADR 0118).
@@ -844,6 +852,7 @@ mod tests {
             drawing: None,
             preview_error: None,
             step: None,
+            hidden_contact_planes: Vec::new(),
             measure: None,
             void: None,
             insert: None,

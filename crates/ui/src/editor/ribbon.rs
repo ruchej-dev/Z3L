@@ -96,7 +96,8 @@ impl Editor {
             decor_grid: view.decor_grid,
             draft,
             build: self.panel_build(),
-            contact_eligible: selected.is_some_and(|id| session.project().parent_of(id).is_some()),
+            contact_eligible: selected
+                .is_some_and(|id| crate::contact_card::ContactCard::eligible(session.project(), id)),
             contact_plane: selected
                 .and_then(|id| session.project().contact_planes(id))
                 .is_some_and(|set| !set.is_empty()),
