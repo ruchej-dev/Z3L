@@ -184,6 +184,20 @@ fn plan_mode(mut session: engine::Session) -> engine::Session {
     session
 }
 
+/// What the viewport's armed material pick answered, for the material window (U229).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum MaterialPickOutcome {
+    /// The material landed on a panel or object; the active document selected it.
+    Assigned {
+        /// The node that now wears the material.
+        node: Id,
+        /// The render material record assigned.
+        material: materials::MaterialId,
+    },
+    /// The pick was refused or missed; the sentence is already in the user's language.
+    Refused(String),
+}
+
 /// The window's own view state: what every tab shares and no document owns.
 ///
 /// The folds, the floating cluster, the transform mode, the pointer, the measured ribbon band and
@@ -237,6 +251,10 @@ pub(crate) struct Shell {
     /// The viewport is a `wgpu` surface, so it cannot read the `egui` palette at draw time; the
     /// shell resolves the variant once per frame and every tab paints its frame with it (X8).
     pub(crate) colors: SceneColors,
+    /// The material record the material window armed for the next viewport pick (U229).
+    pub(crate) material_pick: Option<materials::MaterialId>,
+    /// What the armed pick answered this frame, for the material window to show (U229).
+    pub(crate) material_pick_outcome: Option<MaterialPickOutcome>,
 }
 
 impl Default for Shell {
@@ -256,6 +274,8 @@ impl Default for Shell {
             #[cfg(test)]
             work_cursor: None,
             colors: SceneColors::DARK,
+            material_pick: None,
+            material_pick_outcome: None,
         }
     }
 }
@@ -725,7 +745,9 @@ impl App {
     /// external library is a folder the file manager chose and a connection written beside
     /// `library.json`; a standard record is read-only until it is copied into the workspace.
     fn material_window_frame(&mut self, ctx: &egui::Context) {
+        let outcome = self.shell.material_pick_outcome.take();
         if !self.material_window.is_open() {
+            self.shell.material_pick = None;
             return;
         }
         let repainted = self.material_preview_3d.poll();
@@ -734,6 +756,25 @@ impl App {
         }
         let _ = repainted;
         let library = self.tabs.active().session.materials_shared();
+        if let Some(outcome) = outcome {
+            let lang = self.settings.appearance.language.lang();
+            match outcome {
+                MaterialPickOutcome::Assigned { node, material } => {
+                    let material_name =
+                        library.get(material).map(|record| record.name().to_owned()).unwrap_or_default();
+                    let node_name = self
+                        .tabs
+                        .active()
+                        .session
+                        .project()
+                        .node(node)
+                        .map(|node| node.name().to_owned())
+                        .unwrap_or_default();
+                    self.material_window.assigned(&material_name, &node_name, lang);
+                }
+                MaterialPickOutcome::Refused(sentence) => self.material_window.refused(sentence),
+            }
+        }
         self.refresh_material_use(&library);
         self.refresh_material_thumbnails(&library);
         self.refresh_texture_thumbnails(&library);
@@ -3781,6 +3822,10 @@ impl App {
             self.handle_header_action(action, ui.ctx());
         }
         self.answer_question(ui.ctx());
+        {
+            let library = self.tabs.active().session.materials_shared();
+            self.shell.material_pick = self.material_window.assign_material(library.as_ref());
+        }
 
         let chrome = self.design_area(ui);
         if std::mem::take(&mut self.pending_render) {
@@ -3807,10 +3852,15 @@ impl App {
         if self.material_window.is_open()
             && ui.ctx().input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
         {
-            if self.material_window.has_filter() {
+            if self.material_window.assign_armed().is_some() {
+                // Escape cancels the armed viewport pick first, returning to the journal window (U229).
+                self.material_window.cancel_assign();
+                self.shell.material_pick = None;
+            } else if self.material_window.has_filter() {
                 self.material_window.clear_filter();
             } else {
                 self.material_window.close();
+                self.shell.material_pick = None;
             }
         }
         self.material_window_frame(ui.ctx());

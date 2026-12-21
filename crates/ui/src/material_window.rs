@@ -744,6 +744,8 @@ pub struct MaterialWindow {
     library_menu_open: bool,
     /// Non-refusal feedback naming the target node a library operation landed on.
     status: Option<String>,
+    /// The material whose viewport pick is armed, while the window is hidden for the pick (U229).
+    assign_pick: Option<MaterialId>,
 }
 
 impl MaterialWindow {
@@ -786,6 +788,7 @@ impl MaterialWindow {
         self.emboss_naming = false;
         self.emboss_name.clear();
         self.generator_open = false;
+        self.assign_pick = None;
         if let Some(editing) = self.editing.as_ref()
             && self.selection == Node::None
         {
@@ -815,6 +818,7 @@ impl MaterialWindow {
         self.emboss_naming = false;
         self.emboss_name.clear();
         self.generator_open = false;
+        self.assign_pick = None;
     }
 
     /// Whether the library search field holds text.
@@ -1038,6 +1042,7 @@ impl MaterialWindow {
 
     /// Selects a record in the window, after a copy or a new file landed.
     pub fn select(&mut self, record: &Material) {
+        self.assign_pick = None;
         self.editing = Some(Editing::of(record, true));
         self.selection = Node::Material(record.id());
         self.notice = None;
@@ -1049,6 +1054,9 @@ impl MaterialWindow {
 
     /// Removes a record deleted elsewhere, so the fields stop showing it.
     pub fn forget(&mut self, material: MaterialId) {
+        if self.assign_pick == Some(material) {
+            self.assign_pick = None;
+        }
         if self.editing.as_ref().is_some_and(|editing| editing.id == material) {
             self.editing = None;
             self.dirty = false;
@@ -1066,6 +1074,32 @@ impl MaterialWindow {
     /// Whether the fields hold edits that have not been saved yet, for a shell test.
     pub fn is_dirty(&self) -> bool {
         self.dirty
+    }
+
+    /// The material whose viewport pick is armed, or `None` while the window is shown normally (U229).
+    pub fn assign_armed(&self) -> Option<MaterialId> {
+        self.assign_pick
+    }
+
+    /// The material id the shell may arm in the active viewport: only a saved, clean library record.
+    pub fn assign_material(&self, library: &Catalog) -> Option<MaterialId> {
+        let id = self.assign_pick?;
+        if self.dirty || library.get(id).is_none() {
+            return None;
+        }
+        let editing = self.editing.as_ref()?;
+        (editing.id == id && !editing.fresh).then_some(id)
+    }
+
+    /// Cancels the armed viewport pick without touching the library or the document (U229).
+    pub fn cancel_assign(&mut self) {
+        self.assign_pick = None;
+    }
+
+    /// A successful viewport pick: the arm ends and the window names the node it landed on (U229).
+    pub fn assigned(&mut self, material_name: &str, node_name: &str, lang: Lang) {
+        self.assign_pick = None;
+        self.informed(Message::MaterialAssignDone.with(lang, [material_name, node_name]));
     }
 
     /// The 3D preview's current view, so the shell traces the same camera the window draws.
@@ -1267,6 +1301,7 @@ impl MaterialWindow {
         if flags.dirty {
             self.notice = None;
             self.status = None;
+            self.assign_pick = None;
         }
     }
 }
@@ -1308,6 +1343,47 @@ pub fn show(
         && library.get(editing.id).is_none()
     {
         window.editing = None;
+    }
+    if let Some(id) = window.assign_pick {
+        let valid = window.assign_material(library).is_some();
+        if !valid {
+            window.assign_pick = None;
+        } else {
+            let name = window
+                .editing
+                .as_ref()
+                .filter(|editing| editing.id == id)
+                .map(|editing| editing.name.clone())
+                .or_else(|| library.get(id).map(|record| record.name().to_owned()))
+                .unwrap_or_default();
+            let mut cancel = false;
+            egui::Area::new(Id::unique("material.assign_hint"))
+                .order(egui::Order::Foreground)
+                .anchor(Align2::CENTER_TOP, egui::vec2(0.0, 72.0))
+                .show(ctx, |ui| {
+                    egui::Frame::new()
+                        .fill(theme::panel(ui))
+                        .stroke(Stroke::new(1.0, theme::line(ui)))
+                        .corner_radius(egui::CornerRadius::same(theme::RADIUS))
+                        .inner_margin(egui::Margin::same(8))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(Message::MaterialAssignArmed.with(lang, [name])).strong());
+                                if ui
+                                    .button(Message::Cancel.text(lang))
+                                    .on_hover_text(Message::MaterialAssignCancelHint.text(lang))
+                                    .clicked()
+                                {
+                                    cancel = true;
+                                }
+                            });
+                        });
+                });
+            if cancel {
+                window.assign_pick = None;
+            }
+            return None;
+        }
     }
     if let Node::Material(id) = window.selection
         && window.editing.as_ref().is_none_or(|editing| editing.id != id)
@@ -2363,6 +2439,7 @@ fn select_node(window: &mut MaterialWindow, node: Node, lang: Lang) {
     if window.selection == node {
         return;
     }
+    window.assign_pick = None;
     if window.dirty {
         window.notice = Some(Message::MaterialUnsaved.text(lang).to_owned());
         return;
@@ -2381,6 +2458,7 @@ fn open_record(window: &mut MaterialWindow, library: &Catalog, record: &Material
     if window.selection == Node::Material(id) {
         return;
     }
+    window.assign_pick = None;
     if window.dirty {
         window.notice = Some(Message::MaterialUnsaved.text(lang).to_owned());
         return;
@@ -3628,6 +3706,23 @@ fn record_settings(
                 window.dirty = false;
                 window.notice = None;
             }
+        }
+        let can_assign = !window.dirty && !flags.dirty && !editing.fresh && library.get(editing.id).is_some();
+        let assigning = window.assign_pick == Some(editing.id);
+        let assign_hint = if !can_assign {
+            Message::MaterialUnsaved
+        } else if assigning {
+            Message::MaterialAssignCancelHint
+        } else {
+            Message::MaterialAssignHint
+        };
+        let assign =
+            ui.add_enabled(can_assign, egui::Button::new(Message::MaterialAssign.text(lang)).selected(assigning));
+        let assign = crate::icons::hinted(assign, assign_hint.text(lang), can_assign);
+        if assign.clicked() {
+            window.assign_pick = if assigning { None } else { Some(editing.id) };
+            window.notice = None;
+            window.status = None;
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = theme::STEP * 2.0;
@@ -9124,5 +9219,56 @@ mod tests {
         assert_eq!(direction, Some(units::Degrees::from_millidegrees(45_000)));
         assert_eq!(settings.family, TextureFamily::Wood);
         let _ = store;
+    }
+
+    #[test]
+    fn assigning_a_material_arms_hides_the_window_and_cancels_without_a_write() {
+        let context = test_context(Lang::En);
+        let oak = material_with_group();
+        let library = Catalog::from(Library::new([oak]).expect("one record"));
+        let mut window = MaterialWindow::new();
+        window.open();
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(1200.0, 900.0));
+        for _ in 0..2 {
+            let _ = show_frame(&context, &mut window, &library, screen, Vec::new());
+        }
+        let id = window.editing().expect("a record is open");
+        let shot = show_frame(&context, &mut window, &library, screen, Vec::new());
+        assert!(shot.drew(Message::MaterialAssign.text(Lang::En)), "the action row offers Assign to object");
+
+        let _ = click_control_at(&context, &mut window, &library, screen, Message::MaterialAssign.text(Lang::En));
+        assert_eq!(window.assign_armed(), Some(id), "the press arms the pick for the open record");
+        assert_eq!(window.assign_material(&library), Some(id), "the shell may arm the record in the viewport");
+        let _ = show_frame(&context, &mut window, &library, screen, Vec::new());
+        let hint = show_frame(&context, &mut window, &library, screen, Vec::new());
+        assert!(
+            hint.drew(&Message::MaterialAssignArmed.with(Lang::En, ["Oak"])),
+            "the hidden window shows the pick hint: {:?}",
+            hint.texts
+        );
+        assert!(
+            !hint.drew(Message::MaterialAssign.text(Lang::En)),
+            "the material window itself is hidden while picking"
+        );
+
+        let _ = click_control_at(&context, &mut window, &library, screen, Message::Cancel.text(Lang::En));
+        assert_eq!(window.assign_armed(), None, "Cancel disarms the pick");
+        let back = show_frame(&context, &mut window, &library, screen, Vec::new());
+        assert!(back.drew(Message::MaterialAssign.text(Lang::En)), "the material window is back");
+
+        // A dirty draft cannot arm: the saved record would not be the one on screen.
+        window.dirty = true;
+        assert_eq!(window.assign_material(&library), None);
+        let dirty = show_frame(&context, &mut window, &library, screen, Vec::new());
+        assert!(dirty.drew(Message::MaterialAssign.text(Lang::En)), "the disabled button is still drawn");
+        assert_eq!(window.assign_armed(), None);
+        window.dirty = false;
+
+        // A standard or external record is read-only in the editor but assignable by id.
+        let standard = Catalog::standard().expect("the standard library");
+        let standard_id = standard.records().next().expect("a standard record").id();
+        window.select(standard.records().next().expect("a standard record"));
+        window.assign_pick = Some(standard_id);
+        assert_eq!(window.assign_material(&standard), Some(standard_id), "read-only records assign by id");
     }
 }

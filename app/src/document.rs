@@ -26,13 +26,14 @@ use eframe::egui_wgpu;
 use eframe::wgpu;
 use engine::mesh_cmds::MESH_VERTICES_MOVE_ID;
 use engine::node_cmds::{
-    NODE_CONTACT_PLACE_ID, NODE_CONTACT_PLANE_SET_ID, NODE_DELETE_MANY_ID, NODE_PLACEMENT_SET_MANY_ID,
+    NODE_CONTACT_PLACE_ID, NODE_CONTACT_PLANE_SET_ID, NODE_DELETE_MANY_ID, NODE_MATERIAL_SET_ID,
+    NODE_PLACEMENT_SET_MANY_ID,
 };
 use engine::scene_cmds::CAMERA_LENS_SET_ID;
 use engine::{
     CATALOGUE_INSERT_ID, CameraLensSet, CatalogueInsert, MeshVertexMove, MeshVerticesMove, NODE_ARRAY_BAKE_ID,
     NODE_ARRAY_CREATE_ID, NODE_ARRAY_SET_ID, NodeArrayBake, NodeArrayCreate, NodeArraySet, NodeContactPlaneSet,
-    NodeDeleteMany, NodePlacement, NodePlacementSetMany, OnMissingModel, Session,
+    NodeDeleteMany, NodeMaterialSet, NodePlacement, NodePlacementSetMany, OnMissingModel, Session,
 };
 use geom::{DMat4, DQuat, DVec2, DVec3, MeshData};
 use kernel_truck::TruckKernel;
@@ -4137,6 +4138,55 @@ impl Document {
             .or_else(|| crate::drilling_paint::pick(&self.drilling_shapes, &self.scene, rect, pointer))
     }
 
+    /// Assigns `material` to the node the viewport click named, answering for the material window (U229).
+    ///
+    /// Only a panel or a mesh object wears a render material (the `node.material.set` contract); a
+    /// catalogue instance and the other node kinds answer their own sentence, and a miss or a
+    /// vanished record writes nothing.
+    fn assign_material_to_pick(
+        &mut self,
+        hit: Option<Id>,
+        material: materials::MaterialId,
+        lang: Lang,
+    ) -> crate::MaterialPickOutcome {
+        let Some(node) = hit else {
+            return crate::MaterialPickOutcome::Refused(Message::MaterialAssignNoNode.text(lang).to_owned());
+        };
+        if self.session.project().node(node).is_none() {
+            return crate::MaterialPickOutcome::Refused(Message::MaterialAssignNoNode.text(lang).to_owned());
+        }
+        if self.session.project().instance(node).is_some() {
+            return crate::MaterialPickOutcome::Refused(Message::MaterialAssignInstance.text(lang).to_owned());
+        }
+        if self.session.project().panel(node).is_none() && self.session.project().object(node).is_none() {
+            return crate::MaterialPickOutcome::Refused(Message::MaterialAssignUnsupported.text(lang).to_owned());
+        }
+        let Some(reference) = model::MaterialRef::new(material.get()) else {
+            return crate::MaterialPickOutcome::Refused(Message::MaterialAssignMissing.text(lang).to_owned());
+        };
+        if self.session.materials().get(material).is_none() {
+            return crate::MaterialPickOutcome::Refused(Message::MaterialAssignMissing.text(lang).to_owned());
+        }
+        let params = match serde_json::to_value(NodeMaterialSet { node, material: Some(reference), finish: None }) {
+            Ok(params) => params,
+            Err(error) => {
+                return crate::MaterialPickOutcome::Refused(format!(
+                    "could not encode the material assignment: {error}"
+                ));
+            }
+        };
+        match self.session.dispatch(NODE_MATERIAL_SET_ID, &params) {
+            Ok(_) => {
+                self.editor.select_node(Some(node));
+                if let Err(error) = self.refresh() {
+                    self.last_error = Some(error);
+                }
+                crate::MaterialPickOutcome::Assigned { node, material }
+            }
+            Err(error) => crate::MaterialPickOutcome::Refused(error.to_string()),
+        }
+    }
+
     /// Whether `pointer` rests on empty space: no scene glyph, no shape and no product envelope.
     ///
     /// A rubber band starts only there, and the two picks it asks are the expensive ones, so this
@@ -6764,8 +6814,19 @@ impl Document {
             && !tool_owns_pointer
             && mesh_object.is_none()
             && navigation.is_none();
-        let focus_editable =
-            interactive && !focus_picking && !tool_owns_pointer && mesh_object.is_none() && navigation.is_none();
+        let material_picking = interactive
+            && !pointer_on_chrome
+            && shell.material_pick.is_some()
+            && !focus_picking
+            && !tool_owns_pointer
+            && mesh_object.is_none()
+            && navigation.is_none();
+        let focus_editable = interactive
+            && !focus_picking
+            && !material_picking
+            && !tool_owns_pointer
+            && mesh_object.is_none()
+            && navigation.is_none();
         let focus_camera = look_through_camera.filter(|id| self.session.project().camera(*id).is_some());
         let focus_update = if focus_editable || self.focus_gizmo.is_dragging() {
             self.focus_gizmo.update(focus_gizmo::FocusInput {
@@ -7043,6 +7104,7 @@ impl Document {
             && !area_pulling
             && !focus_dragging
             && !focus_picking
+            && !material_picking
             && !self.translate_gizmo.is_following()
             && self.grip_target().is_some();
         if gripping {
@@ -7165,6 +7227,7 @@ impl Document {
             || self.box_grips.is_dragging()
             || focus_dragging
             || focus_picking
+            || material_picking
             || navigating
             || mesh_object.is_some()
             || locked_selection.is_some()
@@ -7210,7 +7273,7 @@ impl Document {
                 || input.smooth_scroll_delta != egui::Vec2::ZERO
         });
         self.carry_cursor(ui.ctx(), gesture || navigating);
-        if focus_picking {
+        if focus_picking || material_picking {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
         }
         if matches!(Transform::of(shell.mode), Some(Transform::Move | Transform::Object))
@@ -7253,6 +7316,7 @@ impl Document {
             || self.box_grips.is_dragging()
             || focus_dragging
             || focus_picking
+            || material_picking
             || self.focus_gizmo.consumed_click()
         {
             true
@@ -7380,6 +7444,25 @@ impl Document {
         // A tool that owns the pointer owns the click too: the by-points tool's click names a place
         // and the drill's names a hole, so neither may also select the node under the hand (U126,
         // K10). A fill and an insertion consume their own press in the same way (U128, O14).
+        if material_picking
+            && response.clicked_by(egui::PointerButton::Primary)
+            && !pointer_over_widget
+            && let (Some(material), Some(pointer)) = (shell.material_pick, response.interact_pointer_pos())
+        {
+            let lang = ui::language(ui.ctx());
+            let hit = self.pick_overlay(rect, pointer, &previewed).or_else(|| self.pick_scene(rect, pointer));
+            let outcome = self.assign_material_to_pick(hit, material, lang);
+            match outcome {
+                crate::MaterialPickOutcome::Assigned { node, .. } => {
+                    shell.material_pick = None;
+                    shell.material_pick_outcome = Some(crate::MaterialPickOutcome::Assigned { node, material });
+                }
+                crate::MaterialPickOutcome::Refused(sentence) => {
+                    shell.material_pick_outcome = Some(crate::MaterialPickOutcome::Refused(sentence));
+                }
+            }
+            ui.ctx().request_repaint();
+        }
         if focus_picking
             && response.clicked_by(egui::PointerButton::Primary)
             && !pointer_over_widget
@@ -11136,6 +11219,79 @@ mod tests {
         assert_eq!(far, model::CameraNode::MAX_FOCUS, "the far end clamps to 1 km");
         let near = focus_gizmo::focus_from_drag(1_200.0, -100_000.0, 100_000.0).expect("a near drag");
         assert_eq!(near, model::CameraNode::MIN_FOCUS, "the near end clamps to 1 mm");
+    }
+
+    #[test]
+    fn a_material_pick_assigns_panel_and_object_and_refuses_other_kinds_without_writing() {
+        let material_id = materials::MaterialId::new(1).expect("a material id");
+        let base = materials::Base::matte([0.5, 0.4, 0.3]).expect("a matte base");
+        let oak = materials::Material::of_base(material_id, "Oak", base).expect("a record");
+        let catalogue = materials::Library::new([oak]).expect("one record");
+        let library = materials::Catalog::from(catalogue);
+        let mut project = sample_project();
+        let root = project.root().id();
+        let panel = Id::new(2).expect("the sample shelf");
+        let cube = project
+            .add_object(
+                root,
+                "Cube",
+                Placement::IDENTITY,
+                Geometry::mesh(testkit::cube_mesh(testkit::millimetres(100))),
+            )
+            .expect("a cube object");
+        let instance = project
+            .add_instance(root, "Hinge", model::ItemId::new(2, 7).expect("a catalogue item"), Placement::IDENTITY, None)
+            .expect("an instance");
+        let drawer = Id::new(3).expect("the sample drawer container");
+        let session = engine::Session::with_directory(project, testkit::sample_catalog()).with_materials(library);
+        let settings = Settings::default();
+        let shell = Shell::default();
+        let mut document =
+            Document::new(None, &settings, &shell, session, PreservedSections::new(), None).expect("a document");
+
+        let outcome = document.assign_material_to_pick(Some(panel), material_id, Lang::En);
+        assert_eq!(outcome, crate::MaterialPickOutcome::Assigned { node: panel, material: material_id });
+        let reference = model::MaterialRef::new(1).expect("a material reference");
+        assert_eq!(
+            document.session.project().panel(panel).expect("panel").render_material(),
+            Some(reference),
+            "the panel wears the selected material"
+        );
+        assert_eq!(document.editor.selected_node(), Some(panel), "the assigned node is selected");
+
+        let outcome = document.assign_material_to_pick(Some(cube), material_id, Lang::En);
+        assert_eq!(outcome, crate::MaterialPickOutcome::Assigned { node: cube, material: material_id });
+        assert_eq!(
+            document.session.project().object(cube).expect("object").render_material(),
+            Some(reference),
+            "a mesh object wears the material too"
+        );
+
+        // Refusals write nothing and explain what was clicked.
+        let revision = document.session.project().revision();
+        let container = document.assign_material_to_pick(Some(drawer), material_id, Lang::En);
+        assert!(
+            matches!(&container, crate::MaterialPickOutcome::Refused(s) if s.contains("panel or object")),
+            "{container:?}"
+        );
+        let instance_outcome = document.assign_material_to_pick(Some(instance), material_id, Lang::En);
+        assert!(
+            matches!(&instance_outcome, crate::MaterialPickOutcome::Refused(s) if s.contains("instance") || s.contains("model")),
+            "{instance_outcome:?}"
+        );
+        let miss = document.assign_material_to_pick(None, material_id, Lang::En);
+        assert!(matches!(&miss, crate::MaterialPickOutcome::Refused(s) if s.contains("viewport")), "{miss:?}");
+        let missing = document.assign_material_to_pick(
+            Some(panel),
+            materials::MaterialId::new(99).expect("an absent id"),
+            Lang::En,
+        );
+        assert!(matches!(&missing, crate::MaterialPickOutcome::Refused(s) if s.contains("library")), "{missing:?}");
+        assert_eq!(document.session.project().revision(), revision, "a refused pick writes nothing");
+
+        // One undo restores the last successful assignment.
+        document.session.undo().expect("undo the object assignment");
+        assert_eq!(document.session.project().object(cube).expect("object").render_material(), None);
     }
 }
 

@@ -47,23 +47,21 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[ ]` **U229** Material window: pick an object and assign the selected material
-  Why: Assigning a material to an object currently requires selecting the object first and
-   using its node/panel card; the owner asks to adopt the 3D-application workflow where the
-   material window can pick an object and assign the selected material to it directly.
-  Shape: Add an assign-to-object action to the material window: a button/eyedropper that arms
-   object picking in the viewport (and/or accepts the current selection, whichever the audit
-   shows as the standard workflow), picks a panel/object node and dispatches the existing
-   material-assignment command in one undo entry; show feedback for the assigned node and allow
-   cancelling the pick; handle all material-assignable node kinds (panel, object, instance) and
-   read-only/missing record refusals with clear messages; follow ui-design skill (audit,
-   icon/tooltip, place-capability if a new command is added), update inventory/messages/tests
-   and add a visual check.
-  Done: From the material window a user can arm object picking, click a node in the viewport
-   and assign the selected material in one undo entry; cancelling leaves the scene untouched;
-   refusal cases are explained; tests cover assign, cancel and pick on panel/object; visual
-   check passes; cargo xtask ci is green.
-  `files: crates/ui/src/material_window.rs,app/src/main.rs,app/src/document.rs,crates/engine/src/node_cmds.rs,crates/text/src/messages.rs`
+- `[ ]` **U230** Material window: Scene materials filter
+  Why: The material manager lists the whole library, so finding materials actually used in the
+   current scene among hundreds of records is hard; the owner asks for a Scene materials
+   button/filter or checkbox that shows only materials present in the scene.
+  Shape: Add a Scene materials filter toggle/button in the material window (and material picker
+   where shared): when active, the materials list/folders show only material records referenced
+   by nodes in the open document (panel base/edge/banding, object/instance materials, finishes
+   as applicable), with an empty-state sentence when the scene uses none; combine correctly
+   with the search text and folder tree; recompute from the document without per-frame document
+   scans beyond what the window already does; add tests for only-in-scene filtering, search
+   combination, refresh after assignment/removal and both empty states; follow ui-design skill.
+  Done: The material window offers a Scene materials filter that lists only records used in the
+   current scene, works with search and folders, updates after assignments, and explains the
+   empty case; tests and visual check pass; cargo xtask ci is green.
+  `files: crates/ui/src/material_window.rs,crates/ui/src/material_picker.rs,crates/engine/src/read.rs,crates/text/src/messages.rs`
 
 ## Bugs
 
@@ -162,21 +160,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    only a bar; intermediate frames update cleanly and are replaced by the final image; tests
    cover the publication/display path and cancellation; cargo xtask ci is green.
   `files: app/src/render_place.rs,crates/ui/src/render_page.rs,crates/final/src/lib.rs,app/src/scene_build.rs,crates/text/src/messages.rs`
-- `[ ]` **U230** Material window: Scene materials filter
-  Why: The material manager lists the whole library, so finding materials actually used in the
-   current scene among hundreds of records is hard; the owner asks for a Scene materials
-   button/filter or checkbox that shows only materials present in the scene.
-  Shape: Add a Scene materials filter toggle/button in the material window (and material picker
-   where shared): when active, the materials list/folders show only material records referenced
-   by nodes in the open document (panel base/edge/banding, object/instance materials, finishes
-   as applicable), with an empty-state sentence when the scene uses none; combine correctly
-   with the search text and folder tree; recompute from the document without per-frame document
-   scans beyond what the window already does; add tests for only-in-scene filtering, search
-   combination, refresh after assignment/removal and both empty states; follow ui-design skill.
-  Done: The material window offers a Scene materials filter that lists only records used in the
-   current scene, works with search and folders, updates after assignments, and explains the
-   empty case; tests and visual check pass; cargo xtask ci is green.
-  `files: crates/ui/src/material_window.rs,crates/ui/src/material_picker.rs,crates/engine/src/read.rs,crates/text/src/messages.rs`
 - `[ ]` **Y52** Render start: no mosaic/distorted first frame and no Settled badge over the picture
   Why: During the first render start the picture shows a mosaic/distorted image that reads as a
    bug (likely an unconverted/low-resolution first snapshot or draft being displayed), and a
@@ -225,31 +208,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    tooltips; the audit/proposal mapping is in plan/notes/U231.md; geometry, interaction and
    visual tests pass; cargo xtask ci is green.
   `files: crates/ui/src/settings.rs,app/src/main.rs,crates/ui/src/section.rs,crates/ui/src/icons.rs,crates/text/src/messages.rs,app/src/frame_tests.rs`
-- `[ ]` **J36** Assistant can open UI surfaces and answer procedural-texture requests
-  Why: In the live assistant dialogue the person asked to open the Materials window and show
-   how to create procedural textures; the assistant answered that it can open no window and
-   only has document commands, although the build already carries the materials tool (including
-   texture_generate) and the material-library skill. It neither explained the Material
-   window/Textures/Generate texture workflow nor offered to create and attach a procedural
-   texture, and there is no assistant-accessible session view operation to open a UI surface.
-  Shape: Fix the assistant's answer and capability for this class of request: update the
-   embedded system message/skills so the assistant knows the Material window path (Render →
-   Materials window → Textures tab → Generate texture… and the procedural map/emboss controls)
-   and can offer to perform the same work through the materials tool (texture_generate,
-   edit/attach as decor, node.material.set) without touching library.json/textures directly;
-   add an assistant-accessible session view operation (e.g. an attached-channel ui_open/view
-   request) that asks the host window to open or focus a UI surface such as the Materials
-   window, the Render place or Settings, implemented as view state with no document revision or
-   undo entry, refused cleanly when no window is attached, and exposed/described to the model
-   with the same action reachable from the UI; add tests driving the chat/tool path: asking to
-   open materials returns the open action (in attached mode) and a helpful procedural-texture
-   explanation plus optional tool call in headless mode; update the material-library skil
-  Done: Asking the in-app assistant to open the materials window opens it when attached and
-   otherwise explains the UI path; asking how to create procedural textures returns the
-   concrete Material window steps and the assistant can create/attach one through the materials
-   tool; the view operation writes no document data and has tests for attached and headless
-   refusal; skill/unit tests pass; cargo xtask ci is green.
-  `files: crates/mcp/src/tools.rs,crates/mcp/src/openai.rs,app/src/chat.rs,app/src/main.rs,.pi/skills/material-library/SKILL.md,.pi/skills/material-authoring/SKILL.md`
 - `[ ]` **J37** Assistant UI control with visible clicks and plan-mode navigation
   Why: The owner wants the in-app agent to work like a person at the program: open windows and
    panels, navigate and operate controls while the person sees where it clicks or types; plan
@@ -388,6 +346,50 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: app/src/environment_load.rs,crates/ui/src/render_page.rs,crates/model/src/environment.rs,crates/text/src/messages.rs,assets/hdr`
 
 ## Done
+
+- `[x]` **U229** Material window: pick an object and assign the selected material
+  Why: Assigning a material to an object currently requires selecting the object first and
+   using its node/panel card; the owner asks to adopt the 3D-application workflow where the
+   material window can pick an object and assign the selected material to it directly.
+  Shape: Add an assign-to-object action to the material window: a button/eyedropper that arms
+   object picking in the viewport (and/or accepts the current selection, whichever the audit
+   shows as the standard workflow), picks a panel/object node and dispatches the existing
+   material-assignment command in one undo entry; show feedback for the assigned node and allow
+   cancelling the pick; handle all material-assignable node kinds (panel, object, instance) and
+   read-only/missing record refusals with clear messages; follow ui-design skill (audit,
+   icon/tooltip, place-capability if a new command is added), update inventory/messages/tests
+   and add a visual check.
+  Done: From the material window a user can arm object picking, click a node in the viewport
+   and assign the selected material in one undo entry; cancelling leaves the scene untouched;
+   refusal cases are explained; tests cover assign, cancel and pick on panel/object; visual
+   check passes; cargo xtask ci is green.
+  `files: crates/ui/src/material_window.rs,app/src/main.rs,app/src/document.rs,crates/engine/src/node_cmds.rs,crates/text/src/messages.rs` — `758f239`
+
+- `[x]` **J36** Assistant can open UI surfaces and answer procedural-texture requests
+  Why: In the live assistant dialogue the person asked to open the Materials window and show
+   how to create procedural textures; the assistant answered that it can open no window and
+   only has document commands, although the build already carries the materials tool (including
+   texture_generate) and the material-library skill. It neither explained the Material
+   window/Textures/Generate texture workflow nor offered to create and attach a procedural
+   texture, and there is no assistant-accessible session view operation to open a UI surface.
+  Shape: Fix the assistant's answer and capability for this class of request: update the
+   embedded system message/skills so the assistant knows the Material window path (Render →
+   Materials window → Textures tab → Generate texture… and the procedural map/emboss controls)
+   and can offer to perform the same work through the materials tool (texture_generate,
+   edit/attach as decor, node.material.set) without touching library.json/textures directly;
+   add an assistant-accessible session view operation (e.g. an attached-channel ui_open/view
+   request) that asks the host window to open or focus a UI surface such as the Materials
+   window, the Render place or Settings, implemented as view state with no document revision or
+   undo entry, refused cleanly when no window is attached, and exposed/described to the model
+   with the same action reachable from the UI; add tests driving the chat/tool path: asking to
+   open materials returns the open action (in attached mode) and a helpful procedural-texture
+   explanation plus optional tool call in headless mode; update the material-library skil
+  Done: Asking the in-app assistant to open the materials window opens it when attached and
+   otherwise explains the UI path; asking how to create procedural textures returns the
+   concrete Material window steps and the assistant can create/attach one through the materials
+   tool; the view operation writes no document data and has tests for attached and headless
+   refusal; skill/unit tests pass; cargo xtask ci is green.
+  `files: crates/mcp/src/tools.rs,crates/mcp/src/openai.rs,app/src/chat.rs,app/src/main.rs,.pi/skills/material-library/SKILL.md,.pi/skills/material-authoring/SKILL.md` — `f47654f`
 
 - `[x]` **Y49** Live render viewport pane: fast preview, centred minimal controls, settings button
   Why: The viewport live render pane is awkward: its current controls are a crowded overlay
