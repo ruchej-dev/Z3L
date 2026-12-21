@@ -55,13 +55,42 @@ pub(crate) struct CameraCard {
     error: Option<String>,
 }
 
-/// The active view's camera state, read by the camera card (U184).
+/// The active view's camera state, read by the camera card (U184, U227).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ViewCameraState {
     /// The authored camera the active view looks through, or `None` in free view.
     pub camera: Option<Id>,
     /// Whether navigation keeps that camera (a pinned view).
     pub pinned: bool,
+    /// The camera whose next viewport click picks the focus distance, when pick mode is armed.
+    pub focus_pick: Option<Id>,
+}
+
+/// What the camera card asks the shell to do to a camera's focus (U227).
+///
+/// Unlike [`ViewCameraRequest`], these touch the document through `camera.lens.set`: auto-focus
+/// finds the nearest solid along the camera's aim ray, and pick arms the next viewport click.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CameraFocusRequest {
+    /// Focus on the nearest solid surface along the camera's aim ray.
+    Auto {
+        /// The camera whose focus changes.
+        camera: Id,
+    },
+    /// Arm or disarm a viewport surface pick for this camera's focus.
+    Pick {
+        /// The camera whose focus the click writes.
+        camera: Id,
+    },
+}
+
+/// What one draw of the camera card asks of the shell (U227).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CameraCardOutcome {
+    /// A view-camera change (look through, pin, free view).
+    pub view: Option<ViewCameraRequest>,
+    /// A focus action from the Lens section.
+    pub focus: Option<CameraFocusRequest>,
 }
 
 /// What the camera card asks the shell to do to the active view's camera mode (U184).
@@ -182,13 +211,13 @@ impl CameraCard {
         session: &mut Session,
         camera_id: Id,
         view: ViewCameraState,
-    ) -> Option<ViewCameraRequest> {
+    ) -> CameraCardOutcome {
         // One token per frame for the two projection fields: the edit that takes it is one undo entry.
         let fresh = session.edit_scope();
         let Some(camera) = session.project().camera(camera_id) else {
             self.draft = None;
             self.error = None;
-            return None;
+            return CameraCardOutcome::default();
         };
         let world = session.project().world_placement(camera_id).unwrap_or(camera.placement());
         let project = (camera.projection(), camera.lens(), camera.size(), world);
@@ -196,7 +225,9 @@ impl CameraCard {
             self.error = None;
             self.draft = Some(Draft::new(camera_id, project.0, project.1, project.2, project.3));
         }
-        let draft = self.draft.as_mut()?;
+        let Some(draft) = self.draft.as_mut() else {
+            return CameraCardOutcome::default();
+        };
 
         let lang = crate::language(ui.ctx());
         let mut switched = false;
@@ -206,6 +237,7 @@ impl CameraCard {
         let mut lens_commit = None;
         let mut size_commit = None;
         let mut aim_commit = None;
+        let mut focus_request = None;
         let aim_fresh = session.edit_scope();
         let mut cancelled = Vec::new();
         let mut refused = None;
@@ -311,6 +343,18 @@ impl CameraCard {
                 refused = refused.or(outcome.error);
                 cancelled.extend(outcome.cancelled);
             });
+            ui.horizontal(|ui| {
+                if ui.button(Message::FocusAuto.text(lang)).clicked() {
+                    focus_request = Some(CameraFocusRequest::Auto { camera: camera_id });
+                }
+                let armed = view.focus_pick == Some(camera_id);
+                if ui.selectable_label(armed, Message::FocusPick.text(lang)).clicked() {
+                    focus_request = Some(CameraFocusRequest::Pick { camera: camera_id });
+                }
+            });
+            if view.focus_pick == Some(camera_id) {
+                ui.label(Message::FocusPickHint.text(lang));
+            }
             ui.label(if draft.perspective {
                 Message::LensRange.text(lang)
             } else {
@@ -493,7 +537,13 @@ impl CameraCard {
         } else {
             false
         };
-        if dispatched || lens_dispatched || size_dispatched || aim_dispatched || refused.is_some() {
+        if dispatched
+            || lens_dispatched
+            || size_dispatched
+            || aim_dispatched
+            || refused.is_some()
+            || focus_request.is_some()
+        {
             ui.ctx().request_repaint();
         }
 
@@ -530,7 +580,7 @@ impl CameraCard {
                 }
             });
         });
-        requested
+        CameraCardOutcome { view: requested, focus: focus_request }
     }
 }
 
@@ -948,13 +998,13 @@ mod tests {
             screen: Rect,
             view: ViewCameraState,
             events: Vec<Event>,
-        ) -> (egui::FullOutput, Option<ViewCameraRequest>) {
-            let mut request = None;
+        ) -> (egui::FullOutput, CameraCardOutcome) {
+            let mut outcome = CameraCardOutcome::default();
             let output = ctx.run_ui(RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
                 ui.set_width(300.0);
-                request = card.show(ui, session, camera, view);
+                outcome = card.show(ui, session, camera, view);
             });
-            (output, request)
+            (output, outcome)
         }
         let (mut session, camera) = camera_session();
         let ctx = egui::Context::default();
@@ -985,15 +1035,15 @@ mod tests {
         for events in [vec![Event::PointerMoved(at)], vec![press(true)], vec![press(false)]] {
             let (output, asked) =
                 frame(&ctx, &mut session, &mut card, camera, screen, ViewCameraState::default(), events);
-            if asked.is_some() {
-                request = asked;
+            if asked.view.is_some() {
+                request = asked.view;
             }
             output.drop_without_applying_deltas();
         }
         assert_eq!(request, Some(ViewCameraRequest::LookFrom { camera, pinned: false }));
         assert_eq!(session.project().revision(), before, "looking from a camera writes no document field");
 
-        let view = ViewCameraState { camera: Some(camera), pinned: false };
+        let view = ViewCameraState { camera: Some(camera), pinned: false, ..ViewCameraState::default() };
         let (output, _) = frame(&ctx, &mut session, &mut card, camera, screen, view, Vec::new());
         let at = role_center(&output, egui::accesskit::Role::CheckBox, Message::ViewCameraPin.text(crate::Lang::En))
             .expect("the card offers the pin");
@@ -1007,11 +1057,123 @@ mod tests {
         let mut request = None;
         for events in [vec![Event::PointerMoved(at)], vec![press(true)], vec![press(false)]] {
             let (output, asked) = frame(&ctx, &mut session, &mut card, camera, screen, view, events);
-            if asked.is_some() {
-                request = asked;
+            if asked.view.is_some() {
+                request = asked.view;
             }
             output.drop_without_applying_deltas();
         }
         assert_eq!(request, Some(ViewCameraRequest::LookFrom { camera, pinned: true }));
+    }
+
+    #[test]
+    fn the_card_asks_for_auto_focus_and_pick_without_writing_a_lens() {
+        use egui::{Event, Modifiers, PointerButton, RawInput, Rect, pos2, vec2};
+        fn frame(
+            ctx: &egui::Context,
+            session: &mut Session,
+            card: &mut CameraCard,
+            camera: Id,
+            screen: Rect,
+            view: ViewCameraState,
+            events: Vec<Event>,
+        ) -> (egui::FullOutput, CameraCardOutcome) {
+            let mut outcome = CameraCardOutcome::default();
+            let output = ctx.run_ui(RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                ui.set_width(300.0);
+                outcome = card.show(ui, session, camera, view);
+            });
+            (output, outcome)
+        }
+        fn label_center(output: &egui::FullOutput, label: &str) -> Option<egui::Pos2> {
+            let update = output.platform_output.accesskit_update.as_ref()?;
+            update.nodes.iter().find_map(|(_, node)| {
+                if node.label() != Some(label) {
+                    return None;
+                }
+                let bounds = node.bounds()?;
+                Some(egui::pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32))
+            })
+        }
+        let (mut session, camera) = camera_session();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        crate::theme::install(&ctx);
+        crate::set_language(&ctx, crate::Lang::En);
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(340.0, 1600.0));
+        let mut card = CameraCard::default();
+        let opened = crate::section::opening::card(&ctx, screen, |ui| {
+            ui.set_width(300.0);
+            let _ = card.show(ui, &mut session, camera, ViewCameraState::default());
+        });
+        opened.drop_without_applying_deltas();
+        let before = session.project().revision();
+
+        // Auto-focus: the card asks the shell; it does not write the lens itself.
+        let (output, _) = frame(&ctx, &mut session, &mut card, camera, screen, ViewCameraState::default(), Vec::new());
+        let at = label_center(&output, Message::FocusAuto.text(crate::Lang::En)).expect("the card offers Auto-focus");
+        output.drop_without_applying_deltas();
+        let press = |pressed| Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let mut focus = None;
+        for events in [vec![Event::PointerMoved(at)], vec![press(true)], vec![press(false)]] {
+            let (output, asked) =
+                frame(&ctx, &mut session, &mut card, camera, screen, ViewCameraState::default(), events);
+            if asked.focus.is_some() {
+                focus = asked.focus;
+            }
+            output.drop_without_applying_deltas();
+        }
+        assert_eq!(focus, Some(CameraFocusRequest::Auto { camera }));
+        assert_eq!(session.project().revision(), before, "the card asks the shell and writes nothing itself");
+
+        // Pick focus: the same request, and the armed view shows the hint.
+        let (output, _) = frame(&ctx, &mut session, &mut card, camera, screen, ViewCameraState::default(), Vec::new());
+        let at = label_center(&output, Message::FocusPick.text(crate::Lang::En)).expect("the card offers Pick focus");
+        output.drop_without_applying_deltas();
+        let press = |pressed| Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let mut focus = None;
+        for events in [vec![Event::PointerMoved(at)], vec![press(true)], vec![press(false)]] {
+            let (output, asked) =
+                frame(&ctx, &mut session, &mut card, camera, screen, ViewCameraState::default(), events);
+            if asked.focus.is_some() {
+                focus = asked.focus;
+            }
+            output.drop_without_applying_deltas();
+        }
+        assert_eq!(focus, Some(CameraFocusRequest::Pick { camera }));
+
+        let armed = ViewCameraState { focus_pick: Some(camera), ..ViewCameraState::default() };
+        let (output, _) = frame(&ctx, &mut session, &mut card, camera, screen, armed, Vec::new());
+        let mut texts = Vec::new();
+        fn walk(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) => out.push(text.galley.text().to_owned()),
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        walk(shape, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for clipped in &output.shapes {
+            walk(&clipped.shape, &mut texts);
+        }
+        assert!(
+            texts.iter().any(|text| text == Message::FocusPickHint.text(crate::Lang::En)),
+            "the armed pick shows its hint: {texts:?}"
+        );
+        output.drop_without_applying_deltas();
+        assert_eq!(session.project().revision(), before, "arming a pick writes no document field");
     }
 }

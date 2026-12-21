@@ -45,6 +45,7 @@ mod file_menu;
 /// The system file manager: *Open* and *Save as* ask the operating system for a path (X91).
 mod file_picker;
 mod fill_gizmo;
+mod focus_gizmo;
 /// The shell's frame, asserted without a window (U78).
 #[cfg(test)]
 mod frame_tests;
