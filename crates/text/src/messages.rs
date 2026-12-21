@@ -180,6 +180,28 @@ messages! {
         "LMB add point  ·  Tab next field  ·  Enter places the point  ·  RMB line/arc  ·  Shift axis lock  ·  Alt ignores snaps  ·  Esc cancel",
         "ЛКМ добавить точку  ·  Tab следующее поле  ·  Enter ставит точку  ·  ПКМ линия/дуга  ·  Shift фиксация оси  ·  Alt игнорирует привязки  ·  Esc отмена"
     ],
+    DrawStepFixed = [
+        "Click point {} of {} · {} · Esc cancels",
+        "Щёлкните точку {} из {} · {} · Esc отменяет"
+    ],
+    DrawStepPolyline = [
+        "{} · click the next point ({} placed) · Enter finishes · Esc cancels",
+        "{} · щёлкните следующую точку (поставлено: {}) · Enter завершает · Esc отменяет"
+    ],
+    PointsLeftCount = ["Points left: {}", "Осталось точек: {}"],
+    StepPointsHint = ["{} · {} · Esc cancels", "{} · {} · Esc отменяет"],
+    StepPointsReady = ["{} · Esc cancels", "{} · Esc отменяет"],
+    PointsThreeFirst = ["Click the first corner of the board", "Щёлкните первый угол панели"],
+    PointsThreeEdge = ["Click the other end of the first edge", "Щёлкните второй конец первого ребра"],
+    PointsThreeWidth = ["Click the width — the board is built on this click", "Щёлкните ширину — панель построится этим щелчком"],
+    PointsRingFirst = ["Click the first corner of the ring", "Щёлкните первый угол контура"],
+    PointsRingSecond = ["Click the second point of the ring", "Щёлкните вторую точку контура"],
+    PointsRingThird = ["Click the third point to fix the plane", "Щёлкните третью точку, чтобы задать плоскость"],
+    PointsRingNext = ["Click the next point, or Finish to close the ring", "Щёлкните следующую точку или «Завершить», чтобы замкнуть контур"],
+    BentStepStart = ["Click the start corner", "Щёлкните начало гиба"],
+    BentStepHeight = ["Click the height point at that end", "Щёлкните точку высоты у этого торца"],
+    BentStepFarEnd = ["Click the opposite end on the chord", "Щёлкните дальний торец на хорде"],
+    BentStepBulge = ["Click the bulge point to finish the bent panel", "Щёлкните точку прогиба, чтобы построить гнутую панель"],
     MeasureFirstPoint = [
         "Measure · click the first point  ·  Esc leaves",
         "Измерение · щёлкните первую точку  ·  Esc выходит"

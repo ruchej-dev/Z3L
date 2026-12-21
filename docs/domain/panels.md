@@ -474,7 +474,12 @@ form whose developed size differs from its ring bounds (`PanelError::BendResizes
   *By ends* method: four snapped points — start corner, height point at that end, opposite end on
   the chord, and bulge point — fix the width, chord, sagitta and bulge side through
   `bent_board_from_ends`, and one `panel.create` with `bend` creates the panel and applies the
-  chord-arc operation in one revision and one undo entry, class `10.16` guaranteed by the command.
+  chord-arc operation in one revision and one undo entry, class `10.16` guaranteed by the command
+  (U223). While the tool is armed the status bar names each click (start corner, height point,
+  opposite chord end, bulge point), the points left and Esc to cancel; choosing any fresh-scene
+  drawing/point tool clears the previous selection so an old post is never edited by the next click,
+  and the point tool owns the pointer over frame resize grips so a corner snap never resizes a frame
+  (U224).
 - **Commands and card.** `panel.bend.set` (panel, form) applies or replaces the bend operation and
   `panel.bend.clear` (panel) removes it, each one revision and one undo entry; applying sets the
   panel's class to `10.16` bent-panel and clearing removes that class with the bend. The ordinary

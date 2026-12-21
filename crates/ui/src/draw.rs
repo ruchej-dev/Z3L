@@ -382,6 +382,20 @@ impl DrawDraft {
         &self.points
     }
 
+    /// The step sentence the status bar prints while this draft is open (U224): which point the
+    /// next click names, how many remain, and how to cancel.
+    pub fn step_hint(&self, lang: crate::Lang) -> String {
+        let name = self.tool.label().text(lang);
+        if let Some(need) = self.tool.points() {
+            let next = self.points.len().saturating_add(1).min(need).to_string();
+            let need = need.to_string();
+            Message::DrawStepFixed.with(lang, [next.as_str(), need.as_str(), name])
+        } else {
+            let placed = self.points.len().to_string();
+            Message::DrawStepPolyline.with(lang, [name, placed.as_str()])
+        }
+    }
+
     /// The stored end of the last segment: where the next one starts.
     pub fn last_end(&self) -> Option<[Length; 2]> {
         self.segments.last().and_then(|segment| segment.end().ok()).or_else(|| self.points.last().copied())

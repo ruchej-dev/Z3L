@@ -3086,6 +3086,17 @@ impl Document {
         &self.layout
     }
 
+    /// Clears the stale error and notices when a new action starts (U224).
+    ///
+    /// The status bar reports one state at a time: when the person presses a pointer button or a
+    /// key, the result of the previous action is no longer what the bar should say. A failure of
+    /// this action lands in the same fields later in the frame, so it is never hidden.
+    pub(crate) fn begin_action(&mut self) {
+        self.last_error = None;
+        self.fit_notice = None;
+        self.import_notice = None;
+    }
+
     /// The sentence a view that moved under no hand still owes the bar, if it owes one.
     pub(crate) fn fit_sentence(&self) -> Option<Message> {
         self.fit_notice.map(|notice| notice.message)
@@ -6855,6 +6866,8 @@ impl Document {
         let gripping = interactive
             && !contour_editing
             && !drawing
+            && !pointing
+            && !drilling
             && !boxing
             && !pulling
             && !filling
@@ -6955,6 +6968,8 @@ impl Document {
         if self.translate_gizmo.is_following()
             && (contour_editing
                 || drawing
+                || pointing
+                || drilling
                 || boxing
                 || pulling
                 || filling
@@ -6971,6 +6986,8 @@ impl Document {
         let update: Result<Option<PlacementCommit>, String> = if !interactive
             || contour_editing
             || drawing
+            || pointing
+            || drilling
             || boxing
             || pulling
             || filling
@@ -7051,6 +7068,8 @@ impl Document {
         };
         let consumed_click = if contour_editing
             || drawing
+            || pointing
+            || drilling
             || boxing
             || pulling
             || filling
@@ -7162,6 +7181,8 @@ impl Document {
             && !pointer_over_gizmo
             && !contour_editing
             && !drawing
+            && !pointing
+            && !drilling
             && !boxing
             && !pulling
             && !filling

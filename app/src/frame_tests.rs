@@ -10892,12 +10892,12 @@ fn a_refused_drilling_commit_keeps_the_mouth_and_re_opens_the_axis() {
     let mut harness = Harness::with_session("drill-refused", drilled_board_session());
     harness.settle();
     let before = harness.revision();
-    let selected_before = harness.selected();
     let mouth = [testkit::millimetres(100), testkit::millimetres(100), testkit::millimetres(-5)];
     let axis = [testkit::millimetres(100), testkit::millimetres(100), testkit::millimetres(40)];
     let refusal = {
         let document = harness.app.tabs.active_mut();
         document.editor.start_drilling();
+        assert!(document.editor.selected_nodes().is_empty(), "the drill tool clears the previous selection");
         document.editor.drilling_push(mouth).expect("the mouth under the board");
         document.editor.drilling_push(axis).expect("a point up the axis");
         // A response bore behind a start under the board: nothing stands there to drill.
@@ -10913,7 +10913,7 @@ fn a_refused_drilling_commit_keeps_the_mouth_and_re_opens_the_axis() {
         let document = harness.app.tabs.active();
         let draft = document.editor.drilling().expect("the tool is still armed");
         assert_eq!(draft.points(), [mouth], "the mouth is kept and the axis is re-opened");
-        assert_eq!(document.editor.selected_nodes(), selected_before, "and a refusal selects nothing");
+        assert!(document.editor.selected_nodes().is_empty(), "and a refusal selects nothing");
     }
 
     // The next click names the direction again, and the same board can be drilled through.
@@ -12861,7 +12861,11 @@ fn a_finished_frame_asks_for_its_height_and_says_how_to_place_it() {
         document.editor.start_product_box_drawing(ui::DrawTool::Rectangle);
     }
     harness.settle();
-    assert!(harness.drew(Message::DrawHint.text(Lang::En)), "the sketch names its own step: {:?}", harness.drawn);
+    assert!(
+        harness.drew("Click point 1 of 2") && harness.drew("Esc cancels"),
+        "the sketch names its next point, count and cancel: {:?}",
+        harness.drawn
+    );
 
     {
         let document = harness.app.tabs.active_mut();
@@ -15337,4 +15341,137 @@ fn the_explicit_mate_tool_takes_the_shortest_arc_for_a_quarter_turn_pair() {
     harness.app.tabs.active_mut().session.undo().expect("one undo restores the pair");
     assert!(harness.app.tabs.active().session.project().contact_host(prop).is_none());
     assert!(!harness.app.tabs.active().can_undo(), "the mate was one undo entry");
+}
+
+#[test]
+fn the_bent_tool_shows_step_hints_and_clears_the_previous_selection_on_arm() {
+    // U224: activating a tool that takes a fresh scene pick clears the previous selection, and the
+    // by-points bent tool names every click of its four-point sequence in the status bar.
+    let (project, product) = testkit::sample_product_project();
+    let mut session = engine::Session::with_directory(project, testkit::sample_catalog());
+    assert!(session.open_product(product), "the product opens for the bent tool");
+    let panel = model::Id::new(2).expect("the sample shelf");
+    let mut harness = Harness::with_session("frame-bent-selection-hint", session);
+    if let Some(tab) = ui::toolbars::spec::tab("furniture") {
+        harness.app.tabs.active_mut().editor.set_ribbon_tab(tab);
+    }
+    harness.settle();
+    harness.app.tabs.active_mut().editor.select_node(Some(panel));
+    harness.settle();
+    assert_eq!(harness.selected(), vec![panel], "the shelf is selected before the tool is chosen");
+    let bent = harness
+        .faces
+        .iter()
+        .find_map(|(_, name, rect)| name.contains("Bent panel").then_some(rect.center()))
+        .expect("the Furniture ribbon draws the bent panel cell");
+    harness.click(bent, egui::PointerButton::Primary);
+    {
+        let document = harness.app.tabs.active();
+        assert_eq!(document.editor.points().map(ui::PointsDraft::method), Some(ui::PanelPoints::Bent));
+        assert!(document.editor.selected_nodes().is_empty(), "the old post is no longer selected");
+        let hint = document.editor.points().expect("draft").step_hint(Lang::En);
+        assert!(hint.contains(Message::BentStepStart.text(Lang::En)), "{hint}");
+        assert!(hint.contains("Points left: 4"), "{hint}");
+        assert!(hint.contains("Esc cancels"), "{hint}");
+    }
+    assert!(
+        harness.drew(Message::BentStepStart.text(Lang::En)),
+        "the status bar prints the first bent step: {:?}",
+        harness.drawn
+    );
+    // One placed point advances the sequence and the remaining count.
+    harness.app.tabs.active_mut().editor.points_push([Length::ZERO; 3]).expect("start corner");
+    harness.settle();
+    {
+        let hint = harness.app.tabs.active().editor.points().expect("draft").step_hint(Lang::En);
+        assert!(hint.contains(Message::BentStepHeight.text(Lang::En)), "{hint}");
+        assert!(hint.contains("Points left: 3"), "{hint}");
+    }
+    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(harness.app.tabs.active().editor.points().is_none(), "Escape leaves the tool");
+}
+
+#[test]
+fn snapping_at_a_frame_corner_with_the_point_tool_never_resizes_the_frame() {
+    // U224: a point tool owns the pointer, so a frame grip under the pointer never starts a resize
+    // even when that frame is selected; the point pick wins and the envelope stays as it was.
+    let (session, frame) = one_floor_frame("10.01.01");
+    let mut harness = Harness::with_session("frame-point-grip", session);
+    assert!(harness.app.tabs.active_mut().session.open_product(frame), "the frame opens");
+    harness.settle();
+    harness.app.tabs.active_mut().frame_all();
+    harness.settle();
+    let centre = harness.scene().center();
+    harness.hover(centre);
+    harness.run(vec![wheel(-(WHEEL_NOTCH_POINTS as f32) * 2.0)]);
+    harness.settle();
+    let (grip, reached, start) = {
+        let document = harness.app.tabs.active();
+        let project = document.session.project();
+        let envelope = project.container(frame).and_then(|frame| frame.envelope()).expect("envelope");
+        let [width, depth, _height] = envelope.components().map(|side| side.millimetres_f64());
+        let start = envelope.components().map(|side| side.millimetres_f64());
+        let world = project.world_placement(frame).expect("world placement");
+        let camera = document.camera();
+        let at = |x: f64, y: f64| {
+            gizmo_math::screen_point(
+                camera,
+                document.scene_rect().expect("scene"),
+                world.transform_point(geom::DVec3::new(x, y, 0.0)),
+            )
+            .expect("corner on screen")
+        };
+        (at(width, depth), at(width - 100.0, depth - 100.0), start)
+    };
+    // Arm the bent point tool, then put the frame back as the selection so the guards, not only the
+    // selection policy, are exercised.
+    {
+        let document = harness.app.tabs.active_mut();
+        document.editor.start_points(ui::PanelPoints::Bent);
+        document.editor.select_node(Some(frame));
+    }
+    harness.settle();
+    let before = harness.revision();
+    harness.press_at(grip, egui::PointerButton::Primary);
+    harness.run(vec![egui::Event::PointerMoved(reached)]);
+    harness.release_at(reached, egui::PointerButton::Primary);
+    harness.settle();
+    let sides = harness
+        .app
+        .tabs
+        .active()
+        .session
+        .project()
+        .container(frame)
+        .and_then(|frame| frame.envelope())
+        .expect("the envelope is still there")
+        .components()
+        .map(|side| side.millimetres_f64());
+    assert_eq!(sides, start, "the frame was not resized by the point pick");
+    assert_eq!(harness.revision(), before, "and no command wrote the envelope");
+    assert!(harness.app.tabs.active().editor.points().is_some(), "the point tool stays armed");
+}
+
+#[test]
+fn a_new_action_clears_the_stale_status_error_and_fit_notice() {
+    // U224: the status bar replaces its message after every action instead of keeping an old error
+    // or notice on the row when the next action succeeds.
+    let mut harness =
+        Harness::with_session("frame-status-refresh", crate::scene_build::empty_session().expect("empty"));
+    harness.settle();
+    harness.app.tabs.active_mut().last_error = Some("old failure".to_owned());
+    harness.settle();
+    assert!(harness.drew("old failure"), "the stale error is on the row: {:?}", harness.drawn);
+
+    harness.press(egui::Key::G, egui::Modifiers::NONE);
+    assert!(harness.app.tabs.active().last_error.is_none(), "the next action clears the old error");
+    assert!(!harness.drew("old failure"), "and the bar no longer shows it: {:?}", harness.drawn);
+
+    // A fit notice is also an old message: a model built outside the follow-fit view raises it, and
+    // the next action drops it.
+    build_a_board(&mut harness.app.tabs.active_mut().session, "Far", [5_000.0, 0.0, 0.0]);
+    harness.settle();
+    assert!(harness.drew(Message::StatusFitted.text(Lang::En)), "the fit notice is on the row: {:?}", harness.drawn);
+    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(!harness.drew(Message::StatusFitted.text(Lang::En)), "the next action clears the fit notice");
 }

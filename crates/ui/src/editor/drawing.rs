@@ -194,14 +194,8 @@ impl Editor {
     /// receives a polygon it accepts. A draft starts as a path, so the sketch cells never inherit a
     /// board's intent from the cell before them.
     pub fn start_drawing_with(&mut self, tool: DrawTool, sides: u32) {
-        self.mesh_edit = None;
-        self.contour_edit = None;
-        self.box_draft = None;
-        self.fill = None;
-        self.insert = None;
-        self.measure = None;
-        self.points = None;
-        self.sweep = None;
+        self.leave_pointer_modes();
+        self.clear_selection_for_fresh_tool();
         self.drawing = Some(DrawDraft::with_sides(tool, sides));
         self.drawing_intent = DrawIntent::Path;
     }

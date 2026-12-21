@@ -31,6 +31,7 @@ impl Editor {
     /// so leaving a draft costs no undo entry (ADR 0076, 0122).
     pub fn start_drilling(&mut self) {
         self.leave_pointer_modes();
+        self.clear_selection_for_fresh_tool();
         self.drilling = Some(DrillingDraft::new());
     }
 

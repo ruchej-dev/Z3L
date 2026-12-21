@@ -389,6 +389,8 @@ fn starting_a_drawing_leaves_the_other_pointer_modes() {
     assert!(editor.start_contour_edit(&project, ContourTarget::Panel(panel)));
     editor.start_drawing(DrawTool::Polyline);
     assert!(editor.contour_edit().is_none(), "a drawing owns the pointer");
+    assert!(editor.selected_nodes().is_empty(), "a fresh drawing tool clears the previous selection");
+    editor.select_node(Some(panel));
 
     assert!(editor.start_contour_edit(&project, ContourTarget::Panel(panel)));
     assert!(editor.drawing().is_none(), "a contour edit takes the pointer back");

@@ -153,6 +153,16 @@ impl BandView<'_> {
 }
 
 impl Editor {
+    /// Clears the object selection when a tool that takes a fresh scene pick is chosen (U224).
+    ///
+    /// A tool whose gesture ignores the current selection must not leave the previous node
+    /// highlighted as if the next click edited it; tools that act on the selection (booleans,
+    /// contact, array, sweep/loft picks) keep it.
+    pub(crate) fn clear_selection_for_fresh_tool(&mut self) {
+        self.selection.clear();
+        self.array = None;
+    }
+
     /// The primary selected node, if any.
     pub fn selected_node(&self) -> Option<Id> {
         self.selection.primary()

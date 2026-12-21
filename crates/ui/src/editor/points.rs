@@ -28,6 +28,7 @@ impl Editor {
     /// tool wrote nothing, so leaving a draft costs no undo entry (ADR 0076, 0122).
     pub fn start_points(&mut self, method: PanelPoints) {
         self.leave_pointer_modes();
+        self.clear_selection_for_fresh_tool();
         self.points = Some(PointsDraft::new(method));
     }
 
