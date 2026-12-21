@@ -169,6 +169,91 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    gate; lookup finds the room shell, contact-plane and primitive mechanisms with file and doc
    citations; the skill passes cargo xtask skills and AGENTS names it; cargo xtask ci is green.
   `files: xtask/src/main.rs,plan/map.md,AGENTS.md,.pi/skills,docs/domain,plan/STATUS.md`
+- `[ ]` **U215** Contact planes are a per-body set of frames and a target plane id, not one plane and a host node
+  Why: the owner needs a body to carry more than one contact plane (a cube top, a surface
+   bottom and a side face), while the model stores one `contact.plane` per node and a
+   `ContactHost` naming only a host node and face; mating consumes the planes as constraints —
+   normals opposing, origins coinciding, flipping the moving body when the normals point the
+   same way — and a binding must name the exact target plane so a host carrying several planes
+   is unambiguous.
+  Shape: Replace the single `contact.plane` property with a set of contact planes on any node
+   or part root, each with a stable `ContactPlaneId`, local origin, unit outward normal,
+   tangent frame (u/v), optional support outline and cutline, and an optional primary flag; add
+   validated add/set/remove/primary commands under `node.contact_plane.*` (one undo entry each)
+   and keep the part/asset and catalogue paths reading the set. A mating pair (source plane,
+   target plane) aligns the normals anti-parallel (`n_source -> -n_target`), coincides origins,
+   maps u/v deterministically (same-direction normals flip 180 degrees about the plane up/u
+   axis, otherwise minimal rotation), and leaves in-plane slide plus spin about the normal; the
+   mate math lives in `model` and is shared with the preview. `ContactHost` records the target
+   `ContactPlaneId`, keeps offset/u/v/rotation, propagates host motion, detaches on host or
+   target-plane removal, and cutline still derives the host cutout against the named plane.
+   Schema bump: old singular `contact.plane` files and the old loader leave the tree per ADR
+   0096; update the asset/instance/headless paths, class host and mount rules, domain docs and
+   an ADR for the per-body plane set and plane-pair constraint.
+  Done: Tests store two planes on one node and a plane on a part root through save/load, mate
+   against each target plane, assert the same-direction flip, minimal-rotation alignment,
+   in-plane slide/spin and identical world bounds under host motion; a binding names the target
+   plane id and two planes on one host stay distinct through host delete, cutout and undo;
+   hostile frame/pair values and a schema mismatch are named refusals; `cargo xtask ci` green.
+  `files: crates/model/src/contact.rs,crates/model/src/properties.rs,crates/model/src/project/contact_cmds.rs,crates/model/src/project/node_cmds.rs,crates/engine/src/node_cmds.rs,crates/engine/src/catalogue_cmds.rs,crates/engine/src/parts.rs,crates/engine/src/session.rs,app/src/interior_assets.rs,docs/domain/classes.md`
+- `[ ]` **U216** Contact planes are one shared body panel with a quiet depth-tested highlight, not model-card UI
+  Why: the owner wants the contact-plane panel to serve every body rather than the model card
+   only: panels, objects, groups, primitives, meshes, instances and interior assets all need
+   the same controls; the plane was drawn too bright over every body, and `host` wording did
+   not tell a maker what to click.
+  Shape: Extract one reusable `Contact planes` interface component from the kind cards and draw
+   it through the common card shell for every selected body or container regardless of class or
+   tab; the ribbon CONTACT SURFACE group and the inventory rows drive the same state and
+   commands. The panel lists the body's planes (select, add from a picked face, remove, set
+   primary, label), offers the session checkbox `Highlight contact plane` for the selected body
+   (view state, no document revision or undo), shows a bound target as body plus plane name
+   with Detach, and replaces every user-facing `host` sentence with plain step phrases naming
+   what to pick and what will happen (`Move to…`, `Target plane`, `Click to mate`, `Tab changes
+   plane`, `Esc cancels`) in English and Russian. Render planes as muted 3D geometry:
+   depth-tested quad/outline and a short normal arrow with depth bias and low-alpha tint,
+   accent only stronger for selected, hovered or active target, never an always-on-top overlay;
+   occluded planes stay hidden and the status bar names them. Record the shared-panel placement
+   and highlight rules in an ADR if they are a new interface pattern; run the ui-design audit
+   before/after and inspect offscreen shots in both themes.
+  Done: Every body card shows the same contact panel for a selected panel, object, group,
+   instance, primitive, mesh and product; the checkbox toggles only the selected body's plane
+   highlight without a revision and a plane behind geometry stays hidden; both themes and both
+   languages fit the narrowest inspector; no `host` wording remains in user strings; offscreen
+   shots are inspected; `cargo xtask ci` green.
+  `files: crates/ui/src/placement_card.rs,crates/ui/src/editor/cards.rs,crates/ui/src/editor/ribbon.rs,crates/ui/src/toolbars/spec.rs,crates/ui/src/toolbars/ready.rs,crates/ui/src/toolbars.rs,crates/ui/src/inventory.rs,app/src/contact_gizmo.rs,app/src/document.rs,crates/text/src/messages.rs,crates/ui/src/theme.rs,app/src/ui_shots.rs`
+- `[ ]` **U217** Move, rotate and an explicit mate tool snap between contact planes with candidates and hysteresis
+  Why: the owner cannot tell which contact plane will catch a piece: a surface with a bottom
+   and a side plane and a cube with its own plane leaves several possible pairs, and carrying,
+   turning or explicitly choosing two planes must make plain which pair is active; contact
+   planes are movement and rotation freedom limiters, not a form.
+  Shape: Add `Consider contact planes` toggles to the Move and Rotate tools plus an explicit
+   `Mate by contact` sequence: pick a source plane on the moving body, then a target plane on
+   another body, both highlighted in distinct quiet styles, previewing the aligned ghost before
+   one confirm. Move collects valid (source, target) pairs within a pointer/catch radius,
+   scores by screen-space distance from the pointer to the target plane plus minimal rotation
+   and translation distance, previews the mate, snaps flush so normal translation and tilt are
+   locked while the body slides in the plane (and spins in Rotate), and writes one binding
+   (target node plus plane id) in one undo on release; leaving the catch zone or Escape
+   detaches or cancels with no revision. Rotate spins a bound body only around the contact
+   normal with other rings held and named, and for a free body with the toggle on
+   magnetic-snaps orientation when its plane becomes opposing a nearby target plane,
+   highlighting both; explicit mate aligns anti-parallel normals, flips a same-direction source
+   by 180 degrees about the plane frame axis, leaves spin free and is deterministic. When
+   several pairs compete: scoring selects one, 25 to 30 percent hysteresis prevents
+   flip-flopping, Tab/Shift+Tab or clicking a marker cycles remaining candidates, active and
+   other candidates are depth-tested outlines (no x-ray), a ghost and status sentence name the
+   chosen body and plane, and none snaps on a tie until the pointer is over one.
+   Multi-selection snaps only the primary or lead body and moves the rest rigidly or refuses
+   with a sentence. No new document fields beyond the plane set; one ADR records the gesture,
+   scoring and binding rules and the interface audit covers both themes.
+  Done: Tests pick a pair through the explicit tool and assert the same-direction flip, minimal
+   alignment, deterministic spin frame and one undo; moving a cube near a surface with bottom
+   and side planes chooses the expected plane, slides on it, resists flipping at an edge
+   (hysteresis), cycles to the second plane with Tab, breaks the catch at the threshold, and
+   shows both planes in depth-tested preview; rotate spins a bound item only about its normal
+   and magnetic-snaps a free plane; Escape and refused or multi-selection cases write nothing;
+   screenshots show no overlay; `cargo xtask ci` green.
+  `files: app/src/translate_gizmo.rs,app/src/rotate_gizmo.rs,app/src/gizmo_math.rs,app/src/contact_gizmo.rs,app/src/document.rs,app/src/status_bar.rs,crates/ui/src/editor/contact.rs,crates/ui/src/editor/ribbon.rs,crates/ui/src/toolbars.rs,crates/model/src/project/contact_cmds.rs`
 
 ## Done
 
