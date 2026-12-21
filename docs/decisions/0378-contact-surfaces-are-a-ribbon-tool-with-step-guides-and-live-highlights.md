@@ -1,4 +1,4 @@
-# 0377. Contact surfaces are a ribbon tool with step guides and live highlights
+# 0378. Contact surfaces are a ribbon tool with step guides and live highlights
 
 - Status: Accepted
 - Date: 2026-12-21

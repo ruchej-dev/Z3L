@@ -72,24 +72,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    and the settled render; cargo xtask ci is green.
   `files: app/src/render_place.rs,app/src/preview.rs,app/src/document.rs,crates/final/src/job.rs,crates/final/src/lib.rs`
 
-- `[ ]` **U214** Contact surfaces are an external tool with step guides and live highlights, not a card section
-  Why: the contact plane authoring/attach mechanism (H5, ADR 0369) sits inside the
-   placement/object cards; it is hard to understand (no visual step helpers) and placing one
-   object onto another by contact surface does not work; contact placement is essentially a
-   move/rotate gesture, not a card form.
-  Shape: Remove the contact-plane creation/placement mechanism from object/placement cards. Put
-   it into a dedicated thematic tools section (external tool group, e.g. ribbon tools for
-   contact surface): author/attach/place/clear/detach contact surfaces from there. Make
-   placement by contact surface work, extended into the object move and rotate tools: during a
-   move/rotate drag the contact surfaces are highlighted live so the person sees when they
-   touch; visual step assistants guide each step (which face/object to pick, where the contact
-   goes, confirm/cancel). Existing node.contact_plane.* / node.contact.place commands remain
-   the engine surface; the tool drives them (one undo per landing where applicable).
-  Done: Tests cover placing and turning an object onto another by contact surface through the
-   move/rotate tool path and the highlight/step states; the card no longer carries contact
-   authoring; a visual check screenshot; cargo xtask ci is green.
-  `files: crates/ui/src/placement_card.rs,crates/ui/src/inventory.rs,crates/ui/src/editor/insert.rs,app/src/translate_gizmo.rs,app/src/rotate_gizmo.rs,app/src/gizmo_math.rs,app/src/document.rs,crates/model/src/project/contact_cmds.rs`
-
 ## Bugs
 
 ## Next
@@ -251,6 +233,24 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: xtask/src/main.rs,plan/map.md,AGENTS.md,.pi/skills,docs/domain,plan/STATUS.md`
 
 ## Done
+
+- `[x]` **U214** Contact surfaces are an external tool with step guides and live highlights, not a card section
+  Why: the contact plane authoring/attach mechanism (H5, ADR 0369) sits inside the
+   placement/object cards; it is hard to understand (no visual step helpers) and placing one
+   object onto another by contact surface does not work; contact placement is essentially a
+   move/rotate gesture, not a card form.
+  Shape: Remove the contact-plane creation/placement mechanism from object/placement cards. Put
+   it into a dedicated thematic tools section (external tool group, e.g. ribbon tools for
+   contact surface): author/attach/place/clear/detach contact surfaces from there. Make
+   placement by contact surface work, extended into the object move and rotate tools: during a
+   move/rotate drag the contact surfaces are highlighted live so the person sees when they
+   touch; visual step assistants guide each step (which face/object to pick, where the contact
+   goes, confirm/cancel). Existing node.contact_plane.* / node.contact.place commands remain
+   the engine surface; the tool drives them (one undo per landing where applicable).
+  Done: Tests cover placing and turning an object onto another by contact surface through the
+   move/rotate tool path and the highlight/step states; the card no longer carries contact
+   authoring; a visual check screenshot; cargo xtask ci is green.
+  `files: crates/ui/src/placement_card.rs,crates/ui/src/inventory.rs,crates/ui/src/editor/insert.rs,app/src/translate_gizmo.rs,app/src/rotate_gizmo.rs,app/src/gizmo_math.rs,app/src/document.rs,crates/model/src/project/contact_cmds.rs` — `2ed3b78`
 
 - `[x]` **Y42** The opening is sampled as its own mesh, so a non-rectangular window lights the room without blotches
   Why: The portal is one largest empty inscribed rectangle found by the heuristic in

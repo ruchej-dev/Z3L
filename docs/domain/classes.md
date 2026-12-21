@@ -625,7 +625,7 @@ host face, with the host face highlighted live while the pointer is on it; an it
 valid face keeps a plain placement move. A bound item refuses a lift with the `OffPlane` sentence,
 and in the object rotate tool turns only about its host face normal (any other ring is held at zero)
 while the host face is highlighted. Deleting a host detaches its surviving bound items in the same
-revision keeping their placement (H5, U214, ADR 0369, ADR 0377).
+revision keeping their placement (H5, U214, ADR 0369, ADR 0378).
 
 A contact plane's `cutline` is a closed contour in the plane's 2D `(u, v)` coordinates (origin at
 `origin`, axes from the plane normal). While the item is mounted on a panel's large face, the cutline

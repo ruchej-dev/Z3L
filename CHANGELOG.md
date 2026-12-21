@@ -32,6 +32,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- Contact surfaces are now authored and placed from the Furniture tab's CONTACT SURFACE ribbon group — four icon cells for *Set contact plane*, *Place on contact*, *Detach from host* and *Clear contact plane* with step sentences in the status bar — instead of a placement-card form; an item carrying a contact plane now lands on an opposing allowed host face when carried in the move tool, a bound item in the rotate tool turns only about its contact normal, and the host face is highlighted live during both gestures (U214, ADR 0378).
+
 - Dragging or rotating an authored camera now updates the view looking through that camera live in the same gesture instead of settling on release, and a camera view draws the camera's actual render field as a dashed passepartout frame matching its resolution, aspect and projection, following resolution, aspect and projection changes live (U213).
 
 - A final render can now write diagnostic linear AOV pictures with `--aov <names>` (`raw`, `direct`, `indirect`, `albedo`, `normal`, `distance`, `variance`, `visibility` or `all`), each saved beside the output as `<stem>.<name>.png` with a stated scale and no exposure, look or sRGB curve, and `--denoise-levels 0..3` controls the filter depth (0 returns the raw samples unchanged); the default render path, render-batch, the document and the interface are unchanged (Y40, ADR 0375).

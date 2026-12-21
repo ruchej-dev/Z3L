@@ -3333,7 +3333,7 @@ fn the_camera_view_draws_the_render_field_as_a_dashed_frame() {
 
 /// Draws an object carry over a host face with the contact attachment previewed: the host face is
 /// highlighted live, the ghost shows the landing, the step sentence names the drop, and the ribbon
-/// shows the Furniture tab's contact cells (U214, ADR 0377).
+/// shows the Furniture tab's contact cells (U214, ADR 0378).
 #[test]
 #[ignore = "needs a GPU adapter; writes target/ui-shots/contact-carry.png"]
 fn the_contact_carry_highlights_the_host_face_offscreen() {
