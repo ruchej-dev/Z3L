@@ -22,6 +22,7 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- The live render pane now shows its picture centred and letterboxed with a compact centred bar of preview controls — camera, preset, samples, Scene view, a Settings gear that opens the full Render place, and Render/Stop — clear of the side panels (Y49).
 - The camera card gains a folded **Camera presets** section with a searchable list of camera and phone lenses (sensor height, focal length, f-stop, focus distance and frame size); choosing one applies its projection, lens and frame in one undo entry, the fields stay editable, and any manual mix reads **Custom** (U228).
 - In a camera view the viewport now draws the camera's focus target — a reticle, a draggable cube and the readable distance — and dragging the cube moves the focus plane in one undo entry; the camera card's Lens section gains **Auto-focus** and **Pick focus** so the nearest surface or a clicked surface sets the focus distance (U227).
 - Linked array members now render as shared-geometry instances of their source: the source is evaluated once and its mesh, edge and material data are reused for every linked member with that member's own transform and selection id, so large linked arrays use far less memory and rebuild time while copies stay independent and saved scenes keep their member ids (U226, ADR 0392).

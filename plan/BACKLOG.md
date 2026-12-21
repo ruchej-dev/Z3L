@@ -120,25 +120,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    end numbers with no refusal counted; an unrepresentable bend is still refused naming its
    object; cargo xtask ci is green.
   `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
-- `[ ]` **Y49** Live render viewport pane: fast preview, centred minimal controls, settings button
-  Why: The viewport live render pane is awkward: its current controls are a crowded overlay
-   that collides with side panels and carries parameters not needed for a fast preview; the
-   owner wants a Blender-like live render viewport centred so panels do not cover it, with only
-   the essential preview controls and a button that opens the full render settings window.
-  Shape: Redesign the live render pane as a fast preview surface: draw the render image
-   centred/letterboxed in its viewport leaf with a compact centred control overlay or floating
-   bar that never collides with side panels (or docks clear of them), keeping only the
-   preview-essential controls (camera/view choice if needed, quick quality/samples/preset,
-   Render/Stop/Cancel, back to scene, and a Settings button opening the full render
-   place/settings window); remove unnecessary controls from the pane; keep live update on
-   camera move, draft preview and first-run behavior; follow ui-design skill, add icon
-   buttons/tooltips as appropriate, tests for layout rects at several viewport sizes and
-   interaction, and a visual check in both themes.
-  Done: The live render pane is centred/clear of side panels, shows a fast preview with only
-   essential controls and a Settings button that opens the full render settings; tests cover
-   rect geometry at narrow/wide leaves and the essential actions; visual check passes; cargo
-   xtask ci is green.
-  `files: app/src/render_place.rs,crates/ui/src/render_page.rs,app/src/view_layout.rs,crates/text/src/messages.rs`
 - `[ ]` **Y50** Render settings window redesign, region UX, camera settings and copy feedback
   Why: The Render place/card still reads like a draft: Atmosphere sits above the Global light
    checkbox that enables it, the Light mix checkbox is unclear (owner asks for Maxwell-like
@@ -407,6 +388,26 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: app/src/environment_load.rs,crates/ui/src/render_page.rs,crates/model/src/environment.rs,crates/text/src/messages.rs,assets/hdr`
 
 ## Done
+
+- `[x]` **Y49** Live render viewport pane: fast preview, centred minimal controls, settings button
+  Why: The viewport live render pane is awkward: its current controls are a crowded overlay
+   that collides with side panels and carries parameters not needed for a fast preview; the
+   owner wants a Blender-like live render viewport centred so panels do not cover it, with only
+   the essential preview controls and a button that opens the full render settings window.
+  Shape: Redesign the live render pane as a fast preview surface: draw the render image
+   centred/letterboxed in its viewport leaf with a compact centred control overlay or floating
+   bar that never collides with side panels (or docks clear of them), keeping only the
+   preview-essential controls (camera/view choice if needed, quick quality/samples/preset,
+   Render/Stop/Cancel, back to scene, and a Settings button opening the full render
+   place/settings window); remove unnecessary controls from the pane; keep live update on
+   camera move, draft preview and first-run behavior; follow ui-design skill, add icon
+   buttons/tooltips as appropriate, tests for layout rects at several viewport sizes and
+   interaction, and a visual check in both themes.
+  Done: The live render pane is centred/clear of side panels, shows a fast preview with only
+   essential controls and a Settings button that opens the full render settings; tests cover
+   rect geometry at narrow/wide leaves and the essential actions; visual check passes; cargo
+   xtask ci is green.
+  `files: app/src/render_place.rs,crates/ui/src/render_page.rs,app/src/view_layout.rs,crates/text/src/messages.rs` — `e0dd137`
 
 - `[x]` **U228** Camera lens presets for known cameras and phones
   Why: The owner asks for camera presets of known camera brands and phone models so a user can
