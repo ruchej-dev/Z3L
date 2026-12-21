@@ -2558,6 +2558,107 @@ fn the_profile_card_is_painted_offscreen_in_both_themes() {
     }
 }
 
+/// Draws the new bent-panel ribbon cell, the bent card and a wall and an arc bent panel in both
+/// themes (U218, ADR 0386).
+///
+/// The picture answers what rectangles cannot: the new `scene/bent` glyph sits beside its sibling
+/// panel cells at the ribbon's 26 pt size, the bent card shows only the form fields with one label
+/// column, and the viewport draws real curved slabs rather than flat boards.
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/bent-panel-{dark,light}.png"]
+fn the_bent_panel_cell_card_and_geometry_are_painted_offscreen() {
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    for variant in VARIANTS {
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let name = if variant == ThemeChoice::Dark { "dark" } else { "light" };
+        let workspace =
+            testkit::ui_shots_dir().expect("the shots directory").join(format!("bent-workspace-{name}.json"));
+        let mut project = testkit::sample_project();
+        let root = project.root().id();
+        let product = project
+            .add_product(
+                root,
+                "Bent cabinet",
+                "10.01".parse().expect("a product class"),
+                model::Envelope::new(testkit::millimetres(1400), testkit::millimetres(500), testkit::millimetres(900))
+                    .expect("an envelope"),
+                model::Placement::IDENTITY,
+            )
+            .expect("a product");
+        let wall = project
+            .add_bent_panel(
+                product,
+                "Bent wall",
+                model::BentForm::Wall {
+                    leg_a: testkit::millimetres(300),
+                    leg_b: testkit::millimetres(300),
+                    angle: units::Degrees::from_millidegrees(90_000),
+                    radius: testkit::millimetres(150),
+                    width: testkit::millimetres(500),
+                    symmetric: true,
+                    axis: model::BendAxis::Y,
+                    concave: false,
+                },
+                Some(testkit::sample_material_id()),
+                testkit::millimetres(18),
+                model::Placement::IDENTITY,
+            )
+            .expect("a bent wall");
+        project
+            .add_bent_panel(
+                product,
+                "Bent arc",
+                model::BentForm::Arc {
+                    chord: testkit::millimetres(600),
+                    sagitta: testkit::millimetres(100),
+                    width: testkit::millimetres(400),
+                    shift: units::Length::ZERO,
+                    axis: model::BendAxis::Y,
+                    concave: false,
+                },
+                Some(testkit::sample_material_id()),
+                testkit::millimetres(18),
+                model::Placement::new(geom::DVec3::new(0.0, 650.0, 0.0), geom::DQuat::IDENTITY).expect("a placement"),
+            )
+            .expect("a bent arc");
+        let mut session = engine::Session::with_directory(project, testkit::sample_catalog());
+        assert!(session.open_product(product), "the product opens for the creation cell");
+        let mut settings = Settings::default();
+        settings.appearance.theme = variant;
+        settings.panels.inspector = PanelState { visible: true, expanded: true };
+        settings.panels.scene = PanelState { visible: true, expanded: true };
+        let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, settings, session)
+            .expect("the application builds");
+        if let Some(tab) = ui::toolbars::spec::tab("furniture") {
+            app.tabs.active_mut().editor.set_ribbon_tab(tab);
+        }
+        app.tabs.active_mut().editor.select_node(Some(wall));
+        app.tabs.active_mut().frame_all();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+        let jobs = settle(&mut app, &ctx, &render_state, screen);
+        let pixels_per_point = ctx.pixels_per_point();
+        let size = [
+            (WINDOW.x * pixels_per_point).round().max(1.0) as u32,
+            (WINDOW.y * pixels_per_point).round().max(1.0) as u32,
+        ];
+        let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the bent panel paints");
+        let path = directory.join(format!("bent-panel-{name}.png"));
+        testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+        app.tabs.active_mut().release_target();
+        let picture = Picture { width: size[0], height: size[1], rgba };
+        assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+        println!("the bent panel is in {}", path.display());
+    }
+}
+
 /// Draws the card column the context's editor holds for `SETTLE_FRAMES`, writes it to `path` and
 /// answers the pixels.
 fn paint_card(

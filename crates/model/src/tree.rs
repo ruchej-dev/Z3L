@@ -208,20 +208,10 @@ pub(crate) fn panel_bounds(children: &[Node], parent: Placement, depth: u32) -> 
         };
         match child {
             Node::Panel(panel) => {
-                let Ok(frame) = Placement::compose(relative, panel.kind().stance()) else {
-                    continue;
-                };
-                let size = panel.nominal_size();
-                let length = size.length().millimetres_f64();
-                let width = size.width().millimetres_f64();
-                let thickness = panel.last_known_thickness().millimetres_f64();
-                for x in [0.0, length] {
-                    for y in [0.0, width] {
-                        for z in [0.0, thickness] {
-                            include(frame.transform_point(DVec3::new(x, y, z)));
-                        }
-                    }
-                }
+                panel_corner_box(panel, relative, &mut include);
+            }
+            Node::BentPanel(panel) => {
+                panel_corner_box(panel.panel(), relative, &mut include);
             }
             Node::Object(object) => {
                 if let Some((min, max)) = object_bounds_mm(object.geometry()) {
@@ -262,6 +252,24 @@ pub(crate) fn panel_bounds(children: &[Node], parent: Placement, depth: u32) -> 
         }
     }
     bounds
+}
+
+/// Includes the eight nominal corners of one panel into a bounds collector.
+fn panel_corner_box(panel: &crate::Panel, relative: Placement, include: &mut impl FnMut(DVec3)) {
+    let Ok(frame) = Placement::compose(relative, panel.kind().stance()) else {
+        return;
+    };
+    let size = panel.nominal_size();
+    let length = size.length().millimetres_f64();
+    let width = size.width().millimetres_f64();
+    let thickness = panel.last_known_thickness().millimetres_f64();
+    for x in [0.0, length] {
+        for y in [0.0, width] {
+            for z in [0.0, thickness] {
+                include(frame.transform_point(DVec3::new(x, y, z)));
+            }
+        }
+    }
 }
 
 /// The local bounding box of an object's geometry, in millimetres.
@@ -315,9 +323,13 @@ pub(crate) fn object_bounds_mm(geometry: &Geometry) -> Option<(DVec3, DVec3)> {
 
 pub(crate) fn node_height(node: &Node) -> u32 {
     match node {
-        Node::Panel(_) | Node::Object(_) | Node::Camera(_) | Node::Light(_) | Node::Instance(_) | Node::Drilling(_) => {
-            1
-        }
+        Node::Panel(_)
+        | Node::BentPanel(_)
+        | Node::Object(_)
+        | Node::Camera(_)
+        | Node::Light(_)
+        | Node::Instance(_)
+        | Node::Drilling(_) => 1,
         Node::Container(container) => container.children().iter().map(node_height).max().unwrap_or(0).saturating_add(1),
     }
 }
@@ -327,6 +339,7 @@ pub(crate) fn count_nodes(node: &Node) -> u64 {
         // A panel's machining ids are document ids too: they are scanned for uniqueness with the
         // nodes, so a copy of a milled panel needs one id per record.
         Node::Panel(panel) => 1u64.saturating_add(panel.machining().len() as u64),
+        Node::BentPanel(panel) => 1u64.saturating_add(panel.machining().len() as u64),
         Node::Object(_) | Node::Camera(_) | Node::Light(_) | Node::Instance(_) | Node::Drilling(_) => 1,
         Node::Container(container) => return count_container_nodes(container),
     };
@@ -353,6 +366,15 @@ pub(crate) fn assign_new_ids(
     map.insert(node.id(), id);
     match node {
         Node::Panel(panel) => {
+            panel.set_node_id(id);
+            let count = panel.machining().len();
+            let mut machining = Vec::with_capacity(count);
+            for _ in 0..count {
+                machining.push(ids.next().ok_or(ProjectError::IdSpaceExhausted)?);
+            }
+            panel.reassign_machining_ids(&machining);
+        }
+        Node::BentPanel(panel) => {
             panel.set_node_id(id);
             let count = panel.machining().len();
             let mut machining = Vec::with_capacity(count);

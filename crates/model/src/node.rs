@@ -5,7 +5,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{CameraNode, Container, DrillingSegment, Id, Instance, LightNode, Object, Panel, Placement, Properties};
+use crate::{
+    BentPanel, CameraNode, Container, DrillingSegment, Id, Instance, LightNode, Object, Panel, Placement, Properties,
+};
 
 /// A child of a container.
 ///
@@ -16,8 +18,10 @@ use crate::{CameraNode, Container, DrillingSegment, Id, Instance, LightNode, Obj
 pub enum Node {
     /// A group or furniture component with children.
     Container(Container),
-    /// A panel.
+    /// A straight panel.
     Panel(Panel),
+    /// A bent panel: its own entity with its own form record and class (ADR 0386).
+    BentPanel(BentPanel),
     /// A free-form geometry object.
     Object(Object),
     /// An authored camera.
@@ -39,6 +43,12 @@ impl From<Container> for Node {
 impl From<Panel> for Node {
     fn from(panel: Panel) -> Self {
         Self::Panel(panel)
+    }
+}
+
+impl From<BentPanel> for Node {
+    fn from(panel: BentPanel) -> Self {
+        Self::BentPanel(panel)
     }
 }
 
@@ -78,6 +88,7 @@ impl Node {
         match self {
             Self::Container(container) => container.id(),
             Self::Panel(panel) => panel.id(),
+            Self::BentPanel(panel) => panel.id(),
             Self::Object(object) => object.id(),
             Self::Camera(camera) => camera.id(),
             Self::Light(light) => light.id(),
@@ -91,6 +102,7 @@ impl Node {
         match self {
             Self::Container(container) => container.name(),
             Self::Panel(panel) => panel.name(),
+            Self::BentPanel(panel) => panel.name(),
             Self::Object(object) => object.name(),
             Self::Camera(camera) => camera.name(),
             Self::Light(light) => light.name(),
@@ -104,6 +116,7 @@ impl Node {
         match self {
             Self::Container(container) => container.placement(),
             Self::Panel(panel) => panel.placement(),
+            Self::BentPanel(panel) => panel.placement(),
             Self::Object(object) => object.placement(),
             Self::Camera(camera) => camera.placement(),
             Self::Light(light) => light.placement(),
@@ -117,6 +130,7 @@ impl Node {
         match self {
             Self::Container(container) => Some(container.children()),
             Self::Panel(_)
+            | Self::BentPanel(_)
             | Self::Object(_)
             | Self::Camera(_)
             | Self::Light(_)
@@ -129,6 +143,7 @@ impl Node {
         match self {
             Self::Container(container) => Some(container.children_mut()),
             Self::Panel(_)
+            | Self::BentPanel(_)
             | Self::Object(_)
             | Self::Camera(_)
             | Self::Light(_)
@@ -142,6 +157,7 @@ impl Node {
         match self {
             Self::Container(container) => Some(container),
             Self::Panel(_)
+            | Self::BentPanel(_)
             | Self::Object(_)
             | Self::Camera(_)
             | Self::Light(_)
@@ -151,9 +167,13 @@ impl Node {
     }
 
     /// The panel, or `None` for another node kind.
-    pub const fn as_panel(&self) -> Option<&Panel> {
+    ///
+    /// A bent panel answers its developed flat body, so every reader that treats a panel's
+    /// material, banding or machining sees both panel entities the same way.
+    pub fn as_panel(&self) -> Option<&Panel> {
         match self {
             Self::Panel(panel) => Some(panel),
+            Self::BentPanel(panel) => Some(panel.panel()),
             Self::Container(_)
             | Self::Object(_)
             | Self::Camera(_)
@@ -164,10 +184,42 @@ impl Node {
     }
 
     /// The panel for mutation, or `None` for another node kind.
-    pub const fn as_panel_mut(&mut self) -> Option<&mut Panel> {
+    ///
+    /// A bent panel answers its developed flat body; shape commands that would change the developed
+    /// size guard against the bent entity themselves.
+    pub fn as_panel_mut(&mut self) -> Option<&mut Panel> {
         match self {
             Self::Panel(panel) => Some(panel),
+            Self::BentPanel(panel) => Some(panel.panel_mut()),
             Self::Container(_)
+            | Self::Object(_)
+            | Self::Camera(_)
+            | Self::Light(_)
+            | Self::Instance(_)
+            | Self::Drilling(_) => None,
+        }
+    }
+
+    /// The bent panel, or `None` for another node kind.
+    pub const fn as_bent_panel(&self) -> Option<&BentPanel> {
+        match self {
+            Self::BentPanel(panel) => Some(panel),
+            Self::Panel(_)
+            | Self::Container(_)
+            | Self::Object(_)
+            | Self::Camera(_)
+            | Self::Light(_)
+            | Self::Instance(_)
+            | Self::Drilling(_) => None,
+        }
+    }
+
+    /// The bent panel for mutation, or `None` for another node kind.
+    pub(crate) const fn as_bent_panel_mut(&mut self) -> Option<&mut BentPanel> {
+        match self {
+            Self::BentPanel(panel) => Some(panel),
+            Self::Panel(_)
+            | Self::Container(_)
             | Self::Object(_)
             | Self::Camera(_)
             | Self::Light(_)
@@ -182,6 +234,7 @@ impl Node {
             Self::Object(object) => Some(object),
             Self::Container(_)
             | Self::Panel(_)
+            | Self::BentPanel(_)
             | Self::Camera(_)
             | Self::Light(_)
             | Self::Instance(_)
@@ -195,6 +248,7 @@ impl Node {
             Self::Object(object) => Some(object),
             Self::Container(_)
             | Self::Panel(_)
+            | Self::BentPanel(_)
             | Self::Camera(_)
             | Self::Light(_)
             | Self::Instance(_)
@@ -208,6 +262,7 @@ impl Node {
             Self::Camera(camera) => Some(camera),
             Self::Container(_)
             | Self::Panel(_)
+            | Self::BentPanel(_)
             | Self::Object(_)
             | Self::Light(_)
             | Self::Instance(_)
@@ -221,6 +276,7 @@ impl Node {
             Self::Camera(camera) => Some(camera),
             Self::Container(_)
             | Self::Panel(_)
+            | Self::BentPanel(_)
             | Self::Object(_)
             | Self::Light(_)
             | Self::Instance(_)
@@ -234,6 +290,7 @@ impl Node {
             Self::Light(light) => Some(light),
             Self::Container(_)
             | Self::Panel(_)
+            | Self::BentPanel(_)
             | Self::Object(_)
             | Self::Camera(_)
             | Self::Instance(_)
@@ -247,6 +304,7 @@ impl Node {
             Self::Light(light) => Some(light),
             Self::Container(_)
             | Self::Panel(_)
+            | Self::BentPanel(_)
             | Self::Object(_)
             | Self::Camera(_)
             | Self::Instance(_)
@@ -260,6 +318,7 @@ impl Node {
             Self::Instance(instance) => Some(instance),
             Self::Container(_)
             | Self::Panel(_)
+            | Self::BentPanel(_)
             | Self::Object(_)
             | Self::Camera(_)
             | Self::Light(_)
@@ -273,6 +332,7 @@ impl Node {
             Self::Instance(instance) => Some(instance),
             Self::Container(_)
             | Self::Panel(_)
+            | Self::BentPanel(_)
             | Self::Object(_)
             | Self::Camera(_)
             | Self::Light(_)
@@ -286,6 +346,7 @@ impl Node {
             Self::Drilling(drilling) => Some(drilling),
             Self::Container(_)
             | Self::Panel(_)
+            | Self::BentPanel(_)
             | Self::Object(_)
             | Self::Camera(_)
             | Self::Light(_)
@@ -299,6 +360,7 @@ impl Node {
             Self::Drilling(drilling) => Some(drilling),
             Self::Container(_)
             | Self::Panel(_)
+            | Self::BentPanel(_)
             | Self::Object(_)
             | Self::Camera(_)
             | Self::Light(_)
@@ -311,6 +373,7 @@ impl Node {
         match self {
             Self::Container(container) => container.properties(),
             Self::Panel(panel) => panel.properties(),
+            Self::BentPanel(panel) => panel.properties(),
             Self::Object(object) => object.properties(),
             Self::Camera(camera) => camera.properties(),
             Self::Light(light) => light.properties(),
@@ -324,6 +387,7 @@ impl Node {
         match self {
             Self::Container(container) => container.properties_mut(),
             Self::Panel(panel) => panel.properties_mut(),
+            Self::BentPanel(panel) => panel.properties_mut(),
             Self::Object(object) => object.properties_mut(),
             Self::Camera(camera) => camera.properties_mut(),
             Self::Light(light) => light.properties_mut(),
@@ -336,6 +400,7 @@ impl Node {
         match self {
             Self::Container(container) => container.set_name(name),
             Self::Panel(panel) => panel.set_name(name),
+            Self::BentPanel(panel) => panel.set_name(name),
             Self::Object(object) => object.set_name(name),
             Self::Camera(camera) => camera.set_name(name),
             Self::Light(light) => light.set_name(name),
@@ -348,6 +413,7 @@ impl Node {
         match self {
             Self::Container(container) => container.set_placement(placement),
             Self::Panel(panel) => panel.set_placement(placement),
+            Self::BentPanel(panel) => panel.set_placement(placement),
             Self::Object(object) => object.set_placement(placement),
             Self::Camera(camera) => camera.set_placement(placement),
             Self::Light(light) => light.set_placement(placement),

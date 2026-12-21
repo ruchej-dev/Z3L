@@ -1,14 +1,14 @@
-//! The deform stage of a bent panel: the finished flat body becomes the bent body.
+//! The deform stage of a bent panel: the finished flat developed body becomes the curved slab.
 //!
-//! The flat panel — core, machining, bevels, profiles and bands — is built and tessellated exactly
-//! as before; this module then maps its vertices and normals onto the bend path (ADR 0346). The
-//! developed length along local `X` is preserved, the bend axis is parallel to local `Y` and the
-//! thickness is carried along the path normal in the `X–Z` plane.
+//! The flat panel — core, machining, bevels, profiles and bands — is built and tessellated as
+//! before; this module maps its vertices and normals onto the form's path in the developed
+//! direction (ADR 0386). The developed length is preserved, the width runs along the bend axis and
+//! the thickness follows the path normal.
 
 use std::collections::HashMap;
 
 use geom::{DVec2, DVec3, MeshData};
-use model::PanelBend;
+use model::{BendAxis, BentForm};
 use units::Length;
 
 use crate::ParamError;
@@ -26,27 +26,30 @@ const CLIP_EPSILON_MM: f64 = 1.0e-7;
 /// Quantum of the vertex dedup key, in millimetres: one nanometre.
 const KEY_QUANTUM_INV: f64 = 1.0e6;
 
-/// Deforms a flat panel-local mesh by the bend record, in place.
+/// Deforms a flat panel-local mesh by the bent form, in place.
 ///
-/// `developed_length` is the panel's nominal length and `thickness` its resolved thickness, both
-/// in document units. A mesh built from the flat body and its bands is mapped by the same path, so
-/// cutouts and bands follow the bend. Returns the model's bend refusal when the record does not
-/// fit the developed length.
+/// `developed_length` is the panel's developed size along the bent direction and `thickness` its
+/// resolved thickness, both in document units. A mesh built from the flat body and its bands is
+/// mapped by the same path, so cutouts and bands follow the bend.
 pub fn deform_bent_mesh(
     mesh: &mut MeshData,
-    bend: PanelBend,
+    form: BentForm,
     developed_length: Length,
     thickness: Length,
 ) -> Result<(), ParamError> {
-    let shape = bend.shape(developed_length)?;
+    let shape = form.shape()?;
     if mesh.positions.is_empty() || mesh.indices.is_empty() {
         return Ok(());
     }
-    let path = BendPath::new(bend, shape, developed_length.millimetres_f64());
-    let length_mm = developed_length.millimetres_f64();
+    let length_mm = shape.developed_mm().max(developed_length.millimetres_f64());
+    let path = BendPath::new(form, shape, length_mm);
     let thickness_mm = thickness.millimetres_f64();
     let steps = station_count(path.shape.radius_mm(), path.shape.turn_rad().abs());
     let (lo, hi) = path.curved_range();
+    let axis_index = match path.axis {
+        BendAxis::X => 1,
+        BendAxis::Y => 0,
+    };
     if hi > lo {
         let mut stations = Vec::with_capacity(steps + 1);
         for index in 0..=steps {
@@ -60,7 +63,7 @@ pub fn deform_bent_mesh(
             }
         }
         for station in stations {
-            *mesh = clip_at_x(mesh, station);
+            *mesh = clip_at_station(mesh, station, axis_index);
         }
     }
     bend_vertices(mesh, &path, thickness_mm);
@@ -83,35 +86,37 @@ fn station_count(radius_mm: f64, turn_rad: f64) -> usize {
     }
 }
 
-/// The developed mid-surface path of one bend in the `X–Z` plane, relative to the flat mid-surface
-/// start at `(0, 0)`; `at(x)` answers the path point and the tangent angle at station `x`.
+/// The developed mid-surface path of one bent form in the `(u, z)` plane; `at(u)` answers the path
+/// point and the tangent angle at developed station `u`.
 struct BendPath {
-    bend: PanelBend,
+    form: BentForm,
     shape: model::BendShape,
     length_mm: f64,
+    axis: BendAxis,
+    shift_mm: f64,
 }
 
 impl BendPath {
-    fn new(bend: PanelBend, shape: model::BendShape, length_mm: f64) -> Self {
-        Self { bend, shape, length_mm }
+    fn new(form: BentForm, shape: model::BendShape, length_mm: f64) -> Self {
+        Self { form, shape, length_mm, axis: shape.axis(), shift_mm: shape.shift_mm() }
     }
 
     /// The station range the arc occupies, in millimetres along the developed length.
     fn curved_range(&self) -> (f64, f64) {
-        match self.bend {
-            PanelBend::Wall { .. } => {
+        match self.form {
+            BentForm::Wall { .. } => {
                 let first = self.shape.first_run_mm();
                 (first, first + self.shape.arc_length_mm())
             }
-            PanelBend::Arc { .. } => (0.0, self.length_mm),
+            BentForm::Arc { .. } => (0.0, self.length_mm),
         }
     }
 
-    /// The path point `(x, z)` and the tangent angle `phi` at developed station `x`.
-    fn at(&self, x_mm: f64) -> (DVec2, f64) {
-        let x = x_mm.clamp(0.0, self.length_mm);
-        match self.bend {
-            PanelBend::Wall { .. } => {
+    /// The path point `(u, z)` and the tangent angle `phi` at developed station `u`.
+    fn at(&self, station_mm: f64) -> (DVec2, f64) {
+        let x = station_mm.clamp(0.0, self.length_mm);
+        match self.form {
+            BentForm::Wall { .. } => {
                 let first = self.shape.first_run_mm();
                 let arc = self.shape.arc_length_mm();
                 let radius = self.shape.radius_mm();
@@ -131,7 +136,7 @@ impl BendPath {
                     (DVec2::new(end_x + rest * turn.cos(), end_z + rest * turn.sin()), turn)
                 }
             }
-            PanelBend::Arc { .. } => {
+            BentForm::Arc { .. } => {
                 let radius = self.shape.radius_mm();
                 let turn = self.shape.turn_rad();
                 let half = turn.abs() * 0.5;
@@ -155,19 +160,28 @@ fn bend_vertices(mesh: &mut MeshData, path: &BendPath, thickness_mm: f64) {
         let x = f64::from(position[0]);
         let y = f64::from(position[1]);
         let z = f64::from(position[2]);
-        let (curve, phi) = path.at(x);
+        let (u, v) = match path.axis {
+            BendAxis::Y => (x, y),
+            BendAxis::X => (y, x),
+        };
+        let (curve, phi) = path.at(u);
         let (sin, cos) = phi.sin_cos();
         let arm = z - half_thickness;
-        let bent_x = curve.x - sin * arm;
-        let bent_z = half_thickness + curve.y + cos * arm;
-        *slot = [bent_x as f32, y as f32, bent_z as f32];
+        let bent_u = curve.x - sin * arm;
+        let bent_z = half_thickness + curve.y + cos * arm + path.shift_mm;
+        let bent_v = v;
+        *slot = match path.axis {
+            BendAxis::Y => [bent_u as f32, bent_v as f32, bent_z as f32],
+            BendAxis::X => [bent_v as f32, bent_u as f32, bent_z as f32],
+        };
         if has_normals && let Some(normal) = mesh.normals.get_mut(index) {
-            let vx = f64::from(normal[0]);
-            let vy = f64::from(normal[1]);
-            let vz = f64::from(normal[2]);
-            let nx = vx * cos - vz * sin;
-            let nz = vx * sin + vz * cos;
-            *normal = [nx as f32, vy as f32, nz as f32];
+            let nx = f64::from(normal[0]);
+            let ny = f64::from(normal[1]);
+            let nz = f64::from(normal[2]);
+            *normal = match path.axis {
+                BendAxis::Y => [(nx * cos - nz * sin) as f32, ny as f32, (nx * sin + nz * cos) as f32],
+                BendAxis::X => [nx as f32, (ny * cos - nz * sin) as f32, (ny * sin + nz * cos) as f32],
+            };
         }
     }
     mesh.positions = bent_positions;
@@ -193,23 +207,28 @@ impl ClipVertex {
     }
 }
 
-/// Splits every triangle that crosses `x = plane` into pieces on each side, keeping positions and
-/// normals.
-fn clip_at_x(mesh: &MeshData, plane: f64) -> MeshData {
+/// Reads the station coordinate `axis_index` (0 for X, 1 for Y) of a point.
+const fn station_of(position: DVec3, axis_index: usize) -> f64 {
+    if axis_index == 1 { position.y } else { position.x }
+}
+
+/// Splits every triangle that crosses `coordinate = plane` on the station axis into pieces on each
+/// side, keeping positions and normals.
+fn clip_at_station(mesh: &MeshData, plane: f64, axis_index: usize) -> MeshData {
     let mut builder = MeshBuilder::new(mesh.normals.len() == mesh.positions.len());
     let has_normals = !mesh.normals.is_empty();
     for triangle in mesh.indices.as_chunks::<3>().0 {
         let Some(vertices) = triangle_vertices(mesh, triangle) else {
             continue;
         };
-        let negative = vertices.iter().all(|vertex| vertex.position.x <= plane + CLIP_EPSILON_MM);
-        let positive = vertices.iter().all(|vertex| vertex.position.x >= plane - CLIP_EPSILON_MM);
+        let negative = vertices.iter().all(|vertex| station_of(vertex.position, axis_index) <= plane + CLIP_EPSILON_MM);
+        let positive = vertices.iter().all(|vertex| station_of(vertex.position, axis_index) >= plane - CLIP_EPSILON_MM);
         if negative || positive {
             builder.push_triangle(vertices, has_normals);
             continue;
         }
         for keep_negative in [true, false] {
-            let polygon = clip_polygon(&vertices, plane, keep_negative);
+            let polygon = clip_polygon(&vertices, plane, keep_negative, axis_index);
             if polygon.len() < 3 {
                 continue;
             }
@@ -240,10 +259,10 @@ fn triangle_vertices(mesh: &MeshData, triangle: &[u32; 3]) -> Option<[ClipVertex
     Some(vertices)
 }
 
-/// Clips a convex polygon against `x <= plane` (or `x >= plane`) by Sutherland–Hodgman.
-fn clip_polygon(vertices: &[ClipVertex; 3], plane: f64, keep_negative: bool) -> Vec<ClipVertex> {
+/// Clips a convex polygon against `station <= plane` (or `station >= plane`) by Sutherland–Hodgman.
+fn clip_polygon(vertices: &[ClipVertex; 3], plane: f64, keep_negative: bool, axis_index: usize) -> Vec<ClipVertex> {
     let inside = |vertex: &ClipVertex| {
-        let distance = vertex.position.x - plane;
+        let distance = station_of(vertex.position, axis_index) - plane;
         if keep_negative { distance <= CLIP_EPSILON_MM } else { distance >= -CLIP_EPSILON_MM }
     };
     let mut out = Vec::with_capacity(4);
@@ -256,8 +275,8 @@ fn clip_polygon(vertices: &[ClipVertex; 3], plane: f64, keep_negative: bool) -> 
             out.push(current);
         }
         if current_in != next_in {
-            let dc = current.position.x - plane;
-            let dn = next.position.x - plane;
+            let dc = station_of(current.position, axis_index) - plane;
+            let dn = station_of(next.position, axis_index) - plane;
             let denominator = dc - dn;
             if denominator.abs() > 1.0e-15 {
                 let t = (dc / denominator).clamp(0.0, 1.0);
@@ -323,6 +342,7 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
+    use model::BentForm;
     use units::Degrees;
     use units::Length;
 
@@ -351,20 +371,31 @@ mod tests {
         }
     }
 
+    fn wall_form() -> BentForm {
+        BentForm::Wall {
+            leg_a: mm(200),
+            leg_b: mm(200),
+            angle: Degrees::from_millidegrees(90_000),
+            radius: mm(100),
+            width: mm(100),
+            symmetric: true,
+            axis: BendAxis::Y,
+            concave: false,
+        }
+    }
+
     #[test]
     fn a_flat_strip_deforms_onto_the_wall_arc() {
-        let first = mm(200);
-        let radius = mm(100);
-        let angle = Degrees::from_millidegrees(90_000);
-        let second = mm(200);
-        let (bend, developed) = PanelBend::wall_from_runs(first, angle, radius, second).expect("a wall");
+        let form = wall_form();
+        let shape = form.shape().expect("a wall");
+        let developed = form.developed_length().expect("developed");
         let thickness = mm(18);
         let mut mesh = flat_plate(developed.millimetres_f64(), 100.0, 18.0);
-        deform_bent_mesh(&mut mesh, bend, developed, thickness).expect("the wall fits");
+        deform_bent_mesh(&mut mesh, form, developed, thickness).expect("the wall fits");
         assert!(mesh.triangle_count() > 4, "stations split the flat faces");
         let half = thickness.millimetres_f64() * 0.5;
-        let r = radius.millimetres_f64();
-        let cx = first.millimetres_f64();
+        let r = shape.radius_mm();
+        let cx = shape.first_run_mm();
         let cz = half + r;
         let arc_vertices = mesh
             .positions
@@ -380,41 +411,74 @@ mod tests {
         let max_x = mesh.positions.iter().map(|p| f64::from(p[0])).fold(f64::NEG_INFINITY, f64::max);
         assert!((max_x - (cx + r + half)).abs() < 0.5, "the bend ends at the arc end: {max_x}");
         let max_z = mesh.positions.iter().map(|p| f64::from(p[2])).fold(f64::NEG_INFINITY, f64::max);
-        let expected = half + r + second.millimetres_f64();
+        let expected = half + r + shape.second_run_mm();
         assert!((max_z - expected).abs() < 0.5, "the second run climbs straight up: {max_z} vs {expected}");
         let min_z = mesh.positions.iter().map(|p| f64::from(p[2])).fold(f64::INFINITY, f64::min);
         assert!(min_z >= -0.01, "a positive bend stays above the base plane: {min_z}");
     }
 
     #[test]
-    fn a_flat_strip_deforms_onto_the_wall_arc_of_a_sagitta() {
+    fn a_flat_strip_deforms_onto_the_arc_of_a_chord_and_sagitta() {
         let sagitta = mm(120);
+        let chord = mm(1200);
+        let form =
+            BentForm::Arc { chord, sagitta, width: mm(400), shift: Length::ZERO, axis: BendAxis::Y, concave: false };
+        let shape = form.shape().expect("fits");
+        let developed = form.developed_length().expect("developed");
         let thickness = mm(18);
-        let bend = PanelBend::arc(sagitta).expect("a sagitta");
-        let developed = mm(1200);
-        let shape = bend.shape(developed).expect("fits");
         let mut mesh = flat_plate(developed.millimetres_f64(), 400.0, 18.0);
-        deform_bent_mesh(&mut mesh, bend, developed, thickness).expect("the arc fits");
+        deform_bent_mesh(&mut mesh, form, developed, thickness).expect("the arc fits");
         let max_z = mesh.positions.iter().map(|p| f64::from(p[2])).fold(f64::NEG_INFINITY, f64::max);
         let expected = sagitta.millimetres_f64() + thickness.millimetres_f64();
         assert!((max_z - expected).abs() < 0.5, "the bulge reaches the sagitta: {max_z} vs {expected}");
         let min_x = mesh.positions.iter().map(|p| f64::from(p[0])).fold(f64::INFINITY, f64::min);
         let max_x = mesh.positions.iter().map(|p| f64::from(p[0])).fold(f64::NEG_INFINITY, f64::max);
-        let chord = shape.chord_mm();
-        assert!(max_x - min_x > chord - 1.0, "the chord survives the thickness: {}", max_x - min_x);
-        assert!(max_x - min_x < chord + thickness.millimetres_f64() + 1.0);
-        assert!((max_x + min_x - chord).abs() < 1.0, "the arc is centred on the chord");
-        let _ = shape.radius_mm();
+        assert!(max_x - min_x > shape.chord_mm() - 1.0, "the chord survives the thickness: {}", max_x - min_x);
+        assert!(max_x - min_x < shape.chord_mm() + thickness.millimetres_f64() + 1.0);
+        assert!((max_x + min_x - shape.chord_mm()).abs() < 1.0, "the arc is centred on the chord");
+    }
+
+    #[test]
+    fn a_bend_along_x_curves_the_y_direction() {
+        let form = BentForm::Wall {
+            leg_a: mm(200),
+            leg_b: mm(200),
+            angle: Degrees::from_millidegrees(90_000),
+            radius: mm(100),
+            width: mm(300),
+            symmetric: true,
+            axis: BendAxis::X,
+            concave: false,
+        };
+        let developed = form.developed_length().expect("developed");
+        let size = form.nominal_size().expect("size");
+        assert_eq!(size.length(), mm(300), "width W runs along X when the bend axis is X");
+        assert_eq!(size.width(), developed, "developed length runs along Y");
+        let mut mesh = flat_plate(size.length().millimetres_f64(), size.width().millimetres_f64(), 18.0);
+        deform_bent_mesh(&mut mesh, form, developed, mm(18)).expect("fits");
+        let min_x = mesh.positions.iter().map(|p| f64::from(p[0])).fold(f64::INFINITY, f64::min);
+        let max_x = mesh.positions.iter().map(|p| f64::from(p[0])).fold(f64::NEG_INFINITY, f64::max);
+        assert!((max_x - min_x - 300.0).abs() < 0.5, "the width stays straight along X");
+        let max_z = mesh.positions.iter().map(|p| f64::from(p[2])).fold(f64::NEG_INFINITY, f64::max);
+        assert!(max_z > 250.0, "the slab curves out of plane along Y: {max_z}");
     }
 
     #[test]
     fn an_impossible_wall_is_refused_before_the_mesh_moves() {
-        let bend = PanelBend::wall(mm(300), Degrees::from_millidegrees(90_000), mm(200)).expect("a wall");
-        // 300 + 200 * pi / 2 ≈ 614 mm needs more than a 400 mm panel.
+        let form = BentForm::Wall {
+            leg_a: mm(300),
+            leg_b: mm(0),
+            angle: Degrees::from_millidegrees(90_000),
+            radius: mm(200),
+            width: mm(100),
+            symmetric: false,
+            axis: BendAxis::Y,
+            concave: false,
+        };
         let mut mesh = flat_plate(400.0, 100.0, 18.0);
         let before = mesh.positions.clone();
-        let error = deform_bent_mesh(&mut mesh, bend, mm(400), mm(18)).expect_err("no room for the second run");
-        assert!(error.to_string().contains("leave no room"), "{error}");
+        let error = deform_bent_mesh(&mut mesh, form, mm(400), mm(18)).expect_err("a zero leg is refused");
+        assert!(error.to_string().contains("positive"), "{error}");
         assert_eq!(mesh.positions, before, "a refused deform leaves the mesh untouched");
     }
 }

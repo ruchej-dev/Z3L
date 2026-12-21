@@ -164,6 +164,7 @@ fn walk(
         let class = project.class(id).unwrap_or(ClassCode::UNCLASSIFIED);
         let frame = match child {
             Node::Panel(panel) => panel.frame_placement()?,
+            Node::BentPanel(panel) => panel.frame_placement()?,
             _ => child.placement(),
         };
         context.nodes.insert(id.get(), node_row(id, parent.get(), child.name(), frame, class, &path));
@@ -191,7 +192,7 @@ fn walk(
         }
         // A bought bar is cut to length, so it is a row of the cut list even though it is no panel:
         // the rail the wardrobe hangs clothes on is bought by the metre and priced from that metre.
-        if supply_of(class) == Some(Supply::MadeFromLinear) && !matches!(child, Node::Panel(_)) {
+        if supply_of(class) == Some(Supply::MadeFromLinear) && !matches!(child, Node::Panel(_) | Node::BentPanel(_)) {
             linear_row(project, catalog, context, id, class);
         }
         match child {
@@ -199,6 +200,7 @@ fn walk(
                 walk(project, catalog, context, container.children(), id, &path, depth.saturating_add(1))?;
             }
             Node::Panel(panel) => panel_rows(project, catalog, context, panel)?,
+            Node::BentPanel(panel) => panel_rows(project, catalog, context, panel.panel())?,
             // An instance is a bought record: it already has its node row and its class, and the
             // quantity, article and price its own row needs arrive with the order package's
             // hardware tables (`plan/debt.md`, O13).

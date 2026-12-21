@@ -3066,6 +3066,38 @@ fn the_profile_cell_creates_a_profile_member_in_one_undo_entry() {
 }
 
 #[test]
+fn the_bent_panel_cell_creates_a_bent_panel_entity_in_one_undo_entry() {
+    let (project, product) = testkit::sample_product_project();
+    let mut session = Session::with_directory(project, sample_catalog());
+    assert!(session.open_product(product), "the fixture product opens");
+    let mut editor = Editor::new();
+    assert!(editor.arm_creation(session.project(), product), "the product is armed for the creation");
+    let before = session.project().revision();
+    let children = session.project().container(product).expect("product").children().len();
+    editor
+        .apply_ribbon_actions(&mut session, vec![ToolAction::CreateBentPanel], crate::Lang::En)
+        .expect("the bent panel cell creates a bent panel");
+    assert_eq!(session.project().revision(), before.checked_next().expect("one revision"), "one undo entry");
+    assert_eq!(
+        session.project().container(product).expect("product").children().len(),
+        children + 1,
+        "one bent panel is added to the open product"
+    );
+    let created = editor.selection.primary().expect("the new bent panel is selected");
+    let bent = session.project().bent_panel(created).expect("the node is a bent panel entity");
+    assert!(matches!(bent.form(), model::BentForm::Wall { .. }), "the default form is K3's bent wall");
+    assert_eq!(session.project().class(created).and_then(|class| class.slug()), Some("bent-panel"));
+    assert_eq!(
+        session.project().panel(created).expect("developed panel").material(),
+        Some(testkit::sample_material_id())
+    );
+    session.undo().expect("one undo removes the bent panel");
+    assert!(session.project().bent_panel(created).is_none(), "the created bent panel is gone");
+    assert_eq!(session.project().container(product).expect("product").children().len(), children, "the tree is back");
+    assert!(!session.can_undo(), "the creation was one undo entry");
+}
+
+#[test]
 fn a_body_boolean_cell_arms_the_mode_and_a_second_press_drops_it() {
     let (project, slab, _cutter) = body_pair();
     let mut session = Session::with_directory(project, sample_catalog());

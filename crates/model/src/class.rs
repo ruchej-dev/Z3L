@@ -77,6 +77,8 @@ impl ClassCode {
     /// A shelf takes the niche's width and depth; the row's `fill` trait is the one statement of
     /// that rule.
     pub const HORIZONTAL_PANEL: Self = Self(101_100);
+    /// The class code of a bent panel, «Гнутая панель» (`10.16`).
+    pub const BENT_PANEL: Self = Self(101_600);
 
     /// The `back panel` row, «стенка» / back, the class a wall fills a niche with (ADR 0200).
     ///

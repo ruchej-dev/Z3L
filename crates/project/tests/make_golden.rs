@@ -16,10 +16,11 @@ use std::collections::BTreeMap;
 use std::fs;
 
 use model::{
-    Bounds, CameraLens, CameraNode, CameraProjection, ClassCode, Constructive, Container, CornerFeatureKind,
-    CutoutDepth, CutoutShape, EdgeBanding, EdgeBevel, EdgeId, EdgeRef, Envelope, FaceSide, Feature, Footprint,
-    Geometry, Id, ItemId, LightNode, LightSize, LightSpec, LoftSection, MaterialRef, Object, Panel, PanelNominalSize,
-    PanelRect, Path, Placement, Primitive, ProfileGuide, ProfileMember, Project, SectionPlacement,
+    BendAxis, BentForm, BentPanel, Bounds, CameraLens, CameraNode, CameraProjection, ClassCode, Constructive,
+    Container, CornerFeatureKind, CutoutDepth, CutoutShape, EdgeBanding, EdgeBevel, EdgeId, EdgeRef, Envelope,
+    FaceSide, Feature, Footprint, Geometry, Id, ItemId, LightNode, LightSize, LightSpec, LoftSection, MaterialRef,
+    Object, Panel, PanelNominalSize, PanelRect, Path, Placement, Primitive, ProfileGuide, ProfileMember, Project,
+    SectionPlacement,
 };
 use project::SceneFile;
 use serde_json::Value;
@@ -252,6 +253,23 @@ fn scene() -> SceneFile {
             )
             .expect("a window")
             .into(),
+            BentPanel::new(
+                id(21),
+                "Bent",
+                BentForm::Arc {
+                    chord: millimetres(600),
+                    sagitta: millimetres(80),
+                    width: millimetres(400),
+                    shift: Length::ZERO,
+                    axis: BendAxis::Y,
+                    concave: false,
+                },
+                None,
+                millimetres(18),
+                Placement::IDENTITY,
+            )
+            .expect("a bent panel")
+            .into(),
             drawer.into(),
             // An instance of a catalogue record stores the record and the box it was measured at and
             // nothing the record owns: the golden carries the reference and the fallback, and the
@@ -287,10 +305,6 @@ fn scene() -> SceneFile {
             ),
         )
         .expect("the shelf places the picture");
-    // A bent panel carries its bend record in the wire so a bent scene round-trips (D9, ADR 0346).
-    project
-        .set_panel_bend(id(9), Some(model::PanelBend::arc(millimetres(20)).expect("a sagitta")))
-        .expect("the front bends");
     project
         .set_edge_banding(
             id(2),

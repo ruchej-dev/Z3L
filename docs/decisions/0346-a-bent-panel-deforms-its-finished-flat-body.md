@@ -1,6 +1,6 @@
 # 0346. A bent panel is the finished flat body deformed along a bend record
 
-- Status: Accepted
+- Status: Superseded by 0386
 - Date: 2026-12-19
 
 ## Context

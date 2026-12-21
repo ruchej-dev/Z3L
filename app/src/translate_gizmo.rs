@@ -1167,6 +1167,7 @@ impl TranslateGizmo {
                 |node| {
                     let kind = match node {
                         model::Node::Panel(_) => "panel",
+                        model::Node::BentPanel(_) => "bent_panel",
                         model::Node::Object(_) => "object",
                         model::Node::Container(container) if container.is_product() => "product",
                         model::Node::Container(_) => "container",

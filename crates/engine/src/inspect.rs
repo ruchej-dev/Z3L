@@ -505,6 +505,7 @@ fn parts_of(project: &Project, product: Id) -> Vec<Id> {
         }
         match node {
             Node::Panel(panel) => out.push(panel.id()),
+            Node::BentPanel(panel) => out.push(panel.id()),
             Node::Object(object) => {
                 if !object.is_tool() {
                     out.push(object.id());

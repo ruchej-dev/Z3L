@@ -244,8 +244,10 @@ Follow one object through the lines:
   two 8 mm skins and the rails between them — is what the cutting list expands. The program draws
   one panel, the shop cuts five parts. A recipe is a production mechanism like the hardware model
   that generates machining, not a class: the class only has to say that this is ours to make.
-- **A bent end panel** (`10.16`) is the same story with a curved outline, which the contour already
-  carries.
+- **A bent end panel** (`10.16`) is its own bent-panel entity (`Node::BentPanel`) with a validated
+  K3 bend form — bent wall (L1/L2/A/R/W, symmetry, axis, concavity) or chord/sagitta arc — and is
+  counted once by the shop as a made part; a straight panel is never bent by a toggle (U218, ADR
+  0386).
 - **The worktop** (`20.01`) is linear stock cut to length, measured by the metre, resized on its
   length only; its sink and hob cutouts are `Cutout` operations; it never enters the cutting list.
   A bought postformed slab is the same class, because it is linear stock cut and cut out the same

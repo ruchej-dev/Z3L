@@ -10216,6 +10216,7 @@ mod import_tests {
                 match node {
                     model::Node::Container(container) => walk(container.children(), into),
                     model::Node::Panel(panel) => into.push(panel),
+                    model::Node::BentPanel(panel) => into.push(panel.panel()),
                     _ => {}
                 }
             }
@@ -10235,6 +10236,9 @@ mod import_tests {
                         walk(project, container.children(), into);
                     }
                     model::Node::Panel(panel) => {
+                        into.push(project.class(panel.id()).unwrap_or(ClassCode::UNCLASSIFIED));
+                    }
+                    model::Node::BentPanel(panel) => {
                         into.push(project.class(panel.id()).unwrap_or(ClassCode::UNCLASSIFIED));
                     }
                     _ => {}

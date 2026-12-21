@@ -59,6 +59,8 @@ pub enum ToolKind {
     ProductContour,
     /// Arms the free-outline tool whose closed ring becomes one panel cut to it.
     PanelContour,
+    /// Creates one bent panel of K3's bent forms in the open product (U218, ADR 0386).
+    BentPanel,
     /// Arms the by-points tool: the first three clicks fix the plane and the method says what the
     /// figure becomes — a standard rectangle on the third click, or a ring the maker finishes (U126).
     PanelPoints(PanelPoints),
@@ -1017,6 +1019,16 @@ const FURNITURE: [GroupSpec; 7] = [
                 method: Some(Message::PanelMethodFillNiche),
                 variants: PANEL_RECTANGLE,
             },
+            // A bent panel is its own entity, created in one press and edited only on its own form
+            // card (U218, ADR 0386).
+            ToolSpec {
+                id: "furniture.panels.bent",
+                label: Message::ToolBentPanel,
+                icon: Some(icons::scene::BENT),
+                run: Some(ToolKind::BentPanel),
+                method: None,
+                variants: &[],
+            },
             // The panel is drawn, not typed: a board outside a niche has no section to fill, so its
             // outline comes from the pointer and the close cuts it (ADR 0114).
             ToolSpec {
@@ -1592,6 +1604,7 @@ mod tests {
                 "furniture.machining.apply",
                 "furniture.machining.drill",
                 "furniture.machining.remove",
+                "furniture.panels.bent",
                 "furniture.panels.contour",
                 "furniture.panels.panel",
                 "furniture.panels.plinth",
@@ -1841,6 +1854,7 @@ mod tests {
             ToolKind::Product,
             ToolKind::ProductBox(DrawTool::Rectangle),
             ToolKind::ProductContour,
+            ToolKind::BentPanel,
             ToolKind::PanelContour,
             ToolKind::PanelPoints(PanelPoints::Three),
             ToolKind::PanelPoints(PanelPoints::Ring),
@@ -1937,9 +1951,9 @@ mod tests {
         // The planned groups draw nothing, so the Model tab is the four primitives, the profile
         // member, the extrusion, the loft, the sweep and the three body booleans (W1, N42, F1, F2).
         assert_eq!(tab("model").expect("model").columns(), 11);
-        // The Products group's one cell, the Panels group's four live ones (U123, U126, N43), the
-        // machining group's three (K10, U131) and the contact group's five (U214, U217).
-        assert_eq!(tab("furniture").expect("furniture").columns(), 13);
+        // The Products group's one cell, the Panels group's five live ones (U123, U126, N43, U218),
+        // the machining group's three (K10, U131) and the contact group's five (U214, U217).
+        assert_eq!(tab("furniture").expect("furniture").columns(), 14);
         assert_eq!(tab("scene").expect("scene").columns(), 3);
         // The View tab's four cells beside the groups are the projection pair and the two display
         // switches: the Snaps group of twelve cells is the second row.
