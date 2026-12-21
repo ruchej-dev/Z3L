@@ -48,6 +48,41 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
+- `[ ]` **U220** A bent panel is a built straight panel plus a bend operation, with the full panel functionality the shape allows
+  Why: U218 introduced Node::BentPanel as a ready-made object created only whole; the owner
+   says this is wrong — the bent panel was moved from the straight panel crudely. A bent panel
+   must have the full panel functionality within what the bent shape allows: construction
+   methods, the panel card, edges/banding, holes/cutouts/machining, materials, order rows and
+   the rest. It must not be a separate create-as-finished object: it is essentially a built
+   straight panel (outline, edges, machining) to which a bend method is applied. If a bend tool
+   exists in the program it must appear as a geometric operation over bodies.
+  Shape: Study K3-Mebel wiki bent-panel construction methods (cargo xtask k3 for bent-panel
+   pages, including the way via ends, the bent wall and wall-arc point constructions, and their
+   parameters) and record the references in plan/notes/<ID>.md. Redesign a bent panel as a
+   construction over an ordinary panel body: panel outline, edges and machining remain the
+   panel's own data, and a bend operation (the bend method: wall with two straight legs and an
+   arc, arc by chord; axis, concavity, radius/sagitta etc.) is applied to the body as a
+   geometric operation, available both as a body operation/command (a bend tool on a
+   panel/body) and in the bent panel's own card sections. Propose an improved construction
+   method, e.g. interactive ends/points like K3 with clear parameters, and record it in the
+   ADR/note. A bent panel must expose the full functionality a straight panel has where the
+   shape allows it: panel card (dimensions, material, finish, edges/banding including bent
+   edges following the bend, holes/cutouts/machining, machining/orders, properties),
+   construction ways (from contour/rectangle or by specifying ends plus bend method),
+   ribbon/inventory/icon, and operations (move/rotate/delete/duplicate). Follow the pre-1.0
+   schema policy (bump and remove the old loader) and replace the U218 state so no dead old
+   bent type remains; update docs/domain/panels.md, classes, guide, plan/map.md, kb and skills,
+   with an ADR; add tests for construction, full panel card, edges/banding on bent edges and
+   the bend operation over a body in one undo entry, with named refusal messages, plus a
+   both-themes visual check; cargo xtask ci is green.
+  Done: A bent panel is constructed from a straight panel body plus a bend operation, and the
+   bend is available as a body geometric operation with one undo entry; the bent panel has the
+   full panel card, construction controls, ribbon/inventory entry, edges/banding on bent edges,
+   machining and operations the bent shape allows; schema, old U218 state, docs, map, kb,
+   skills and ADR are updated; tests and both-themes visual checks pass and cargo xtask ci is
+   green.
+  `files: crates/model/src/panel/bend.rs,crates/model/src/panel/mod.rs,crates/param/src/bend.rs,crates/engine/src/panel_cmds/panel.rs,crates/ui/src/panel_card.rs,crates/ui/src/inventory.rs,app/src/document.rs,app/src/contour_gizmo.rs,crates/ui/src/editor/creation.rs`
+
 - `[ ]` **Y47** A saved render picture carries the render parameters as embedded metadata
   Why: A rendered PNG/TIFF saved from the render place or z3l render has no record of how it
    was made: resolution, samples, bounces, denoise level/applied filter, spectral mode, camera
