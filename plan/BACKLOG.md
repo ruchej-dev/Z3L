@@ -274,6 +274,55 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    only a bar; intermediate frames update cleanly and are replaced by the final image; tests
    cover the publication/display path and cancellation; cargo xtask ci is green.
   `files: app/src/render_place.rs,crates/ui/src/render_page.rs,crates/final/src/lib.rs,app/src/scene_build.rs,crates/text/src/messages.rs`
+- `[ ]` **U229** Material window: pick an object and assign the selected material
+  Why: Assigning a material to an object currently requires selecting the object first and
+   using its node/panel card; the owner asks to adopt the 3D-application workflow where the
+   material window can pick an object and assign the selected material to it directly.
+  Shape: Add an assign-to-object action to the material window: a button/eyedropper that arms
+   object picking in the viewport (and/or accepts the current selection, whichever the audit
+   shows as the standard workflow), picks a panel/object node and dispatches the existing
+   material-assignment command in one undo entry; show feedback for the assigned node and allow
+   cancelling the pick; handle all material-assignable node kinds (panel, object, instance) and
+   read-only/missing record refusals with clear messages; follow ui-design skill (audit,
+   icon/tooltip, place-capability if a new command is added), update inventory/messages/tests
+   and add a visual check.
+  Done: From the material window a user can arm object picking, click a node in the viewport
+   and assign the selected material in one undo entry; cancelling leaves the scene untouched;
+   refusal cases are explained; tests cover assign, cancel and pick on panel/object; visual
+   check passes; cargo xtask ci is green.
+  `files: crates/ui/src/material_window.rs,app/src/main.rs,app/src/document.rs,crates/engine/src/node_cmds.rs,crates/text/src/messages.rs`
+- `[ ]` **U230** Material window: Scene materials filter
+  Why: The material manager lists the whole library, so finding materials actually used in the
+   current scene among hundreds of records is hard; the owner asks for a Scene materials
+   button/filter or checkbox that shows only materials present in the scene.
+  Shape: Add a Scene materials filter toggle/button in the material window (and material picker
+   where shared): when active, the materials list/folders show only material records referenced
+   by nodes in the open document (panel base/edge/banding, object/instance materials, finishes
+   as applicable), with an empty-state sentence when the scene uses none; combine correctly
+   with the search text and folder tree; recompute from the document without per-frame document
+   scans beyond what the window already does; add tests for only-in-scene filtering, search
+   combination, refresh after assignment/removal and both empty states; follow ui-design skill.
+  Done: The material window offers a Scene materials filter that lists only records used in the
+   current scene, works with search and folders, updates after assignments, and explains the
+   empty case; tests and visual check pass; cargo xtask ci is green.
+  `files: crates/ui/src/material_window.rs,crates/ui/src/material_picker.rs,crates/engine/src/read.rs,crates/text/src/messages.rs`
+- `[ ]` **Y52** Render start: no mosaic/distorted first frame and no Settled badge over the picture
+  Why: During the first render start the picture shows a mosaic/distorted image that reads as a
+   bug (likely an unconverted/low-resolution first snapshot or draft being displayed), and a
+   'Готово/Settled' field/badge hangs in the left corner of the picture area and gets in the
+   way; the owner asks to fix both.
+  Shape: Reproduce the render-start artifact on a real scene and in tests; identify whether the
+   mosaic/distorted first frame comes from a raw first-sample snapshot, a draft/picture size or
+   texture-update mismatch, or an incorrect aspect/upscale path, and fix the
+   publication/display path so the first visible frame is a readable correct-aspect image (or
+   keep the previous/empty state until a clean frame is available); remove the Settled/Готово
+   overlay badge from the picture corner (move any needed state to the status bar or
+   unobtrusive place that never covers the image), and cover both defects with tests plus a
+   visual check of render start and finish.
+  Done: Starting a render no longer shows a mosaic or distorted first image — the picture
+   transitions cleanly to a correct-aspect render; the Settled/Готово badge no longer overlays
+   the picture; regression tests and visual check pass; cargo xtask ci is green.
+  `files: app/src/render_place.rs,crates/ui/src/render_page.rs,app/src/scene_build.rs,crates/final/src/lib.rs,crates/final/src/soup.rs,crates/text/src/messages.rs`
 
 ## Done
 
