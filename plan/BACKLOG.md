@@ -48,6 +48,37 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
+- `[ ]` **U218** A bent panel is its own panel entity with its own furnType, not a bend toggle on a straight panel
+  Why: a bent panel is currently made with a make-bent toggle/parameter on an ordinary straight
+   panel card; the owner wants it to be a distinct panel entity with its own furnType, as
+   K3-Mebel treats bent panels as a separate panel type (the panel Type field has its own bent
+   variants, with bend form/axis/chord/sagitta/angle/radius parameters and commands under a
+   bent-panel family; study cargo xtask k3 --titles and pages for bent panels and panel
+   parameters, cite them in the note and copy nothing).
+  Shape: Remove the make-bent action, toggle and bend parameter from the straight panel card
+   and ordinary panel record. Introduce a separate bent-panel entity/kind with its own furnType
+   and validated typed record: one form with two straight legs joined by an arc (leg lengths
+   L1/L2, angle A, bend radius R, width, symmetry, bend axis, concavity) and one form curved
+   over the full chord (chord C, sagitta H, width, shift T, bend axis, concavity), with hostile
+   sizes, radii and angles refused by name; its geometry builds a real curved slab through the
+   param/kernel/mesh path and keeps thickness, faces/edges, material, banding, cutouts and
+   order counts. Add a creation control for the new panel kind: a ribbon cell with a new SVG
+   icon (assets/icons/STYLE_GUIDE.md and README rules, place-capability skill and ui-design
+   audit), an inventory row, create command in one undo entry, palette access and a card that
+   shows only bent-panel fields. A straight panel stays an ordinary straight panel. Because the
+   old stored bend parameter disappears, follow the pre-1.0 policy: bump the schema, delete the
+   old loader/alias in the same change and regenerate golden and recipe fixtures. Update
+   docs/domain panels/classes/geometry, the guide, plan/map.md and docs/knowledge via kb
+   --write, plus the relevant skills and ADR.
+  Done: Tests create each bent-panel form through its ribbon cell/command in one undo and
+   assert a real curved solid with the stated thickness, bounds and order counts; a straight
+   panel card and record have no make-bent toggle or bend field; the new entity round-trips at
+   the bumped schema while an old parameter-bend file is refused by name; a hostile
+   radius/chord/sagitta is a named refusal; icon, inventory and palette tests pass; a
+   both-themes visual check shows the new cell and bent geometry; docs, map and kb --check are
+   green and cargo xtask ci is green.
+  `files: crates/model/src/panel/bend.rs,crates/model/src/panel/mod.rs,crates/param/src/bend.rs,crates/engine/src/panel_cmds/panel.rs,crates/ui/src/panel_card.rs,crates/ui/src/inventory.rs,crates/ui/src/toolbars/spec.rs,app/src/document.rs`
+
 ## Bugs
 
 ## Next
