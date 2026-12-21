@@ -382,6 +382,28 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    timestamps, scroll affordance and clear error recovery work and are tested; shortcuts and
    focus do not steal typing; visual checks pass; cargo xtask ci is green.
   `files: app/src/chat.rs,crates/mcp/src/chat.rs,crates/mcp/src/openai.rs,app/src/file_picker.rs,crates/text/src/messages.rs`
+- `[ ]` **Y53** Standard built-in HDRI map set in the environment picker
+  Why: The owner moved the eight standard equirectangular HDRI maps into assets/hdr and wants
+   them offered as a built-in standard set in addition to choosing a custom .hdr file; today
+   the Render place only accepts a typed or browsed file path, so the bundled maps cannot be
+   picked and a scene with a built-in map would depend on a disk path.
+  Shape: Use the committed assets/hdr set (eight maps, 2048x1024 RGBE, provenance in
+   assets/hdr/README.md): expose them as a standard HDRI selection in the Render place
+   environment card beside the custom path/Browse control (a named list/picker with human
+   labels for each map and clear selection, keeping rotation and intensity); make the
+   document's HDRI reference able to name a built-in map so a saved scene reloads it without
+   the external folder (embed the bytes or resolve the bundled asset table, with a stable
+   identifier and backward compatibility for ordinary file paths; record an ADR if the scene
+   schema/reference changes, otherwise keep the path-string rule documented); update
+   environment loading to decode built-in maps from the binary/bundle and keep
+   relative/absolute custom .hdr files working; ensure the file picker still filters custom
+   .hdr, selection applies in one undo entry, refusals are readable, and add tests that all
+   eight bundled maps decode and round-trip through save/load and picker selection.
+  Done: The Render environment card lists all eight built-in standard HDRI maps as an
+   alternative to a custom .hdr path; selecting one applies it in one undo entry and reloads
+   from the bundle regardless of the scene folder; custom files still work; every bundled map
+   decodes in tests; docs/ADR/attribution updated; cargo xtask ci is green.
+  `files: app/src/environment_load.rs,crates/ui/src/render_page.rs,crates/model/src/environment.rs,crates/text/src/messages.rs,assets/hdr`
 
 ## Done
 
