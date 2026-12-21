@@ -32,6 +32,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- Dragging or rotating an authored camera now updates the view looking through that camera live in the same gesture instead of settling on release, and a camera view draws the camera's actual render field as a dashed passepartout frame matching its resolution, aspect and projection, following resolution, aspect and projection changes live (U213).
+
 - A final render can now write diagnostic linear AOV pictures with `--aov <names>` (`raw`, `direct`, `indirect`, `albedo`, `normal`, `distance`, `variance`, `visibility` or `all`), each saved beside the output as `<stem>.<name>.png` with a stated scale and no exposure, look or sRGB curve, and `--denoise-levels 0..3` controls the filter depth (0 returns the raw samples unchanged); the default render path, render-batch, the document and the interface are unchanged (Y40, ADR 0375).
 
 - A camera is now drawn in the viewport as a depth-tested wireframe object of fixed world size — a pyramid from its origin to a rectangular lens base with the camera aspect and a flat up triangle above the lens — so furniture occludes it, it scales with zoom, and it is picked and dragged like any frame geometry while staying out of the final render and out of the view looking through that same camera; Settings › View gains a Camera figure size slider (40–1600 mm, default 200 mm), and a camera created without a target now takes a level photographic default aim 20° down instead of looking at the floor (U212, ADR 0374).

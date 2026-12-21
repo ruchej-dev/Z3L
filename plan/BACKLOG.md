@@ -48,23 +48,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
-- `[ ]` **U213** Live camera manipulation and a render frame — the camera and the view through it move live, and the camera shows its actual render field
-  Why: now moving or turning the camera gizmo does not show the result live: the camera and the
-   view only settle after the gesture ends, and the person cannot see what part of the scene
-   the camera will render at its resolution.
-  Shape: While the camera figure is dragged or rotated (any move or rotate gesture on the
-   camera node), the camera object moves and turns live and the viewport looking through that
-   active camera updates live in the same gesture (no wait for the gesture to end; a cheap
-   preview or frame is enough and the UI must not block). The camera view draws a frame
-   (passepartout) marking exactly the region rendered for the camera's configured resolution,
-   aspect and projection (perspective or orthographic), like Blender's dashed central rectangle
-   in the camera view (reference: /home/alx/Pictures/Screenshots/Screenshot from 2026-12-21
-   05-36-39.png), and the frame follows camera resolution, aspect and projection changes live.
-  Done: Tests cover the live view update during a camera drag or rotate gesture and the frame
-   geometry matching the camera's resolution aspect and projection; a visual check screenshot
-   shows the camera view with the frame; cargo xtask ci is green.
-  `files: app/src/scene_gizmo.rs,app/src/gizmo_math.rs,app/src/scene_build.rs`
-
 ## Bugs
 
 ## Next
@@ -245,6 +228,23 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: app/src/scene_build.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs`
 
 ## Done
+
+- `[x]` **U213** Live camera manipulation and a render frame — the camera and the view through it move live, and the camera shows its actual render field
+  Why: now moving or turning the camera gizmo does not show the result live: the camera and the
+   view only settle after the gesture ends, and the person cannot see what part of the scene
+   the camera will render at its resolution.
+  Shape: While the camera figure is dragged or rotated (any move or rotate gesture on the
+   camera node), the camera object moves and turns live and the viewport looking through that
+   active camera updates live in the same gesture (no wait for the gesture to end; a cheap
+   preview or frame is enough and the UI must not block). The camera view draws a frame
+   (passepartout) marking exactly the region rendered for the camera's configured resolution,
+   aspect and projection (perspective or orthographic), like Blender's dashed central rectangle
+   in the camera view (reference: /home/alx/Pictures/Screenshots/Screenshot from 2026-12-21
+   05-36-39.png), and the frame follows camera resolution, aspect and projection changes live.
+  Done: Tests cover the live view update during a camera drag or rotate gesture and the frame
+   geometry matching the camera's resolution aspect and projection; a visual check screenshot
+   shows the camera view with the frame; cargo xtask ci is green.
+  `files: app/src/scene_gizmo.rs,app/src/gizmo_math.rs,app/src/scene_build.rs` — `3071e5b`
 
 - `[x]` **Y41** Direct and indirect light are filtered apart and the guide carries geometry, material and visibility, so a shadow edge stays an edge
   Why: In an ordinary run the a-trous filter sees direct and indirect light summed, so the
