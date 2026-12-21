@@ -644,7 +644,7 @@ pub(crate) struct Document {
     scene: SceneFrame,
     /// This scene's views: their cameras, presets and the tree that lays them out. View state in
     /// the tab; the document never sees it (ADR 0029).
-    layout: Layout,
+    pub(crate) layout: Layout,
     /// World-space bounds of the latest evaluation, so *Frame all* fits the objects the scene has
     /// now instead of the ones it had when the file opened.
     scene_bounds: Bounds,
@@ -2888,6 +2888,19 @@ impl Document {
     /// The camera a leaf draws with, falling back to the frame's camera when the leaf is gone (U184).
     fn leaf_camera(&self, leaf: LeafId) -> Camera {
         self.layout.leaf(leaf).map(|leaf| leaf.effective_camera(self.session.project())).unwrap_or(self.scene.camera)
+    }
+
+    /// The camera a leaf draws with, letting an authored camera whose placement the active drag
+    /// previews move the view through it live instead of waiting for the placement command to land
+    /// on release (U213).
+    fn leaf_camera_with_preview(&self, leaf: LeafId, previewed: &[(Id, Placement)]) -> Camera {
+        let base = self.leaf_camera(leaf);
+        let Some(leaf) = self.layout.leaf(leaf) else { return base };
+        let Some(id) = leaf.camera_mode().camera() else { return base };
+        let Some((_, placement)) = previewed.iter().find(|(node, _)| *node == id) else {
+            return base;
+        };
+        crate::scene_build::camera_at(self.session.project(), id, *placement).unwrap_or(base)
     }
 
     /// Whether navigation may move `leaf`: a pinned view ignores it (U184).
@@ -6776,8 +6789,10 @@ impl Document {
         {
             leaf.pan_pixels(f64::from(drag.x), f64::from(drag.y), f64::from(navigation_rect.height()));
         }
-        // The composite camera follows the navigated view's effective camera (U184).
-        self.scene.camera = self.leaf_camera(target_leaf);
+        // The composite camera follows the navigated view's effective camera (U184), and while an
+        // authored camera is dragged the view through it moves live with the previewed placement
+        // instead of waiting for the command to land (U213).
+        self.scene.camera = self.leaf_camera_with_preview(target_leaf, &previewed);
 
         let pointer_over_gizmo = response
             .interact_pointer_pos()
@@ -7037,7 +7052,7 @@ impl Document {
         // One pass per view into the same target: the camera comes from the view, the region from its
         // rectangle, and the aspect ratio from the region, so a narrow view is not stretched by the
         // workspace's shape.
-        let views = self.view_specs(area, &regions, points_per_pixel, settings.viewport.shadow_strength);
+        let views = self.view_specs(area, &regions, points_per_pixel, settings.viewport.shadow_strength, &previewed);
         //
         // The passes and the image are the only part of the frame that needs a GPU. A headless
         // application draws the window's own background in their place, so the scene rectangle, the
@@ -7076,18 +7091,21 @@ impl Document {
         self.brackets.clear();
         for (leaf, view_rect) in &regions {
             let active = *leaf == self.layout.active();
-            let camera = self.leaf_camera(*leaf);
+            // A dragged camera moves the view through it live, so the overlays project from the
+            // previewed placement too (U213).
+            let camera = self.leaf_camera_with_preview(*leaf, &previewed);
+            // The camera this leaf looks through, if any: its render field is drawn as a frame.
+            let look_through = self.layout.leaf(*leaf).and_then(|leaf| leaf.camera_mode().camera());
             // The brackets come first: they mark the level the next click works in, and a gizmo over
             // them is a handle of the object that level holds (U89).
             self.brackets.extend(open_frame::show(ui, *view_rect, camera, &open_boxes));
             scene_gizmo::paint(
                 ui,
-                *view_rect,
-                camera,
                 self.session.project(),
                 self.editor.selected_nodes(),
                 &previewed,
                 self.editor.flags(),
+                scene_gizmo::GizmoView { viewport: *view_rect, camera, look_through },
             );
             // A drilling's picture is the frame's own: its axis and its bores are chains of the
             // depth-tested line pass, built with the scene and drawn in one call, so the shell paints
@@ -7906,12 +7924,15 @@ impl Document {
         regions: &[(crate::view_layout::LeafId, egui::Rect)],
         points_per_pixel: f32,
         shadow_strength: u32,
+        previewed: &[(Id, Placement)],
     ) -> Vec<ViewSpec> {
         regions
             .iter()
-            .filter_map(|(leaf, view_rect)| {
-                let leaf = self.layout.leaf(*leaf)?;
-                let camera = leaf.effective_camera(self.session.project());
+            .filter_map(|(leaf_id, view_rect)| {
+                let leaf = self.layout.leaf(*leaf_id)?;
+                // A drag that moves the authored camera this leaf looks through updates the view
+                // live: build the camera from the previewed placement, not the document's (U213).
+                let camera = self.leaf_camera_with_preview(*leaf_id, previewed);
                 Some(ViewSpec {
                     camera,
                     region: view_region(area, *view_rect, points_per_pixel),
@@ -9183,7 +9204,7 @@ mod tests {
         assert_eq!(tabs.active().session.project().revision(), revision, "a view switch is never an edit");
         // The spec the renderer receives is per view: the one leaf that asked for the grid carries
         // the theme's weight in the screen's own pixels, and the other carries nothing at all.
-        let specs = tabs.active().view_specs(area, &regions, 2.0, settings.viewport.shadow_strength);
+        let specs = tabs.active().view_specs(area, &regions, 2.0, settings.viewport.shadow_strength, &[]);
         assert_eq!(specs.len(), 2);
         let grid = specs[0].decor_grid.expect("the active view hands the renderer a grid");
         assert_eq!(grid.half_width(), ui::theme::DECOR_GRID_STROKE, "one and a half points at two pixels a point");
@@ -9195,6 +9216,73 @@ mod tests {
         assert!(!tabs.active().layout.active_decor_grid(), "a new document starts with the guide off");
         tabs.activate(first_tab);
         assert!(tabs.active().layout.leaf(left).expect("left").decor_grid(), "the tab kept its answer");
+    }
+
+    /// A view looking through an authored camera follows the camera live while it is dragged: the
+    /// view is built from the previewed placement, not the placement the document still holds
+    /// (U213).
+    #[test]
+    fn a_view_looking_through_a_dragged_camera_follows_the_preview_live() {
+        let settings = Settings::default();
+        let shell = Shell::default();
+        let mut project = sample_project();
+        let root = project.root().id();
+        let camera =
+            project.add_camera(root, "Camera", Placement::IDENTITY, CameraProjection::DEFAULT).expect("camera");
+        let session = engine::Session::new(project);
+        let mut document = Document::new(None, &settings, &shell, session, PreservedSections::new(), None)
+            .expect("a headless document");
+
+        let active = document.layout.active();
+        document.layout.leaf_mut(active).expect("the active leaf exists").set_camera_mode(CameraMode::Authored(camera));
+
+        let moved = Placement::new(DVec3::new(1000.0, 200.0, 300.0), DQuat::IDENTITY).expect("placement");
+        let previewed = [(camera, moved)];
+
+        // The view through the dragged camera follows the previewed placement in the same gesture.
+        let live = document.leaf_camera_with_preview(active, &previewed);
+        assert_eq!(live.eye(), moved.translation(), "the live camera eye is the previewed placement");
+
+        // Without a preview the view keeps the document's placement.
+        let stale = document.leaf_camera(active);
+        assert_eq!(stale.eye(), DVec3::ZERO, "the document's camera still sits at the origin");
+
+        // A free view follows nothing: a preview of another node does not move it.
+        document.layout.leaf_mut(active).expect("the active leaf exists").set_camera_mode(CameraMode::Free);
+        let without_preview = document.leaf_camera(active);
+        let free = document.leaf_camera_with_preview(active, &previewed);
+        assert_eq!(free, without_preview, "a free view keeps its own camera and ignores the preview");
+    }
+
+    /// The renderer's per-view spec builds the camera from the previewed placement, so the frame a
+    /// drag draws follows the camera node live in the same gesture (U213).
+    #[test]
+    fn view_specs_renders_through_a_dragged_camera_live() {
+        let settings = Settings::default();
+        let shell = Shell::default();
+        let mut project = sample_project();
+        let root = project.root().id();
+        let camera =
+            project.add_camera(root, "Camera", Placement::IDENTITY, CameraProjection::DEFAULT).expect("camera");
+        let session = engine::Session::new(project);
+        let mut document = Document::new(None, &settings, &shell, session, PreservedSections::new(), None)
+            .expect("a headless document");
+
+        let active = document.layout.active();
+        document.layout.leaf_mut(active).expect("the active leaf exists").set_camera_mode(CameraMode::Authored(camera));
+
+        let moved = Placement::new(DVec3::new(1000.0, 200.0, 300.0), DQuat::IDENTITY).expect("placement");
+        let previewed = [(camera, moved)];
+
+        let area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let regions = document.layout.regions(area);
+        let specs = document.view_specs(area, &regions, 2.0, 0, &previewed);
+        assert_eq!(specs.len(), 1);
+        assert_eq!(specs[0].camera.eye(), moved.translation(), "the rendered view follows the previewed camera");
+
+        // No preview: the spec keeps the document's placement.
+        let still = document.view_specs(area, &regions, 2.0, 0, &[]);
+        assert_eq!(still[0].camera.eye(), DVec3::ZERO, "the rendered view keeps the document's camera");
     }
 
     #[test]

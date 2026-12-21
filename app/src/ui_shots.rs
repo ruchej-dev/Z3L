@@ -3247,3 +3247,86 @@ fn a_picked_open_frame_is_painted_offscreen_with_its_outline_alone() {
     assert!(painted > 100, "the picked frame's outline reaches the picture: {painted} pixels");
     println!("the picked open frame is in {}", path.display());
 }
+
+/// Draws the viewport looking through an authored camera: the camera's render field is shown as a
+/// dashed passepartout frame that follows the camera's resolution, aspect and projection (U213).
+///
+/// The camera is born 1920 x 1080 while the window is 1280 x 840, so the film is pillarboxed: the
+/// dashed frame runs full width with bands above and below it, exactly as Blender's camera frame in
+/// camera view. The picture is for the eye, not for a pixel comparison.
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/camera-view-passepartout.png"]
+fn the_camera_view_draws_the_render_field_as_a_dashed_frame() {
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    use geom::{DQuat, DVec3};
+    use model::{CameraProjection, CameraSize, Placement};
+
+    let ctx = egui::Context::default();
+    ctx.all_styles_mut(|style| style.animation_time = 0.0);
+    let workspace = testkit::scratch_dir("ui-shots").join("camera-view-passepartout.json");
+    let mut session = engine::Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
+    let root = session.project().root().id();
+    // A camera looking at the sample cabinet from above and behind, one metre from its target.
+    let target = [testkit::millimetres(450), testkit::millimetres(100), testkit::millimetres(400)];
+    let create = serde_json::to_value(engine::CameraCreate {
+        parent: root,
+        name: "Camera".to_owned(),
+        placement: Placement::new(DVec3::new(450.0, 900.0, 1000.0), DQuat::IDENTITY).expect("a placement"),
+        projection: CameraProjection::DEFAULT,
+        look_at: Some(target),
+    })
+    .expect("the camera creation parameters");
+    let camera = session
+        .dispatch(engine::scene_cmds::CAMERA_CREATE_ID, &create)
+        .expect("the camera is created")
+        .created_id()
+        .expect("a camera id");
+    session
+        .dispatch(
+            engine::scene_cmds::SCENE_ACTIVE_CAMERA_SET_ID,
+            &serde_json::to_value(engine::scene_cmds::SceneActiveCameraSet { camera: Some(camera) })
+                .expect("the active camera parameters"),
+        )
+        .expect("the active camera is set");
+    let mut settings = Settings::default();
+    settings.appearance.panel_opacity = 0;
+    let mut app =
+        App::test_app(&ctx, Some(render_state.clone()), workspace, settings, session).expect("the application builds");
+    // Look through the authored camera: the view is the camera's own, and its render field is
+    // framed by the dashed passepartout.
+    let active = app.tabs.active_mut().layout.active();
+    app.tabs
+        .active_mut()
+        .layout
+        .leaf_mut(active)
+        .expect("the active leaf exists")
+        .set_camera_mode(crate::view_layout::CameraMode::Authored(camera));
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+    let _ = settle(&mut app, &ctx, &render_state, screen);
+    app.tabs.active_mut().zoom_active_view(1.0);
+    let jobs = settle(&mut app, &ctx, &render_state, screen);
+    let pixels_per_point = ctx.pixels_per_point();
+    let size =
+        [(WINDOW.x * pixels_per_point).round().max(1.0) as u32, (WINDOW.y * pixels_per_point).round().max(1.0) as u32];
+    let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the camera view paints");
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    let path = directory.join("camera-view-passepartout.png");
+    testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+    app.tabs.active_mut().release_target();
+    let picture = Picture { width: size[0], height: size[1], rgba };
+    assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+    // The 1920 x 1080 film in a 1280 x 840 view is pillarboxed: full width, centred height.
+    let frame = crate::scene_gizmo::camera_render_frame(
+        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 840.0)),
+        CameraSize::new(1920, 1080).expect("high definition"),
+    )
+    .expect("a film frame");
+    assert!((frame.min.y - 60.0).abs() < 1.0e-6 && (frame.max.y - 780.0).abs() < 1.0e-6);
+    println!("the camera view is in {}", path.display());
+}

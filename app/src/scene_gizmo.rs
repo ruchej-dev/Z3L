@@ -14,9 +14,9 @@
 use eframe::egui;
 use egui::{Color32, Pos2, Stroke, Ui, Vec2};
 use geom::DVec3;
-use model::{Id, LightKind, NodeQuery, Placement, Project, StructuralKind};
+use model::{CameraSize, Id, LightKind, NodeQuery, Placement, Project, StructuralKind};
 use scene::Camera;
-use ui::ViewFlags;
+use ui::{ViewFlags, theme};
 
 use crate::gizmo_math::{distance_to_segment, screen_point};
 
@@ -166,7 +166,7 @@ fn icon_world_size(camera: Camera, viewport: egui::Rect, origin: DVec3, points: 
 }
 
 /// Splits a screen-space line into dashes.
-fn dashed(start: Pos2, end: Pos2) -> Vec<(Pos2, Pos2)> {
+pub(crate) fn dashed(start: Pos2, end: Pos2) -> Vec<(Pos2, Pos2)> {
     let delta = end - start;
     let length = delta.length();
     if !length.is_finite() || length <= f32::EPSILON {
@@ -226,18 +226,78 @@ pub(crate) fn pick(
     best.map(|(_, id)| id)
 }
 
+/// The rectangle in `viewport` that an authored camera renders into: the largest rectangle that
+/// matches the camera's resolution aspect, centred in the view. What falls outside it is outside
+/// the film, like Blender's camera frame in camera view. The projection shapes what the camera
+/// sees inside the frame; the aspect shapes the frame itself.
+pub(crate) fn camera_render_frame(viewport: egui::Rect, size: CameraSize) -> Option<egui::Rect> {
+    let render_aspect = size.width() as f32 / size.height() as f32;
+    if !render_aspect.is_finite() || render_aspect <= 0.0 {
+        return None;
+    }
+    let view_aspect = viewport.width() / viewport.height();
+    if view_aspect >= render_aspect {
+        // The view is wider than the film: letterbox, full height.
+        let height = viewport.height();
+        let width = height * render_aspect;
+        let left = viewport.center().x - width * 0.5;
+        Some(egui::Rect::from_min_max(egui::pos2(left, viewport.top()), egui::pos2(left + width, viewport.bottom())))
+    } else {
+        // The view is taller than the film: pillarbox, full width.
+        let width = viewport.width();
+        let height = width / render_aspect;
+        let top = viewport.center().y - height * 0.5;
+        Some(egui::Rect::from_min_max(egui::pos2(viewport.left(), top), egui::pos2(viewport.right(), top + height)))
+    }
+}
+
+/// Paints one rectangle as dashes, one dash run per side.
+fn paint_dashed_rect(painter: &egui::Painter, rect: egui::Rect, stroke: Stroke) {
+    let min = rect.min;
+    let max = rect.max;
+    let top_right = egui::pos2(max.x, min.y);
+    let bottom_left = egui::pos2(min.x, max.y);
+    for (start, end) in [(min, top_right), (top_right, max), (max, bottom_left), (bottom_left, min)] {
+        for (dash_start, dash_end) in dashed(start, end) {
+            painter.line_segment([dash_start, dash_end], stroke);
+        }
+    }
+}
+
+/// One view the scene gizmos paint into: its rectangle, its camera and, when the view looks
+/// through an authored camera, that camera's id so its render field can be framed.
+pub(crate) struct GizmoView {
+    /// The viewport rectangle, in viewport points.
+    pub(crate) viewport: egui::Rect,
+    /// The camera the view draws with.
+    pub(crate) camera: Camera,
+    /// The authored camera this view looks through, if any.
+    pub(crate) look_through: Option<Id>,
+}
+
 /// Paints every light icon over the viewport image.
+///
+/// When the view looks through an authored camera, it also draws that camera's render field as a
+/// dashed frame (passepartout) marking the exact region the camera renders for its resolution,
+/// aspect and projection; the frame follows the camera live.
 pub(crate) fn paint(
     ui: &Ui,
-    viewport: egui::Rect,
-    camera: Camera,
     project: &Project,
     selection: &[Id],
     previewed: &[(Id, Placement)],
     flags: &ViewFlags,
+    view: GizmoView,
 ) {
-    let painter = ui.painter().with_clip_rect(viewport);
-    for icon in icons(camera, viewport, project, previewed, flags) {
+    let painter = ui.painter().with_clip_rect(view.viewport);
+    // The passepartout: the camera's own film frame, dashed, centred in the view. A view that is
+    // not looking through an authored camera draws none.
+    if let Some(id) = view.look_through
+        && let Some(camera_node) = project.camera(id)
+        && let Some(frame) = camera_render_frame(view.viewport, camera_node.size())
+    {
+        paint_dashed_rect(&painter, frame, Stroke::new(1.0, theme::line(ui)));
+    }
+    for icon in icons(view.camera, view.viewport, project, previewed, flags) {
         let selected = selection.contains(&icon.id);
         let color = LIGHT_COLOR;
         let outline = if selected { SELECTED_COLOR } else { OUTLINE_COLOR };
@@ -379,5 +439,27 @@ mod tests {
             .expect("move the light");
         let icons = icons(camera(), viewport(), &project, &[], &ViewFlags::default());
         assert!(icons.iter().all(|icon| icon.id != light_id));
+    }
+
+    #[test]
+    fn the_render_frame_marks_the_camera_film_in_the_view() {
+        // A 4:3 view showing a 16:9 camera is pillarboxed: full width, centred height.
+        let viewport = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+        let hd = CameraSize::new(1920, 1080).expect("high definition");
+        let frame = camera_render_frame(viewport, hd).expect("a frame");
+        assert!((frame.min - Pos2::new(0.0, 75.0)).length() < 1.0e-6);
+        assert!((frame.max - Pos2::new(800.0, 525.0)).length() < 1.0e-6);
+
+        // A view as wide as the film fills the view.
+        let wide = Rect::from_min_size(Pos2::ZERO, Vec2::new(1920.0, 1080.0));
+        let full = camera_render_frame(wide, hd).expect("a frame");
+        assert!((full.min - Pos2::ZERO).length() < 1.0e-6);
+        assert!((full.max - Pos2::new(1920.0, 1080.0)).length() < 1.0e-6);
+
+        // A tall film in a wide view is letterboxed: full height, centred width.
+        let portrait = CameraSize::new(1080, 1920).expect("portrait");
+        let letterboxed = camera_render_frame(viewport, portrait).expect("a frame");
+        assert!((letterboxed.min - Pos2::new(231.25, 0.0)).length() < 1.0e-6);
+        assert!((letterboxed.max - Pos2::new(568.75, 600.0)).length() < 1.0e-6);
     }
 }
