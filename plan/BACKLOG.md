@@ -146,35 +146,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    conventions, file anchors and diagnosis steps it teaches; no skill depends on a disabled pi
    MCP configuration; a new interface skill is listed in `AGENTS.md` §1.3 as the gate requires.
   `files: .pi/skills,crates/mcp/src/skills.rs,AGENTS.md`
-- `[ ]` **Y35** A spectral transport mode and 16-bit image output complete the colour pipeline
-  Why: Maxwell is spectral: wavelength-dependent refraction, absorption, dispersion and light
-   spectra, and a photographic pipeline writes more than 8-bit PNG. Our tracer is RGB and
-   writes 8-bit PNG, which caps glass, dispersion and colour fidelity and leaves no headroom
-   for grading.
-  Shape: Add an opt-in spectral mode that samples a wavelength per path and converts emitted
-   spectra through CIE XYZ to linear sRGB, evaluating light spectra and glass absorption and
-   dispersion per wavelength, while RGB mode stays the default and byte-identical. Add 16-bit
-   PNG and TIFF (or a pure-Rust EXR encoder within the licence budget) beside the 8-bit PNG,
-   validate format and size; record an ADR for the cost and the colour pipeline.
-  Done: Tests render the same fixture in RGB and spectral modes and compare within a stated
-   tolerance at the mode switch; a dispersed glass prism produces ordered spectral fringes only
-   in spectral mode; 16-bit output round-trips linear values at the expected bit depth; hostile
-   formats or spectral settings are named refusals; cargo xtask ci is green.
-  `files: crates/final/src/gpu/shader.wgsl,crates/final/src/look.rs,crates/final/src/image.rs,crates/final/src/job.rs,crates/final/src/bsdf.rs`
-- `[ ]` **Y36** A converged reference bench measures final-render quality with stated error metrics
-  Why: The owner wants Maxwell quality, and that is measurable only against a converged
-   reference. Device tests check fixtures for specific effects, but no shared benchmark tracks
-   noise, bias and regressions across lighting, material and camera changes.
-  Shape: Add an in-tree reference bench of small fixtures: interior daylight through glass,
-   glossy metal and lacquer, a caustic through a pane, and wood and parquet textures. Each
-   fixture has a stored high-sample reference and per-image RMSE and PSNR against it,
-   thresholds per fixture, and a headless report from a test or CLI; no timing dependency.
-   Record the refresh procedure for references in an ADR or note.
-  Done: The bench runs headlessly through the GPU device tests, prints per-fixture error and
-   passes on the current tree; a deliberate change (photon map on, denoise off, one light off)
-   moves the metric in the expected direction; the refresh procedure is documented; cargo xtask
-   ci is green.
-  `files: crates/final/src/device_tests.rs,crates/final/src/denoise.rs,crates/final/src/lib.rs`
 - `[ ]` **V7** Box and cylinder are ready primitive aliases, and a cone is drawn as a base circle, height and top radius
   Why: The owner saw Box and Cylinder created through base drawing and extrusion and wants them
    available as ready primitives by alias, while the cone phantom currently draws a sphere and
@@ -309,6 +280,37 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: app/src/scene_build.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs`
 
 ## Done
+
+- `[x]` **Y36** A converged reference bench measures final-render quality with stated error metrics
+  Why: The owner wants Maxwell quality, and that is measurable only against a converged
+   reference. Device tests check fixtures for specific effects, but no shared benchmark tracks
+   noise, bias and regressions across lighting, material and camera changes.
+  Shape: Add an in-tree reference bench of small fixtures: interior daylight through glass,
+   glossy metal and lacquer, a caustic through a pane, and wood and parquet textures. Each
+   fixture has a stored high-sample reference and per-image RMSE and PSNR against it,
+   thresholds per fixture, and a headless report from a test or CLI; no timing dependency.
+   Record the refresh procedure for references in an ADR or note.
+  Done: The bench runs headlessly through the GPU device tests, prints per-fixture error and
+   passes on the current tree; a deliberate change (photon map on, denoise off, one light off)
+   moves the metric in the expected direction; the refresh procedure is documented; cargo xtask
+   ci is green.
+  `files: crates/final/src/device_tests.rs,crates/final/src/denoise.rs,crates/final/src/lib.rs` — `9e0ed1b`
+
+- `[x]` **Y35** A spectral transport mode and 16-bit image output complete the colour pipeline
+  Why: Maxwell is spectral: wavelength-dependent refraction, absorption, dispersion and light
+   spectra, and a photographic pipeline writes more than 8-bit PNG. Our tracer is RGB and
+   writes 8-bit PNG, which caps glass, dispersion and colour fidelity and leaves no headroom
+   for grading.
+  Shape: Add an opt-in spectral mode that samples a wavelength per path and converts emitted
+   spectra through CIE XYZ to linear sRGB, evaluating light spectra and glass absorption and
+   dispersion per wavelength, while RGB mode stays the default and byte-identical. Add 16-bit
+   PNG and TIFF (or a pure-Rust EXR encoder within the licence budget) beside the 8-bit PNG,
+   validate format and size; record an ADR for the cost and the colour pipeline.
+  Done: Tests render the same fixture in RGB and spectral modes and compare within a stated
+   tolerance at the mode switch; a dispersed glass prism produces ordered spectral fringes only
+   in spectral mode; 16-bit output round-trips linear values at the expected bit depth; hostile
+   formats or spectral settings are named refusals; cargo xtask ci is green.
+  `files: crates/final/src/gpu/shader.wgsl,crates/final/src/look.rs,crates/final/src/image.rs,crates/final/src/job.rs,crates/final/src/bsdf.rs` — `e45e83a`
 
 - `[x]` **Y38** A secondary ray leaves a surface along its geometric normal and a scaled offset, so contacts do not leak
   Why: The secondary ray starts `SURFACE_BIAS = 0.1` mm along `frame.normal`, which is the

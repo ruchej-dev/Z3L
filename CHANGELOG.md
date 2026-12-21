@@ -28,6 +28,10 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- A final render can now sample one wavelength per path in an opt-in spectral mode (`z3l render --spectral`), evaluating light colours, glass absorption and continuous dispersion at that wavelength and converting through CIE XYZ to linear sRGB while the default RGB path stays byte-identical; `z3l render` also writes 16-bit PNG and TIFF (`--format png16|tiff16`) through the same look and sRGB transfer as the 8-bit PNG, and spectral mode names incompatible switches (photon map, light mix, reservoir, learned denoiser) as readable refusals (Y35, ADR 0371).
+
+- An in-tree reference bench measures final-render quality against five stored converged 32 × 24 linear fixtures (interior daylight through glass, glossy metal and lacquer, a caustic through a pane, wood and parquet, plus a photon-map caustic estimate), prints per-fixture RMSE and PSNR with thresholds headlessly through the GPU device tests, checks that denoise off, one light off and the photon map move the metric in the expected direction, and documents the `Z3L_BENCH_REFRESH=1` refresh procedure (Y36, ADR 0372).
+
 - The `node.cutaway.set` toggle is now drawn on the panel card above every family tab and on the object card for a single selection, in both cases in one undo entry (U211, ADR 0370).
 
 - The placement Card now authors contact from the interface: *Set contact plane* arms a surface pick that writes the plane origin and outward normal in one undo, *Flip normal* negates it before the click, *Place on contact* picks an opposing allowed host face and binds the item, and *Clear contact plane* removes it; the translate tool slides a bound item on its host face, jumps it to another valid host under the pointer and refuses a lift with a named reason; deleting a host detaches its bound items while keeping their placements (H5, ADR 0369).
