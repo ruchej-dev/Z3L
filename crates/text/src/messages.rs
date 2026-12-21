@@ -1553,6 +1553,7 @@ messages! {
     RenderPane = ["Render pane", "Окно рендера"],
     RenderPaneTitle = ["Live render", "Живой рендер"],
     RenderPaneBack = ["Scene view", "Вид сцены"],
+    RenderPaneSettings = ["Settings", "Настройки"],
     RenderPaneHint = [
         "Show this view as a live render while the other views keep editing the scene",
         "Показать этот вид как живой рендер, пока другие виды редактируют сцену"

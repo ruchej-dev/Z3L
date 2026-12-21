@@ -3043,6 +3043,9 @@ impl App {
                         self.tabs.active_mut().set_pane_content(key, view_layout::LeafContent::Scene);
                     }
                 }
+                ui::render_page::Action::OpenSettings => {
+                    self.tabs.active_mut().render_open = true;
+                }
                 ui::render_page::Action::Save => self.save_render_image(ctx),
                 ui::render_page::Action::BrowseSave => self.browse_render_path(ctx),
                 ui::render_page::Action::OpenSaveFolder => self.open_render_folder(ctx),
@@ -3206,6 +3209,7 @@ impl App {
             Some(ui::render_page::Action::OpenSaveFolder) => self.open_render_folder(ui.ctx()),
             Some(ui::render_page::Action::BrowseEnvironment) => self.ask_for_environment(ui.ctx()),
             Some(ui::render_page::Action::LeavePane) => {}
+            Some(ui::render_page::Action::OpenSettings) => {}
             Some(ui::render_page::Action::Materials) => self.material_window.open(),
             Some(ui::render_page::Action::Camera(movement)) => {
                 let place = &mut self.tabs.active_mut().render_place;
