@@ -59,9 +59,9 @@ pub use bvh::Bvh;
 pub use denoise::{ErrorMetrics, Frame, Guide, Sample, error_metrics};
 pub use gpu::{Accumulation, Progress, Snapshot, Snapshots, Tracer, Watch};
 pub use image::{
-    ContactCell, Format, Image, blend, compose_cells, contact_sheet, display_u16, encode_png, encode_png_with,
-    encode_png16, encode_rgba8, encode_tiff16, encode_with, fit_cell, fit_cell_with, save, save_rgba8, save_with,
-    save_with_format,
+    AOV_DISTANCE_FULL_SCALE_MM, AOV_VARIANCE_SCALE, Aov, ContactCell, Format, Image, blend, compose_cells,
+    contact_sheet, display_u16, encode_aov_png, encode_png, encode_png_with, encode_png16, encode_rgba8, encode_tiff16,
+    encode_with, fit_cell, fit_cell_with, save, save_aov, save_rgba8, save_with, save_with_format, to_linear_aov8,
 };
 pub use job::{Input, LightIds, MixFactor, Pictures, RENDER_FINAL_ID, Settings, run};
 
@@ -690,6 +690,24 @@ pub enum FinalError {
     #[error("a final render writes png, png16 or tiff16, and `{name}` was asked for")]
     OutputFormat {
         /// The format word the caller asked for.
+        name: String,
+    },
+    /// A denoise level count outside zero to the filter's fixed depth (Y40).
+    #[error("a render's denoise levels are {min} to {max}, and {levels} was asked for")]
+    DenoiseLevels {
+        /// The level count the request carried.
+        levels: u32,
+        /// The fewest levels accepted.
+        min: u32,
+        /// The most levels accepted.
+        max: u32,
+    },
+    /// An AOV channel name the diagnostic writer does not know (Y40).
+    #[error(
+        "a render's AOVs are raw, direct, indirect, albedo, normal, distance, variance or visibility, and `{name}` was asked for"
+    )]
+    AovName {
+        /// The channel word the caller asked for.
         name: String,
     },
     /// Two pictures a metric was asked to compare that are not the same non-empty size (Y36).

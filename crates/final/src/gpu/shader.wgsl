@@ -165,6 +165,9 @@ struct Pixel {
     indirect: vec4<f32>,
     // xyz: the sum of the squares of the diffuse indirect light; w: unused.
     indirect_squares: vec4<f32>,
+    // x: the sum of the primary-vertex shadow visibility; y: how many shadow rays were averaged;
+    // z and w unused (Y40).
+    visibility: vec4<f32>,
 };
 
 struct Uniform {
@@ -689,6 +692,11 @@ fn srgb_to_linear(channel: f32) -> f32 {
 // unweighted mean over 380..780 nm is white. See `spectral.rs` for the CPU reading.
 // ---------------------------------------------------------------------------------------------------
 var<private> path_wavelength: f32 = 550.0;
+// Primary-vertex shadow visibility accumulated for one sample (Y40): the shadow rays of bounce 0
+// add their transmittance here while `guide_visibility_active` is set.
+var<private> guide_visibility_sum: f32 = 0.0;
+var<private> guide_visibility_count: f32 = 0.0;
+var<private> guide_visibility_active: bool = false;
 
 fn spectral_on() -> bool {
     return camera.spectral.x != 0u;
@@ -1559,6 +1567,17 @@ fn interface_ratio_channel(material: Material, inside: bool, channel: u32) -> f3
 // inside it, one from the room starts in air. The distance the light travels in the glass is the
 // refracted one (`thickness / cos_t`, Snell), not the straight chord: at a grazing entry the beam
 // inside a parallel slab is steeper than the line that leaves it again.
+// Records one shadow ray's transmittance for the visibility AOV when the primary vertex is
+// active, and returns the value unchanged (Y40).
+fn note_visibility(value: vec3<f32>) -> vec3<f32> {
+    if (guide_visibility_active) {
+        let light = dot(clamp(value, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(0.2126, 0.7152, 0.0722));
+        guide_visibility_sum = guide_visibility_sum + light;
+        guide_visibility_count = guide_visibility_count + 1.0;
+    }
+    return value;
+}
+
 fn visibility(
     origin: vec3<f32>,
     direction: vec3<f32>,
@@ -1577,12 +1596,12 @@ fn visibility(
     for (var step = 0u; step < 32u; step = step + 1u) {
         let remaining = distance - travelled;
         if (!(remaining > T_MIN)) {
-            return through;
+            return note_visibility(through);
         }
         let ray = make_ray(origin + direction * travelled, direction);
         let hit = trace(ray, remaining, false);
         if (hit.t <= 0.0) {
-            return through;
+            return note_visibility(through);
         }
         if (within) {
             through = through * exp(-tint * hit.t * scale);
@@ -1591,7 +1610,7 @@ fn visibility(
         let face = faces[hit.face];
         let material = material_of(face, position);
         if (!is_pane(material)) {
-            return vec3<f32>(0.0);
+            return note_visibility(vec3<f32>(0.0));
         }
         let cosine = clamp(-dot(hit.normal, direction), 0.0, 1.0);
         // `intersect_face` turns every normal to face the ray, so this is the angle between the ray
@@ -1609,7 +1628,7 @@ fn visibility(
         within = !within;
         travelled = travelled + hit.t;
     }
-    return vec3<f32>(0.0);
+    return note_visibility(vec3<f32>(0.0));
 }
 
 // The medium a shadow ray leaves a vertex through: air, or the glass the path currently sits in.
@@ -4226,6 +4245,9 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     if (pixel >= arrayLength(&pixels)) {
         return;
     }
+    guide_visibility_sum = 0.0;
+    guide_visibility_count = 0.0;
+    guide_visibility_active = false;
     // A converged pixel costs nothing from here on: the sample it would take cannot move its mean
     // further than the image tolerates, and the count it stops at is the divisor the host averages by.
     if (retires(pixel)) {
@@ -4420,6 +4442,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             env_uv = sample_pair(1u, sample, env_seed);
         }
         let use_reservoir = reservoir_active && bounce < reservoir_slots;
+        guide_visibility_active = bounce == 0u;
         let direct_light_parts = direct_light(
             material,
             frame,
@@ -4438,6 +4461,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             hit.geometric,
             hit.t,
         );
+        guide_visibility_active = false;
         // The reservoir replaces the point and rectangle terms at its two vertex depths (Y29); the
         // key light, the emitting faces and the environment keep their own terms above.
         var point_part = direct_light_parts.point;
@@ -4561,6 +4585,8 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     pixels[pixel].indirect = pixels[pixel].indirect + vec4<f32>(indirect_radiance, 1.0);
     pixels[pixel].indirect_squares =
         pixels[pixel].indirect_squares + vec4<f32>(indirect_radiance * indirect_radiance, 0.0);
+    pixels[pixel].visibility =
+        pixels[pixel].visibility + vec4<f32>(guide_visibility_sum, guide_visibility_count, 0.0, 0.0);
     // The per-light sums of this sample (Y27). Each channel is bounded by the same ceiling the
     // combined sample is clamped to, and a mix-off run stores nothing here.
     if (mix_count > 0u) {

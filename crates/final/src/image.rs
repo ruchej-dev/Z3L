@@ -19,7 +19,7 @@
 //! Changes when: the curve, the transfer function or the channel order of the file changes.
 
 use std::io::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::FinalError;
 
@@ -83,6 +83,25 @@ impl Image {
         let mut image = Self::new(width, height)?;
         for (pixel, value) in image.radiance.iter_mut().zip(radiance) {
             let channel = |channel: f32| if channel.is_finite() { channel.max(0.0) } else { 0.0 };
+            *pixel = [channel(value[0]), channel(value[1]), channel(value[2])];
+        }
+        Ok(image)
+    }
+
+    /// A diagnostic picture from signed linear values (Y40): every finite number is kept as it is.
+    ///
+    /// Radiance pictures go through [`Image::from_linear`], which clamps a negative sample to black.
+    /// A normal guide's components are signed, so the AOV writer needs the same pixel storage
+    /// without that clamp; the encoding maps the range, and this constructor keeps the signed
+    /// value until then.
+    pub fn from_signed(width: u32, height: u32, values: &[[f32; 3]]) -> Result<Self, FinalError> {
+        let expected = u64::from(width).checked_mul(u64::from(height));
+        if expected != Some(values.len() as u64) {
+            return Err(FinalError::Accumulation { pixels: values.len(), width, height, samples: 0 });
+        }
+        let mut image = Self::new(width, height)?;
+        for (pixel, value) in image.radiance.iter_mut().zip(values) {
+            let channel = |channel: f32| if channel.is_finite() { channel } else { 0.0 };
             *pixel = [channel(value[0]), channel(value[1]), channel(value[2])];
         }
         Ok(image)
@@ -222,6 +241,163 @@ impl Format {
             Self::Tiff16 => "tiff16",
         }
     }
+}
+
+/// One diagnostic channel a final render can write beside the finished picture (Y40).
+///
+/// The pictures are linear data, not a document type and not an interface surface: each one is a
+/// diagnostic file with a stated scale (`Aov::unit_value`) encoded as an eight-bit linear PNG, while
+/// sixteen-bit display output stays with Y35. The order of this enum is the order the help and the
+/// tests print it in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Aov {
+    /// The samples' own mean linear radiance, before any filter.
+    Raw,
+    /// The direct-light part (emission and next-event direct light at bounce zero, plus specular
+    /// first bounces).
+    Direct,
+    /// The diffuse indirect-light part, everything after a diffuse first bounce.
+    Indirect,
+    /// The linear albedo of the surface the primary ray met, or the studio where it met none.
+    Albedo,
+    /// The shading normal that faced the primary ray, or the ray's own direction on a miss.
+    Normal,
+    /// How far the primary ray travelled in millimetres, or [`crate::denoise::FAR_AWAY`].
+    Distance,
+    /// The variance of each pixel's mean per linear channel.
+    Variance,
+    /// The average visibility of primary-vertex shadow rays, zero blocked to one clear.
+    Visibility,
+}
+
+/// The full-scale distance of the distance AOV, in millimetres: 10 000 mm maps to code 255.
+pub const AOV_DISTANCE_FULL_SCALE_MM: f32 = 10_000.0;
+
+/// The multiplier of the variance AOV before the eight-bit quantisation: a variance of 1/256 maps
+/// to code 255.
+pub const AOV_VARIANCE_SCALE: f32 = 256.0;
+
+impl Aov {
+    /// Every channel in the order the help names them.
+    pub const ALL: [Self; 8] = [
+        Self::Raw,
+        Self::Direct,
+        Self::Indirect,
+        Self::Albedo,
+        Self::Normal,
+        Self::Distance,
+        Self::Variance,
+        Self::Visibility,
+    ];
+
+    /// The word the CLI, the path and a report print for this channel.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Raw => "raw",
+            Self::Direct => "direct",
+            Self::Indirect => "indirect",
+            Self::Albedo => "albedo",
+            Self::Normal => "normal",
+            Self::Distance => "distance",
+            Self::Variance => "variance",
+            Self::Visibility => "visibility",
+        }
+    }
+
+    /// Parses one channel name, refusing an unknown word by name.
+    pub fn parse(word: &str) -> Result<Self, FinalError> {
+        match word {
+            "raw" => Ok(Self::Raw),
+            "direct" => Ok(Self::Direct),
+            "indirect" => Ok(Self::Indirect),
+            "albedo" => Ok(Self::Albedo),
+            "normal" => Ok(Self::Normal),
+            "distance" => Ok(Self::Distance),
+            "variance" => Ok(Self::Variance),
+            "visibility" => Ok(Self::Visibility),
+            other => Err(FinalError::AovName { name: other.to_owned() }),
+        }
+    }
+
+    /// Parses a comma-separated list of names, with `all` expanding to [`Aov::ALL`]. A repeated
+    /// channel is kept once in first-seen order so one file is written per named channel.
+    pub fn parse_list(text: &str) -> Result<Vec<Self>, FinalError> {
+        let mut channels = Vec::new();
+        for word in text.split(',').map(str::trim) {
+            if word.is_empty() {
+                return Err(FinalError::AovName { name: String::new() });
+            }
+            if word == "all" {
+                for channel in Self::ALL {
+                    if !channels.contains(&channel) {
+                        channels.push(channel);
+                    }
+                }
+                continue;
+            }
+            let channel = Self::parse(word)?;
+            if !channels.contains(&channel) {
+                channels.push(channel);
+            }
+        }
+        Ok(channels)
+    }
+
+    /// The linear value this AOV encodes, scaled so zero to one maps to code zero to 255.
+    ///
+    /// Radiance channels (`raw`, `direct`, `indirect`) and `albedo` use one linear radiance unit as
+    /// full scale; `normal` maps `-1..1` to `0..1` by `0.5 + 0.5 n`; `distance` divides millimetres
+    /// by [`AOV_DISTANCE_FULL_SCALE_MM`]; `variance` multiplies by [`AOV_VARIANCE_SCALE`]; and
+    /// `visibility` is already zero to one.
+    pub fn unit_value(self, value: [f32; 3]) -> [f32; 3] {
+        match self {
+            Self::Raw | Self::Direct | Self::Indirect | Self::Albedo | Self::Visibility => value,
+            Self::Normal => value.map(|channel| 0.5 + 0.5 * channel),
+            Self::Distance => value.map(|channel| channel / AOV_DISTANCE_FULL_SCALE_MM),
+            Self::Variance => value.map(|channel| channel * AOV_VARIANCE_SCALE),
+        }
+    }
+
+    /// The path a diagnostic AOV picture is written to beside `out`: `plate.png` becomes
+    /// `plate.<name>.png` in the same folder.
+    pub fn beside(self, out: &Path) -> PathBuf {
+        let stem = out.file_stem().map_or_else(|| "image".into(), |stem| stem.to_os_string());
+        let mut name = stem;
+        name.push(format!(".{}.png", self.name()));
+        out.with_file_name(name)
+    }
+}
+
+/// The linear AOV pixels of `image` as eight-bit RGBA: no transfer curve, no exposure and no look.
+///
+/// A channel is clamped to zero to one after [`Aov::unit_value`], scaled to 255 and rounded. A
+/// value that is not a number becomes zero, and alpha is opaque. This is the one encoder the AOV
+/// files and their tests read back.
+pub fn to_linear_aov8(image: &Image, aov: Aov) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(image.radiance.len().saturating_mul(4));
+    for pixel in &image.radiance {
+        let unit = aov.unit_value(*pixel);
+        let quantise = |channel: f32| -> u8 {
+            if !channel.is_finite() {
+                return 0;
+            }
+            (channel.clamp(0.0, 1.0) * 255.0).round() as u8
+        };
+        bytes.extend_from_slice(&[quantise(unit[0]), quantise(unit[1]), quantise(unit[2]), 255]);
+    }
+    bytes
+}
+
+/// Encodes one linear AOV diagnostic picture as an eight-bit RGBA PNG.
+pub fn encode_aov_png(image: &Image, aov: Aov) -> Result<Vec<u8>, FinalError> {
+    let pixels = to_linear_aov8(image, aov);
+    encode_rgba8(image.width, image.height, &pixels)
+}
+
+/// Writes one linear AOV diagnostic picture to `path` through the same atomic rename as `save`.
+pub fn save_aov(image: &Image, aov: Aov, path: &Path) -> Result<(), FinalError> {
+    let bytes = encode_aov_png(image, aov)?;
+    write_atomic(path, &bytes)
 }
 
 /// The tone-mapped display value of one linear channel, quantised to sixteen bits.
@@ -947,5 +1123,57 @@ mod tests {
         assert_ne!(dim, bright, "the cell's own exposure is applied");
         assert!(compose_cells(&[], 2, 8, 8).is_err(), "an empty sheet is refused");
         assert!(compose_cells(&[vec![0; 4]], 2, 8, 8).is_err(), "a short cell is refused");
+    }
+    #[test]
+    fn every_aov_name_parses_and_linear_encoding_rounds_its_unit_value() {
+        for aov in Aov::ALL {
+            assert_eq!(Aov::parse(aov.name()).expect("a named channel"), aov);
+        }
+        assert_eq!(Aov::parse_list("raw,direct,raw").expect("a list"), vec![Aov::Raw, Aov::Direct]);
+        assert_eq!(Aov::parse_list("all").expect("all channels"), Aov::ALL.to_vec());
+        for bad in ["depth", "raw,", "RAW", ""] {
+            let error = Aov::parse_list(bad).expect_err("an unknown channel is refused");
+            assert!(matches!(error, FinalError::AovName { .. }), "{bad}: {error}");
+        }
+        assert!(FinalError::AovName { name: "depth".to_owned() }.to_string().contains("depth"));
+        let sample = Image::from_linear(2, 1, &[[0.5, 0.25, 1.0], [-0.5, 0.0, 0.5]]).expect("two pixels");
+        // Each channel's scale is the one its own doc states.
+        assert_eq!(Aov::Normal.unit_value([-1.0, 0.0, 1.0]), [0.0, 0.5, 1.0]);
+        assert_eq!(Aov::Distance.unit_value([10_000.0, 0.0, 5_000.0]), [1.0, 0.0, 0.5]);
+        assert_eq!(
+            Aov::Variance.unit_value([1.0 / AOV_VARIANCE_SCALE, 0.0, 2.0]),
+            [1.0, 0.0, 2.0 * AOV_VARIANCE_SCALE]
+        );
+        assert_eq!(Aov::Raw.unit_value([0.5, 2.0, 0.25]), [0.5, 2.0, 0.25]);
+        assert!(Aov::Raw.unit_value([f32::NAN, 0.0, 0.0])[0].is_nan());
+        for aov in Aov::ALL {
+            let bytes = to_linear_aov8(&sample, aov);
+            assert_eq!(bytes.len(), 2 * 4);
+            for (pixel, rgba) in sample.linear().iter().zip(bytes.as_chunks::<4>().0) {
+                let unit = aov.unit_value(*pixel);
+                for (channel, code) in unit.into_iter().zip(&rgba[..3]) {
+                    let expected =
+                        if channel.is_finite() { (channel.clamp(0.0, 1.0) * 255.0).round() as u8 } else { 0 };
+                    assert_eq!(*code, expected, "{aov:?} channel {channel} encoded as {code}");
+                }
+                assert_eq!(rgba[3], 255, "an AOV is opaque");
+            }
+            let encoded = encode_aov_png(&sample, aov).expect("the linear AOV encodes");
+            let decoder = png::Decoder::new(std::io::Cursor::new(encoded));
+            let mut reader = decoder.read_info().expect("the bytes are a PNG");
+            let mut buffer = vec![0u8; reader.output_buffer_size().expect("a bounded image")];
+            let info = reader.next_frame(&mut buffer).expect("the frame decodes");
+            assert_eq!((info.width, info.height), (2, 1));
+            assert_eq!(info.bit_depth, png::BitDepth::Eight);
+            assert_eq!(&buffer[..8], &to_linear_aov8(&sample, aov), "linear data has no transfer curve");
+        }
+        let directory = scratch_dir("final-aov-save");
+        let out = directory.join("plate.png");
+        assert_eq!(Aov::Raw.beside(&out), directory.join("plate.raw.png"));
+        save_aov(&sample, Aov::Raw, &Aov::Raw.beside(&out)).expect("the AOV saves");
+        assert_eq!(
+            std::fs::read(Aov::Raw.beside(&out)).expect("the file reads"),
+            encode_aov_png(&sample, Aov::Raw).expect("encoded")
+        );
     }
 }

@@ -585,6 +585,8 @@ fn a_bounce_limit_changes_the_picture_and_a_clamp_bounds_every_sample() {
                     reservoir: false,
                     reservoir_lights: crate::DEFAULT_RESERVOIR_LIGHTS,
                     spectral: false,
+                    denoise_levels: crate::denoise::LEVELS,
+                    aovs: &[],
                     light_ids: &crate::LightIds::default(),
                 },
             )
@@ -2748,6 +2750,8 @@ fn the_learned_denoiser_beats_the_wavelet_filter_on_the_board_fixture() {
                     reservoir: false,
                     reservoir_lights: crate::DEFAULT_RESERVOIR_LIGHTS,
                     spectral: false,
+                    denoise_levels: crate::denoise::LEVELS,
+                    aovs: &[],
                     light_ids: &crate::LightIds::default(),
                 },
             )
@@ -2860,6 +2864,8 @@ fn the_learned_denoiser_leaves_every_stripe_edge_column_where_the_wavelet_filter
                 reservoir: false,
                 reservoir_lights: crate::DEFAULT_RESERVOIR_LIGHTS,
                 spectral: false,
+                denoise_levels: crate::denoise::LEVELS,
+                aovs: &[],
                 light_ids: &crate::LightIds::default(),
             },
         )
@@ -2955,6 +2961,8 @@ fn a_time_budget_stops_the_run_on_the_samples_it_has() {
                 reservoir: false,
                 reservoir_lights: crate::DEFAULT_RESERVOIR_LIGHTS,
                 spectral: false,
+                denoise_levels: crate::denoise::LEVELS,
+                aovs: &[],
                 light_ids: &crate::LightIds::default(),
             },
         )
@@ -3118,6 +3126,8 @@ fn the_split_filter_beats_the_single_wavelet_at_one_accumulation_on_the_board_fi
                     reservoir: false,
                     reservoir_lights: crate::DEFAULT_RESERVOIR_LIGHTS,
                     spectral: false,
+                    denoise_levels: crate::denoise::LEVELS,
+                    aovs: &[],
                     light_ids: &crate::LightIds::default(),
                 },
             )
@@ -3272,6 +3282,8 @@ fn render_with_photons_map(
                 reservoir: false,
                 reservoir_lights: crate::DEFAULT_RESERVOIR_LIGHTS,
                 spectral: false,
+                denoise_levels: crate::denoise::LEVELS,
+                aovs: &[],
                 light_ids: &crate::LightIds::default(),
             },
         )
@@ -4143,6 +4155,8 @@ fn render_with_reservoir(
                 reservoir: reservoir.reservoir,
                 reservoir_lights: reservoir.reservoir_lights,
                 spectral: false,
+                denoise_levels: crate::denoise::LEVELS,
+                aovs: &[],
                 light_ids: &crate::LightIds::default(),
             },
         )
@@ -5166,4 +5180,153 @@ fn metrics_refuse_a_mismatched_or_empty_pair_and_report_infinite_psnr_for_exact_
     assert!(matches!(short, FinalError::MetricLength { .. }), "{short}");
     let empty = crate::error_metrics(&[], &[]).expect_err("an empty pair is not a picture");
     assert!(matches!(empty, FinalError::MetricLength { .. }), "{empty}");
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Y40: the diagnostic AOVs and the filter depth.
+// ---------------------------------------------------------------------------------------------------
+
+#[test]
+fn the_aov_channels_read_back_within_rounding_and_zero_levels_is_the_raw_samples() {
+    let (frame, camera) = fixture();
+    let Some((device, queue)) = gpu_device() else {
+        println!("this machine has no GPU adapter to measure the diagnostic AOVs on");
+        return;
+    };
+    let request = Request::new(48, 36, 8).expect("a small render");
+    let mut tracer = Tracer::new(&device).expect("the integrator compiles");
+    tracer.prepare(&device, &frame, 401).expect("the fixture uploads");
+    let progress = Progress::new(request.samples());
+    let snapshots = Snapshots::new();
+    let mut watch = Watch::new(&progress, &snapshots);
+    watch.keep_frames = true;
+    watch.aovs = &crate::Aov::ALL;
+    let accumulation =
+        tracer.render(&device, &queue, camera, &frame.lighting, request, watch).expect("the fixture renders");
+    let kept = accumulation.aovs();
+    assert_eq!(kept.len(), crate::Aov::ALL.len(), "every named channel is kept once");
+    for (index, aov) in crate::Aov::ALL.into_iter().enumerate() {
+        assert_eq!(kept[index].0, aov, "channels keep their first-seen order");
+        assert_eq!((kept[index].1.width(), kept[index].1.height()), (48, 36));
+    }
+    let raw_image = accumulation.raw_image().expect("the raw picture averages");
+    let raw_aov = accumulation.aovs()[0].1.linear();
+    let direct_aov = accumulation.aovs()[1].1.linear();
+    let indirect_aov = accumulation.aovs()[2].1.linear();
+    let albedo_aov = accumulation.aovs()[3].1.linear();
+    let normal_aov = accumulation.aovs()[4].1.linear();
+    let distance_aov = accumulation.aovs()[5].1.linear();
+    let variance_aov = accumulation.aovs()[6].1.linear();
+    let visibility_aov = accumulation.aovs()[7].1.linear();
+    let (detail_samples, _) = accumulation.detail().expect("frames were kept");
+    let close = |a: f32, b: f32, tolerance: f32| (a - b).abs() <= tolerance * b.abs().max(1.0);
+    for index in 0..raw_image.linear().len() {
+        let raw = raw_image.linear()[index];
+        for channel in 0..3 {
+            assert!(close(raw_aov[index][channel], raw[channel], 1.0e-5), "raw AOV at {index}");
+            let split = direct_aov[index][channel] + indirect_aov[index][channel];
+            assert!(close(split, raw[channel], 2.0e-4), "direct + indirect at {index}: {split} vs {}", raw[channel]);
+            assert!(
+                close(variance_aov[index][channel], detail_samples[index].variance[channel], 1.0e-4),
+                "variance AOV at {index}: {} vs {}",
+                variance_aov[index][channel],
+                detail_samples[index].variance[channel]
+            );
+        }
+        let length = normal_aov[index].iter().map(|value| value * value).sum::<f32>().sqrt();
+        assert!(
+            (length - 1.0).abs() < 1.0e-4,
+            "the normal guide is unit length at {index}: {length} from {:?}",
+            normal_aov[index]
+        );
+        let visibility = visibility_aov[index][0];
+        assert!((0.0..=1.0).contains(&visibility), "visibility stays zero to one: {visibility}");
+        assert_eq!(visibility_aov[index][1], visibility, "the visibility AOV is grey");
+        assert_eq!(visibility_aov[index][2], visibility, "the visibility AOV is grey");
+        assert!(distance_aov[index][0] >= 0.0 && distance_aov[index][0].is_finite());
+    }
+    // The fixture's panel centre: pale albedo, normal facing the camera, key visible, ~5 m away.
+    let Some((x, y)) = pixel_of(camera, PANEL_CENTRE, request) else {
+        panic!("the panel centre is in front of the camera");
+    };
+    let at = (y * 48 + x) as usize;
+    let albedo = albedo_aov[at];
+    assert!(
+        (albedo[0] - 0.9).abs() < 1.0e-3 && (albedo[1] - 0.9).abs() < 1.0e-3 && (albedo[2] - 0.88).abs() < 1.0e-3,
+        "{albedo:?}"
+    );
+    let normal = normal_aov[at];
+    assert!(normal[1] < -0.95 && normal[0].abs() < 0.1 && normal[2].abs() < 0.1, "the panel faces -Y: {normal:?}");
+    assert!((distance_aov[at][0] - 5000.0).abs() < 300.0, "distance to the panel: {}", distance_aov[at][0]);
+    assert!((visibility_aov[at][0] - 1.0).abs() < 0.01, "the panel centre sees the key: {}", visibility_aov[at][0]);
+    // The empty corner missed every body: distance is FAR_AWAY and visibility is zero.
+    let corner = 0usize;
+    assert!((distance_aov[corner][0] - crate::denoise::FAR_AWAY).abs() < 1.0, "{}", distance_aov[corner][0]);
+    assert_eq!(visibility_aov[corner][0], 0.0, "no shadow ray left a background pixel");
+
+    // Each AOV writes a linear eight-bit picture whose decoded channel is the unit value within
+    // half a code step (Y40 done clause).
+    let directory = testkit::scratch_dir("final-y40-aov");
+    for aov in crate::Aov::ALL {
+        let image = &accumulation.aovs()[crate::Aov::ALL.iter().position(|kept| *kept == aov).expect("kept")].1;
+        let path = aov.beside(&directory.join("plate.png"));
+        crate::image::save_aov(image, aov, &path).expect("the AOV saves");
+        let file = std::fs::File::open(&path).expect("the AOV file opens");
+        let decoder = png::Decoder::new(std::io::BufReader::new(file));
+        let mut reader = decoder.read_info().expect("the AOV is a PNG");
+        let mut buffer = vec![0u8; reader.output_buffer_size().expect("a bounded picture")];
+        let info = reader.next_frame(&mut buffer).expect("the AOV decodes");
+        assert_eq!((info.width, info.height), (48, 36));
+        assert_eq!(info.bit_depth, png::BitDepth::Eight, "the diagnostic AOV is linear eight-bit");
+        let decoded = buffer.as_chunks::<4>().0;
+        for (index, rgba) in decoded.iter().enumerate() {
+            let unit = aov.unit_value(image.linear()[index]);
+            for channel in 0..3 {
+                let expected =
+                    if unit[channel].is_finite() { (unit[channel].clamp(0.0, 1.0) * 255.0).round() as u8 } else { 0 };
+                assert_eq!(rgba[channel], expected, "{aov:?} at pixel {index} channel {channel}");
+                let read_back = f32::from(rgba[channel]) / 255.0;
+                let want = if unit[channel].is_finite() { unit[channel].clamp(0.0, 1.0) } else { 0.0 };
+                assert!(
+                    (read_back - want).abs() <= 0.5 / 255.0 + 1.0e-6,
+                    "{aov:?} reads back within rounding: {read_back} vs {want}"
+                );
+            }
+            assert_eq!(rgba[3], 255);
+        }
+    }
+
+    // Settings carries the same AOVs and levels through `run`; level zero is the samples exactly.
+    let settings = Settings::default_for(request)
+        .expect("a setting")
+        .with_denoise_levels(0)
+        .expect("zero levels")
+        .with_aovs(crate::Aov::ALL);
+    let progress = Progress::new(request.samples());
+    let pictures = crate::run(
+        &mut tracer,
+        &device,
+        &queue,
+        Input { frame: &frame, camera, revision: 401, light_ids: &crate::LightIds::default() },
+        &settings,
+        &progress,
+        &Snapshots::new(),
+    )
+    .expect("the zero-level diagnostic renders");
+    assert_eq!(pictures.aovs().len(), crate::Aov::ALL.len());
+    let raw = pictures.raw();
+    let finished = pictures.finished(&settings).expect("the picture finishes");
+    let filtered = pictures.filtered();
+    for (index, raw_pixel) in raw.linear().iter().enumerate() {
+        for (channel, &value) in raw_pixel.iter().enumerate() {
+            assert!(
+                close(finished.linear()[index][channel], value, 1.0e-5),
+                "zero levels must leave the samples unchanged at {index}"
+            );
+            assert!(
+                close(filtered.linear()[index][channel], value, 1.0e-5),
+                "the filtered picture is the samples at zero levels at {index}"
+            );
+        }
+    }
 }
