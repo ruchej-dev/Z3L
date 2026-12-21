@@ -133,6 +133,7 @@ fn frame_of(
         &ViewFlags::default(),
         None,
         materials,
+        None,
     )
     .map_err(CliError::Render)?;
     Ok((session, evaluated, workshop.refusal.map(|refusal| refusal.sentence)))

@@ -382,6 +382,7 @@ impl<'a> Target<'a> {
     /// the drawables and the chain follows the drag like a solid does (U131). A light is drawn as its
     /// own glyph and, for a rectangle, as a face and an outline: its id travels too, so a window turns
     /// and moves under the hand instead of waiting for the command that lands on release (U162).
+    /// A camera is a depth-tested wireframe carrying its own id, so its chain travels too (U212).
     pub(crate) fn drawables(&self) -> Vec<Id> {
         let mut drawables = Vec::new();
         for target in self.targets {
@@ -391,6 +392,7 @@ impl<'a> Target<'a> {
             drawables.extend(self.project.geometry_ids_under(target.node).unwrap_or_default());
             drawables.extend(self.project.drilling_ids_under(target.node).unwrap_or_default());
             drawables.extend(self.project.light_ids_under(target.node).unwrap_or_default());
+            drawables.extend(self.project.camera_ids_under(target.node).unwrap_or_default());
         }
         drawables
     }
@@ -1854,9 +1856,10 @@ mod tests {
         );
         let groomed = move_targets(&project, &[camera]);
         assert_eq!(target(&project, &[camera], &groomed).anchor(), Some(camera));
-        assert!(
-            target(&project, &[camera], &groomed).drawables().is_empty(),
-            "an icon stands for itself and has no geometry to preview"
+        assert_eq!(
+            target(&project, &[camera], &groomed).drawables(),
+            vec![camera],
+            "the camera's wireframe moves with the drag (U212)"
         );
     }
 
@@ -1958,6 +1961,24 @@ mod tests {
         );
         assert_eq!(project.light_ids_under(light), Some(vec![light]), "a light names itself");
         assert_eq!(project.light_ids_under(root), Some(vec![light]), "and a container names the lights below it");
+    }
+
+    #[test]
+    fn a_camera_travels_with_the_drawables_a_drag_moves() {
+        // The camera is a depth-tested wireframe in the frame, carrying its own id, so a drag
+        // preview moves its chain instead of leaving it behind until the release (U212).
+        let mut project = sample_project();
+        let root = project.root().id();
+        let camera =
+            project.add_camera(root, "Camera", Placement::IDENTITY, model::CameraProjection::DEFAULT).expect("camera");
+        let selection = [camera];
+        let groomed = move_targets(&project, &selection);
+        assert!(
+            target(&project, &selection, &groomed).drawables().contains(&camera),
+            "the camera's wireframe moves with the drag"
+        );
+        assert_eq!(project.camera_ids_under(camera), Some(vec![camera]), "a camera names itself");
+        assert_eq!(project.camera_ids_under(root), Some(vec![camera]), "and a container names the cameras below it");
     }
 
     #[test]

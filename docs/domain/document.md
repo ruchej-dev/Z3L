@@ -164,7 +164,14 @@ named lights — Key sun, Window, Fill, Ceiling and Pendant — around a world c
 entry.
 
 A camera looks down its local `-Z` with `+Y` up, and its projection is either a perspective vertical
-field of view or an orthographic visible height. A sun light emits along its local `-Z`; a point
+field of view or an orthographic visible height. The viewport draws an authored camera as a
+depth-tested wireframe object of fixed world size (`ViewportSettings::camera_size_mm`): a pyramid
+from its origin to a rectangular lens base with the camera's aspect, plus a flat up triangle above
+the lens; the final render omits it and a view looking through that camera omits its own figure
+([ADR 0371](../decisions/0371-camera-is-a-depth-tested-wireframe-object-with-a-level-default-aim.md)).
+A camera created without `look_at` takes a level photographic default aim — looking along `+Y`
+20° down with `+X` horizontal — instead of the identity rotation at the floor. A sun light emits
+along its local `-Z`; a point
 light radiates from its origin. The frame is lit by the first sun light in tree order, whose world
 rotation gives the direction and whose colour is scaled by its intensity; the intensity is a
 multiplier with no distance falloff, because a sun is directional. Every point light adds its world

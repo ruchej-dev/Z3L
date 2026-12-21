@@ -9206,6 +9206,50 @@ fn the_workspace_selection_colour_reaches_every_open_tabs_picked_outlines() {
 }
 
 #[test]
+fn the_camera_figure_size_setting_rebuilds_the_drawn_camera() {
+    // U212: the camera figure's fixed world size is a workspace setting, so a slider change reaches
+    // the frame and the drawn wireframe grows or shrinks without touching the document.
+    let mut project = testkit::sample_project();
+    let root = project.root().id();
+    let camera = project
+        .add_camera(root, "Camera", model::Placement::IDENTITY, model::CameraProjection::DEFAULT)
+        .expect("a camera");
+    let session = engine::Session::with_directory(project, testkit::sample_catalog());
+    let mut harness = Harness::with_session("frame-camera-size", session);
+    harness.settle();
+    let revision = harness.revision();
+    let width = |document: &crate::document::Document| -> f64 {
+        let mut min = f64::INFINITY;
+        let mut max = f64::NEG_INFINITY;
+        for line in document.drawn_frame().polylines() {
+            if line.id != camera {
+                continue;
+            }
+            for point in line.points.iter() {
+                let world = line.world_transform.transform_point3(*point);
+                min = min.min(world.x);
+                max = max.max(world.x);
+            }
+        }
+        max - min
+    };
+    let drawn = width(harness.app.tabs.active());
+    assert!(
+        (drawn - f64::from(ui::settings::DEFAULT_CAMERA_SIZE_MM)).abs() < 1.0e-6,
+        "the default camera figure is 200 mm wide across the lens: {drawn}"
+    );
+
+    let before = harness.app.settings.clone();
+    harness.app.settings.viewport.camera_size_mm = 400.0;
+    let ctx = harness.ctx.clone();
+    harness.app.apply_settings(&before, &ctx);
+    harness.settle();
+    let enlarged = width(harness.app.tabs.active());
+    assert!((enlarged - 400.0).abs() < 1.0e-6, "the slider reaches the drawn figure: {enlarged}");
+    assert_eq!(harness.revision(), revision, "the size is view state, never a document edit");
+}
+
+#[test]
 fn the_workspace_settings_reach_every_open_tab() {
     // The backend is the tab's, so a settings change is applied to every tab and not only to the one
     // in front: a scene that comes forward is already able to send (J24).
