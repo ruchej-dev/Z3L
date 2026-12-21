@@ -47,23 +47,6 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[ ]` **U229** Material window: pick an object and assign the selected material
-  Why: Assigning a material to an object currently requires selecting the object first and
-   using its node/panel card; the owner asks to adopt the 3D-application workflow where the
-   material window can pick an object and assign the selected material to it directly.
-  Shape: Add an assign-to-object action to the material window: a button/eyedropper that arms
-   object picking in the viewport (and/or accepts the current selection, whichever the audit
-   shows as the standard workflow), picks a panel/object node and dispatches the existing
-   material-assignment command in one undo entry; show feedback for the assigned node and allow
-   cancelling the pick; handle all material-assignable node kinds (panel, object, instance) and
-   read-only/missing record refusals with clear messages; follow ui-design skill (audit,
-   icon/tooltip, place-capability if a new command is added), update inventory/messages/tests
-   and add a visual check.
-  Done: From the material window a user can arm object picking, click a node in the viewport
-   and assign the selected material in one undo entry; cancelling leaves the scene untouched;
-   refusal cases are explained; tests cover assign, cancel and pick on panel/object; visual
-   check passes; cargo xtask ci is green.
-  `files: crates/ui/src/material_window.rs,app/src/main.rs,app/src/document.rs,crates/engine/src/node_cmds.rs,crates/text/src/messages.rs`
 
 ## Bugs
 
@@ -363,6 +346,24 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: app/src/environment_load.rs,crates/ui/src/render_page.rs,crates/model/src/environment.rs,crates/text/src/messages.rs,assets/hdr`
 
 ## Done
+
+- `[x]` **U229** Material window: pick an object and assign the selected material
+  Why: Assigning a material to an object currently requires selecting the object first and
+   using its node/panel card; the owner asks to adopt the 3D-application workflow where the
+   material window can pick an object and assign the selected material to it directly.
+  Shape: Add an assign-to-object action to the material window: a button/eyedropper that arms
+   object picking in the viewport (and/or accepts the current selection, whichever the audit
+   shows as the standard workflow), picks a panel/object node and dispatches the existing
+   material-assignment command in one undo entry; show feedback for the assigned node and allow
+   cancelling the pick; handle all material-assignable node kinds (panel, object, instance) and
+   read-only/missing record refusals with clear messages; follow ui-design skill (audit,
+   icon/tooltip, place-capability if a new command is added), update inventory/messages/tests
+   and add a visual check.
+  Done: From the material window a user can arm object picking, click a node in the viewport
+   and assign the selected material in one undo entry; cancelling leaves the scene untouched;
+   refusal cases are explained; tests cover assign, cancel and pick on panel/object; visual
+   check passes; cargo xtask ci is green.
+  `files: crates/ui/src/material_window.rs,app/src/main.rs,app/src/document.rs,crates/engine/src/node_cmds.rs,crates/text/src/messages.rs` — `758f239`
 
 - `[x]` **J36** Assistant can open UI surfaces and answer procedural-texture requests
   Why: In the live assistant dialogue the person asked to open the Materials window and show
