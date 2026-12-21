@@ -2492,6 +2492,11 @@ messages! {
         "Снять с производства {} записей? Они уйдут из активного списка."
     ],
     CatalogueConfirm = ["Confirm", "Подтвердить"],
+    CatalogueAppearance = ["Render appearance", "Материал рендера"],
+    CatalogueBase = ["Base", "Основа"],
+    CatalogueFinish = ["Finish", "Отделка"],
+    CatalogueNoFinish = ["No finish", "Без отделки"],
+    CatalogueFinishNeedsBase = ["Choose a base material first", "Сначала выберите основу"],
 
     // ── The words a package brings ────────────────────────────────────────
     // The starter rows are shipped with this build, so their words are ours; any other slug keeps

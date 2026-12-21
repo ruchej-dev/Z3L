@@ -315,6 +315,15 @@ catalogue edit reaches every document (ADR 0244). The field is called `render_ma
 workshop's own "material" is a *property* — chipboard, abs — while the render's is the picture the
 surface wears; the two words must not become one.
 
+A record's appearance is authored on its catalogue card as two pickers over the workshop's render
+library: a base and an optional finish, with an unset base, an unset finish and a lost number each
+shown as such, and the finish disabled until a base is chosen. The same write is available without a
+window through `z3l catalogue list|read|create|edit`, which prints the record in its package JSON
+form. Both go through one validated authoring operation in the catalogue write layer, which takes
+`FolderWriter`'s lock and whole-directory validation; a base or finish the library does not carry is
+refused by name and role before the folder moves, and a thickness or width outside its property row
+is refused with the property's own slug named.
+
 The frame merges the two records into one `Surface` before the tracer sees it: the base supplies the
 base channels and the finish supplies the coat, never a second drawable and never a second lobe, so
 30 veneers and 5 lacquers are 35 library records and 150 composed surfaces rather than 150 records.
@@ -682,7 +691,7 @@ navigator, a table and a card (ADR 0257). This is the target state, and O26–O3
 | Tabs | *Library*, *Registries*, *Packages* | a tab names a surface, never a kind; the filter, the open folder and the sort survive a switch |
 | Navigator | the folder tree, a count per branch, *Unfiled*, and a by-folder/by-kind switch | folders are registry rows (§4.2), so the tree is as deep as the packages declare; the open branches are the window's view state |
 | Table | name, kind, decor, thickness, price, folder, archived; a sortable header | only the rows inside the viewport are widgets; a frame draws a slice of one query's answer |
-| Card | the record's fields from its kind's sets (§4.1), the folder it is filed in, the price's provenance (§11) | one record per save, one revision; a new record copies the sets' defaults |
+| Card | the record's fields from its kind's sets (§4.1), the folder it is filed in, its render appearance (§7), the price's provenance (§11) | one record per save, one revision through the validated authoring operation; a new record copies the sets' defaults |
 | Filter | one text field over the name, the slug, the article and the external keys (§5.3), a kind filter, a folder filter, an archived switch, and the count that matched | the query runs off the frame path; a keystroke costs the worker, not the frame |
 | Registries | the kinds, sets, properties, units, folders and rule tables of the package; a registry row or a rule opens on the right | a registry row is one write of `registry.json` validated by the loader before any file moves, and the manifest moves last; a rule is one table and one write — `rules/<id>.json`, the manifest last — and a table answered in spans or over a continuous range is read, not edited; a package the directory's own list marks read-only refuses every save with a sentence, and the bundled starter package is read-only (§12, §13, ADR 0148, ADR 0255) |
 

@@ -171,6 +171,15 @@ impl CatalogueWindow {
         editor.set_price_aging(today(), Some(PRICE_MAX_AGE_DAYS));
         let store = SettingsStore::for_workspace();
         editor.set_preferred_source(store.load().settings.catalogue.preferred_source);
+        let material_store = store.materials();
+        let library = match materials::Catalog::open(material_store.as_ref()) {
+            Ok(library) => library,
+            Err(error) => {
+                log::warn!("the workshop's render material library could not be read: {error}");
+                materials::Catalog::standard().unwrap_or_default()
+            }
+        };
+        editor.set_materials(library);
         Self { editor, picker: Picker::new(), queries: Queries::start(ctx) }
     }
 
