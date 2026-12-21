@@ -1072,6 +1072,14 @@ pub struct Drawable {
     /// contour of the shape, never by painting every edge of it (X168). The shell derives that
     /// silhouette from the mesh, the camera and this ink.
     pub outline_color: Option<[f32; 4]>,
+    /// The source node whose geometry this drawable reuses as a structural instance (U226).
+    ///
+    /// A linked array member emits ordinary drawables with its own pick id and world transform but
+    /// shares the source's mesh, edges, decor and emboss allocations through `Arc`; this field names
+    /// the source drawable id so a renderer can build one soup/BVH template per source geometry and
+    /// draw it per instance instead of flattening the same vertices for every member. Ordinary
+    /// drawables and independent copies keep `None`.
+    pub geometry_source: Option<Id>,
 }
 
 impl Drawable {
@@ -1115,6 +1123,7 @@ impl Drawable {
             faces: FaceShading::Lit,
             hidden_from_camera: false,
             outline_color: None,
+            geometry_source: None,
         }
     }
 
@@ -1162,6 +1171,21 @@ impl Drawable {
     pub fn with_emboss(mut self, emboss: EmbossMap) -> Self {
         self.emboss = Some(emboss);
         self
+    }
+
+    /// Marks this drawable as a structural instance of the geometry of `source` (U226).
+    ///
+    /// The caller has already cloned the source drawable's mesh and edge `Arc`s and placed this
+    /// drawable at the instance's world transform; the source id is the contract a renderer groups
+    /// shared geometry by (`Drawable::geometry_source`, [`SceneFrame::geometry_instances`]).
+    pub fn with_geometry_source(mut self, source: Id) -> Self {
+        self.geometry_source = Some(source);
+        self
+    }
+
+    /// The source drawable id this drawable reuses as a structural instance, or `None`.
+    pub const fn geometry_source(&self) -> Option<Id> {
+        self.geometry_source
     }
 
     /// The same drawable with its picture placed by `mapping` instead of the record's numbers.
@@ -1543,6 +1567,23 @@ impl ProductEnvelope {
     }
 }
 
+/// One shared-geometry instance in a scene frame (U226).
+///
+/// A linked array member contributes one instance per source node it repeats: its drawables carry
+/// the member's pick id and world transform while sharing the source drawable's mesh and material
+/// allocations. A renderer can key a template by `source` (and the drawable's mesh identity) and
+/// place it at `world_transform` for every member, so memory and BVH work scale with unique source
+/// geometry rather than with the member count (`Y48` consumes this contract).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GeometryInstance {
+    /// The source node id whose geometry is shared.
+    pub source: Id,
+    /// The member node id this instance is picked as.
+    pub member: Id,
+    /// The instance's rigid local-to-world transform.
+    pub world_transform: DMat4,
+}
+
 /// Everything needed to draw and light one frame.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SceneFrame {
@@ -1687,6 +1728,26 @@ impl SceneFrame {
     /// The frame's drawables.
     pub fn drawables(&self) -> &[Drawable] {
         &self.drawables
+    }
+
+    /// The structural geometry instances in the frame, one per `(member, source)` pair (U226).
+    ///
+    /// The list is in frame order and deduplicated by the pair: a panelled member's body and bands
+    /// share one source id, so they are one instance whose template is the source's drawable set.
+    /// `world_transform` is the member drawable's transform; a renderer reads it together with the
+    /// shared mesh `Arc` and `Drawable::geometry_source` on the drawables themselves.
+    pub fn geometry_instances(&self) -> Vec<GeometryInstance> {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut out = Vec::new();
+        for drawable in &self.drawables {
+            let Some(source) = drawable.geometry_source else {
+                continue;
+            };
+            if seen.insert((drawable.id, source)) {
+                out.push(GeometryInstance { source, member: drawable.id, world_transform: drawable.world_transform });
+            }
+        }
+        out
     }
 
     /// The frame's unlit line chains.
@@ -3837,6 +3898,24 @@ mod tests {
     ///
     /// The box arrives the way the scene walk hands it over (X56), so the culling reads one value
     /// and the mesh is never measured.
+    #[test]
+    fn geometry_instances_deduplicate_shared_geometry_by_member_and_source() {
+        let source = Id::new(10).expect("source id");
+        let member = Id::new(11).expect("member id");
+        let mut frame = SceneFrame::default();
+        frame.push(Drawable::new(source, quad_mesh(), DMat4::IDENTITY, [1.0; 4]));
+        let shifted = DMat4::from_translation(DVec3::new(100.0, 0.0, 0.0));
+        frame.push(Drawable::new(member, quad_mesh(), shifted, [1.0; 4]).with_geometry_source(source));
+        frame.push(Drawable::new(member, quad_mesh(), shifted, [0.8; 4]).with_geometry_source(source));
+        let instances = frame.geometry_instances();
+        assert_eq!(instances.len(), 1, "one panelled instance is one geometry-instance entry");
+        assert_eq!(instances[0].source, source);
+        assert_eq!(instances[0].member, member);
+        assert_eq!(instances[0].world_transform, shifted);
+        assert_eq!(frame.drawables[0].geometry_source(), None);
+        assert_eq!(frame.drawables[1].geometry_source(), Some(source));
+    }
+
     fn boxed(value: u64, min: DVec3, max: DVec3) -> Drawable {
         let bounds = Aabb::of_points([min, max]).expect("a finite box");
         let edges: Arc<[u32]> = Arc::from(vec![0, 1, 1, 2]);
