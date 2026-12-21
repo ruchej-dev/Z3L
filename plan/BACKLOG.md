@@ -119,27 +119,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    end numbers with no refusal counted; an unrepresentable bend is still refused naming its
    object; cargo xtask ci is green.
   `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
-- `[ ]` **J35** The skills teach procedural materials, banding authoring, lighting parity and the new body families
-  Why: Observation: the 2026-12-19 kitchen session found the skills cover tuning an existing
-   material, headless recipe runs, photo staging and planar panel features, but not creating
-   materials from procedural or generated textures (nor the linear-RGB and Length units of the
-   materials surface), authoring edge-banding records with render appearances and replacing a
-   panel set's bands, diagnosing viewport-versus-render lighting parity, or adding a new
-   document body family (bent panel, profile, plinth) as K3 has it; `create-command` and
-   `panel-geometry-feature` stop at commands and planar machining. The live-window MCP workflow
-   gap is dropped because the owner disabled MCP in pi.
-  Shape: Update `.pi/skills/material-authoring/SKILL.md` with procedural textures, linear RGB,
-   Length scale units and banding render appearance; update
-   `.pi/skills/visual-render-check/SKILL.md` with the viewport-versus-final parity probe and
-   when to run it; update `.pi/skills/headless-recipe-workflow/SKILL.md` or
-   `scene-clean-materialize/SKILL.md` with material-swap and bulk banding recipes; and add or
-   extend a skill for a new document body family with the model, param, kernel, mesh, engine
-   and UI steps and the K3 prior-art citations; keep every SKILL.md under 200 lines and each
-   reference under 150.
-  Done: `cargo xtask skills` is green and every updated or new skill names the commands, unit
-   conventions, file anchors and diagnosis steps it teaches; no skill depends on a disabled pi
-   MCP configuration; a new interface skill is listed in `AGENTS.md` §1.3 as the gate requires.
-  `files: .pi/skills,crates/mcp/src/skills.rs,AGENTS.md`
 - `[ ]` **Y49** Live render viewport pane: fast preview, centred minimal controls, settings button
   Why: The viewport live render pane is awkward: its current controls are a crowded overlay
    that collides with side panels and carries parameters not needed for a fast preview; the
@@ -421,6 +400,28 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: app/src/chat.rs,crates/mcp/src/chat.rs,crates/mcp/src/openai.rs,app/src/file_picker.rs,crates/text/src/messages.rs`
 
 ## Done
+
+- `[x]` **J35** The skills teach procedural materials, banding authoring, lighting parity and the new body families
+  Why: Observation: the 2026-12-19 kitchen session found the skills cover tuning an existing
+   material, headless recipe runs, photo staging and planar panel features, but not creating
+   materials from procedural or generated textures (nor the linear-RGB and Length units of the
+   materials surface), authoring edge-banding records with render appearances and replacing a
+   panel set's bands, diagnosing viewport-versus-render lighting parity, or adding a new
+   document body family (bent panel, profile, plinth) as K3 has it; `create-command` and
+   `panel-geometry-feature` stop at commands and planar machining. The live-window MCP workflow
+   gap is dropped because the owner disabled MCP in pi.
+  Shape: Update `.pi/skills/material-authoring/SKILL.md` with procedural textures, linear RGB,
+   Length scale units and banding render appearance; update
+   `.pi/skills/visual-render-check/SKILL.md` with the viewport-versus-final parity probe and
+   when to run it; update `.pi/skills/headless-recipe-workflow/SKILL.md` or
+   `scene-clean-materialize/SKILL.md` with material-swap and bulk banding recipes; and add or
+   extend a skill for a new document body family with the model, param, kernel, mesh, engine
+   and UI steps and the K3 prior-art citations; keep every SKILL.md under 200 lines and each
+   reference under 150.
+  Done: `cargo xtask skills` is green and every updated or new skill names the commands, unit
+   conventions, file anchors and diagnosis steps it teaches; no skill depends on a disabled pi
+   MCP configuration; a new interface skill is listed in `AGENTS.md` §1.3 as the gate requires.
+  `files: .pi/skills,crates/mcp/src/skills.rs,AGENTS.md` — `bf0ac07`
 
 - `[x]` **Y48** Array proxy instances in the final renderer
   Why: The owner asks whether arrays use proxy objects to lighten the render; final render
