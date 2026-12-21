@@ -103,33 +103,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    end numbers with no refusal counted; an unrepresentable bend is still refused naming its
    object; cargo xtask ci is green.
   `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
-- `[ ]` **J37** Assistant UI control with visible clicks and plan-mode navigation
-  Why: The owner wants the in-app agent to work like a person at the program: open windows and
-   panels, navigate and operate controls while the person sees where it clicks or types; plan
-   mode must forbid document changes but still allow reads, opening windows and navigating.
-   Today the agent has only document commands/queries and a read-only ui_inspect, no UI action
-   channel and no visible action feedback.
-  Shape: Build a session view/UI operation layer for the assistant that works through the
-   attached window host and mirrors actions reachable by hand: open/focus/close windows and
-   places (materials, render, settings, assistant), switch tabs/panels, select nodes/find in
-   tree, focus controls/fields and type/click named UI actions where the action exists,
-   extending J36's ui_open into a coherent set; keep all UI operations view state with no
-   document revision or undo entry, and allow them in plan mode while every document-mutating
-   command and field edit remains refused in plan mode (read/navigation/show only). Make each
-   assistant UI action visible to the person: emit an action event to the shell that highlights
-   the target control/region with a short-lived accent outline/pulse, shows a subtle
-   pointer/click marker over the viewport or panel, and shows typed text/field focus while the
-   assistant fills it; keep an event log/status line naming the action and clear the highlight
-   when done or stopped. Handle no-window/headless mode with a clean refusal and test both plan
-   and build modes: plan can open/navigate/read but refuses edits, build can act; tests cover
-   highlight geometry/events, focus/typing feedback and plan-mode navigation; follow ui-design
-   skill.
-  Done: The assistant can open/navigate UI surfaces and operate controls through a documented
-   UI operation surface; plan mode permits navigation/reads/opening while refusing all changes;
-   the person sees each assistant click/focus/typing with a visible highlight/marker and the
-   action is named in the panel/status; tests cover plan/build behavior and visual feedback;
-   cargo xtask ci is green.
-  `files: crates/mcp/src/tools.rs,crates/mcp/src/openai.rs,crates/mcp/src/chat.rs,app/src/chat.rs,app/src/main.rs,app/src/document.rs,crates/text/src/messages.rs`
 - `[ ]` **J38** Chat image attachments and multimodal sending
   Why: The owner asks for a button to attach an image to a chat message and whether images can
    be sent to the agent; the chat currently sends text only and the OpenAI wire builds string
@@ -241,6 +214,34 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: app/src/environment_load.rs,crates/ui/src/render_page.rs,crates/model/src/environment.rs,crates/text/src/messages.rs,assets/hdr`
 
 ## Done
+
+- `[x]` **J37** Assistant UI control with visible clicks and plan-mode navigation
+  Why: The owner wants the in-app agent to work like a person at the program: open windows and
+   panels, navigate and operate controls while the person sees where it clicks or types; plan
+   mode must forbid document changes but still allow reads, opening windows and navigating.
+   Today the agent has only document commands/queries and a read-only ui_inspect, no UI action
+   channel and no visible action feedback.
+  Shape: Build a session view/UI operation layer for the assistant that works through the
+   attached window host and mirrors actions reachable by hand: open/focus/close windows and
+   places (materials, render, settings, assistant), switch tabs/panels, select nodes/find in
+   tree, focus controls/fields and type/click named UI actions where the action exists,
+   extending J36's ui_open into a coherent set; keep all UI operations view state with no
+   document revision or undo entry, and allow them in plan mode while every document-mutating
+   command and field edit remains refused in plan mode (read/navigation/show only). Make each
+   assistant UI action visible to the person: emit an action event to the shell that highlights
+   the target control/region with a short-lived accent outline/pulse, shows a subtle
+   pointer/click marker over the viewport or panel, and shows typed text/field focus while the
+   assistant fills it; keep an event log/status line naming the action and clear the highlight
+   when done or stopped. Handle no-window/headless mode with a clean refusal and test both plan
+   and build modes: plan can open/navigate/read but refuses edits, build can act; tests cover
+   highlight geometry/events, focus/typing feedback and plan-mode navigation; follow ui-design
+   skill.
+  Done: The assistant can open/navigate UI surfaces and operate controls through a documented
+   UI operation surface; plan mode permits navigation/reads/opening while refusing all changes;
+   the person sees each assistant click/focus/typing with a visible highlight/marker and the
+   action is named in the panel/status; tests cover plan/build behavior and visual feedback;
+   cargo xtask ci is green.
+  `files: crates/mcp/src/tools.rs,crates/mcp/src/openai.rs,crates/mcp/src/chat.rs,app/src/chat.rs,app/src/main.rs,app/src/document.rs,crates/text/src/messages.rs` — `9412db9`
 
 - `[x]` **U231** Settings window audit: fixed geometry, semantic collapsible layout and icon buttons
   Why: The Settings window jumps in size when switching sections and mixes high- and

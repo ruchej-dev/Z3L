@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- The assistant now opens, closes, navigates and operates the window's own surfaces and controls as view state — surfaces, tabs, side panels, node selection and tree find, field focus and typing, and named controls — with each action named in the status line and assistant panel and its target briefly highlighted on screen; plan mode permits all of it because it changes no document, while every document-mutating command stays refused (J37).
+
 - The Settings window keeps one fixed size across every section, language and scrollbar, groups its controls into collapsible frequent-open and rare-collapsed sections under five navigation entries, and uses icon buttons with tooltips for Done, resets and remembered-endpoint actions (U231).
 - The material window tree gains a **Scene materials** filter that shows only the render materials the active scene uses, combines with the search field and folder tree, and follows assignments and removals live; empty scenes and searches with no scene match explain themselves (U230).
 - Starting a render no longer leaves a blocky camera draft as the first frame and finished renders no longer show a Settled/Готово badge over the picture; the picture transitions cleanly from progressive results to the final image (Y52).
