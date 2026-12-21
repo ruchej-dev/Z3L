@@ -47,6 +47,33 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
+- `[ ]` **U215** Contact planes are a per-body set of frames and a target plane id, not one plane and a host node
+  Why: the owner needs a body to carry more than one contact plane (a cube top, a surface
+   bottom and a side face), while the model stores one `contact.plane` per node and a
+   `ContactHost` naming only a host node and face; mating consumes the planes as constraints —
+   normals opposing, origins coinciding, flipping the moving body when the normals point the
+   same way — and a binding must name the exact target plane so a host carrying several planes
+   is unambiguous.
+  Shape: Replace the single `contact.plane` property with a set of contact planes on any node
+   or part root, each with a stable `ContactPlaneId`, local origin, unit outward normal,
+   tangent frame (u/v), optional support outline and cutline, and an optional primary flag; add
+   validated add/set/remove/primary commands under `node.contact_plane.*` (one undo entry each)
+   and keep the part/asset and catalogue paths reading the set. A mating pair (source plane,
+   target plane) aligns the normals anti-parallel (`n_source -> -n_target`), coincides origins,
+   maps u/v deterministically (same-direction normals flip 180 degrees about the plane up/u
+   axis, otherwise minimal rotation), and leaves in-plane slide plus spin about the normal; the
+   mate math lives in `model` and is shared with the preview. `ContactHost` records the target
+   `ContactPlaneId`, keeps offset/u/v/rotation, propagates host motion, detaches on host or
+   target-plane removal, and cutline still derives the host cutout against the named plane.
+   Schema bump: old singular `contact.plane` files and the old loader leave the tree per ADR
+   0096; update the asset/instance/headless paths, class host and mount rules, domain docs and
+   an ADR for the per-body plane set and plane-pair constraint.
+  Done: Tests store two planes on one node and a plane on a part root through save/load, mate
+   against each target plane, assert the same-direction flip, minimal-rotation alignment,
+   in-plane slide/spin and identical world bounds under host motion; a binding names the target
+   plane id and two planes on one host stay distinct through host delete, cutout and undo;
+   hostile frame/pair values and a schema mismatch are named refusals; `cargo xtask ci` green.
+  `files: crates/model/src/contact.rs,crates/model/src/properties.rs,crates/model/src/project/contact_cmds.rs,crates/model/src/project/node_cmds.rs,crates/engine/src/node_cmds.rs,crates/engine/src/catalogue_cmds.rs,crates/engine/src/parts.rs,crates/engine/src/session.rs,app/src/interior_assets.rs,docs/domain/classes.md`
 
 ## Bugs
 
@@ -124,33 +151,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    conventions, file anchors and diagnosis steps it teaches; no skill depends on a disabled pi
    MCP configuration; a new interface skill is listed in `AGENTS.md` §1.3 as the gate requires.
   `files: .pi/skills,crates/mcp/src/skills.rs,AGENTS.md`
-- `[ ]` **U215** Contact planes are a per-body set of frames and a target plane id, not one plane and a host node
-  Why: the owner needs a body to carry more than one contact plane (a cube top, a surface
-   bottom and a side face), while the model stores one `contact.plane` per node and a
-   `ContactHost` naming only a host node and face; mating consumes the planes as constraints —
-   normals opposing, origins coinciding, flipping the moving body when the normals point the
-   same way — and a binding must name the exact target plane so a host carrying several planes
-   is unambiguous.
-  Shape: Replace the single `contact.plane` property with a set of contact planes on any node
-   or part root, each with a stable `ContactPlaneId`, local origin, unit outward normal,
-   tangent frame (u/v), optional support outline and cutline, and an optional primary flag; add
-   validated add/set/remove/primary commands under `node.contact_plane.*` (one undo entry each)
-   and keep the part/asset and catalogue paths reading the set. A mating pair (source plane,
-   target plane) aligns the normals anti-parallel (`n_source -> -n_target`), coincides origins,
-   maps u/v deterministically (same-direction normals flip 180 degrees about the plane up/u
-   axis, otherwise minimal rotation), and leaves in-plane slide plus spin about the normal; the
-   mate math lives in `model` and is shared with the preview. `ContactHost` records the target
-   `ContactPlaneId`, keeps offset/u/v/rotation, propagates host motion, detaches on host or
-   target-plane removal, and cutline still derives the host cutout against the named plane.
-   Schema bump: old singular `contact.plane` files and the old loader leave the tree per ADR
-   0096; update the asset/instance/headless paths, class host and mount rules, domain docs and
-   an ADR for the per-body plane set and plane-pair constraint.
-  Done: Tests store two planes on one node and a plane on a part root through save/load, mate
-   against each target plane, assert the same-direction flip, minimal-rotation alignment,
-   in-plane slide/spin and identical world bounds under host motion; a binding names the target
-   plane id and two planes on one host stay distinct through host delete, cutout and undo;
-   hostile frame/pair values and a schema mismatch are named refusals; `cargo xtask ci` green.
-  `files: crates/model/src/contact.rs,crates/model/src/properties.rs,crates/model/src/project/contact_cmds.rs,crates/model/src/project/node_cmds.rs,crates/engine/src/node_cmds.rs,crates/engine/src/catalogue_cmds.rs,crates/engine/src/parts.rs,crates/engine/src/session.rs,app/src/interior_assets.rs,docs/domain/classes.md`
 - `[ ]` **U216** Contact planes are one shared body panel with a quiet depth-tested highlight, not model-card UI
   Why: the owner wants the contact-plane panel to serve every body rather than the model card
    only: panels, objects, groups, primitives, meshes, instances and interior assets all need
