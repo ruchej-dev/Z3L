@@ -47,20 +47,6 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[ ]` **N48** An array repeats one object with parametric count and spacing as linked instances or copies
-  Why: The owner planned an array feature for chairs, lamps, shelves and panels; today only
-   node.duplicate makes independent copies one at a time, with no parametric spacing or link
-   mode.
-  Shape: Add a typed array record or object command (parent, source node or asset/instance
-   reference, per-axis count and spacing, direction/frame, mode copies vs linked instances)
-   with validated limits, one preview and one undo entry; moving or editing the source updates
-   linked members, collapsing/baking copies materialises them; expose a tool/card with live
-   preview and inventory/UI audit; record an ADR.
-  Done: Tests create a 2 x 3 array from a chair, assert member positions and bounds, edit
-   count/spacing in one undo entry, verify linked members follow a source edit and copies do
-   not, refuse zero/negative counts and hostile totals, render/pick the result, and cargo xtask
-   ci is green.
-  `files: crates/model/src/project,crates/engine/src/node_cmds.rs,crates/engine/src/object_cmds.rs,crates/ui/src/placement_card.rs,crates/ui/src/scene_tree.rs,app/src/document.rs`
 
 ## Bugs
 
@@ -138,37 +124,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    conventions, file anchors and diagnosis steps it teaches; no skill depends on a disabled pi
    MCP configuration; a new interface skill is listed in `AGENTS.md` §1.3 as the gate requires.
   `files: .pi/skills,crates/mcp/src/skills.rs,AGENTS.md`
-- `[ ]` **V7** Box and cylinder are ready primitive aliases, and a cone is drawn as a base circle, height and top radius
-  Why: The owner saw Box and Cylinder created through base drawing and extrusion and wants them
-   available as ready primitives by alias, while the cone phantom currently draws a sphere and
-   the cone gesture must ask base circle, height and apex radius in that order.
-  Shape: Keep Box and Cylinder stored as constructive bodies but add parameterised alias
-   commands (`object.cuboid.create` already exists; add `object.cylinder.create` with radius,
-   height and segments) and card fields/edit that present them as Box/Cylinder primitives;
-   expose them through the primitive cells and API. Draw a cone-specific phantom, and change
-   the cone tool to a three-step operation: base circle, height, top radius with live cone
-   preview, typed fields, Enter commit and Escape cancel in one edit scope. Amend ADR 0141 and
-   update inventory and UI audits.
-  Done: Tests create a box and cylinder from parameters and edit each in one undo entry with
-   card fields; the cone tool walks circle, height and top radius with the correct cone preview
-   at every step, cancels with no document left and commits one undo entry; the phantom is
-   never a sphere; ribbon/inventory tests and cargo xtask ci are green.
-  `files: crates/engine/src/object_cmds.rs,crates/ui/src/editor/drawing.rs,app/src/draw_gizmo.rs,app/src/extrude_gizmo.rs,crates/ui/src/draw.rs,crates/ui/src/toolbars/spec.rs,app/src/document.rs,crates/ui/src/object_card.rs`
-- `[ ]` **P36** A generated project knowledge base and capability lookup tells an agent every feature and where its detail lives
-  Why: The owner asked for a persistent project knowledge/RAG memory after an agent missed an
-   existing mechanism; the repository already has the map, decisions, domain docs, notes,
-   skills and generated command schemas, but no one complete validated index or deterministic
-   lookup that makes every capability findable without embedding infrastructure.
-  Shape: Add a generated and gate-checked knowledge index over every registered command id,
-   class row, plan map row, ADR, domain chapter and skill with stable anchors, plus a
-   deterministic `cargo xtask kb <query>` lookup that returns citations and paths; every new
-   command/class/map row must enter the index or the gate fails; add a `project-knowledge`
-   skill and AGENTS pointer telling agents to consult it before building. Keep it in-repo,
-   offline and std-only; evaluate vector embeddings only if lexical lookup proves insufficient.
-  Done: The index covers every command, class row and map row; a stale/missing entry fails the
-   gate; lookup finds the room shell, contact-plane and primitive mechanisms with file and doc
-   citations; the skill passes cargo xtask skills and AGENTS names it; cargo xtask ci is green.
-  `files: xtask/src/main.rs,plan/map.md,AGENTS.md,.pi/skills,docs/domain,plan/STATUS.md`
 - `[ ]` **U215** Contact planes are a per-body set of frames and a target plane id, not one plane and a host node
   Why: the owner needs a body to carry more than one contact plane (a cube top, a surface
    bottom and a side face), while the model stores one `contact.plane` per node and a
@@ -256,6 +211,54 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: app/src/translate_gizmo.rs,app/src/rotate_gizmo.rs,app/src/gizmo_math.rs,app/src/contact_gizmo.rs,app/src/document.rs,app/src/status_bar.rs,crates/ui/src/editor/contact.rs,crates/ui/src/editor/ribbon.rs,crates/ui/src/toolbars.rs,crates/model/src/project/contact_cmds.rs`
 
 ## Done
+
+- `[x]` **V7** Box and cylinder are ready primitive aliases, and a cone is drawn as a base circle, height and top radius
+  Why: The owner saw Box and Cylinder created through base drawing and extrusion and wants them
+   available as ready primitives by alias, while the cone phantom currently draws a sphere and
+   the cone gesture must ask base circle, height and apex radius in that order.
+  Shape: Keep Box and Cylinder stored as constructive bodies but add parameterised alias
+   commands (`object.cuboid.create` already exists; add `object.cylinder.create` with radius,
+   height and segments) and card fields/edit that present them as Box/Cylinder primitives;
+   expose them through the primitive cells and API. Draw a cone-specific phantom, and change
+   the cone tool to a three-step operation: base circle, height, top radius with live cone
+   preview, typed fields, Enter commit and Escape cancel in one edit scope. Amend ADR 0141 and
+   update inventory and UI audits.
+  Done: Tests create a box and cylinder from parameters and edit each in one undo entry with
+   card fields; the cone tool walks circle, height and top radius with the correct cone preview
+   at every step, cancels with no document left and commits one undo entry; the phantom is
+   never a sphere; ribbon/inventory tests and cargo xtask ci are green.
+  `files: crates/engine/src/object_cmds.rs,crates/ui/src/editor/drawing.rs,app/src/draw_gizmo.rs,app/src/extrude_gizmo.rs,crates/ui/src/draw.rs,crates/ui/src/toolbars/spec.rs,app/src/document.rs,crates/ui/src/object_card.rs` — `8beb9ae`
+
+- `[x]` **P36** A generated project knowledge base and capability lookup tells an agent every feature and where its detail lives
+  Why: The owner asked for a persistent project knowledge/RAG memory after an agent missed an
+   existing mechanism; the repository already has the map, decisions, domain docs, notes,
+   skills and generated command schemas, but no one complete validated index or deterministic
+   lookup that makes every capability findable without embedding infrastructure.
+  Shape: Add a generated and gate-checked knowledge index over every registered command id,
+   class row, plan map row, ADR, domain chapter and skill with stable anchors, plus a
+   deterministic `cargo xtask kb <query>` lookup that returns citations and paths; every new
+   command/class/map row must enter the index or the gate fails; add a `project-knowledge`
+   skill and AGENTS pointer telling agents to consult it before building. Keep it in-repo,
+   offline and std-only; evaluate vector embeddings only if lexical lookup proves insufficient.
+  Done: The index covers every command, class row and map row; a stale/missing entry fails the
+   gate; lookup finds the room shell, contact-plane and primitive mechanisms with file and doc
+   citations; the skill passes cargo xtask skills and AGENTS names it; cargo xtask ci is green.
+  `files: xtask/src/main.rs,plan/map.md,AGENTS.md,.pi/skills,docs/domain,plan/STATUS.md` — `1a48740`
+
+- `[x]` **N48** An array repeats one object with parametric count and spacing as linked instances or copies
+  Why: The owner planned an array feature for chairs, lamps, shelves and panels; today only
+   node.duplicate makes independent copies one at a time, with no parametric spacing or link
+   mode.
+  Shape: Add a typed array record or object command (parent, source node or asset/instance
+   reference, per-axis count and spacing, direction/frame, mode copies vs linked instances)
+   with validated limits, one preview and one undo entry; moving or editing the source updates
+   linked members, collapsing/baking copies materialises them; expose a tool/card with live
+   preview and inventory/UI audit; record an ADR.
+  Done: Tests create a 2 x 3 array from a chair, assert member positions and bounds, edit
+   count/spacing in one undo entry, verify linked members follow a source edit and copies do
+   not, refuse zero/negative counts and hostile totals, render/pick the result, and cargo xtask
+   ci is green.
+  `files: crates/model/src/project,crates/engine/src/node_cmds.rs,crates/engine/src/object_cmds.rs,crates/ui/src/placement_card.rs,crates/ui/src/scene_tree.rs,app/src/document.rs` — `4bbca74`
 
 - `[x]` **N47** A node moves to another group without moving in the world
   Why: The owner reported that an object cannot be moved into another group; node.group wraps

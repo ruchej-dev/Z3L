@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- Box and Cylinder are presented as primitive aliases over ordinary constructive bodies and gain `object.cylinder.create` (radius, height and segments) beside `object.cuboid.create`, while the ribbon cells keep their drawing gestures; the cone pull now takes its base circle, then height (`H`), then top radius (`R`) with a cone-specific apex phantom, Enter or click advancing between steps and Escape cancelling in one scope (V7, ADR 0141 amended).
+
 - The live render now answers a camera move with a cheap raw draft at once (480 pixels, four samples, no host filter), waits one second after the hand settles before the full-quality redraw, shows the first render's first picture from sample one with a tracer warmed in the background, caches the render frame and HDRI decode, and cancels a running render at the next filter row (Y43, ADR 0380).
 
 - A final render now always runs the split direct/indirect denoise filter with a guide of geometric normal, roughness, material and primary visibility, so a shadow edge on a uniform wall survives the filter while indirect noise averages out; the demodulated indirect frame is filtered separately and the blend follows the pixel error against a 2 % target, the default filter depth becomes 2 levels (3 remains the diagnostic ceiling), and the Y36 bench RMSE improves on all four fixtures (Y41, ADR 0376).
@@ -33,6 +35,10 @@ already says what happened; history before this file is `git log --oneline`.
 - Deleting a node that carries a contact host also detaches every surviving item bound to that host in the same revision, keeping each placement; before the fix a removed host left its bound items dangling and their next move failed with a non-finite host error (H5, ADR 0369).
 
 ### Added
+
+- A generated project knowledge index and `cargo xtask kb <words>` lookup now search every registered command, class row, map row, ADR, domain chapter and skill offline and print ranked anchors, source paths and citations; `cargo xtask kb --write` regenerates `docs/knowledge/index.md`, `cargo xtask kb --check` runs in the gate, and `.pi/skills/project-knowledge/SKILL.md` documents the procedure (P36, ADR 0382).
+
+- An array now repeats one object as a parametric grid: the placement card's Array section (and the command palette) creates an array controller with counts X/Y/Z, spacing X/Y/Z and Copies or Linked mode, its source and members are real nodes that render, pick and undo normally, linked members follow a source edit in the same revision while copies stay still, and *Bake array* flattens the controller to ordinary nodes in one undo entry (N48, ADR 0381).
 
 - Moving a node to another group now preserves its world position: drag a selected scene-tree row onto a container row or use the container's context-menu *Move to group*, moving one or several top-most nodes in one undo entry while root moves, cycles, depth limits, locked nodes, product-inside-product and class host/mount rules are refused with a readable reason (N47).
 
