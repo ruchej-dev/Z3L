@@ -73,7 +73,7 @@
   ],
   "chief": {
     "stream": "chief",
-    "permission_policy": "ask",
+    "permission_policy": "auto",
     "permission_rules": [
       "не разрешать чтение ~/.ssh, приватных ключей, .env, токенов и паролей",
       "не разрешать удаление важных данных, git reset --hard и force push вне задачи",
