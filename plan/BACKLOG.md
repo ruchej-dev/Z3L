@@ -319,6 +319,31 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    tooltips; the audit/proposal mapping is in plan/notes/U231.md; geometry, interaction and
    visual tests pass; cargo xtask ci is green.
   `files: crates/ui/src/settings.rs,app/src/main.rs,crates/ui/src/section.rs,crates/ui/src/icons.rs,crates/text/src/messages.rs,app/src/frame_tests.rs`
+- `[ ]` **J36** Assistant can open UI surfaces and answer procedural-texture requests
+  Why: In the live assistant dialogue the person asked to open the Materials window and show
+   how to create procedural textures; the assistant answered that it can open no window and
+   only has document commands, although the build already carries the materials tool (including
+   texture_generate) and the material-library skill. It neither explained the Material
+   window/Textures/Generate texture workflow nor offered to create and attach a procedural
+   texture, and there is no assistant-accessible session view operation to open a UI surface.
+  Shape: Fix the assistant's answer and capability for this class of request: update the
+   embedded system message/skills so the assistant knows the Material window path (Render →
+   Materials window → Textures tab → Generate texture… and the procedural map/emboss controls)
+   and can offer to perform the same work through the materials tool (texture_generate,
+   edit/attach as decor, node.material.set) without touching library.json/textures directly;
+   add an assistant-accessible session view operation (e.g. an attached-channel ui_open/view
+   request) that asks the host window to open or focus a UI surface such as the Materials
+   window, the Render place or Settings, implemented as view state with no document revision or
+   undo entry, refused cleanly when no window is attached, and exposed/described to the model
+   with the same action reachable from the UI; add tests driving the chat/tool path: asking to
+   open materials returns the open action (in attached mode) and a helpful procedural-texture
+   explanation plus optional tool call in headless mode; update the material-library skil
+  Done: Asking the in-app assistant to open the materials window opens it when attached and
+   otherwise explains the UI path; asking how to create procedural textures returns the
+   concrete Material window steps and the assistant can create/attach one through the materials
+   tool; the view operation writes no document data and has tests for attached and headless
+   refusal; skill/unit tests pass; cargo xtask ci is green.
+  `files: crates/mcp/src/tools.rs,crates/mcp/src/openai.rs,app/src/chat.rs,app/src/main.rs,.pi/skills/material-library/SKILL.md,.pi/skills/material-authoring/SKILL.md`
 
 ## Done
 
