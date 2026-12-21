@@ -202,6 +202,11 @@ Choosing or leaving a view camera writes no field and moves no revision; the sce
 `active_camera`, never a per-view camera ([ADR 0313](../decisions/0313-every-view-keeps-its-own-camera.md)).
 The viewport's cutaway rule reads the active leaf's effective eye, while the final render and
 headless renders cut from the document active camera ([ADR 0049](../decisions/0049-the-viewport-toggles-its-own-projection.md)).
+While a view looks through an authored camera, the viewport draws that camera's focus target on its
+aim axis with the readable distance, and the cube handle drags the focus distance; *Auto-focus*
+writes the nearest solid hit along the aim ray and *Pick focus* writes the depth of the solid under
+the next viewport click. All three write the same stored `CameraLens::focus` through
+`camera.lens.set`, so no focus target is stored and free view draws no overlay (U227).
 
 A viewport leaf also chooses what it shows: the editable scene, or a live render pane. The pane is
 view state of the tab, keyed with its layout and leaf, keeps its own render place (camera, size,

@@ -191,6 +191,7 @@ impl Editor {
     ) -> ToolOutcome {
         let mut outcome = ToolOutcome::default();
         self.view_camera_request = None;
+        self.focus_request = None;
         if let Some(view) = tool
             && !view.is_empty()
         {
@@ -325,8 +326,12 @@ impl Editor {
                 // placement's own switch, and edits neither the record nor the model (O39).
                 self.instance_card.show(ui, session, primary);
             } else if session.project().camera(primary).is_some() {
-                if let Some(request) = self.camera_card.show(ui, session, primary, self.view_camera) {
-                    self.view_camera_request = Some(request);
+                let request = self.camera_card.show(ui, session, primary, self.view_camera);
+                if let Some(view) = request.view {
+                    self.view_camera_request = Some(view);
+                }
+                if let Some(focus) = request.focus {
+                    self.focus_request = Some(focus);
                 }
             } else if session.project().light(primary).is_some() {
                 self.light_card.show(ui, session, primary);
