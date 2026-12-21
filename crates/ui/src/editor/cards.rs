@@ -24,6 +24,7 @@ use super::Editor;
 use super::PanelBuild;
 use super::boolean::BooleanArm;
 use crate::command::{dispatch, json};
+use crate::contact_card::ContactAction;
 use crate::container_card::ContainerAction;
 use crate::contour_edit::{ContourEdit, ContourTarget};
 use crate::node_actions::{FillPick, NodeAction};
@@ -225,6 +226,14 @@ impl Editor {
             && let Some(error) = crate::cutaway_row::row(ui, session, primary)
         {
             self.card.set_error(error);
+        }
+        // The contact planes are the body's, not a card family's (U216): the shared panel is drawn
+        // once through the common card shell, so every body and container sees the same rows on
+        // every class and every panel category.
+        match self.contact_card.show(ui, session, primary) {
+            ContactAction::None => {}
+            ContactAction::ArmPlane(node) => self.arm_contact_plane(node),
+            ContactAction::ArmTarget(node) => self.arm_contact_host(node),
         }
         if session.project().panel(primary).is_some() {
             // While a move or turn is in flight the card shows the coordinates the hand is
@@ -514,8 +523,9 @@ mod tests {
 
     use super::*;
     use engine::Session;
-    use model::{Geometry, Placement};
+    use model::{ContactPlane, ContactPlaneId, Geometry, ItemId, Placement, Primitive};
     use testkit::{cube_mesh, millimetres, sample_catalog, sample_product_project};
+    use units::Length;
 
     /// A session with one of each kind the inspector picks a card for, and their ids.
     ///
@@ -809,6 +819,89 @@ mod tests {
             drew(&gone, "The library has no material 1; choose another one."),
             "and the row says what to do about it: {gone:?}"
         );
+    }
+
+    #[test]
+    fn the_contact_planes_panel_is_one_shared_body_panel() {
+        // U216: every body and container card draws the same Contact planes section — panel, mesh
+        // object, primitive, group, instance and product — and none of its words says host.
+        let (mut project, product) = sample_product_project();
+        let root = project.root().id();
+        let panel = project.root().children()[0].id();
+        let cube = project
+            .add_object(root, "Cube", Placement::IDENTITY, Geometry::mesh(cube_mesh(millimetres(100))))
+            .expect("a mesh object");
+        let ball = project
+            .add_object(
+                root,
+                "Ball",
+                Placement::IDENTITY,
+                Geometry::Primitive(Primitive::sphere(millimetres(20), 16, 8).expect("a sphere")),
+            )
+            .expect("a primitive object");
+        let (group, _) =
+            project.add_group_with_objects(root, "Group", Placement::IDENTITY, &[]).expect("an empty group");
+        let instance = project
+            .add_instance(root, "Hinge", ItemId::new(2, 7).expect("an item id"), Placement::IDENTITY, None)
+            .expect("an instance");
+        let mut session = Session::with_directory(project, sample_catalog());
+        let mut editor = Editor::new();
+        for id in [panel, cube, ball, group, instance, product] {
+            let texts = inspector_texts(&mut editor, &mut session, id);
+            for label in [
+                Message::ContactPlanesTitle,
+                Message::ContactHighlight,
+                Message::ContactAddFromFace,
+                Message::CmdPlaceOnContact,
+            ] {
+                assert!(
+                    drew(&texts, label.text(crate::Lang::En)),
+                    "the shared contact panel shows `{}` on {id:?}: {texts:?}",
+                    label.text(crate::Lang::En)
+                );
+            }
+            for text in &texts {
+                let lower = text.to_lowercase();
+                assert!(!lower.contains("host") && !lower.contains("хост"), "no host wording: {text:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_contact_panel_lists_planes_and_names_a_bound_target_without_host_wording() {
+        let mut project = testkit::sample_project();
+        let panel = Id::new(2).expect("shelf");
+        let host = Id::new(4).expect("front");
+        let pid = |value: u32| ContactPlaneId::new(value).expect("plane id");
+        let plane = |id, normal| ContactPlane::new(pid(id), [Length::ZERO; 3], normal).expect("a plane");
+        project.add_contact_plane(panel, plane(1, geom::DVec3::Z)).expect("first plane");
+        project.add_contact_plane(panel, plane(2, -geom::DVec3::Z)).expect("second plane");
+        project.add_contact_plane(host, plane(1, geom::DVec3::Z)).expect("host plane");
+        project
+            .attach_contact(panel, pid(1), host, pid(1), [Length::ZERO; 2], units::Degrees::default())
+            .expect("bind the shelf to the front");
+        let mut session = Session::with_directory(project, sample_catalog());
+        let mut editor = Editor::new();
+        let texts = inspector_texts(&mut editor, &mut session, panel);
+        for expected in [
+            "Contact planes",
+            "Highlight contact plane",
+            "Target plane",
+            "Front · Plane 1",
+            "Detach",
+            "Plane 1 · Primary",
+            "Plane 2",
+            "Add from face",
+            "Set primary",
+            "Remove plane",
+            "Move to…",
+        ] {
+            assert!(drew(&texts, expected), "the contact panel shows `{expected}`: {texts:?}");
+        }
+        for text in &texts {
+            let lower = text.to_lowercase();
+            assert!(!lower.contains("host") && !lower.contains("хост"), "no host wording: {text:?}");
+        }
     }
 
     #[test]

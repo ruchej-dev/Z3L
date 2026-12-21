@@ -907,7 +907,7 @@ pub const ROWS: &[Row] = &[
     Row {
         id: "node.contact_plane.add",
         label: Message::CmdAddContactPlane,
-        places: &[Place::Api],
+        places: &[Place::Card],
         applies: Applies::Context(ActsOn::Node),
         icon: None,
     },
@@ -921,14 +921,14 @@ pub const ROWS: &[Row] = &[
     Row {
         id: "node.contact_plane.remove",
         label: Message::CmdRemoveContactPlane,
-        places: &[Place::Api],
+        places: &[Place::Card],
         applies: Applies::Context(ActsOn::Node),
         icon: None,
     },
     Row {
         id: "node.contact_plane.primary",
         label: Message::CmdPrimaryContactPlane,
-        places: &[Place::Api],
+        places: &[Place::Card],
         applies: Applies::Context(ActsOn::Node),
         icon: None,
     },
@@ -942,14 +942,14 @@ pub const ROWS: &[Row] = &[
     Row {
         id: "node.contact.place",
         label: Message::CmdPlaceOnContact,
-        places: &[Place::Ribbon],
+        places: &[Place::Ribbon, Place::Card],
         applies: Applies::Context(ActsOn::Node),
         icon: Some(crate::icons::scene::CONTACT_PLACE),
     },
     Row {
         id: "node.contact.detach",
         label: Message::CmdDetachContact,
-        places: &[Place::Ribbon],
+        places: &[Place::Ribbon, Place::Card],
         applies: Applies::Context(ActsOn::Node),
         icon: Some(crate::icons::scene::CONTACT_DETACH),
     },
@@ -1656,14 +1656,23 @@ mod tests {
     }
 
     #[test]
-    fn the_contact_commands_are_drawn_by_the_ribbon() {
-        // U214: the contact surface is an external ribbon tool rather than a card section.
+    fn the_contact_commands_are_drawn_by_the_ribbon_and_the_shared_card() {
+        // U214 kept the authoring tools on the ribbon; U216 gives every body card the shared Contact
+        // planes panel, so the commands that panel runs are Card places and no longer API-only.
         for id in ["node.contact_plane.set", "node.contact_plane.clear", "node.contact.place", "node.contact.detach"] {
             let row = row(id).unwrap_or_else(|| panic!("`{id}` has no row"));
             assert!(row.has(Place::Ribbon), "`{id}` is drawn by the ribbon");
-            assert!(!row.has(Place::Card), "`{id}` left the placement card");
             assert!(!row.has(Place::Api), "`{id}` is no longer API-only");
             assert!(row.icon.is_some(), "`{id}` names its cell's artwork");
+        }
+        for id in ["node.contact_plane.add", "node.contact_plane.remove", "node.contact_plane.primary"] {
+            let row = row(id).unwrap_or_else(|| panic!("`{id}` has no row"));
+            assert!(row.has(Place::Card), "`{id}` is drawn by the shared Contact planes card");
+            assert!(!row.has(Place::Api), "`{id}` is no longer API-only");
+        }
+        for id in ["node.contact.place", "node.contact.detach"] {
+            let row = row(id).unwrap_or_else(|| panic!("`{id}` has no row"));
+            assert!(row.has(Place::Card), "`{id}` is also drawn by the shared Contact planes card");
         }
     }
 

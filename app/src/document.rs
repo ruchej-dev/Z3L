@@ -51,7 +51,7 @@ use units::Length;
 use crate::area_gizmo;
 use crate::box_gizmo::{self, BoxGrips, GripUpdate};
 use crate::chat::Chat;
-use crate::contact_gizmo::{ContactGizmo, ContactPick, paint_world_face};
+use crate::contact_gizmo::{ContactGizmo, ContactInks, ContactPick, paint_world_face, plane_overlay};
 use crate::contour_gizmo;
 use crate::contour_gizmo::ContourGizmo;
 use crate::draw_gizmo::{DrawAction, DrawGizmo, DrawInput, DrawModifiers};
@@ -436,6 +436,13 @@ impl Target {
     fn upload(&mut self, scene: &SceneFrame) -> Result<(), String> {
         self.renderer
             .upload(&self.render_state.device, &self.render_state.queue, scene)
+            .map_err(|error| error.to_string())
+    }
+
+    /// Replaces the selected body's contact-plane overlay without rebuilding the scene.
+    fn planes(&mut self, planes: &[scene::Drawable]) -> Result<(), String> {
+        self.renderer
+            .upload_planes(&self.render_state.device, &self.render_state.queue, planes)
             .map_err(|error| error.to_string())
     }
 
@@ -3001,6 +3008,37 @@ impl Document {
         self.scene.camera = self.active_view_camera();
     }
 
+    /// The selected body's contact planes whose origin a body hides from the active camera (U216).
+    ///
+    /// The viewport depth-tests the drawn planes, so this is the same answer the eye gets, named in
+    /// the status bar: a ray from the camera eye to the plane's origin meets a solid surface before
+    /// the plane's own depth. It reads the last uploaded frame and writes nothing.
+    pub(crate) fn occluded_contact_planes(&self, lang: ui::Lang) -> Vec<String> {
+        if !self.editor.contact_highlight() {
+            return Vec::new();
+        }
+        let Some(node) = self.editor.selected_node() else { return Vec::new() };
+        let project = self.session.project();
+        let Some(planes) = project.contact_planes(node) else { return Vec::new() };
+        let Some(world) = project.world_placement(node) else { return Vec::new() };
+        let eye = self.scene.camera.eye();
+        let mut hidden = Vec::new();
+        for plane in planes.planes() {
+            let origin = world.transform_point(plane.origin_mm());
+            let offset = origin - eye;
+            let distance = offset.length();
+            if !distance.is_finite() || distance <= 1.0 {
+                continue;
+            }
+            let Some(ray) = scene::Ray::new(eye, offset) else { continue };
+            let Some(hit) = self.scene.solid_hit_distance(ray) else { continue };
+            if hit + 0.5 < distance {
+                hidden.push(ui::Message::ContactPlaneLabel.with(lang, [&plane.id().get().to_string()]));
+            }
+        }
+        hidden
+    }
+
     /// The scene rectangle the last drawn frame gave the split views, or `None` before the first
     /// frame.
     ///
@@ -4806,6 +4844,7 @@ impl Document {
         };
         let lang = ui::language(ui.ctx());
         let sight = self.editor.flags().sight();
+        let source = self.editor.contact_selected_plane(self.session.project(), arm.node);
         let outcome = self.contact_gizmo.update(
             response,
             rect,
@@ -4814,6 +4853,7 @@ impl Document {
             self.session.contact(),
             sight,
             arm,
+            source,
             pointer_over_widget,
             lang,
         );
@@ -7133,6 +7173,36 @@ impl Document {
         // rectangle, and the aspect ratio from the region, so a narrow view is not stretched by the
         // workspace's shape.
         let views = self.view_specs(area, &regions, points_per_pixel, settings.viewport.shadow_strength, &previewed);
+        // The selected body's contact planes are quiet source-shaded geometry, not an always-on-top
+        // overlay: the same pass that draws a light's pane tests depth, writes none, casts no shadow
+        // and is ignored by picking, so a plane behind geometry stays hidden (U216, ADR 0384).
+        let highlight = self.editor.contact_highlight();
+        let selected = self
+            .editor
+            .selected_node()
+            .and_then(|node| self.editor.contact_selected_plane(self.session.project(), node));
+        let hovered = self.editor.selected_node().and_then(|node| self.editor.contact_hovered_plane(node));
+        let bound = self.editor.selected_node().and_then(|node| {
+            let binding = self.session.project().contact_host(node)?;
+            Some(binding.target_plane())
+        });
+        let inks = ContactInks {
+            muted_fill: ui::theme::contact_plane_ink(ui.ctx(), false, true),
+            muted_stroke: ui::theme::contact_plane_ink(ui.ctx(), false, false),
+            active_fill: ui::theme::contact_plane_ink(ui.ctx(), true, true),
+            active_stroke: ui::theme::contact_plane_ink(ui.ctx(), true, false),
+        };
+        let planes: Vec<_> = self
+            .editor
+            .selected_nodes()
+            .iter()
+            .flat_map(|node| plane_overlay(self.session.project(), *node, highlight, selected, hovered, bound, inks))
+            .collect();
+        if let Some(target) = self.target.as_mut()
+            && let Err(error) = target.planes(&planes)
+        {
+            self.last_error = Some(error);
+        }
         //
         // The passes and the image are the only part of the frame that needs a GPU. A headless
         // application draws the window's own background in their place, so the scene rectangle, the

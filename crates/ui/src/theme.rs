@@ -1025,6 +1025,42 @@ pub fn scene_colors(theme: egui::Theme) -> SceneColors {
     }
 }
 
+/// The fill alpha of a muted contact plane in the viewport.
+pub const CONTACT_PLANE_FILL_ALPHA: f32 = 0.14;
+
+/// The outline and normal-arrow alpha of a muted contact plane in the viewport.
+pub const CONTACT_PLANE_STROKE_ALPHA: f32 = 0.52;
+
+/// The fill alpha of the selected, hovered or active contact plane in the viewport.
+pub const CONTACT_PLANE_ACTIVE_FILL_ALPHA: f32 = 0.28;
+
+/// The outline and normal-arrow alpha of the selected, hovered or active contact plane.
+pub const CONTACT_PLANE_ACTIVE_STROKE_ALPHA: f32 = 0.90;
+
+/// The ink of a contact plane in the viewport, in gamma-space RGB with alpha.
+///
+/// A plane is quiet geometry over the model: the ordinary planes take the secondary text ink at a
+/// low alpha, and the selected, hovered or active target takes the action accent more strongly
+/// (U216). The colours are read from the active chrome palette so both variants and all three
+/// presets stay one system; the frame carries gamma floats because it is scene data, not `egui`
+/// paint.
+pub fn contact_plane_ink(ctx: &egui::Context, active: bool, fill: bool) -> [f32; 4] {
+    let style = ctx.style_of(ctx.theme());
+    let visuals = &style.visuals;
+    let ink = if active {
+        visuals.hyperlink_color
+    } else {
+        visuals.weak_text_color.unwrap_or(if visuals.dark_mode { DARK.text_dim } else { LIGHT.text_dim })
+    };
+    let alpha = match (active, fill) {
+        (true, true) => CONTACT_PLANE_ACTIVE_FILL_ALPHA,
+        (true, false) => CONTACT_PLANE_ACTIVE_STROKE_ALPHA,
+        (false, true) => CONTACT_PLANE_FILL_ALPHA,
+        (false, false) => CONTACT_PLANE_STROKE_ALPHA,
+    };
+    [f32::from(ink.r()) / 255.0, f32::from(ink.g()) / 255.0, f32::from(ink.b()) / 255.0, alpha]
+}
+
 /// `a` moved `percent` of the way to `b`, channel by channel.
 ///
 /// Integer arithmetic on purpose: a ramp is a constant, so a palette must never depend on the

@@ -8,10 +8,12 @@
 //!
 //! Changes when: the contact gestures gain another target, a typed value or a different preview.
 
+use std::sync::Arc;
+
 use eframe::egui::{self, Pos2, Rect, Stroke, Ui};
-use geom::DVec3;
-use model::{ContactPlane, Id, Placement, Project, Sight};
-use scene::Camera;
+use geom::{DMat4, DVec3, MeshData};
+use model::{ContactPlane, ContactPlaneId, Id, Placement, Project, Sight};
+use scene::{Camera, Drawable};
 use ui::theme;
 use ui::{ContactArm, ContactTarget, Lang, Message};
 
@@ -65,12 +67,44 @@ pub(crate) enum ContactPick {
 #[derive(Debug, Default)]
 pub(crate) struct ContactGizmo {
     preview: Option<ContactPreview>,
+    /// The target plane chosen with Tab on a host face, kept while the pointer stays on it.
+    target_preferred: Option<ContactPlaneId>,
 }
+
+/// The four inks a selected body's contact-plane overlay draws with.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct ContactInks {
+    /// Low-alpha fill of an ordinary plane.
+    pub muted_fill: [f32; 4],
+    /// Outline and normal arrow of an ordinary plane.
+    pub muted_stroke: [f32; 4],
+    /// Fill of the selected, hovered or active plane.
+    pub active_fill: [f32; 4],
+    /// Outline and normal arrow of the selected, hovered or active plane.
+    pub active_stroke: [f32; 4],
+}
+
+/// How far a drawn contact plane stands off its body face along its normal, in millimetres.
+///
+/// A source drawable writes no depth, but it tests against the opaque pass: the small bias keeps
+/// the plane from fighting the face it sits on while still hiding it behind any other body (U216).
+const PLANE_BIAS_MM: f64 = 0.35;
+/// The width of a contact plane's outline ribbon, in millimetres.
+const PLANE_OUTLINE_MM: f64 = 1.6;
+/// The width of a contact plane's normal shaft, in millimetres.
+const PLANE_ARROW_SHAFT_MM: f64 = 2.2;
+/// The width of a contact plane's normal arrowhead, in millimetres.
+const PLANE_ARROW_HEAD_MM: f64 = 7.0;
+/// The shortest normal arrow a contact plane draws, in millimetres.
+const PLANE_ARROW_MIN_MM: f64 = 22.0;
+/// The longest normal arrow a contact plane draws, in millimetres.
+const PLANE_ARROW_MAX_MM: f64 = 90.0;
 
 impl ContactGizmo {
     /// Drops the preview; the armed gesture stays where the editor holds it.
     pub(crate) fn reset(&mut self) {
         self.preview = None;
+        self.target_preferred = None;
     }
 
     /// Follows the pointer and reports the pick a click just asked for.
@@ -84,6 +118,7 @@ impl ContactGizmo {
         contact: &dyn geom::Contact,
         sight: Sight<'_>,
         arm: ContactArm,
+        source_plane: Option<ContactPlaneId>,
         pointer_over_widget: bool,
         lang: Lang,
     ) -> Result<Option<ContactPick>, String> {
@@ -134,18 +169,32 @@ impl ContactGizmo {
                     return Ok(None);
                 };
                 let Some(normal) = probe.face.normal.try_normalize() else { return Ok(None) };
-                let Some(source) = project.primary_contact_plane(arm.node).map(|plane| plane.id()) else {
+                let source = source_plane
+                    .filter(|plane| project.contact_plane(arm.node, *plane).is_some())
+                    .or_else(|| project.primary_contact_plane(arm.node).map(|plane| plane.id()));
+                let Some(source) = source else {
                     if clicked {
                         return Err(Message::ContactAttachNeedsPlane.text(lang).to_owned());
                     }
                     return Ok(None);
                 };
-                let Some((target_plane, slide)) = project.face_target(probe.hit.id, probe.face.point, normal) else {
+                let candidates = face_targets(project, probe.hit.id, probe.face.point, normal);
+                let Some(first) = candidates.first() else {
                     if clicked {
                         return Err(Message::ContactHostPickRefused.text(lang).to_owned());
                     }
                     return Ok(None);
                 };
+                let cycle = response.ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Tab));
+                let mut index = self
+                    .target_preferred
+                    .and_then(|preferred| candidates.iter().position(|(id, _)| *id == preferred))
+                    .unwrap_or(0);
+                if cycle && candidates.len() > 1 {
+                    index = (index + 1) % candidates.len();
+                }
+                let (target_plane, slide) = candidates.get(index).copied().unwrap_or(*first);
+                self.target_preferred = Some(target_plane);
                 let place = engine::NodeContactPlace {
                     node: arm.node,
                     plane: source,
@@ -209,6 +258,176 @@ fn point_lengths(point: DVec3) -> Option<[units::Length; 3]> {
         units::Length::from_millimetres_f64(point.y)?,
         units::Length::from_millimetres_f64(point.z)?,
     ])
+}
+
+/// Every target plane of `host` lying on the face at `point_world` with outward `normal_world`,
+/// nearest first, with the in-plane slide that moves its origin to the picked point.
+///
+/// The model's [`Project::face_target`] answers the nearest plane alone; the armed target pick needs
+/// the whole list so Tab can cycle the planes that share one face (U216).
+fn face_targets(
+    project: &Project,
+    host: Id,
+    point_world: DVec3,
+    normal_world: DVec3,
+) -> Vec<(ContactPlaneId, [units::Length; 2])> {
+    let Some(normal_world) = normal_world.try_normalize() else { return Vec::new() };
+    let Some(world) = project.world_placement(host) else { return Vec::new() };
+    let Some(planes) = project.contact_planes(host) else { return Vec::new() };
+    let mut found: Vec<(f64, ContactPlaneId, [units::Length; 2])> = Vec::new();
+    for plane in planes.planes() {
+        let Some(plane_normal) = (world.rotation() * plane.normal()).try_normalize() else { continue };
+        if plane_normal.dot(normal_world) < 0.99 {
+            continue;
+        }
+        let origin = world.transform_point(plane.origin_mm());
+        let u = world.rotation() * plane.u();
+        let v = world.rotation() * plane.v();
+        let delta = point_world - origin;
+        if delta.dot(plane_normal).abs() > model::CONTACT_PLANE_TOLERANCE_MM {
+            continue;
+        }
+        let (Some(su), Some(sv)) =
+            (units::Length::from_millimetres_f64(delta.dot(u)), units::Length::from_millimetres_f64(delta.dot(v)))
+        else {
+            continue;
+        };
+        found.push((delta.length(), plane.id(), [su, sv]));
+    }
+    found.sort_by(|a, b| a.0.total_cmp(&b.0));
+    found.into_iter().map(|(_, id, slide)| (id, slide)).collect()
+}
+
+/// The triangles of the selected body's contact planes as depth-tested source drawables.
+///
+/// Each plane draws a low-alpha quad, its outline and a short normal arrow. The source pass blends
+/// them over the opaque scene, tests depth and writes none, so a plane behind a body stays hidden
+/// and never joins picking or the shadow pass. A selected, hovered or active target plane takes the
+/// accent; every other plane stays muted (U216, ADR 0384).
+#[allow(clippy::too_many_arguments, reason = "one selected body's plane set and its view-state accents")]
+pub(crate) fn plane_overlay(
+    project: &Project,
+    node: Id,
+    highlight: bool,
+    selected: Option<ContactPlaneId>,
+    hovered: Option<ContactPlaneId>,
+    bound: Option<ContactPlaneId>,
+    inks: ContactInks,
+) -> Vec<Drawable> {
+    if !highlight {
+        return Vec::new();
+    }
+    let Some(world) = project.world_placement(node) else { return Vec::new() };
+    let Some(planes) = project.contact_planes(node) else { return Vec::new() };
+    let Some(synthetic) = Id::new(u64::MAX) else { return Vec::new() };
+    let transform = DMat4::from_rotation_translation(world.rotation(), world.translation());
+    let extent = project.bounds_local(node).map(|(min, max)| (max - min).abs().max_element()).unwrap_or(100.0);
+    let mut drawables = Vec::new();
+    for plane in planes.planes() {
+        let active = selected == Some(plane.id()) || hovered == Some(plane.id()) || bound == Some(plane.id());
+        let (fill_ink, stroke_ink) =
+            if active { (inks.active_fill, inks.active_stroke) } else { (inks.muted_fill, inks.muted_stroke) };
+        let Some((fill, stroke)) = plane_meshes(plane, extent) else { continue };
+        drawables.push(Drawable::new(synthetic, Arc::new(fill), transform, fill_ink).as_source());
+        drawables.push(Drawable::new(synthetic, Arc::new(stroke), transform, stroke_ink).as_source());
+    }
+    drawables
+}
+
+/// The fill and outline/arrow meshes of one contact plane, in the body's local frame.
+fn plane_meshes(plane: &ContactPlane, body_extent: f64) -> Option<(MeshData, MeshData)> {
+    let normal = plane.normal();
+    let u = plane.u();
+    let v = plane.v();
+    let origin = plane.origin_mm();
+    let corners = match plane.support() {
+        Some(support) if support.len() >= 3 => support
+            .iter()
+            .map(|point| {
+                origin + u * point[0].millimetres_f64() + v * point[1].millimetres_f64() + normal * PLANE_BIAS_MM
+            })
+            .collect::<Vec<_>>(),
+        _ => {
+            let half = (body_extent * 0.3).clamp(25.0, 150.0);
+            vec![
+                origin - u * half - v * half + normal * PLANE_BIAS_MM,
+                origin + u * half - v * half + normal * PLANE_BIAS_MM,
+                origin + u * half + v * half + normal * PLANE_BIAS_MM,
+                origin - u * half + v * half + normal * PLANE_BIAS_MM,
+            ]
+        }
+    };
+    let mut fill = MeshBuilder::default();
+    for index in 1..corners.len().saturating_sub(1) {
+        let (Some(a), Some(b), Some(c)) =
+            (corners.first().copied(), corners.get(index).copied(), corners.get(index + 1).copied())
+        else {
+            continue;
+        };
+        fill.triangle(a, b, c, normal);
+    }
+    let mut stroke = MeshBuilder::default();
+    let outline_width = (body_extent * 0.004).clamp(PLANE_OUTLINE_MM, 2.4);
+    for index in 0..corners.len() {
+        let (Some(a), Some(b)) = (corners.get(index).copied(), corners.get((index + 1) % corners.len()).copied())
+        else {
+            continue;
+        };
+        stroke.ribbon(a, b, outline_width, normal);
+    }
+    let half = corners
+        .iter()
+        .map(|corner| (corner - origin).length())
+        .fold(0.0f64, f64::max)
+        .clamp(PLANE_ARROW_MIN_MM, PLANE_ARROW_MAX_MM);
+    let base = origin + normal * PLANE_BIAS_MM;
+    let tip = base + normal * half;
+    let shaft_end = base + normal * (half * 0.62);
+    stroke.ribbon(base, shaft_end, PLANE_ARROW_SHAFT_MM, u);
+    let head = PLANE_ARROW_HEAD_MM * 0.5;
+    stroke.triangle(shaft_end - u * head, shaft_end + u * head, tip, normal);
+    Some((fill.mesh(), stroke.mesh()))
+}
+
+/// The small triangle builder of the plane overlay.
+#[derive(Default)]
+struct MeshBuilder {
+    positions: Vec<[f32; 3]>,
+    normals: Vec<[f32; 3]>,
+    indices: Vec<u32>,
+}
+
+impl MeshBuilder {
+    fn vertex(&mut self, point: DVec3, normal: DVec3) -> u32 {
+        let index = self.positions.len() as u32;
+        self.positions.push([point.x as f32, point.y as f32, point.z as f32]);
+        self.normals.push([normal.x as f32, normal.y as f32, normal.z as f32]);
+        index
+    }
+
+    /// A triangle drawn from both sides, because a source fragment facing away is discarded.
+    fn triangle(&mut self, a: DVec3, b: DVec3, c: DVec3, normal: DVec3) {
+        let (a, b, c) = (self.vertex(a, normal), self.vertex(b, normal), self.vertex(c, normal));
+        self.indices.extend_from_slice(&[a, b, c, a, c, b]);
+    }
+
+    fn quad(&mut self, a: DVec3, b: DVec3, c: DVec3, d: DVec3, normal: DVec3) {
+        let (a, b, c, d) =
+            (self.vertex(a, normal), self.vertex(b, normal), self.vertex(c, normal), self.vertex(d, normal));
+        self.indices.extend_from_slice(&[a, b, c, a, c, d, a, c, b, a, d, c]);
+    }
+
+    /// A ribbon of `width` millimetres along `from`→`to`, lying across `normal`.
+    fn ribbon(&mut self, from: DVec3, to: DVec3, width: f64, normal: DVec3) {
+        let Some(direction) = (to - from).try_normalize() else { return };
+        let Some(side) = normal.cross(direction).try_normalize() else { return };
+        let side = side * (width * 0.5);
+        self.quad(from - side, from + side, to + side, to - side, normal);
+    }
+
+    fn mesh(self) -> MeshData {
+        MeshData { positions: self.positions, normals: self.normals, indices: self.indices }
+    }
 }
 
 /// The four corners of a face plane around `origin`, spanning `reach` either side along its tangents.
@@ -332,5 +551,84 @@ fn paint_ghost(
         if let (Some(from), Some(to)) = (screen(from), screen(to)) {
             painter.line_segment([from, to], stroke);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use super::*;
+    use model::{ContactPlaneId, Container, Geometry, Placement, Project};
+    use scene::FaceShading;
+
+    fn pid(value: u32) -> ContactPlaneId {
+        ContactPlaneId::new(value).expect("plane id")
+    }
+
+    fn cube_project() -> (Project, Id) {
+        let root = Container::new(Id::new(1).expect("root"), "Root", Placement::IDENTITY, Vec::new());
+        let mut project = Project::new(root).expect("a project");
+        let root = project.root().id();
+        let cube = project
+            .add_object(
+                root,
+                "Block",
+                Placement::IDENTITY,
+                Geometry::mesh(testkit::cube_mesh(testkit::millimetres(200))),
+            )
+            .expect("a cube");
+        (project, cube)
+    }
+
+    fn plane(id: u32, origin: [units::Length; 3], normal: DVec3) -> ContactPlane {
+        ContactPlane::new(pid(id), origin, normal).expect("a contact plane")
+    }
+
+    #[test]
+    fn the_overlay_is_source_geometry_that_follows_the_highlight_and_the_active_plane() {
+        let (mut project, cube) = cube_project();
+        let mm = testkit::millimetres;
+        project
+            .add_contact_plane(cube, plane(1, [units::Length::ZERO, units::Length::ZERO, mm(100)], DVec3::Z))
+            .expect("a plane");
+        let inks = ContactInks {
+            muted_fill: [0.2, 0.2, 0.2, 0.1],
+            muted_stroke: [0.2, 0.2, 0.2, 0.5],
+            active_fill: [0.8, 0.4, 0.1, 0.3],
+            active_stroke: [0.8, 0.4, 0.1, 0.9],
+        };
+        let muted = plane_overlay(&project, cube, true, None, None, None, inks);
+        assert_eq!(muted.len(), 2, "one fill and one outline/arrow drawable");
+        assert!(muted.iter().all(|drawable| drawable.faces == FaceShading::Source));
+        assert!(muted.iter().all(|drawable| drawable.id != cube), "the overlay is not the body's own drawable");
+        assert_eq!(muted[0].color, inks.muted_fill);
+        assert_eq!(muted[1].color, inks.muted_stroke);
+
+        let active = plane_overlay(&project, cube, true, Some(pid(1)), None, None, inks);
+        assert_eq!(active[0].color, inks.active_fill);
+        assert_eq!(active[1].color, inks.active_stroke);
+
+        let hovered = plane_overlay(&project, cube, true, None, Some(pid(1)), None, inks);
+        assert_eq!(hovered[0].color, inks.active_fill);
+        assert!(plane_overlay(&project, cube, false, Some(pid(1)), None, None, inks).is_empty());
+    }
+
+    #[test]
+    fn tab_cycles_between_target_planes_on_one_face() {
+        let (mut project, cube) = cube_project();
+        let mm = testkit::millimetres;
+        for id in [1, 2] {
+            project
+                .add_contact_plane(cube, plane(id, [units::Length::ZERO, units::Length::ZERO, mm(100)], DVec3::Z))
+                .expect("a target plane on the top face");
+        }
+        let point = DVec3::new(10.0, 20.0, 100.0);
+        let candidates = face_targets(&project, cube, point, DVec3::Z);
+        assert_eq!(candidates.len(), 2, "both planes share the top face");
+        assert_eq!(candidates[0].0, pid(1));
+        assert_eq!(candidates[1].0, pid(2));
+        let (slide_u, slide_v) = (candidates[0].1[0].millimetres_f64(), candidates[0].1[1].millimetres_f64());
+        assert!((slide_u - 10.0).abs() < 1.0e-6 && (slide_v - 20.0).abs() < 1.0e-6);
     }
 }

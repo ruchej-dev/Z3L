@@ -50,10 +50,12 @@ replace it with `node.contact_plane.set`, remove it with `node.contact_plane.rem
 `node.contact_plane.primary`, and clear the whole set with `node.contact_plane.clear`; removing or
 clearing drops any host binding that named the plane as source or target. A host binding names both
 the source plane id and the target plane id (`node.contact.place`). On the Furniture tab's
-`furniture.contact` ribbon group, *Set contact plane* arms a click on the object surface: it picks
-the local origin and outward normal, the plane previews under the pointer, the status bar names the
-step, and the click writes the record in one undo entry; *Clear contact plane* clears it in one undo
-entry and Escape drops an armed pick for free. The property is validated on every load and every
+`furniture.contact` ribbon group and the shared `Contact planes` inspector panel, *Add from face*
+(or *Set contact plane* on the ribbon) arms a click on the object surface: it picks the local origin
+and outward normal, the plane previews under the pointer, the status bar names the step, and the
+click writes the record in one undo entry; the panel lists the planes, selects one for *Set primary*
+/ *Remove plane* and carries the view-state `Highlight contact plane` switch; *Clear contact plane*
+clears the whole set in one undo entry and Escape drops an armed pick for free. The property is validated on every load and every
 write, so a bad normal or an open cutline is a readable refusal. A part document's root may carry
 the plane so a catalogue asset brings its contact geometry with it.
 
@@ -84,9 +86,11 @@ The one attach command is `node.contact.place`:
 `point` is a world point in micrometres and `normal` is the host face's outward unit direction.
 The command computes the same attachment a preview reads (`contact_place_attachment`), then writes
 the placement and the `contact.host` property in one revision and one undo entry. A non-opposing
-face or a forbidden host is refused by name and writes nothing. The ribbon's *Place on contact* cell
-arms the host-face pick: an opposing allowed face under the pointer previews the face and the item's
-ghost, the status bar names the step, and the click writes the same command in one undo entry.
+face or a forbidden host is refused by name and writes nothing. The ribbon's *Move to…* cell and the
+panel's *Move to…* button arm the target-face pick: an opposing allowed face under the pointer
+previews the face and the item's ghost, the status bar names the step (`Click to mate, Tab changes
+plane, Esc cancels`), Tab cycles planes on the same host face, and the click writes the same command
+in one undo entry.
 
 ## 4. Move and insertion gestures
 
@@ -114,8 +118,9 @@ ghost, the status bar names the step, and the click writes the same command in o
   another opposing allowed host face under the pointer previews that attachment (face highlight and
   ghost), and the drop writes the one `node.contact.place`.
 - **Detach:** `node.contact.detach` clears `contact.host` and keeps the item where it stands; the
-  ribbon's *Detach from host* cell runs it (one undo entry) when a node is bound. Deleting a host
-  detaches every surviving item bound to it in the same revision and keeps each placement.
+  ribbon's *Detach* cell and the panel's *Detach* button run it (one undo entry) when a node is
+  bound. Deleting a host detaches every surviving item bound to it in the same revision and keeps
+  each placement.
 
 ## 4.1 A cutline derives a cutout on the host panel
 

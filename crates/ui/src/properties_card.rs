@@ -23,7 +23,10 @@ use std::collections::BTreeMap;
 use egui::{RichText, TextEdit, Ui};
 use engine::node_cmds::{NODE_PROPERTY_CLEAR_ID, NODE_PROPERTY_SET_ID};
 use engine::{EditScope, NodePropertyClear, NodePropertySet, Session};
-use model::{ClassCode, Id, Properties, PropertyValue, SYSTEM_CLASS, SYSTEM_MATERIAL_NAME, registry};
+use model::{
+    ClassCode, Id, Properties, PropertyValue, SYSTEM_CLASS, SYSTEM_CONTACT_CUTOUT, SYSTEM_CONTACT_HOST,
+    SYSTEM_CONTACT_PLANES, SYSTEM_MATERIAL_NAME, registry,
+};
 use text::{Lang, Message};
 use units::{Degrees, Length};
 
@@ -240,8 +243,14 @@ impl PropertiesCard {
 
         for (key, value) in properties.iter() {
             // The class has its own row above; the board's typed name is the material section's
-            // field, not a free-form property a person edits here (D8).
-            if key == SYSTEM_CLASS || key == SYSTEM_MATERIAL_NAME {
+            // field, not a free-form property a person edits here (D8). The contact records are the
+            // shared Contact planes panel's (U216): the generic list must not print their raw keys.
+            if key == SYSTEM_CLASS
+                || key == SYSTEM_MATERIAL_NAME
+                || key == SYSTEM_CONTACT_PLANES
+                || key == SYSTEM_CONTACT_HOST
+                || key == SYSTEM_CONTACT_CUTOUT
+            {
                 continue;
             }
             edit_row(ui, key, value, &mut self.drafts, fresh, changes);

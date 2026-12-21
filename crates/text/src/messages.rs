@@ -2877,7 +2877,7 @@ messages! {
         "it contains a second http:// or https:// — a URL was pasted into a URL",
         "в нём второй раз встречается http:// или https:// — адрес вставлен в уже введённый адрес"
     ],
-    AssistantEndpointNoHost = ["it has no host after the scheme", "в нём нет хоста после схемы"],
+    AssistantEndpointNoHost = ["the address has no name after the scheme", "в адресе нет имени после схемы"],
     AssistantEndpointSpace = [
         "it contains a space or a line break",
         "в нём есть пробел или перевод строки"
@@ -3181,30 +3181,47 @@ messages! {
     CmdSetPivot = ["Set pivot", "Задать точку вращения"],
     CmdAddContactPlane = ["Add contact plane", "Добавить контактную плоскость"],
     CmdSetContactPlane = ["Set contact plane", "Задать контактную плоскость"],
-    CmdRemoveContactPlane = ["Remove contact plane", "Удалить контактную плоскость"],
-    CmdPrimaryContactPlane = ["Make contact plane primary", "Сделать контактную плоскость основной"],
+    CmdRemoveContactPlane = ["Remove plane", "Удалить плоскость"],
+    CmdPrimaryContactPlane = ["Set primary", "Сделать основной"],
     CmdClearContactPlane = ["Clear contact plane", "Убрать контактную плоскость"],
-    CmdPlaceOnContact = ["Place on contact", "Поставить на контактную поверхность"],
-    CmdDetachContact = ["Detach from host", "Открепить от хоста"],
+    CmdPlaceOnContact = ["Move to…", "Перенести…"],
+    CmdDetachContact = ["Detach", "Открепить"],
+    ContactPlanesTitle = ["Contact planes", "Контактные плоскости"],
+    ContactHighlight = ["Highlight contact plane", "Подсвечивать контактную плоскость"],
+    ContactPlaneLabel = ["Plane {}", "Плоскость {}"],
+    ContactPlanePrimary = ["Primary", "Основная"],
+    ContactAddFromFace = ["Add from face", "Добавить по грани"],
+    ContactTargetPlane = ["Target plane", "Целевая плоскость"],
+    ContactTargetValue = ["{} · {}", "{} · {}"],
+    ContactNoPlanes = ["No contact planes", "Контактных плоскостей нет"],
+    ContactPlanesHidden = ["Hidden behind geometry: {}", "Скрыты за геометрией: {}"],
+    ContactPlaneFull = [
+        "This body already carries the maximum number of contact planes",
+        "У этого тела уже максимальное число контактных плоскостей"
+    ],
+    ContactPlaneAlreadyPrimary = [
+        "This plane is already primary",
+        "Эта плоскость уже основная"
+    ],
     ContactPlaneArmed = [
-        "Click the surface of this object to set its contact plane",
-        "Укажите поверхность объекта, чтобы задать контактную плоскость"
+        "Click a face to add a contact plane, Esc cancels",
+        "Щёлкните по грани, чтобы добавить контактную плоскость; Esc отменяет"
     ],
     ContactHostArmed = [
-        "Click the host face that meets the contact plane",
-        "Укажите грань хоста, к которой прилегает контактная плоскость"
+        "Click to mate, Tab changes plane, Esc cancels",
+        "Щёлкните, чтобы соединить; Tab меняет плоскость; Esc отменяет"
     ],
     ContactAttachNeedsPlane = [
-        "Set a contact plane before placing on a host",
-        "Сначала задайте контактную плоскость, чтобы поставить на хост"
+        "Add a contact plane before moving to a target",
+        "Сначала добавьте контактную плоскость, чтобы перенести на целевую"
     ],
     ContactPlanePickRefused = [
         "Point at the surface of the selected object",
         "Укажите поверхность выбранного объекта"
     ],
     ContactHostPickRefused = [
-        "Point at a host face the contact plane opposes",
-        "Укажите грань хоста, которой противоположна контактная плоскость"
+        "Point at a face that meets the contact plane",
+        "Укажите грань, к которой прилегает контактная плоскость"
     ],
     GroupContact = ["Contact surface", "Контактная поверхность"],
     ContactNeedsSelection = [
@@ -3216,20 +3233,20 @@ messages! {
         "Сначала задайте контактную плоскость, чтобы убрать её"
     ],
     ContactDetachNeedsHost = [
-        "Attach the node to a host before detaching it",
-        "Сначала прикрепите узел к хосту, чтобы открепить его"
+        "Move the node to a target plane before detaching it",
+        "Сначала перенесите узел на целевую плоскость, чтобы открепить его"
     ],
     ContactStepCarry = [
-        "Carry the piece to an opposing host face and click to attach it there, Esc cancels",
-        "Поднесите предмет к встречной грани хоста и щёлкните, чтобы прикрепить его туда; Esc отменяет"
+        "Move to a face that meets the contact plane and click to mate, Esc cancels",
+        "Поднесите предмет к встречной грани и щёлкните, чтобы соединить; Esc отменяет"
     ],
     ContactStepDrop = [
-        "Click to attach the piece on this host face, Esc cancels",
-        "Щёлкните, чтобы прикрепить предмет к этой грани хоста; Esc отменяет"
+        "Click to mate, Esc cancels",
+        "Щёлкните, чтобы соединить; Esc отменяет"
     ],
     ContactStepSlide = [
-        "Carry the bound piece along its host face; click to put it down, Esc cancels",
-        "Перемещайте прикреплённый предмет по грани хоста; щёлкните, чтобы отпустить; Esc отменяет"
+        "Slide the bound piece along the target plane; click to put it down, Esc cancels",
+        "Перемещайте прикреплённый предмет по целевой плоскости; щёлкните, чтобы отпустить; Esc отменяет"
     ],
     ContactStepSpin = [
         "Turn the bound piece about its contact normal, Esc cancels",

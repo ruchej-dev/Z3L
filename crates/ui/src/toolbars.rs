@@ -1162,11 +1162,11 @@ mod tests {
                     "Clear contact plane",
                     // The drill's hint says what the two clicks do, in the domain's words (K10).
                     "Click the hole's centre, then a point along its axis",
-                    "Detach from host",
+                    "Detach",
                     "Panel by points: Three points",
                     "Panel from contour: click the outline, then close the ring",
                     "Panel: Rectangle",
-                    "Place on contact",
+                    "Move to…",
                     "Plinth",
                     "Product frame",
                     "Remove drilling",

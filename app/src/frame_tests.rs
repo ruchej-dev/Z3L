@@ -14425,3 +14425,122 @@ fn the_render_frame_is_shared_until_the_document_or_visibility_moves() {
     assert!(!std::sync::Arc::ptr_eq(&first, &hidden), "a hidden node is a new tracer input");
     assert_eq!(document.session.project().revision(), revision, "hiding is session view state");
 }
+
+#[test]
+fn the_contact_panel_highlights_quiet_planes_and_names_the_hidden_ones() {
+    // U216: the selected body's planes are quiet source geometry; a plane on the far face is hidden
+    // by depth and named in the status bar, and turning the highlight off clears both for free.
+    let mut project = model::Project::new(model::Container::new(
+        Id::new(1).expect("root"),
+        "Root",
+        model::Placement::IDENTITY,
+        Vec::new(),
+    ))
+    .expect("an empty project");
+    let block = box_object(&mut project, "Block", 200, model::Placement::IDENTITY);
+    let mut harness = Harness::with_session("contact-panel-highlight", probe_session(project));
+    harness.settle();
+    harness.app.tabs.active_mut().frame_all();
+    harness.settle();
+    let (world, (point_world, normal_world)) = visible_face(&harness, block);
+    let inverse = world.inverse().expect("a rigid frame");
+    let (min, max) = harness.app.tabs.active().session.project().bounds_local(block).expect("a box");
+    let centre = (min + max) * 0.5;
+    let near = inverse.transform_point(point_world);
+    let near_normal = inverse.transform_vector(normal_world).try_normalize().expect("a normal");
+    let far = centre * 2.0 - near;
+    let to_lengths = |point: geom::DVec3| -> [units::Length; 3] {
+        [
+            units::Length::from_millimetres_f64(point.x).expect("x"),
+            units::Length::from_millimetres_f64(point.y).expect("y"),
+            units::Length::from_millimetres_f64(point.z).expect("z"),
+        ]
+    };
+    for plane in [
+        model::ContactPlane::new(pid(1), to_lengths(near), near_normal).expect("the visible plane"),
+        model::ContactPlane::new(pid(2), to_lengths(far), -near_normal).expect("the hidden plane"),
+    ] {
+        let params = serde_json::to_value(engine::NodeContactPlaneAdd { node: block, plane }).expect("params");
+        harness
+            .app
+            .tabs
+            .active_mut()
+            .session
+            .dispatch(engine::NODE_CONTACT_PLANE_ADD_ID, &params)
+            .expect("add a contact plane");
+    }
+    harness.settle();
+    harness.app.tabs.active_mut().editor.select_node(Some(block));
+    harness.settle();
+    let document = harness.app.tabs.active();
+    assert_eq!(
+        document.occluded_contact_planes(Lang::En),
+        vec!["Plane 2".to_owned()],
+        "the far plane is hidden by its own body, the near one is visible"
+    );
+    assert!(
+        harness.drew("Hidden behind geometry: Plane 2"),
+        "the status bar names the hidden plane: {:?}",
+        harness.drawn
+    );
+    let revision = harness.revision();
+    let can_undo = harness.app.tabs.active().can_undo();
+    harness.app.tabs.active_mut().editor.set_contact_highlight(false);
+    harness.settle();
+    assert!(harness.app.tabs.active().occluded_contact_planes(Lang::En).is_empty());
+    assert!(!harness.drew("Hidden behind geometry"));
+    assert_eq!(harness.revision(), revision, "the highlight switch writes no revision");
+    assert_eq!(harness.app.tabs.active().can_undo(), can_undo, "and leaves no undo entry");
+}
+
+#[test]
+fn tab_cycles_the_target_plane_of_one_host_face() {
+    // U216: the status step promises Tab changes plane; two planes on one host face cycle with Tab.
+    let mut project = model::Project::new(model::Container::new(
+        Id::new(1).expect("root"),
+        "Root",
+        model::Placement::IDENTITY,
+        Vec::new(),
+    ))
+    .expect("an empty project");
+    let host = box_object(&mut project, "Worktop", 200, model::Placement::IDENTITY);
+    for id in [1, 2] {
+        project
+            .add_contact_plane(
+                host,
+                model::ContactPlane::new(
+                    pid(id),
+                    [units::Length::ZERO, units::Length::ZERO, units::Length::from_millimetres(100).expect("100")],
+                    geom::DVec3::Z,
+                )
+                .expect("a target plane"),
+            )
+            .expect("add the target plane");
+    }
+    let far = model::Placement::new(geom::DVec3::new(-350.0, -250.0, 280.0), geom::DQuat::IDENTITY).expect("place");
+    let prop = box_object(&mut project, "Prop", 40, far);
+    project
+        .add_contact_plane(
+            prop,
+            model::ContactPlane::new(pid(1), [units::Length::ZERO; 3], -geom::DVec3::Z).expect("plane"),
+        )
+        .expect("the prop's plane");
+    let mut harness = Harness::with_session("contact-tab-cycle", probe_session(project));
+    harness.settle();
+    harness.app.tabs.active_mut().frame_all();
+    harness.settle();
+    harness.app.tabs.active_mut().editor.select_node(Some(prop));
+    harness.app.tabs.active_mut().editor.arm_contact_host(prop);
+    harness.settle();
+    assert!(harness.drew(Message::ContactHostArmed.text(Lang::En)), "the bar promises Tab: {:?}", harness.drawn);
+    let (_, normal, at) = visible_top_face_of(&harness, host);
+    assert!(normal.z > 0.99, "the top face is the target: {normal:?}");
+    harness.hover(at);
+    harness.press(egui::Key::Tab, egui::Modifiers::NONE);
+    harness.hover(at);
+    harness.click(at, egui::PointerButton::Primary);
+    let project = harness.app.tabs.active().session.project();
+    let binding = project.contact_host(prop).expect("the click bound the prop");
+    assert_eq!(binding.host(), host);
+    assert_eq!(binding.target_plane(), pid(2), "Tab moved the target to the second plane on the face");
+}

@@ -3935,3 +3935,129 @@ fn the_contact_carry_highlights_the_host_face_offscreen() {
     assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
     println!("the contact carry is in {}", path.display());
 }
+
+/// Draws the shared Contact planes panel and the quiet depth-tested plane overlay in both themes:
+/// the selected block carries a visible top plane and a hidden bottom plane, the inspector lists
+/// them with the highlight switch, and the status bar names the plane behind the body (U216).
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/contact-planes-{dark,light}.png"]
+fn the_contact_planes_panel_and_highlight_are_quiet_in_both_themes() {
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    for variant in VARIANTS {
+        let name = if variant == ThemeChoice::Dark { "dark" } else { "light" };
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let workspace = testkit::scratch_dir("ui-shots").join(format!("contact-planes-workspace-{name}.json"));
+        let root =
+            model::Container::new(model::Id::new(1).expect("root"), "Root", model::Placement::IDENTITY, Vec::new());
+        let mut project = model::Project::new(root).expect("an empty project");
+        let root = project.root().id();
+        let block = project
+            .add_object(
+                root,
+                "Worktop",
+                model::Placement::IDENTITY,
+                model::Geometry::mesh(testkit::cube_mesh(testkit::millimetres(200))),
+            )
+            .expect("a block");
+        let mm = |value: i64| units::Length::from_millimetres(value).expect("millimetres");
+        for (id, z, normal) in [(1, 100, geom::DVec3::Z), (2, -100, -geom::DVec3::Z)] {
+            project
+                .add_contact_plane(
+                    block,
+                    model::ContactPlane::new(
+                        model::ContactPlaneId::new(id).expect("plane id"),
+                        [units::Length::ZERO, units::Length::ZERO, mm(z)],
+                        normal,
+                    )
+                    .expect("a contact plane"),
+                )
+                .expect("add the plane");
+        }
+        let session = engine::Session::with_directory(project, testkit::sample_catalog())
+            .with_contact(crate::scene_build::contact_engine())
+            .with_shapes(crate::contact_shapes::contact_shapes_engine());
+        let mut settings = Settings::default();
+        settings.appearance.theme = variant;
+        settings.panels.scene = PanelState { visible: false, expanded: false };
+        settings.panels.inspector = PanelState { visible: true, expanded: true };
+        let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, settings, session).expect("the shell");
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+        app.tabs.active_mut().frame_all();
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+        app.tabs.active_mut().editor.select_node(Some(block));
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+
+        // Open the Contact planes section through the real frame.
+        let mut seen: std::collections::HashMap<egui::accesskit::NodeId, egui::accesskit::Node> =
+            std::collections::HashMap::new();
+        let mut opened = false;
+        for _ in 0..16 {
+            let output = frame_output(&mut app, &ctx, &render_state, screen, Vec::new());
+            if let Some(update) = output.platform_output.accesskit_update.as_ref() {
+                for (id, node) in &update.nodes {
+                    seen.insert(*id, node.clone());
+                }
+            }
+            if opened {
+                break;
+            }
+            let at = seen.values().find_map(|node| {
+                if node.role() != egui::accesskit::Role::DisclosureTriangle
+                    || node.is_expanded() != Some(false)
+                    || node.label() != Some("Contact planes")
+                {
+                    return None;
+                }
+                let bounds = node.bounds()?;
+                Some(egui::pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32))
+            });
+            let Some(at) = at else { break };
+            opened = true;
+            let press = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            for events in [vec![egui::Event::PointerMoved(at)], vec![press(true)], vec![press(false)]] {
+                let _ = frame_output(&mut app, &ctx, &render_state, screen, events);
+            }
+        }
+        assert!(opened, "the Contact planes section was opened");
+        let jobs = settle(&mut app, &ctx, &render_state, screen);
+        let pixels_per_point = ctx.pixels_per_point();
+        let size = [
+            (WINDOW.x * pixels_per_point).round().max(1.0) as u32,
+            (WINDOW.y * pixels_per_point).round().max(1.0) as u32,
+        ];
+        let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the contact panel paints");
+        let path = directory.join(format!("contact-planes-{name}.png"));
+        testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+        let picture = Picture { width: size[0], height: size[1], rgba };
+
+        if variant == ThemeChoice::Dark {
+            let revision = app.tabs.active().session.project().revision();
+            app.tabs.active_mut().editor.set_contact_highlight(false);
+            let jobs = settle(&mut app, &ctx, &render_state, screen);
+            let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the plain scene paints");
+            let off_path = directory.join("contact-planes-dark-off.png");
+            testkit::write_png(&off_path, size[0], size[1], &rgba).expect("the off picture is written");
+            let off = Picture { width: size[0], height: size[1], rgba };
+            assert!(picture.differing_pixels(&off) > 500, "turning the highlight off reaches the viewport pixels");
+            assert_eq!(app.tabs.active().session.project().revision(), revision, "the switch is view state");
+        }
+        app.tabs.active_mut().release_target();
+        assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+        println!("the contact planes are in {}", path.display());
+    }
+}
