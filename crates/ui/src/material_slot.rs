@@ -13,7 +13,7 @@
 use egui::{ComboBox, RichText, Ui};
 use engine::Session;
 use materials::{Catalog, MaterialId};
-use model::{Id, MaterialRef};
+use model::{Appearance, Id, MaterialRef};
 use text::{Lang, Message};
 
 use crate::theme;
@@ -53,6 +53,93 @@ pub(crate) fn field(
     let chosen = picker(ui, session, node, current);
     sentences(ui, session, current);
     chosen
+}
+
+/// Draws the catalogue card's render appearance rows: a base and an optional finish from `library`.
+///
+/// `None` means untouched; `Some(None)` clears the appearance, and `Some(Some(appearance))` sets
+/// it. The base clear row is the same `No material` face the node slot uses, a missing number
+/// keeps its id and the danger sentence, and the finish picker is disabled with its reason until a
+/// base is chosen because a finish without a base names nothing a renderer can see through (O18).
+pub(crate) fn appearance(ui: &mut Ui, library: &Catalog, current: Option<Appearance>) -> Option<Option<Appearance>> {
+    let lang = crate::language(ui.ctx());
+    let mut chosen = None;
+    let base = current.map(|appearance| appearance.base());
+    let finish = current.and_then(|appearance| appearance.finish());
+    ui.horizontal(|ui| {
+        ui.small(Message::CatalogueBase.text(lang));
+        ComboBox::from_id_salt("catalogue_render_base")
+            .width(PICKER_WIDTH)
+            .selected_text(face(library, base, lang))
+            .show_ui(ui, |ui| {
+                if ui.selectable_label(base.is_none(), Message::NoMaterial.text(lang)).clicked() && base.is_some() {
+                    chosen = Some(None);
+                }
+                for (id, name) in listing(library) {
+                    let mine = wears(base, id);
+                    if ui.selectable_label(mine, name).clicked()
+                        && !mine
+                        && let Some(reference) = MaterialRef::new(id.get())
+                    {
+                        chosen = Some(Some(Appearance::new(reference, finish)));
+                    }
+                }
+            });
+    });
+    if let Some(reference) = base
+        && record_of(library, reference).is_none()
+    {
+        ui.colored_label(theme::danger(ui), Message::MaterialSlotMissing.with(lang, [reference]));
+    }
+    ui.horizontal(|ui| {
+        ui.small(Message::CatalogueFinish.text(lang));
+        ui.add_enabled_ui(base.is_some(), |ui| {
+            ComboBox::from_id_salt("catalogue_render_finish")
+                .width(PICKER_WIDTH)
+                .selected_text(finish_face(library, finish, lang))
+                .show_ui(ui, |ui| {
+                    if ui.selectable_label(finish.is_none(), Message::CatalogueNoFinish.text(lang)).clicked()
+                        && finish.is_some()
+                        && let Some(base) = base
+                    {
+                        chosen = Some(Some(Appearance::base_only(base)));
+                    }
+                    for (id, name) in listing(library) {
+                        let mine = wears(finish, id);
+                        if ui.selectable_label(mine, name).clicked()
+                            && !mine
+                            && let Some(base) = base
+                            && let Some(reference) = MaterialRef::new(id.get())
+                        {
+                            chosen = Some(Some(Appearance::new(base, Some(reference))));
+                        }
+                    }
+                });
+        });
+    });
+    if base.is_none() {
+        ui.label(RichText::new(Message::CatalogueFinishNeedsBase.text(lang)).small().color(theme::text_dim(ui)));
+    }
+    if let Some(reference) = finish
+        && record_of(library, reference).is_none()
+    {
+        ui.colored_label(theme::danger(ui), Message::MaterialSlotMissing.with(lang, [reference]));
+    }
+    if library.is_empty() {
+        ui.label(RichText::new(Message::MaterialsEmpty.text(lang)).color(theme::text_dim(ui)));
+    }
+    chosen
+}
+
+/// What the finish picker prints when a record is unset, or the number a lost record left.
+fn finish_face(library: &Catalog, current: Option<MaterialRef>, lang: Lang) -> String {
+    match current {
+        None => Message::CatalogueNoFinish.text(lang).to_owned(),
+        Some(reference) => match record_of(library, reference) {
+            Some(record) => record.name().to_owned(),
+            None => Message::MissingMaterial.with(lang, [reference]),
+        },
+    }
 }
 
 /// The closed picker and its list: the clear first, then the library's records by name.

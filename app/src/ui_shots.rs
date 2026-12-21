@@ -1283,6 +1283,104 @@ fn the_material_picker_is_painted_offscreen_in_both_themes() {
     }
 }
 
+/// Draws the catalogue card with a record's render appearance in both theme variants (O46).
+///
+/// The picture answers what headless rectangles cannot: the two appearance pickers sit in the
+/// card's narrow column, their labels align with the record's other rows, and a base and finish
+/// read as names in both the dark and light chrome.
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/catalogue-card-{dark,light}.png"]
+fn the_catalogue_card_appearance_is_painted_offscreen_in_both_themes() {
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    let root = testkit::scratch_dir("ui-shots/catalogue-card");
+    let package = root.join("packages").join("starter");
+    std::fs::create_dir_all(package.join("items")).expect("the package folder");
+    std::fs::write(root.join("directory.json"), r#"{"version":1,"packages":["starter"]}"#).expect("the list");
+    std::fs::write(package.join("manifest.json"), r#"{"version":2,"id":1,"name":"Starter"}"#).expect("the manifest");
+    std::fs::write(
+        package.join("registry.json"),
+        r#"{
+            "version": 2,
+            "kinds": [{"code": 5, "slug": "edge-banding", "label": "Edge banding",
+                       "accepts": [1, 2], "required": [1, 2], "traits": ["banded"]}],
+            "properties": [
+                {"code": 1, "slug": "thickness", "label": "Thickness", "type": "length", "min_um": 400, "max_um": 1000000},
+                {"code": 2, "slug": "width", "label": "Width", "type": "length", "min_um": 400, "max_um": 1000000}
+            ]
+        }"#,
+    )
+    .expect("the registry");
+    std::fs::write(
+        package.join("items").join("edge-banding-1.json"),
+        r#"{
+            "id": "1-1", "kind": "edge-banding", "name": "Oak ABS edge 0.5 x 22", "slug": "oak-abs-edge",
+            "props": {
+                "thickness": {"type": "length", "value": 500},
+                "width": {"type": "length", "value": 22000}
+            },
+            "render_material": {"base": 4, "finish": 9}
+        }"#,
+    )
+    .expect("the record");
+    let library = materials::Catalog::from(
+        materials::Library::new([
+            materials::Material::of_base(
+                materials::MaterialId::new(4).expect("an id"),
+                "EGGER H1424 Oak",
+                materials::Base::matte([0.5, 0.4, 0.25]).expect("a base"),
+            )
+            .expect("a material"),
+            materials::Material::new(
+                materials::MaterialId::new(9).expect("an id"),
+                "Satin lacquer",
+                None,
+                Some(materials::Coat::glossed(85.0).expect("a coat")),
+            )
+            .expect("a material"),
+        ])
+        .expect("a library"),
+    );
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, WINDOW.y));
+    for (preference, name) in [(egui::ThemePreference::Dark, "dark"), (egui::ThemePreference::Light, "light")] {
+        let ctx = egui::Context::default();
+        ui::theme::install_with(&ctx, preference, ThemePreset::GraphiteCopper, None);
+        ui::set_language(&ctx, ui::Lang::En);
+        let mut editor = ui::CatalogueEditor::open(&root);
+        editor.set_materials(library.clone());
+        editor.select(model::ItemId::new(1, 1).expect("an id"));
+        let mut jobs = Vec::new();
+        for _ in 0..SETTLE_FRAMES {
+            jobs = paint_frame(&ctx, &render_state, screen, Vec::new(), |ui| {
+                ui.painter().rect_filled(ui.max_rect(), 0.0, ui::theme::surface(ui));
+                editor.show(ui);
+            });
+            while let Some(query) = editor.take_query() {
+                let Some(catalogue) = editor.catalogue_shared() else { break };
+                let answer = catalogue.query(&query);
+                editor.set_answer(query, answer);
+            }
+        }
+        let pixels_per_point = ctx.pixels_per_point();
+        let size = [
+            (screen.width() * pixels_per_point).round().max(1.0) as u32,
+            (screen.height() * pixels_per_point).round().max(1.0) as u32,
+        ];
+        let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the card paints");
+        let path = directory.join(format!("catalogue-card-{name}.png"));
+        testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+        let picture = Picture { width: size[0], height: size[1], rgba };
+        assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+        println!("the catalogue card is in {}", path.display());
+    }
+}
+
 /// Draws the fastener section and its parameter card in both theme variants.
 ///
 /// The picture answers what rectangles cannot: the main card is one short row per line and the

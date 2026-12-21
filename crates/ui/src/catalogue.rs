@@ -25,15 +25,16 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use catalog::{
-    Answer, AxisDomain, AxisKey, AxisType, AxisValue, Catalogue, CatalogueSource, Column as CatalogueColumn, Currency,
-    FieldType, FolderCode, FolderFilter, FolderSource, FolderWire, FolderWriter, KindCode, KindWire, MAX_AXES,
-    MAX_CELLS, MAX_FIELDS, Money, NomenclatureItem, Pattern, PatternAlign, PatternCount, Price, Property, PropertyCode,
-    PropertyType, PropertyTypeWire, PropertyValue, PropertyWire, Query, RegistryWire, RuleAxis, RuleCell, RuleFamily,
-    RuleField, RuleOwner, RuleTable, RuleTableParts, RuleValue, SetEntryWire, SetWire, Slug, Sort, Unit, UnitWire,
+    Answer, Author, AxisDomain, AxisKey, AxisType, AxisValue, Catalogue, CatalogueSource, Column as CatalogueColumn,
+    Currency, FieldType, FolderCode, FolderFilter, FolderSource, FolderWire, FolderWriter, KindCode, KindWire,
+    MAX_AXES, MAX_CELLS, MAX_FIELDS, Money, NomenclatureItem, Pattern, PatternAlign, PatternCount, Price, Property,
+    PropertyCode, PropertyType, PropertyTypeWire, PropertyValue, PropertyWire, Query, RecordFields, RecordOutcome,
+    RecordRequest, RegistryWire, RuleAxis, RuleCell, RuleFamily, RuleField, RuleOwner, RuleTable, RuleTableParts,
+    RuleValue, SetEntryWire, SetWire, Slug, Sort, Unit, UnitWire,
 };
 use egui::{Align, Layout, TextEdit, Ui, vec2};
 use egui_extras::{Column as TableColumn, TableBuilder};
-use model::ItemId;
+use model::{Appearance, ItemId};
 use text::{Lang, Message};
 use units::Length;
 
@@ -131,6 +132,8 @@ struct Draft {
     slug_follows_name: bool,
     /// One value per property the kind accepts.
     values: BTreeMap<PropertyCode, ValueDraft>,
+    /// The render appearance the record wears, when it names one (O46).
+    render_material: Option<Appearance>,
     /// Whether the record is not in the folder yet.
     is_new: bool,
 }
@@ -262,6 +265,8 @@ pub struct CatalogueEditor {
     model_requested: bool,
     /// Whether the person asked to import a hardware set folder (O42).
     set_requested: bool,
+    /// The workshop's render library, for the record card's appearance row (O46).
+    materials: materials::Catalog,
     /// Whether the directory is the bundled starter package, which the window never writes.
     read_only: bool,
     /// The rule table the Registries tab is editing.
@@ -331,6 +336,7 @@ impl CatalogueEditor {
             import_requested: false,
             model_requested: false,
             set_requested: false,
+            materials: materials::Catalog::standard().unwrap_or_default(),
             read_only: false,
             rule: None,
             registry_edit: None,
@@ -503,6 +509,16 @@ impl CatalogueEditor {
         self.read_only
     }
 
+    /// Gives the card the workshop's render library for its appearance row (O46).
+    pub fn set_materials(&mut self, library: materials::Catalog) {
+        self.materials = library;
+    }
+
+    /// The render library the card reads.
+    pub const fn materials(&self) -> &materials::Catalog {
+        &self.materials
+    }
+
     /// The rule table the Registries tab has open, for a test.
     pub fn open_rule(&self) -> Option<&str> {
         self.rule.as_ref().map(|draft| draft.id.as_str())
@@ -551,29 +567,44 @@ impl CatalogueEditor {
         if self.read_only {
             return Err(self.refuse_read_only(lang));
         }
-        let draft = self.draft.as_ref().ok_or_else(|| Message::CataloguePickItem.text(lang))?;
-        let catalogue = self.catalogue.as_ref().ok_or_else(|| Message::CatalogueEmpty.text(lang))?;
-        let item = draft.to_item(catalogue)?;
-        let id = item.id();
-        let package = self
-            .packages
-            .iter()
-            .find(|package| package.id == id.package())
-            .map(|package| (package.folder.clone(), package.read_only))
-            .ok_or_else(|| format!("no connected package carries the id {}", id.serial()))?;
-        if package.1 {
-            let sentence = Message::CataloguePackageReadOnly.with(lang, [package.0.clone()]);
+        let (id, package, read_only, request) = {
+            let draft = self.draft.as_ref().ok_or_else(|| Message::CataloguePickItem.text(lang))?;
+            let catalogue = self.catalogue.as_ref().ok_or_else(|| Message::CatalogueEmpty.text(lang))?;
+            let fields = draft.to_fields(catalogue)?;
+            let id = draft.id;
+            let package = self
+                .packages
+                .iter()
+                .find(|package| package.id == id.package())
+                .map(|package| (package.folder.clone(), package.read_only))
+                .ok_or_else(|| format!("no connected package carries the id {}", id.serial()))?;
+            let request = if draft.is_new {
+                RecordRequest::Create { package: package.0.clone(), kind: draft.kind, id: Some(id), fields }
+            } else {
+                RecordRequest::Edit { id, fields }
+            };
+            (id, package.0, package.1, request)
+        };
+        if read_only {
+            let sentence = Message::CataloguePackageReadOnly.with(lang, [package.clone()]);
             self.status = Some(sentence.clone());
             return Err(sentence);
         }
-        let package = package.0;
-        let mut writer = FolderWriter::open(&self.root).map_err(|error| error.to_string())?;
-        if let Err(refusal) = writer.save_item(&package, &item) {
-            let sentence = refusal.to_string();
-            self.status = Some(sentence.clone());
-            return Err(sentence);
-        }
-        writer.close();
+        let outcome = {
+            let library = &self.materials;
+            Author::at(&self.root).perform(&request, |reference| {
+                materials::MaterialId::new(reference.get()).is_some_and(|id| library.get(id).is_some())
+            })
+        };
+        let id = match outcome {
+            Ok(RecordOutcome::Written(item)) => item.id(),
+            Ok(_) => id,
+            Err(error) => {
+                let sentence = error.to_string();
+                self.status = Some(sentence.clone());
+                return Err(sentence);
+            }
+        };
         self.reload();
         self.select(id);
         if let Some(draft) = self.draft.as_mut() {
@@ -2198,6 +2229,11 @@ impl CatalogueEditor {
             });
         });
         ui.separator();
+        ui.strong(Message::CatalogueAppearance.text(lang));
+        if let Some(changed) = crate::material_slot::appearance(ui, &self.materials, draft.render_material) {
+            draft.render_material = changed;
+        }
+        ui.separator();
         ui.strong(Message::CatalogueModel.text(lang));
         let existing = catalogue.item(draft.id);
         match existing.and_then(|item| item.part()) {
@@ -2347,6 +2383,7 @@ impl Draft {
             folder: None,
             slug_follows_name: true,
             values: Self::values_for(kind, catalogue, &BTreeMap::new()),
+            render_material: None,
             is_new: true,
         }
     }
@@ -2410,12 +2447,13 @@ impl Draft {
             folder: item.folder(),
             slug_follows_name: false,
             values,
+            render_material: item.appearance(),
             is_new,
         }
     }
 
-    /// The record this draft writes, or the sentence that says why it cannot be one.
-    fn to_item(&self, catalogue: &Catalogue) -> Result<NomenclatureItem, String> {
+    /// The fields this draft writes, or the sentence that says why they are not a record.
+    fn to_fields(&self, catalogue: &Catalogue) -> Result<RecordFields, String> {
         let mut props = BTreeMap::new();
         for (code, value) in &self.values {
             let Some(row) = catalogue.properties().get(*code) else { continue };
@@ -2430,14 +2468,31 @@ impl Draft {
             }
             props.insert(*code, value.to_value(row.ty(), number_unit(catalogue, row.ty()))?);
         }
-        let slug = Slug::new(&self.slug).map_err(|error| error.to_string())?;
-        let mut item = NomenclatureItem::new(self.id, self.kind, self.name.clone(), slug, props)
+        let _ = Slug::new(&self.slug).map_err(|error| error.to_string())?;
+        Ok(RecordFields {
+            name: self.name.clone(),
+            slug: self.slug.clone(),
+            folder: self.folder,
+            archived: self.archived,
+            props,
+            render_material: self.render_material,
+        })
+    }
+
+    /// The record this draft writes, or the sentence that says why it cannot be one.
+    fn to_item(&self, catalogue: &Catalogue) -> Result<NomenclatureItem, String> {
+        let fields = self.to_fields(catalogue)?;
+        let slug = Slug::new(&fields.slug).map_err(|error| error.to_string())?;
+        let mut item = NomenclatureItem::new(self.id, self.kind, fields.name, slug, fields.props)
             .map_err(|error| error.to_string())?;
-        if self.archived {
+        if fields.archived {
             item = item.archived();
         }
-        if let Some(folder) = self.folder {
+        if let Some(folder) = fields.folder {
             item = item.filed_in(folder);
+        }
+        if let Some(appearance) = fields.render_material {
+            item = item.with_appearance(appearance);
         }
         Ok(item)
     }
@@ -4559,6 +4614,112 @@ mod tests {
         let refusal = editor.save(Lang::En).expect_err("a 250 mm sheet is not this package's row");
         assert!(refusal.contains("250"), "the sentence names the number: {refusal}");
         assert_eq!(FolderSource::at(&root).revision().expect("a stamp"), before, "nothing was written");
+    }
+
+    #[test]
+    fn the_card_edits_clears_and_names_a_lost_render_appearance() {
+        // O46: a catalogue record names a base and an optional finish from the render library; the
+        // card draws both, the save writes the references, clearing removes them, and a lost number
+        // keeps its id with the danger sentence.
+        let root = folder("catalogue-appearance");
+        let base = model::MaterialRef::new(4).expect("a base material");
+        let finish = model::MaterialRef::new(9).expect("a finish material");
+        let library = materials::Catalog::from(
+            materials::Library::new([
+                materials::Material::of_base(
+                    materials::MaterialId::new(4).expect("an id"),
+                    "Oak veneer",
+                    materials::Base::matte([0.5, 0.4, 0.25]).expect("a base"),
+                )
+                .expect("a material"),
+                materials::Material::new(
+                    materials::MaterialId::new(9).expect("an id"),
+                    "Satin lacquer",
+                    None,
+                    Some(materials::Coat::glossed(85.0).expect("a coat")),
+                )
+                .expect("a material"),
+            ])
+            .expect("a library"),
+        );
+        let mut editor = CatalogueEditor::open(&root);
+        editor.set_materials(library);
+        editor.new_item(Lang::En);
+        {
+            let draft = editor.draft.as_mut().expect("a new record");
+            draft.name = "Oak shelf".to_owned();
+            draft.slug = "oak-shelf".to_owned();
+            draft.values.insert(PropertyCode::new(1).expect("a code"), ValueDraft::Number(18.0));
+            draft.values.insert(PropertyCode::new(2).expect("a code"), ValueDraft::Text("oak".to_owned()));
+            draft.render_material = Some(Appearance::new(base, Some(finish)));
+        }
+        let id = editor.save(Lang::En).expect("the record saves with its appearance");
+        let catalogue = FolderSource::at(&root).snapshot().expect("the folder reloads");
+        let saved = catalogue.item(id).expect("the saved record");
+        assert_eq!(saved.appearance(), Some(Appearance::new(base, Some(finish))));
+        let file = std::fs::read_to_string(root.join("packages/starter/items/sheet-material-1.json"))
+            .expect("the record file");
+        assert!(file.contains("\"render_material\""), "{file}");
+        assert!(file.contains("\"base\": 4") && file.contains("\"finish\": 9"), "{file}");
+
+        let context = egui::Context::default();
+        crate::set_language(&context, Lang::En);
+        let placed = frame(&context, &mut editor, Vec::new());
+        let drawn = words(&placed);
+        for word in ["Render appearance", "Base", "Oak veneer", "Finish", "Satin lacquer"] {
+            assert!(drawn.iter().any(|text| text == word), "the card draws `{word}`: {drawn:?}");
+        }
+        click(&context, &mut editor, &placed, "Oak veneer");
+        let opened = words(&frame(&context, &mut editor, Vec::new()));
+        assert!(
+            opened.iter().any(|text| text == "No material") && opened.iter().any(|text| text == "Satin lacquer"),
+            "the base picker opens onto the clear row and the library's records: {opened:?}"
+        );
+
+        editor.draft.as_mut().expect("the open record").render_material = Some(Appearance::base_only(base));
+        editor.save(Lang::En).expect("clearing the finish saves");
+        let catalogue = FolderSource::at(&root).snapshot().expect("the folder reloads");
+        assert_eq!(
+            catalogue.item(id).and_then(NomenclatureItem::appearance),
+            Some(Appearance::base_only(base)),
+            "the base stays and only the finish is cleared"
+        );
+
+        editor.draft.as_mut().expect("the open record").render_material = None;
+        editor.save(Lang::En).expect("clearing the appearance saves");
+        let catalogue = FolderSource::at(&root).snapshot().expect("the folder reloads");
+        assert_eq!(catalogue.item(id).and_then(NomenclatureItem::appearance), None, "the appearance is cleared");
+
+        let lost = model::MaterialRef::new(99).expect("a lost material");
+        editor.draft.as_mut().expect("the open record").render_material = Some(Appearance::base_only(lost));
+        let drawn = words(&frame(&context, &mut editor, Vec::new()));
+        assert!(drawn.iter().any(|text| text == "Missing material 99"), "{drawn:?}");
+        assert!(drawn.iter().any(|text| text == "The library has no material 99; choose another one."), "{drawn:?}");
+    }
+
+    #[test]
+    fn the_card_save_refuses_a_missing_render_material_by_name() {
+        let root = folder("catalogue-appearance-missing");
+        let mut editor = CatalogueEditor::open(&root);
+        editor.set_materials(materials::Catalog::default());
+        editor.new_item(Lang::En);
+        let context = egui::Context::default();
+        crate::set_language(&context, Lang::En);
+        let blank = words(&frame(&context, &mut editor, Vec::new()));
+        for word in ["Render appearance", "No material", "No finish", "Choose a base material first"] {
+            assert!(blank.iter().any(|text| text == word), "an unset appearance draws `{word}`: {blank:?}");
+        }
+        {
+            let draft = editor.draft.as_mut().expect("a new record");
+            draft.name = "Oak shelf".to_owned();
+            draft.slug = "oak-shelf".to_owned();
+            draft.values.insert(PropertyCode::new(1).expect("a code"), ValueDraft::Number(18.0));
+            draft.render_material = Some(Appearance::base_only(model::MaterialRef::new(7).expect("an id")));
+        }
+        let refusal = editor.save(Lang::En).expect_err("a missing material is refused");
+        assert!(refusal.contains("7") && refusal.contains("base"), "{refusal}");
+        assert_eq!(editor.status(), Some(refusal.as_str()));
+        assert!(!root.join("packages/starter/items/sheet-material-1.json").exists(), "nothing was written");
     }
 
     #[test]

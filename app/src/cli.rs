@@ -21,6 +21,7 @@
 //! a failed write like any other, and the only exit is the caller's `std::process::exit`.
 
 mod assets;
+mod catalogue;
 mod commands;
 mod guide;
 mod inspect;
@@ -59,6 +60,15 @@ pub const USAGE: &str = "\
 usage: z3l                 open the editor
        z3l <scene.z3l>     open the editor on that scene
        z3l catalogue [<folder>]  open the catalogue application
+       z3l catalogue list [--root <folder>] [--kind <slug>] [--name <text>] [--archived]
+       z3l catalogue read <id> [--root <folder>]
+       z3l catalogue create --kind <slug> --name <text> [--package <name>] [--slug <text>]
+                    [--thickness <mm>] [--width <mm>] [--decor <text>]
+                    [--render-material <id>] [--render-finish <id>] [--folder <slug>] [--root <folder>]
+       z3l catalogue edit <id> [--root <folder>] [--name <text>] [--slug <text>]
+                    [--thickness <mm>] [--width <mm>] [--decor <text>]
+                    [--render-material <id>] [--render-finish <id>] [--clear-finish]
+                    [--clear-appearance] [--folder <slug>] [--archived true|false]
        z3l --help          print this text
        z3l --version       print the version, the commit and the file format this build reads
        z3l export <scene.z3l> --out <path> [--format bundle|single] [--no-timestamp]
@@ -141,6 +151,18 @@ usage: z3l                 open the editor
        z3l materials package import <archive.zip> [--name <text>] [--dry-run]
        z3l materials package connect <folder> [--name <text>] [--dry-run]
        z3l materials upgrade [--dry-run]
+
+catalogue opens the workshop's catalogue window, or without a window lists, reads, creates or edits
+records through the same validated writer the window card uses. Lengths are millimetres on the line
+and stored as micrometres; render materials are library ids:
+  --root <folder>    the catalogue directory; the workshop's own when absent
+  list               print matching records as JSON; --kind <slug>, --name <text>, --archived
+  read <id>          print one record as JSON
+  create             --package <name> --kind <slug> --name <text> [--slug <text>]
+                     [--thickness <mm>] [--width <mm>] [--decor <text>] [--folder <slug>]
+  edit <id>          change one record; --name, --slug, --thickness, --width, --decor, --folder,
+                     --archived true|false, --render-material/--render-finish, --clear-finish,
+                     --clear-appearance
 
 export writes an order package from a saved scene without opening a window:
   --out <path>       the package directory for `bundle`, the package file for `single`
@@ -476,6 +498,8 @@ pub enum Command {
     /// The folder is the one the editor watches unless the line names another, so a workshop can hold
     /// two packages side by side and edit one of them.
     Catalogue(Option<PathBuf>),
+    /// List, read, create or edit catalogue records without a window (O46).
+    CatalogueRecord(CatalogueArgs),
     /// Print this text and exit.
     Help(&'static str),
     /// Print the line this build names itself with and exit: the version, the commit it was compiled
@@ -577,6 +601,84 @@ pub enum AssetsAction {
         name: String,
         /// The semantic folder slug.
         folder: String,
+    },
+}
+
+/// One headless `z3l catalogue` request (O46).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CatalogueArgs {
+    /// The catalogue folder, or the workshop's own when absent.
+    pub root: Option<PathBuf>,
+    /// What the verb asks the directory to do.
+    pub action: CatalogueAction,
+}
+
+/// What one headless `z3l catalogue` line does (O46).
+#[derive(Clone, Debug, PartialEq)]
+pub enum CatalogueAction {
+    /// List matching records.
+    List {
+        /// The kind slug to narrow to.
+        kind: Option<String>,
+        /// Text matched against the name, slug and external keys.
+        name: Option<String>,
+        /// Whether retired records are listed beside live ones.
+        archived: bool,
+    },
+    /// Read one record by id.
+    Read {
+        /// The record to read.
+        id: model::ItemId,
+    },
+    /// Create one record in a package.
+    Create {
+        /// The package folder name; the only connected package when absent.
+        package: Option<String>,
+        /// The kind slug.
+        kind: String,
+        /// The name a person reads.
+        name: String,
+        /// The slug inside the kind; derived from the name when absent.
+        slug: Option<String>,
+        /// The thickness in millimetres.
+        thickness: Option<units::Length>,
+        /// The width in millimetres.
+        width: Option<units::Length>,
+        /// The decor text.
+        decor: Option<String>,
+        /// The render material named as the base.
+        material: Option<model::MaterialRef>,
+        /// The render material named over the base.
+        finish: Option<model::MaterialRef>,
+        /// The folder slug the record is filed in.
+        folder: Option<String>,
+    },
+    /// Edit one record.
+    Edit {
+        /// The record to edit.
+        id: model::ItemId,
+        /// A new name.
+        name: Option<String>,
+        /// A new slug.
+        slug: Option<String>,
+        /// A new thickness in millimetres.
+        thickness: Option<units::Length>,
+        /// A new width in millimetres.
+        width: Option<units::Length>,
+        /// New decor text.
+        decor: Option<String>,
+        /// A new render base.
+        material: Option<model::MaterialRef>,
+        /// A new render finish.
+        finish: Option<model::MaterialRef>,
+        /// Whether to clear the finish while keeping the base.
+        clear_finish: bool,
+        /// Whether to clear the whole render appearance.
+        clear_appearance: bool,
+        /// The folder slug the record is filed in.
+        folder: Option<String>,
+        /// Whether the record is retired from production.
+        archived: Option<bool>,
     },
 }
 
@@ -922,7 +1024,7 @@ pub enum CliError {
     Usage(String),
     /// The scene file a headless command read or wrote cannot be parsed.
     Scene(SceneFileError),
-    /// The default catalogue a new session starts from cannot be built.
+    /// The catalogue directory, or the default catalogue a new session starts from, cannot be read.
     Catalog(String),
     /// The package cannot be built or written.
     Export(ExportError),
@@ -1101,17 +1203,137 @@ fn assets_args(args: &[String]) -> Result<Command, CliError> {
     }
 }
 
-/// Reads the words after `catalogue`: no folder, or exactly one.
+/// Reads the words after `catalogue`: the window over one folder, or a headless verb (O46).
 fn catalogue_args(args: &[String]) -> Result<Command, CliError> {
-    let mut words = args.iter();
-    let Some(folder) = words.next() else { return Ok(Command::Catalogue(None)) };
-    if folder.starts_with('-') {
-        return Err(CliError::Usage(format!("`{folder}` is not a catalogue option; run `z3l --help`")));
+    let Some(first) = args.first().map(String::as_str) else { return Ok(Command::Catalogue(None)) };
+    match first {
+        "-h" | "--help" => Ok(Command::Help(USAGE)),
+        "list" | "read" | "create" | "edit" => Ok(Command::CatalogueRecord(catalogue_record_args(first, &args[1..])?)),
+        folder if folder.starts_with('-') => {
+            Err(CliError::Usage(format!("`{folder}` is not a catalogue option; run `z3l --help`")))
+        }
+        folder => {
+            if let Some(extra) = args.get(1) {
+                return Err(CliError::Usage(format!(
+                    "the catalogue application opens one folder, so `{extra}` has no place"
+                )));
+            }
+            Ok(Command::Catalogue(Some(PathBuf::from(folder))))
+        }
     }
-    if let Some(extra) = words.next() {
-        return Err(CliError::Usage(format!("the catalogue application opens one folder, so `{extra}` has no place")));
+}
+
+/// Parses one headless `z3l catalogue list|read|create|edit` line (O46).
+fn catalogue_record_args(verb: &str, args: &[String]) -> Result<CatalogueArgs, CliError> {
+    let mut words = Words::new(args);
+    let mut root = None;
+    let mut kind = None;
+    let mut name = None;
+    let mut slug = None;
+    let mut text = None;
+    let mut archived_flag = false;
+    let mut archived = None;
+    let mut thickness = None;
+    let mut width = None;
+    let mut decor = None;
+    let mut material = None;
+    let mut finish = None;
+    let mut clear_finish = false;
+    let mut clear_appearance = false;
+    let mut folder = None;
+    let mut package = None;
+    let mut id: Option<model::ItemId> = None;
+    if matches!(verb, "read" | "edit") {
+        let raw = words.positional("catalogue", "a record id")?;
+        id = Some(
+            raw.parse::<model::ItemId>()
+                .map_err(|error| CliError::Usage(format!("`{raw}` is not a record id: {error}")))?,
+        );
     }
-    Ok(Command::Catalogue(Some(PathBuf::from(folder))))
+    while let Some(word) = words.next() {
+        match word {
+            "--root" => root = Some(PathBuf::from(words.value("--root")?)),
+            "--kind" if verb == "list" || verb == "create" => {
+                kind = Some(words.value("--kind")?.to_owned());
+            }
+            "--name" if verb == "list" || verb == "create" || verb == "edit" => {
+                name = Some(words.value("--name")?.to_owned());
+            }
+            "--slug" if verb == "create" || verb == "edit" => slug = Some(words.value("--slug")?.to_owned()),
+            "--text" if verb == "list" => text = Some(words.value("--text")?.to_owned()),
+            "--archived" if verb == "list" => archived_flag = true,
+            "--archived" if verb == "edit" => {
+                archived = Some(parse_bool(words.value("--archived")?, "--archived")?);
+            }
+            "--thickness" if verb == "create" || verb == "edit" => {
+                thickness = Some(parse_millimetres(words.value("--thickness")?, "--thickness")?);
+            }
+            "--width" if verb == "create" || verb == "edit" => {
+                width = Some(parse_millimetres(words.value("--width")?, "--width")?);
+            }
+            "--decor" if verb == "create" || verb == "edit" => decor = Some(words.value("--decor")?.to_owned()),
+            "--material" | "--render-material" if verb == "create" || verb == "edit" => {
+                let flag = word;
+                material = Some(parse_render_material(words.value(flag)?, flag)?);
+            }
+            "--finish" | "--render-finish" if verb == "create" || verb == "edit" => {
+                let flag = word;
+                finish = Some(parse_render_material(words.value(flag)?, flag)?);
+            }
+            "--clear-finish" if verb == "edit" => clear_finish = true,
+            "--clear-appearance" if verb == "edit" => clear_appearance = true,
+            "--folder" if verb == "create" || verb == "edit" => folder = Some(words.value("--folder")?.to_owned()),
+            "--package" if verb == "create" => package = Some(words.value("--package")?.to_owned()),
+            other => {
+                return Err(CliError::Usage(format!("`{other}` is not a `catalogue {verb}` option; run `z3l --help`")));
+            }
+        }
+    }
+    let action = match verb {
+        "list" => CatalogueAction::List { kind, name: name.or(text), archived: archived_flag },
+        "read" => CatalogueAction::Read {
+            id: id.ok_or_else(|| CliError::Usage("`catalogue read` needs a record id".to_owned()))?,
+        },
+        "create" => {
+            let kind = kind.ok_or_else(|| CliError::Usage("`catalogue create` needs `--kind <slug>`".to_owned()))?;
+            let name = name.ok_or_else(|| CliError::Usage("`catalogue create` needs `--name <text>`".to_owned()))?;
+            CatalogueAction::Create { package, kind, name, slug, thickness, width, decor, material, finish, folder }
+        }
+        "edit" => {
+            if clear_appearance && (material.is_some() || finish.is_some() || clear_finish) {
+                return Err(CliError::Usage(
+                    "`--clear-appearance` cannot be combined with a render material or `--clear-finish`".to_owned(),
+                ));
+            }
+            if clear_finish && finish.is_some() {
+                return Err(CliError::Usage("`--clear-finish` and `--finish` name two finishes".to_owned()));
+            }
+            CatalogueAction::Edit {
+                id: id.ok_or_else(|| CliError::Usage("`catalogue edit` needs a record id".to_owned()))?,
+                name,
+                slug,
+                thickness,
+                width,
+                decor,
+                material,
+                finish,
+                clear_finish,
+                clear_appearance,
+                folder,
+                archived,
+            }
+        }
+        other => return Err(CliError::Usage(format!("`catalogue {other}` is not a catalogue verb"))),
+    };
+    Ok(CatalogueArgs { root, action })
+}
+
+/// Reads one non-zero render material id a catalogue flag names.
+fn parse_render_material(text: &str, flag: &str) -> Result<model::MaterialRef, CliError> {
+    let id = text
+        .parse::<u32>()
+        .map_err(|_| CliError::Usage(format!("`{flag}` takes a whole material id, and `{text}` is not one")))?;
+    model::MaterialRef::new(id).ok_or_else(|| CliError::Usage(format!("`{flag}` takes a non-zero material id")))
 }
 
 /// Reads the whole line of a window run: exactly one scene path and nothing else.
@@ -3059,6 +3281,10 @@ pub fn run(command: &Command) -> Option<i32> {
         Command::Window => None,
         Command::Scene(_) => None,
         Command::Catalogue(_) => None,
+        Command::CatalogueRecord(args) => Some(match catalogue::perform(args) {
+            Ok(report) => print_stdout(&(report + "\n")),
+            Err(error) => fail(&error, EXIT_FAILED),
+        }),
         Command::Help(text) => Some(print_stdout(text)),
         Command::Version => Some(print_stdout(&(build_info::line() + "\n"))),
         Command::Export(args) => Some(match export(args) {

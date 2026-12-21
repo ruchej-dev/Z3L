@@ -30,6 +30,7 @@
     clippy::unreachable
 )]
 
+mod author;
 mod axes;
 mod catalogue;
 mod error;
@@ -59,6 +60,7 @@ mod view;
 mod wire;
 mod write;
 
+pub use author::{Author, RecordFields, RecordOutcome, RecordRequest};
 pub use axes::{Axis, AxisCode, AxisRegistry};
 pub use catalogue::{Answer, Catalogue, Column, FolderFilter, Query, Registries, Sort};
 pub use error::CatalogError;
