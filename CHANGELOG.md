@@ -44,6 +44,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- Saved render pictures (PNG, PNG16 and TIFF16) carry their render parameters and build version inside the file, and `z3l render-info <picture>` prints them (Y47, ADR 0389).
+
 - A bent panel is now its own node entity, class `10.16`, with a validated K3 bend form — bent wall (two straight legs joined by an arc: L1/L2, angle A, radius R, width W, symmetric, bend axis, concave) or chord-arc (chord C, sagitta H, width W, shift T, bend axis, concave) — wrapping the developed flat panel body so thickness, faces and edges, material, banding, cutouts and order counts remain panel properties; the straight panel loses its bend field and toggle, and the Furniture Panels group gains a Bent panel ribbon cell with the `scene/bent` icon, palette command `panel.bent.create`, and a bent-only card editing the form through `panel.bent.set` (U218, ADR 0386, supersedes ADR 0346).
 
 - Contact planes now catch a moving piece through scored candidate pairs: the Move and Rotate tools gain `Consider contact planes` switches (in the floating tool line and Settings › View), the active source/target pair is highlighted as quiet depth-tested planes within a 48 pt catch radius and a 28 % hysteresis, Tab/Shift+Tab or marker clicks cycle rivals, a tie waits for the pointer, and a drop writes one `node.contact.place` in one undo; Rotate keeps a bound item spinning only about its normal and magnetically snaps an unbound piece to a nearby opposing plane within 15°, while the Furniture ribbon gains a *Mate by contact* cell (`contact.mate`, `scene/contact-mate`) that picks a source then target plane with deterministic same-direction flip or minimal arc (U217, ADR 0385).
@@ -820,6 +822,10 @@ already says what happened; history before this file is `git log --oneline`.
   record's numbers stay (O2, ADR 0259).
 
 ### Fixed
+
+- Bright indirect firefly specks on the etalon render are suppressed by the filter's uncertainty guard, while converged highlights stay crisp (Y45, ADR 0388).
+
+- The HDRI environment choice stays selected and its path field keeps edits until Apply (Y46).
 
 - A window with a non-rectangular or mullioned opening now samples its real aperture as a triangulated mesh of up to eight triangles by its own area distribution instead of only an inscribed rectangle, so the area behind the mullions is lit through the portal strategy and its variance drops, while a fine grid past the triangle cap keeps the inscribed rectangle fallback and rectangular windows keep the same sampling and picture (Y42, ADR 0377).
 

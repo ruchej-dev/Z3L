@@ -386,6 +386,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `map:render-material-libraries` | map | Render material libraries | `plan/map.md` |
 | `map:render-material-library-list` | map | Render material library list | `plan/map.md` |
 | `map:render-material-of-a-node` | map | Render material of a node | `plan/map.md` |
+| `map:render-metadata-embedded-in-saved-pictures` | map | Render metadata embedded in saved pictures | `plan/map.md` |
 | `map:render-place-a-mode-of-the-scene-tab` | map | Render place (a mode of the scene tab) | `plan/map.md` |
 | `map:render-quality-reference-bench` | map | Render quality reference bench | `plan/map.md` |
 | `map:render-time-budget-and-split-light` | map | Render time budget and split light | `plan/map.md` |
@@ -822,6 +823,8 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `adr:0385` | adr | 0385. Contact planes snap as scored candidate pairs with hysteresis and an explicit mate tool | `docs/decisions/0385-contact-planes-snap-as-scored-candidate-pairs-with-hysteresis-and-an-explicit-mate-tool.md` |
 | `adr:0386` | adr | 0386. A bent panel is its own entity with a validated bend form | `docs/decisions/0386-a-bent-panel-is-its-own-entity-with-a-validated-bend-form.md` |
 | `adr:0387` | adr | 0387. The Render place is a hierarchy, and a viewport leaf can be a live render pane | `docs/decisions/0387-the-render-place-is-a-hierarchy-and-a-leaf-can-be-a-live-pane.md` |
+| `adr:0388` | adr | 0388. A firefly is an uncertain spike above four times its local median | `docs/decisions/0388-a-firefly-is-an-uncertain-spike-above-four-times-its-local-median.md` |
+| `adr:0389` | adr | 0389 — A saved render carries its parameters inside the picture | `docs/decisions/0389-a-saved-render-carries-its-parameters-inside-the-picture.md` |
 | `domain:basis-file` | domain | The Basis-Mebelshchik files: container, documents and the objects they carry | `docs/domain/basis-file.md` |
 | `domain:basis-file#contours-and-trajectories` | domain | Contours and trajectories | `docs/domain/basis-file.md` |
 | `domain:basis-file#materials-the-catalogue-and-the-library-set` | domain | Materials, the catalogue and the library set | `docs/domain/basis-file.md` |

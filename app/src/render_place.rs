@@ -39,7 +39,10 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use eframe::egui_wgpu;
 use eframe::wgpu;
-use r#final::{Curve, Image, Input, Look as Grade, Progress, Settings as RenderSettings, Snapshot, Snapshots, Tracer};
+use r#final::{
+    Curve, Image, Input, Look as Grade, Progress, RenderMetadata, Settings as RenderSettings, Snapshot, Snapshots,
+    Tracer,
+};
 
 use ui::render_page::{
     Bounds, CameraChoice, FrameRect, LookCurve, Picture, PictureFrame, PictureMode, PictureView, Run, Saved, Settings,
@@ -68,6 +71,8 @@ struct Job {
     inner: Option<[u32; 4]>,
     /// Which rectangle of the render frame this run's output covers (Y44).
     frame: PictureFrame,
+    /// The record this run's saved picture carries; samples and size are filled when it finishes (Y47).
+    metadata: RenderMetadata,
 }
 
 /// One worker's setup, passed as one value so the spawn call stays readable.
@@ -129,6 +134,8 @@ struct Kept {
     display_filtered: Image,
     /// Where the picture's pixels sit inside the render frame (Y44).
     frame: PictureFrame,
+    /// The run's render record, updated with the saved exposure, look and denoise blend (Y47).
+    metadata: RenderMetadata,
 }
 
 /// One scene light's kept-mix state (Y27): whether it contributes, its strength as a multiplier
@@ -442,7 +449,8 @@ impl RenderPlace {
         };
         let (display_raw, display_filtered) = (raw.image().clone(), filtered.image().clone());
         let frame = kept.frame;
-        self.kept = Some(Kept { pictures, display_raw, display_filtered, frame });
+        let metadata = kept.metadata.clone();
+        self.kept = Some(Kept { pictures, display_raw, display_filtered, frame, metadata });
         self.saved = None;
         if let Some(state) = render_state {
             self.show_finished(state);
@@ -925,12 +933,18 @@ impl RenderPlace {
             return true;
         };
         self.saved = Some(match image {
-            Ok(image) => match r#final::save_with_format(&image, exposure, &grade, format, &path) {
-                Ok(()) => {
-                    self.settings.save_path = path.display().to_string();
-                    Saved::Written(path)
+            Ok(image) => match self.save_metadata(&image) {
+                Some(mut metadata) => {
+                    metadata.format = format;
+                    match r#final::save_with_format_metadata(&image, exposure, &grade, format, &metadata, &path) {
+                        Ok(()) => {
+                            self.settings.save_path = path.display().to_string();
+                            Saved::Written(path)
+                        }
+                        Err(reason) => Saved::Refused(reason.to_string()),
+                    }
                 }
-                Err(reason) => Saved::Refused(reason.to_string()),
+                None => Saved::Refused("there is no finished picture to save yet".to_owned()),
             },
             Err(reason) => Saved::Refused(reason),
         });
@@ -962,6 +976,25 @@ impl RenderPlace {
             .filter(|parent| !parent.as_os_str().is_empty())
             .map(std::path::Path::to_path_buf)
             .or_else(|| if path.is_file() { None } else { Some(path) })
+    }
+
+    /// The render record for the picture `image` that a save writes now: the run's own settings plus
+    /// the exposure, look and denoise blend the page has moved since (Y47).
+    fn save_metadata(&self, image: &Image) -> Option<RenderMetadata> {
+        let kept = self.kept.as_ref()?;
+        let mut metadata = kept.metadata.clone();
+        metadata.format = r#final::Format::Png8;
+        metadata.width = image.width();
+        metadata.height = image.height();
+        metadata.samples = kept.pictures.samples_taken();
+        let look = self.grade();
+        let noise = self.noise_look();
+        Some(
+            metadata
+                .with_exposure(self.settings.exposure)
+                .with_look(&look)
+                .with_denoise_applied(noise.denoise, noise.blend()),
+        )
     }
 
     /// Reports a refusal the place made before a thread was started, so the page prints it.
@@ -1046,6 +1079,7 @@ impl RenderPlace {
         let Some(job) = self.job.take() else { return false };
         let cancelled = Self::run_of(&job);
         let frame = job.frame;
+        let mut job_metadata = job.metadata;
         let was_cancelled = job.progress.cancelled();
         let mut changed = false;
         match job.thread.join() {
@@ -1089,7 +1123,16 @@ impl RenderPlace {
                                 // one so the Scene lights rows return to the scene's own lamps (Y27).
                                 self.mix =
                                     pictures.has_mix().then(|| MixState::new(pictures.mix_ids(), &self.light_bases));
-                                self.kept = Some(Kept { pictures, display_raw, display_filtered, frame });
+                                job_metadata.samples = pictures.samples_taken();
+                                job_metadata.width = pictures.raw().width();
+                                job_metadata.height = pictures.raw().height();
+                                self.kept = Some(Kept {
+                                    pictures,
+                                    display_raw,
+                                    display_filtered,
+                                    frame,
+                                    metadata: job_metadata,
+                                });
                                 self.saved = None;
                                 self.finished = Stage::Done(run);
                                 if let Some(state) = state {
@@ -1341,6 +1384,40 @@ impl RenderPlace {
         // The page speaks percent of a white room and the render speaks linear radiance: the one
         // place the two vocabularies meet is here.
         let settings = self.render_settings(request)?;
+        let area = match self.settings.area {
+            ui::render_page::RenderArea::Full => "full",
+            ui::render_page::RenderArea::Crop => "crop",
+            ui::render_page::RenderArea::Region => "region",
+        };
+        let region =
+            (self.settings.area == ui::render_page::RenderArea::Region).then_some(self.settings.region).flatten();
+        let camera_kind = if self.free_camera.is_some() {
+            "free"
+        } else {
+            match self.camera_choice {
+                Some(CameraChoice::Camera(_)) => "scene",
+                Some(CameraChoice::View) => "view",
+                None => "scene",
+            }
+        };
+        let environment = self
+            .environment_key
+            .as_ref()
+            .map(|(_, environment)| environment.clone())
+            .unwrap_or(model::Environment::None);
+        let metadata = crate::cli::render::metadata_of(
+            &settings,
+            request.samples(),
+            r#final::Format::Png8,
+            &self.grade(),
+            camera,
+            camera_kind,
+            &environment,
+            &plan,
+            area,
+            region,
+            revision,
+        );
         let progress = Arc::new(Progress::new(request.samples()));
         let snapshots = Arc::new(Snapshots::new());
         let spawned = self.spawn_run(RunThread {
@@ -1370,6 +1447,7 @@ impl RenderPlace {
                     started: Instant::now(),
                     inner,
                     frame: picture_frame,
+                    metadata,
                 });
                 Ok(())
             }
@@ -1405,6 +1483,8 @@ impl RenderPlace {
         let picture_frame = PictureFrame::full(self.settings.width.max(1), self.settings.height.max(1));
         let request = r#final::Request::new(width, height, DRAFT_SAMPLES).map_err(|error| error.to_string())?;
         let settings = self.draft_settings(request)?;
+        let metadata =
+            RenderMetadata::from_settings(&settings, request.samples(), r#final::Format::Png8, &self.grade());
         let progress = Arc::new(Progress::new(request.samples()));
         let snapshots = Arc::new(Snapshots::new());
         let spawned = self.spawn_run(RunThread {
@@ -1432,6 +1512,7 @@ impl RenderPlace {
                     started: Instant::now(),
                     inner: None,
                     frame: picture_frame,
+                    metadata,
                 });
                 Ok(())
             }
@@ -1620,6 +1701,7 @@ mod tests {
             started: Instant::now(),
             inner: None,
             frame: PictureFrame::full(8, 8),
+            metadata: test_metadata(),
         });
         let due = Instant::now() + Duration::from_secs(1);
         assert!(place.has_pending_draft());
@@ -1653,6 +1735,7 @@ mod tests {
             started: Instant::now(),
             inner: None,
             frame: PictureFrame::full(8, 8),
+            metadata: test_metadata(),
         });
         let due = settled + FULL_REDRAW_DELAY + Duration::from_millis(1);
         assert!(place.has_pending_re_render());
@@ -1844,6 +1927,13 @@ mod tests {
         (frame, camera)
     }
 
+    /// A minimal valid render record for the tests that hold a job or a picture without tracing one.
+    fn test_metadata() -> RenderMetadata {
+        let request = r#final::Request::new(16, 16, 1).expect("a request");
+        let settings = RenderSettings::new(request, 1.0).expect("settings");
+        RenderMetadata::from_settings(&settings, 1, r#final::Format::Png8, &Grade::new())
+    }
+
     /// Holds a small finished pair in `place`, as a run would, for a test of the place's own state.
     fn hold(place: &mut RenderPlace) {
         let image = Image::new(8, 8).expect("a small image");
@@ -1852,6 +1942,7 @@ mod tests {
             display_raw: image.clone(),
             display_filtered: image,
             frame: PictureFrame::full(8, 8),
+            metadata: test_metadata(),
         });
     }
 
@@ -1897,11 +1988,21 @@ mod tests {
         assert!(bytes.len() > 100, "a PNG is not empty: {}", bytes.len());
         assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n", "the file is a PNG");
         let kept = place.finished_image().expect("the place keeps the finished pair").expect("the pair blends");
+        let grade = place.grade();
+        let metadata = place.save_metadata(&kept).expect("the save has a render record");
         assert_eq!(
             bytes,
-            r#final::image::encode_png(&kept, place.settings.exposure).expect("the kept image encodes"),
-            "the file is the kept image, toned with the exposure the page shows"
+            r#final::image::encode_png_with_metadata(&kept, place.settings.exposure, &grade, &metadata)
+                .expect("the kept image encodes"),
+            "the file is the kept image, toned with the exposure the page shows, with its metadata"
         );
+        let embedded = r#final::read_image_metadata(&path).expect("reads").expect("the saved PNG carries its record");
+        assert_eq!(embedded, metadata, "the file carries the record the place built");
+        assert_eq!((embedded.width, embedded.height, embedded.samples), (48, 32, 2));
+        assert_eq!(embedded.exposure, 2.0, "the record says the exposure the file was toned at");
+        assert_eq!(embedded.app_version, crate::build_info::VERSION);
+        assert_eq!(embedded.camera.kind, "scene");
+        assert_eq!((embedded.area.as_str(), embedded.crop), ("full", None));
         let second = directory.join("second.png");
         place.settings.exposure = 4.0;
         assert!(place.save(second.clone()));
@@ -2076,11 +2177,15 @@ mod tests {
         assert_ne!(place.shown.as_ref().expect("shown").image, shown_filtered, "the shown picture changed");
         let off_path = directory.join("off.png");
         assert!(place.save(off_path.clone()));
+        let off_metadata = place.save_metadata(&raw).expect("the raw record");
         assert_eq!(
             std::fs::read(&off_path).expect("the saved file"),
-            r#final::image::encode_png(&raw, exposure).expect("the raw picture encodes"),
+            r#final::image::encode_png_with_metadata(&raw, exposure, &Grade::new(), &off_metadata)
+                .expect("the raw picture encodes"),
             "off saves the samples themselves"
         );
+        let off_record = r#final::read_image_metadata(&off_path).expect("reads").expect("record");
+        assert!(!off_record.denoise && off_record.denoise_strength == 0.0, "the record says the filter was off");
 
         // On at 100 percent is the filtered picture; the midpoint is the exact blend of the pair.
         place.settings.denoise = true;
@@ -2089,22 +2194,30 @@ mod tests {
         assert!(!place.is_running());
         let on_path = directory.join("on.png");
         assert!(place.save(on_path.clone()));
+        let on_metadata = place.save_metadata(&filtered).expect("the filtered record");
         assert_eq!(
             std::fs::read(&on_path).expect("the saved file"),
-            r#final::image::encode_png(&filtered, exposure).expect("the filtered picture encodes"),
+            r#final::image::encode_png_with_metadata(&filtered, exposure, &Grade::new(), &on_metadata)
+                .expect("the filtered picture encodes"),
             "on at 100 percent saves the filtered picture"
         );
+        let on_record = r#final::read_image_metadata(&on_path).expect("reads").expect("record");
+        assert!(on_record.denoise && on_record.denoise_strength == 1.0, "the record says the filter was full");
         place.settings.denoise_strength = 50.0;
         assert!(place.poll(&ctx, Some(&state)), "the strength re-toned the picture");
         assert!(!place.is_running(), "a strength change traces no sample");
         let half = r#final::blend(&raw, &filtered, 0.5).expect("the midpoint blend");
         let half_path = directory.join("half.png");
         assert!(place.save(half_path.clone()));
+        let half_metadata = place.save_metadata(&half).expect("the midpoint record");
         assert_eq!(
             std::fs::read(&half_path).expect("the saved file"),
-            r#final::image::encode_png(&half, exposure).expect("the midpoint encodes"),
+            r#final::image::encode_png_with_metadata(&half, exposure, &Grade::new(), &half_metadata)
+                .expect("the midpoint encodes"),
             "the midpoint saves exactly the blend of the pair"
         );
+        let half_record = r#final::read_image_metadata(&half_path).expect("reads").expect("record");
+        assert!(half_record.denoise && (half_record.denoise_strength - 0.5).abs() < f32::EPSILON);
         assert_ne!(place.shown.as_ref().expect("shown").image, shown_filtered, "the midpoint is its own picture");
         assert!(!place.poll(&ctx, Some(&state)), "an unchanged look is not a second tone");
         place.release(&state);
@@ -2227,10 +2340,12 @@ mod tests {
         let exposure = place.settings.exposure;
         let neutral_path = directory.join("neutral.png");
         assert!(place.save(neutral_path.clone()));
+        let neutral_metadata = place.save_metadata(&kept).expect("the neutral record");
         assert_eq!(
             std::fs::read(&neutral_path).expect("the saved file"),
-            r#final::image::encode_png(&kept, exposure).expect("the neutral picture encodes"),
-            "the defaults reproduce today's picture byte for byte"
+            r#final::image::encode_png_with_metadata(&kept, exposure, &Grade::new(), &neutral_metadata)
+                .expect("the neutral picture encodes"),
+            "the defaults reproduce today's picture byte for byte, record included"
         );
         let before = place.shown.as_ref().expect("shown").image.clone();
         place.settings.look_curve = LookCurve::Agx;
@@ -2245,10 +2360,17 @@ mod tests {
         let graded_path = directory.join("graded.png");
         assert!(place.save(graded_path.clone()));
         let saved = std::fs::read(&graded_path).expect("the graded file");
+        let graded_metadata = place.save_metadata(&kept).expect("the graded record");
         assert_eq!(
             saved,
-            r#final::image::encode_png_with(&kept, exposure, &grade).expect("the graded picture encodes"),
-            "the saved PNG is the kept picture toned with the look"
+            r#final::image::encode_png_with_metadata(&kept, exposure, &grade, &graded_metadata)
+                .expect("the graded picture encodes"),
+            "the saved PNG is the kept picture toned with the look and its record"
+        );
+        assert_eq!(
+            r#final::read_image_metadata(&graded_path).expect("reads").expect("record").look_curve,
+            "agx",
+            "the record says the look the file was toned with"
         );
         assert_ne!(saved, std::fs::read(&neutral_path).expect("the neutral file"));
         // The displayed snapshot applies the same grade to the same picture the file is written of.
@@ -2302,6 +2424,7 @@ mod tests {
             started: Instant::now(),
             inner: None,
             frame: PictureFrame::full(8, 8),
+            metadata: test_metadata(),
         });
         while place.job.as_ref().is_some_and(|job| !job.thread.is_finished()) {
             std::thread::sleep(Duration::from_millis(1));
