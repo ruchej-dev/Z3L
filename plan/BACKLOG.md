@@ -87,26 +87,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    xtask ci green.
   `files: app/src/chat.rs,crates/ui/src/theme.rs,crates/text/src/messages.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
 
-- `[ ]` **Y67** GPU Scene Cache: profile reloads, cache by geometry/material/light/camera revisions with selective invalidation and zero BVH rebuild on camera rotation
-  Why: Expert analysis docs/research/render-performance-Y64-Y68.md (Y67 P2: GPU Scene Cache):
-   repeated geometry/BVH/pipeline/bind-group/texture uploads may be happening during live
-   rendering and camera movement; the analysis requires measuring what is re-uploaded/rebuilt
-   before assuming a fix, especially ensuring camera rotation does not rebuild the BVH.
-  Shape: Per docs/research/render-performance-Y64-Y68.md Y67: profile and measure repeated
-   uploads of geometry, BVH, pipelines, bind groups and textures across frames/renders before
-   claiming any reload is proven; make camera movement reuse the cached scene/BVH (camera
-   changes must not rebuild the BVH); cache resources keyed by independent revisions for
-   geometry, materials, lighting and camera; invalidate only the affected resources; add
-   measurements and tests proving camera rotation causes 0 BVH rebuilds and that
-   geometry/material/light changes invalidate only what changed; preserve Y54–Y62 fixes and
-   Y64–Y66 behavior; record findings/timings in docs/performance.md and the note.
-  Done: Profiling establishes what was actually re-uploaded/rebuilt; the GPU scene cache is
-   keyed by geometry/material/light/camera revisions with targeted invalidation so
-   rotating/moving the camera rebuilds the BVH 0 times and reuses pipelines/bind
-   groups/textures; unnecessary uploads are removed without changing rendered output; tests and
-   measured numbers (0 BVH rebuilds on camera rotation, throughput loss ≤5–10% where relevant)
-   are recorded in docs/performance.md and the note; cargo xtask ci is green.
-  `files: crates/final/src/gpu/mod.rs,crates/final/src/gpu/layout.rs,crates/final/src/job.rs,crates/final/src/lib.rs,crates/final/src/device_tests.rs,app/src/scene_build.rs,app/src/document.rs,docs/performance.md,docs/research/render-performance-Y64-Y68.md`
 - `[ ]` **Y68** Adaptive Interactive Preview: 320-480 px interactive, 480-960 px progressive and full-quality explicit final, with Interactive/Balanced/Maximum performance modes
   Why: Expert analysis docs/research/render-performance-Y64-Y68.md (Y68 P3: Adaptive
    Interactive Preview): a live pane currently renders one fixed heavy/full quality, so
@@ -542,6 +522,27 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/ui/src/render_page.rs,app/src/render_place.rs,app/src/main.rs,crates/text/src/messages.rs,.pi/skills/ui-design/references/surfaces.md,.pi/skills/ui-design/references/render-screen.md,app/src/ui_shots.rs,app/src/frame_tests.rs,docs/decisions`
 
 ## Done
+
+- `[x]` **Y67** GPU Scene Cache: profile reloads, cache by geometry/material/light/camera revisions with selective invalidation and zero BVH rebuild on camera rotation
+  Why: Expert analysis docs/research/render-performance-Y64-Y68.md (Y67 P2: GPU Scene Cache):
+   repeated geometry/BVH/pipeline/bind-group/texture uploads may be happening during live
+   rendering and camera movement; the analysis requires measuring what is re-uploaded/rebuilt
+   before assuming a fix, especially ensuring camera rotation does not rebuild the BVH.
+  Shape: Per docs/research/render-performance-Y64-Y68.md Y67: profile and measure repeated
+   uploads of geometry, BVH, pipelines, bind groups and textures across frames/renders before
+   claiming any reload is proven; make camera movement reuse the cached scene/BVH (camera
+   changes must not rebuild the BVH); cache resources keyed by independent revisions for
+   geometry, materials, lighting and camera; invalidate only the affected resources; add
+   measurements and tests proving camera rotation causes 0 BVH rebuilds and that
+   geometry/material/light changes invalidate only what changed; preserve Y54–Y62 fixes and
+   Y64–Y66 behavior; record findings/timings in docs/performance.md and the note.
+  Done: Profiling establishes what was actually re-uploaded/rebuilt; the GPU scene cache is
+   keyed by geometry/material/light/camera revisions with targeted invalidation so
+   rotating/moving the camera rebuilds the BVH 0 times and reuses pipelines/bind
+   groups/textures; unnecessary uploads are removed without changing rendered output; tests and
+   measured numbers (0 BVH rebuilds on camera rotation, throughput loss ≤5–10% where relevant)
+   are recorded in docs/performance.md and the note; cargo xtask ci is green.
+  `files: crates/final/src/gpu/mod.rs,crates/final/src/gpu/layout.rs,crates/final/src/job.rs,crates/final/src/lib.rs,crates/final/src/device_tests.rs,app/src/scene_build.rs,app/src/document.rs,docs/performance.md,docs/research/render-performance-Y64-Y68.md` — `5d0b2b1`
 
 - `[x]` **O50** Nomenclature Registries P2 simplification: human labels and localized types, pickers/chips instead of CSV codes, technical registries out of the way, read-only creation hidden (spec first)
   Why: P2 Registries simplification findings from the nomenclature application audit
