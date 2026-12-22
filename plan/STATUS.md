@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=- state=idle base=88cd6422651ad0830d910fa3b36627321f8d6588 updated=2026-12-22
+STATE: milestone=M7 phase=T task=- state=idle base=73fa60ddfe8401a7dbf190b48fdf6baed7d5aa8a updated=2026-12-22
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L import=I core=A,B,C,D,E,F,G,H,K,M,N,P,R,S,T,U,V,W,X
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -51,7 +51,7 @@ Materials and Look sections, a framed picture on a backdrop, status-strip progre
 Draft/Rendering/Settled badges and an empty state, and any viewport leaf can be switched to an
 independent live Render pane while the other leaves keep editing (U219, ADR 0387). A photon map
 behind `--photon-map` gathers diffuse indirect light and glass and metal caustics at low samples,
-off by default (Y26, ADR 0348).
+off by default (Y26, ADR 0348). J45 bounds phases and idle reads, logs failures, Stop aborts.
 
 ## Next
 

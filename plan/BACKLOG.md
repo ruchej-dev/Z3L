@@ -394,35 +394,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    compatibility and the material create → open Materials → switch tab → select/show/highlight
    scenario; EN/RU messages and cargo xtask ci are green.
   `files: crates/mcp/src/tools.rs,crates/mcp/src/openai.rs,crates/mcp/src/server.rs,crates/mcp/src/lib.rs,crates/mcp/src/reads.rs,app/src/main.rs,crates/text/src/messages.rs,app/src/frame_tests.rs`
-- `[ ]` **J45** OpenAI client timeouts: no global 3-min limit on streaming responses, separate connect/idle timeouts, distinct error messages and logged backend failures
-  Why: Agent-stop diagnosis: the error "https://opencode.ai/inference/go/v1 cut the answer
-   short: timeout: global" is not from the gateway but from our client. In
-   crates/mcp/src/openai.rs REQUEST_TIMEOUT = 180s is passed to agent(timeout) as
-   ureq::Agent::config_builder().timeout_global(Some(timeout)); timeout_global limits the
-   entire request including reading the streaming body, and read_stream wraps the read error as
-   "cut the answer short". Any long answer/stream/tool-call sequence over 3 minutes is cut off
-   by our timeout and looks like the agent stopped; the error is also not written to
-   ~/.config/z3l/z3l.log (log has only materials/start).
-  Shape: Fix the OpenAI-compatible client timeout and diagnostics (coordinated with J46): for
-   chat completions/streaming do not apply a global timeout to the whole response — replace
-   timeout_global with separate connect timeout (15–30 s), recv-response/header timeout and
-   send-request timeout, and a configurable per-read idle timeout defaulting to ~180 s
-   (Settings → Assistant, J46) with no overall limit on stream duration
-   (timeout_recv_body(None)/timeout_global(None)); keep /models on a short ~15 s timeout;
-   Stop/user cancel must still abort the connection; distinguish in the error message a local
-   idle timeout from a gateway disconnect/truncation; log backend errors to z3l.log at warn
-   without secrets/keys; add tests: a mock SSE server streaming longer than the old/new
-   threshold (or config assertion), idle timeout fires when the server goes silent, long
-   streaming is not cut by a total timeout, cancel works; update app/chat error surfacing;
-   record an ADR if the timeout policy decision warrants it; full ci green.
-  Done: Streaming chat/OpenAI responses are bounded only by connect/header/idle per-read
-   timeouts, not a global 180 s wall-clock and not as a token budget; the idle timeout is
-   configurable (default ~180 s, shared with J46 settings), a long stream beyond 3 minutes
-   continues, a silent server hits a clear local idle-timeout message distinct from a gateway
-   cut, /models keeps its short timeout, Stop cancels the request, backend errors are logged to
-   z3l.log at warn without secrets, and tests cover long stream, idle silence, config, and
-   cancel; cargo xtask ci is green.
-  `files: crates/mcp/src/openai.rs,crates/mcp/src/lib.rs,crates/mcp/src/acp.rs,crates/mcp/tests,app/src/chat.rs,app/src/main.rs,docs/decisions`
 - `[ ]` **J46** Agent limits and live turn control: remove default MAX_CALLS, add always-visible live turn status and optional Settings → Assistant limits off by default (spec-first)
   Why: Owner decision: improve the agent mechanism — the protection was introduced when tokens
    were expensive and limited; add a sensible control mechanism that is at hand and makes clear
@@ -592,6 +563,36 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/ui/src/render_page.rs,app/src/render_place.rs,app/src/main.rs,crates/text/src/messages.rs,.pi/skills/ui-design/references/surfaces.md,.pi/skills/ui-design/references/render-screen.md,app/src/ui_shots.rs,app/src/frame_tests.rs,docs/decisions`
 
 ## Done
+
+- `[x]` **J45** OpenAI client timeouts: no global 3-min limit on streaming responses, separate connect/idle timeouts, distinct error messages and logged backend failures
+  Why: Agent-stop diagnosis: the error "https://opencode.ai/inference/go/v1 cut the answer
+   short: timeout: global" is not from the gateway but from our client. In
+   crates/mcp/src/openai.rs REQUEST_TIMEOUT = 180s is passed to agent(timeout) as
+   ureq::Agent::config_builder().timeout_global(Some(timeout)); timeout_global limits the
+   entire request including reading the streaming body, and read_stream wraps the read error as
+   "cut the answer short". Any long answer/stream/tool-call sequence over 3 minutes is cut off
+   by our timeout and looks like the agent stopped; the error is also not written to
+   ~/.config/z3l/z3l.log (log has only materials/start).
+  Shape: Fix the OpenAI-compatible client timeout and diagnostics (coordinated with J46): for
+   chat completions/streaming do not apply a global timeout to the whole response — replace
+   timeout_global with separate connect timeout (15–30 s), recv-response/header timeout and
+   send-request timeout, and a configurable per-read idle timeout defaulting to ~180 s
+   (Settings → Assistant, J46) with no overall limit on stream duration
+   (timeout_recv_body(None)/timeout_global(None)); keep /models on a short ~15 s timeout;
+   Stop/user cancel must still abort the connection; distinguish in the error message a local
+   idle timeout from a gateway disconnect/truncation; log backend errors to z3l.log at warn
+   without secrets/keys; add tests: a mock SSE server streaming longer than the old/new
+   threshold (or config assertion), idle timeout fires when the server goes silent, long
+   streaming is not cut by a total timeout, cancel works; update app/chat error surfacing;
+   record an ADR if the timeout policy decision warrants it; full ci green.
+  Done: Streaming chat/OpenAI responses are bounded only by connect/header/idle per-read
+   timeouts, not a global 180 s wall-clock and not as a token budget; the idle timeout is
+   configurable (default ~180 s, shared with J46 settings), a long stream beyond 3 minutes
+   continues, a silent server hits a clear local idle-timeout message distinct from a gateway
+   cut, /models keeps its short timeout, Stop cancels the request, backend errors are logged to
+   z3l.log at warn without secrets, and tests cover long stream, idle silence, config, and
+   cancel; cargo xtask ci is green.
+  `files: crates/mcp/src/openai.rs,crates/mcp/src/lib.rs,crates/mcp/src/acp.rs,crates/mcp/tests,app/src/chat.rs,app/src/main.rs,docs/decisions` — `73fa60d`
 
 - `[x]` **I10** Serialize GPU use across test processes and concurrent cargo xtask ci runs with inter-process lock files (P0, no GPU tests on this machine)
   Why: P0 recurrence after a restart caused by a GPU hang: the previous session hung the

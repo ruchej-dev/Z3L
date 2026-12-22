@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- Assistant requests no longer stop at a fixed three-minute wall clock: a long streamed answer keeps going while the model is sending, connect/send/header/read-idle phases have their own limits, a silent server and a gateway cut produce distinct Error blocks, backend failures are logged without the key, and Stop closes the socket immediately (J45, ADR 0398).
+
 - GPU tests and `cargo xtask ci` now take inter-process lock files (`z3l-gpu-test.lock` and `z3l-ci.lock`) and share one GPU device per process, so parallel test or ci processes wait instead of loading the GPU together and hanging it (I10, ADR 0397).
 
 - The Reasoning block is now bounded to 200 pt with its own non-auto-scrolling scroll area and a pinned header with Collapse/Expand and Copy working during streaming; the chat follows only when the user is at the bottom, scrolling up pauses follow until the user returns or clicks Jump to latest (U246).
