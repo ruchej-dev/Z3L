@@ -10561,7 +10561,17 @@ fn chat_message_actions_copy_retry_show_timestamps_and_open_settings_from_the_mo
     drive_turn(&mut harness, 24);
     harness.settle();
     assert!(harness.drawn.iter().any(|line| line.contains("UTC")), "messages carry a timestamp: {:?}", harness.drawn);
-    assert!(harness.drew("the provider refused"), "the error note is framed and readable: {:?}", harness.drawn);
+    assert!(harness.drew("the provider refused"), "the error block is framed and readable: {:?}", harness.drawn);
+    assert!(
+        harness
+            .app
+            .chat()
+            .conversation
+            .lines()
+            .iter()
+            .any(|line| { line.speaker == mcp::Speaker::Error && line.text == "the provider refused" }),
+        "a backend failure is its own error speaker, not a neutral note"
+    );
 
     let copy = harness.text_rect(Message::AssistantCopyMessage.text(Lang::En)).center();
     harness.click(copy, egui::PointerButton::Primary);
@@ -12432,7 +12442,7 @@ fn a_process_that_dies_mid_turn_leaves_the_document_as_the_last_batch_left_it() 
     assert!(!harness.app.chat_mut().is_busy(), "the turn ended when the process did");
     assert_eq!(panel_name(&harness, panel).as_deref(), Some("Left"), "the document keeps the completed batch");
     let last = harness.app.chat_mut().conversation.lines().last().expect("the panel said something last");
-    assert_eq!(last.speaker, mcp::Speaker::Note, "the ending is the panel's own note: {last:?}");
+    assert_eq!(last.speaker, mcp::Speaker::Error, "the ending is the panel's own backend error: {last:?}");
     assert!(last.text.contains("ended"), "and it says the process ended: {}", last.text);
     assert_eq!(seen.complaint(), None, "the client itself broke nothing");
 

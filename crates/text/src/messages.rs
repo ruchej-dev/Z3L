@@ -3103,6 +3103,7 @@ messages! {
     AssistantAgent = ["Agent", "Агент"],
     AssistantTool = ["Tool", "Инструмент"],
     AssistantNote = ["Note", "Заметка"],
+    AssistantError = ["Error", "Ошибка"],
     AssistantCopy = ["Copy", "Копировать"],
     AssistantWorking = ["The agent is working… {} s · request {}", "Агент работает… {} с · запрос {}"],
     AssistantWorkingStep = ["now: {}", "сейчас: {}"],

@@ -23,6 +23,8 @@
 
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
 
@@ -48,11 +50,24 @@ pub const KEY_FILE: &str = "agent-key";
 /// The header a Go gateway routes on, named here once so the wire and its tests spell it the same.
 pub const GO_SESSION_HEADER: &str = "x-opencode-session";
 
-/// How long one request may take before the turn is told the endpoint stopped answering.
+/// How long establishing the connection (including DNS and TLS) may take.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// How long sending the request headers or body may take.
+const SEND_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long the endpoint may take before it starts answering with response headers.
 ///
-/// A completion on a large model is minutes, not seconds; a deadline that fires during a good answer
-/// is worse than waiting, so the bound is generous and the person's Stop is the fast way out.
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(180);
+/// A completion on a large model may think for minutes before the first token; the response
+/// headers are one phase and not a wall-clock limit over the streamed body (J45).
+const RESPONSE_HEADER_TIMEOUT: Duration = Duration::from_secs(180);
+
+/// The default per-read idle timeout for a streaming answer (J45).
+///
+/// It bounds one wait between bytes, not the whole stream: a healthy answer that keeps arriving is
+/// never cut by a total wall-clock budget. Settings → Assistant exposes this value in J46; the
+/// settings store already carries [`crate::DEFAULT_IDLE_TIMEOUT`]'s default field.
+pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(180);
 
 /// One endpoint: where a completion is asked for and which model answers it.
 ///
@@ -125,16 +140,47 @@ const MAX_LIST_BYTES: u64 = 4 << 20;
 /// bound is short and the request is retried by pressing the button again.
 const LIST_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// One HTTP agent for every request of this crate: the OS TLS, a deadline and a status read as a
-/// value so the provider's own sentence reaches the panel (ADR 0189, J21).
+/// The TLS provider configuration every agent names explicitly.
 ///
-/// The agent names its TLS provider explicitly: [`ureq::tls::TlsProvider`] defaults to Rustls and
-/// "is never picked up automatically", so an https endpoint would otherwise panic on the request
-/// thread with the `rustls` feature off. `native-tls` is the provider this workspace compiles.
-fn agent(timeout: Duration) -> ureq::Agent {
-    let tls = ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).build();
-    let config =
-        ureq::Agent::config_builder().timeout_global(Some(timeout)).http_status_as_error(false).tls_config(tls).build();
+/// [`ureq::tls::TlsProvider`] defaults to Rustls and "is never picked up automatically", so an
+/// https endpoint would otherwise panic on the request thread with the `rustls` feature off.
+/// `native-tls` is the provider this workspace compiles (ADR 0189, J21).
+fn tls_config() -> ureq::tls::TlsConfig {
+    ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).build()
+}
+
+/// The agent for one completion: phase timeouts and a per-read idle bound, with no total deadline.
+///
+/// `timeout_global` and `timeout_recv_body` stay `None`: a streamed answer may run as long as the
+/// model keeps writing, and only a silent connection or a slow connect/header/send hits a bound
+/// (J45, ADR 0398). The status is read as a value so the provider's own sentence reaches the panel.
+fn agent(idle_timeout: Duration) -> ureq::Agent {
+    let config = ureq::Agent::config_builder()
+        .timeout_global(None)
+        .timeout_per_call(None)
+        .timeout_connect(Some(CONNECT_TIMEOUT))
+        .timeout_send_request(Some(SEND_TIMEOUT))
+        .timeout_send_body(Some(SEND_TIMEOUT))
+        .timeout_recv_response(Some(RESPONSE_HEADER_TIMEOUT))
+        .timeout_recv_body(None)
+        .timeout_per_read(Some(idle_timeout))
+        .timeout_per_write(Some(SEND_TIMEOUT))
+        .http_status_as_error(false)
+        .tls_config(tls_config())
+        .build();
+    ureq::Agent::new_with_config(config)
+}
+
+/// The agent for one `/models` listing, with one short total deadline (J45).
+///
+/// A listing is a picker, not a completion: a person waiting for a list gives up in seconds, so
+/// this stays the one short global-bound request of the client.
+fn list_agent(timeout: Duration) -> ureq::Agent {
+    let config = ureq::Agent::config_builder()
+        .timeout_global(Some(timeout))
+        .http_status_as_error(false)
+        .tls_config(tls_config())
+        .build();
     ureq::Agent::new_with_config(config)
 }
 
@@ -150,18 +196,32 @@ fn agent(timeout: Duration) -> ureq::Agent {
 /// property and not the message's (X124).
 pub fn models(base_url: &str, folder: Option<&Path>) -> Result<Vec<ModelInfo>, BackendError> {
     let base = base_url.trim().trim_end_matches('/');
+    let result = models_with_timeout(base, folder, LIST_TIMEOUT);
+    if let Err(error) = &result {
+        log_failure_base(base, error);
+    }
+    result
+}
+
+/// [`models`] with the listing deadline handed in, so a test can prove the timeout without waiting.
+fn models_with_timeout(
+    base_url: &str,
+    folder: Option<&Path>,
+    timeout: Duration,
+) -> Result<Vec<ModelInfo>, BackendError> {
+    let base = base_url.trim().trim_end_matches('/');
     if base.is_empty() {
         return Err(BackendError::new("the endpoint has no address to ask for its models"));
     }
     let endpoint = Endpoint::new(base, String::new());
-    let mut request = agent(LIST_TIMEOUT).get(&endpoint.models_url()).header("Accept", "application/json");
+    let mut request = list_agent(timeout).get(&endpoint.models_url()).header("Accept", "application/json");
     if let Ok(key) = key(folder) {
         request = request.header("Authorization", format!("Bearer {}", key.trim()));
     }
     if go_gateway(base) {
         request = request.header(GO_SESSION_HEADER, default_session());
     }
-    let mut response = request.call().map_err(|error| refusal(&endpoint, &error))?;
+    let mut response = request.call().map_err(|error| list_refusal(&endpoint, &error, timeout))?;
     if !response.status().is_success() {
         let code = response.status().as_u16();
         let body = response.body_mut().with_config().limit(MAX_ERROR_BYTES).read_to_string().unwrap_or_default();
@@ -172,7 +232,7 @@ pub fn models(base_url: &str, folder: Option<&Path>) -> Result<Vec<ModelInfo>, B
         .with_config()
         .limit(MAX_LIST_BYTES)
         .read_to_string()
-        .map_err(|error| BackendError::new(format!("`{base}` did not answer its model list: {error}")))?;
+        .map_err(|error| list_body_failure(base, &error, timeout))?;
     listed_models(&body)
 }
 
@@ -281,6 +341,11 @@ pub struct OpenAi {
     /// name is the gateway's, not a setting: the person never sees it and no other provider is asked
     /// for it (ADR 0235).
     session: String,
+    /// The per-read idle bound for a streaming answer (J45).
+    idle_timeout: Duration,
+    /// Set when the person's stop cancels the request in flight, so its abort is not logged as a
+    /// backend failure.
+    cancelled: Arc<AtomicBool>,
     // Never printed: `ureq::Agent` has no useful `Debug` and a test that names the backend should
     // read the endpoint's own shape.
     agent: ureq::Agent,
@@ -310,7 +375,26 @@ impl OpenAi {
     /// one, for a caller that did not make a chat (a test, a one-shot tool).
     pub fn with_session(endpoint: Endpoint, folder: Option<PathBuf>, session: String) -> Self {
         let session = if session.trim().is_empty() { default_session() } else { session };
-        Self { endpoint, folder, session, agent: agent(REQUEST_TIMEOUT), answer: None }
+        Self {
+            endpoint,
+            folder,
+            session,
+            idle_timeout: DEFAULT_IDLE_TIMEOUT,
+            cancelled: Arc::new(AtomicBool::new(false)),
+            agent: agent(DEFAULT_IDLE_TIMEOUT),
+            answer: None,
+        }
+    }
+
+    /// The same backend with the configured per-read idle timeout (J45).
+    ///
+    /// This is the shared path Settings → Assistant uses from J46: the settings field
+    /// `AssistantSettings::idle_timeout_secs` reaches this method through the shell. A zero value
+    /// falls back to [`DEFAULT_IDLE_TIMEOUT`] so a hand-edited file cannot disable the guard.
+    pub fn with_idle_timeout(mut self, idle_timeout: Duration) -> Self {
+        self.idle_timeout = if idle_timeout.is_zero() { DEFAULT_IDLE_TIMEOUT } else { idle_timeout };
+        self.agent = agent(self.idle_timeout);
+        self
     }
 
     /// The endpoint this backend asks, for the shell's consent and the panel's words.
@@ -326,6 +410,7 @@ impl ChatBackend for OpenAi {
         let key = match key(self.folder.as_deref()) {
             Ok(key) => key,
             Err(error) => {
+                log_failure(&self.endpoint, &error);
                 self.answer = Some(ready(Err(error)));
                 return;
             }
@@ -334,18 +419,32 @@ impl ChatBackend for OpenAi {
         let agent = self.agent.clone();
         let endpoint = self.endpoint.clone();
         let session = self.session.clone();
+        let idle_timeout = self.idle_timeout;
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let worker_cancelled = cancelled.clone();
+        self.cancelled = cancelled;
         // One piece at a time: a streamed answer is what the frame in front has not drawn yet, so
         // the worker waits for the frame instead of running a whole answer into a queue (J26). The
         // wait ends when the turn drops its receiver, which is what the person's stop does.
         let (sender, answer) = mpsc::sync_channel(1);
         let spawned = std::thread::Builder::new().name("agent-request".to_owned()).spawn(move || {
-            let _ = sender.send(answer_for(&agent, &endpoint, &key, &body, &session, &sender));
+            let result = answer_for(&agent, &endpoint, &key, &body, &session, idle_timeout, &sender);
+            if let Err(error) = &result
+                && !worker_cancelled.load(Ordering::SeqCst)
+            {
+                log_failure(&endpoint, error);
+            }
+            let _ = sender.send(result);
         });
         self.answer = Some(match spawned {
             Ok(_) => answer,
             // A thread that never started answers nothing, so the turn is handed the sentence now
             // instead of waiting for a frame that never comes.
-            Err(error) => ready(Err(BackendError::new(format!("the assistant cannot start a request: {error}")))),
+            Err(error) => {
+                let error = BackendError::new(format!("the assistant cannot start a request: {error}"));
+                log_failure(&self.endpoint, &error);
+                ready(Err(error))
+            }
         });
     }
 
@@ -364,7 +463,9 @@ impl ChatBackend for OpenAi {
             Err(TryRecvError::Empty) => None,
             Err(TryRecvError::Disconnected) => {
                 self.answer = None;
-                Some(Err(BackendError::new("the assistant's request ended without an answer")))
+                let error = BackendError::new("the assistant's request ended without an answer");
+                log_failure(&self.endpoint, &error);
+                Some(Err(error))
             }
         }
     }
@@ -374,10 +475,15 @@ impl ChatBackend for OpenAi {
     }
 
     fn cancel(&mut self) {
-        // The safe point for a request already sent: dropping the receiver makes the worker's send
-        // fail, and the turn ends on this frame. A blocking TLS read cannot be aborted without a
-        // socket handle, so the gateway may finish the request; its answer is nobody's.
-        self.answer = None;
+        self.cancelled.store(true, Ordering::SeqCst);
+        // Dropping the receiver makes the worker's next send fail, and shutting the agent's pool
+        // aborts the socket/response reader blocked on the server instead of waiting out the idle
+        // timeout (J45). A fresh agent is installed so the next message shares no shut-down pool.
+        if self.answer.take().is_none() {
+            return;
+        }
+        self.agent.clone().shutdown();
+        self.agent = agent(self.idle_timeout);
     }
 }
 
@@ -664,6 +770,7 @@ fn answer_for(
     key: &str,
     body: &Value,
     session: &str,
+    idle_timeout: Duration,
     sender: &mpsc::SyncSender<Result<Reply, BackendError>>,
 ) -> Result<Reply, BackendError> {
     let mut request = agent
@@ -673,7 +780,7 @@ fn answer_for(
     if go_gateway(endpoint.base_url()) {
         request = request.header(GO_SESSION_HEADER, session);
     }
-    let mut response = request.send_json(body).map_err(|error| refusal(endpoint, &error))?;
+    let mut response = request.send_json(body).map_err(|error| chat_refusal(endpoint, &error))?;
     if !response.status().is_success() {
         let code = response.status().as_u16();
         let body = response.body_mut().with_config().limit(MAX_ERROR_BYTES).read_to_string().unwrap_or_default();
@@ -682,12 +789,10 @@ fn answer_for(
     // The answer's own content type decides how it is read, not the flag that was sent: a gateway
     // that ignores `stream` answers one completion, and a client that insisted would lose it.
     if !answers_in_pieces(&response) {
-        let value: Value = response.body_mut().read_json().map_err(|error| {
-            BackendError::new(format!("`{}` did not answer with JSON: {error}", endpoint.base_url()))
-        })?;
+        let value: Value = response.body_mut().read_json().map_err(|error| reply_failure(endpoint, &error))?;
         return reply_from(&value);
     }
-    read_stream(&mut response, endpoint, sender)
+    read_stream(&mut response, endpoint, idle_timeout, sender)
 }
 
 /// Whether this answer is a stream of events rather than one completion.
@@ -709,6 +814,7 @@ fn answers_in_pieces(response: &ureq::http::Response<ureq::Body>) -> bool {
 fn read_stream(
     response: &mut ureq::http::Response<ureq::Body>,
     endpoint: &Endpoint,
+    idle_timeout: Duration,
     sender: &mpsc::SyncSender<Result<Reply, BackendError>>,
 ) -> Result<Reply, BackendError> {
     let mut reader = std::io::BufReader::new(response.body_mut().as_reader());
@@ -720,7 +826,7 @@ fn read_stream(
     loop {
         line.clear();
         let read = std::io::BufRead::read_line(&mut reader, &mut line)
-            .map_err(|error| BackendError::new(format!("`{}` cut the answer short: {error}", endpoint.base_url())))?;
+            .map_err(|error| stream_failure(endpoint, &error, idle_timeout))?;
         if read == 0 {
             break;
         }
@@ -884,18 +990,132 @@ fn provider_message(body: &str) -> Option<String> {
     Some(folded.chars().take(MAX_ERROR_CHARS).collect())
 }
 
-/// Why a request failed, in one sentence that names the endpoint and never the key.
-///
-/// A status is not routed here: [`complete`] reads its body first, because the code alone was the
-/// reason a gateway's `MissingSessionID` stayed invisible (J23).
-fn refusal(endpoint: &Endpoint, error: &ureq::Error) -> BackendError {
+/// Seconds or milliseconds for a timeout sentence, so a short test bound reads truthfully.
+fn timeout_text(duration: Duration) -> String {
+    if duration.subsec_millis() != 0 || duration.as_millis() < 1000 {
+        format!("{} ms", duration.as_millis())
+    } else {
+        format!("{} s", duration.as_secs())
+    }
+}
+
+/// Logs a backend failure at warn with its endpoint and sentence, never the key or request body.
+fn log_failure(endpoint: &Endpoint, error: &BackendError) {
+    log_failure_base(endpoint.base_url(), error);
+}
+
+/// [`log_failure`] for a bare base URL, which a `/models` listing carries without an [`Endpoint`].
+fn log_failure_base(base_url: &str, error: &BackendError) {
+    log::warn!(target: "z3l::mcp", "the assistant backend `{base_url}` failed: {}", error.sentence());
+}
+
+/// The timeout kind wrapped inside a transport read error, if any.
+fn timeout_kind(error: &(dyn std::error::Error + 'static)) -> Option<ureq::Timeout> {
+    let mut current = Some(error);
+    while let Some(error) = current {
+        if let Some(ureq::Error::Timeout(kind)) = error.downcast_ref::<ureq::Error>() {
+            return Some(*kind);
+        }
+        if let Some(io) = error.downcast_ref::<std::io::Error>()
+            && let Some(inner) = io.get_ref()
+            && let Some(ureq::Error::Timeout(kind)) = inner.downcast_ref::<ureq::Error>()
+        {
+            return Some(*kind);
+        }
+        current = error.source();
+    }
+    None
+}
+
+/// Why a chat request failed before a stream was read, naming the phase and never the key.
+fn chat_refusal(endpoint: &Endpoint, error: &ureq::Error) -> BackendError {
     let sentence = match error {
+        ureq::Error::Timeout(ureq::Timeout::Connect) => {
+            format!(
+                "`{}` could not be reached within {} (connect timeout)",
+                endpoint.base_url(),
+                timeout_text(CONNECT_TIMEOUT)
+            )
+        }
+        ureq::Error::Timeout(ureq::Timeout::SendRequest | ureq::Timeout::SendBody | ureq::Timeout::Await100) => {
+            format!(
+                "`{}` did not take the request within {} (send timeout)",
+                endpoint.base_url(),
+                timeout_text(SEND_TIMEOUT)
+            )
+        }
+        ureq::Error::Timeout(ureq::Timeout::RecvResponse) => format!(
+            "`{}` did not start answering within {} (response-header timeout)",
+            endpoint.base_url(),
+            timeout_text(RESPONSE_HEADER_TIMEOUT)
+        ),
+        ureq::Error::Timeout(ureq::Timeout::PerRead) => {
+            format!("`{}` sent nothing; the local idle timeout stopped the answer", endpoint.base_url())
+        }
         ureq::Error::Timeout(_) => {
-            format!("`{}` did not answer within {} seconds", endpoint.base_url(), REQUEST_TIMEOUT.as_secs())
+            format!("`{}` timed out locally while waiting for its answer", endpoint.base_url())
         }
         other => format!("`{}` could not be reached: {other}", endpoint.base_url()),
     };
     BackendError::new(sentence)
+}
+
+/// Why a non-streamed JSON answer could not be read: a local idle timeout is named separately from
+/// a broken body or gateway connection (J45).
+fn reply_failure(endpoint: &Endpoint, error: &ureq::Error) -> BackendError {
+    if let Some(kind) = timeout_kind(error) {
+        return BackendError::new(match kind {
+            ureq::Timeout::PerRead => {
+                format!("`{}` stopped sending the answer; the local idle timeout ended it", endpoint.base_url())
+            }
+            _ => format!("`{}` timed out locally while reading its answer", endpoint.base_url()),
+        });
+    }
+    BackendError::new(format!("`{}` did not answer with JSON: {error}", endpoint.base_url()))
+}
+
+/// Why reading a streamed body failed: local idle timeout versus the gateway cutting the connection.
+fn stream_failure(endpoint: &Endpoint, error: &std::io::Error, idle_timeout: Duration) -> BackendError {
+    if let Some(kind) = timeout_kind(error) {
+        return BackendError::new(match kind {
+            ureq::Timeout::PerRead => format!(
+                "`{}` sent nothing for {}; the local idle timeout stopped the answer",
+                endpoint.base_url(),
+                timeout_text(idle_timeout)
+            ),
+            _ => format!("`{}` timed out locally while reading the answer", endpoint.base_url()),
+        });
+    }
+    BackendError::new(format!(
+        "`{}` cut the answer short: the gateway closed the connection ({error})",
+        endpoint.base_url()
+    ))
+}
+
+/// Why a `/models` request failed, with the listing's own short deadline named.
+fn list_refusal(endpoint: &Endpoint, error: &ureq::Error, timeout: Duration) -> BackendError {
+    let sentence = match error {
+        ureq::Error::Timeout(_) => {
+            format!(
+                "`{}` did not answer its model list within {} (timeout)",
+                endpoint.base_url(),
+                timeout_text(timeout)
+            )
+        }
+        other => format!("`{}` could not be reached: {other}", endpoint.base_url()),
+    };
+    BackendError::new(sentence)
+}
+
+/// Why reading a `/models` body failed, naming a local timeout separately from a broken body.
+fn list_body_failure(base: &str, error: &(dyn std::error::Error + 'static), timeout: Duration) -> BackendError {
+    if timeout_kind(error).is_some() {
+        return BackendError::new(format!(
+            "`{base}` did not answer its model list within {} (timeout)",
+            timeout_text(timeout)
+        ));
+    }
+    BackendError::new(format!("`{base}` did not answer its model list: {error}"))
 }
 
 /// The reply one completion holds: its words, its checklist and the batch its tool calls name.
@@ -1681,5 +1901,281 @@ mod tests {
         );
         assert!(!Endpoint::new("", "m").is_configured(), "an empty base URL is no endpoint");
         assert!(!Endpoint::new("https://h/v1", "",).is_configured(), "and so is an empty model");
+    }
+
+    /// Writes SSE response headers, with optional extra header lines (for a truncated body).
+    fn write_stream_head(stream: &mut std::net::TcpStream, extra_headers: &str) {
+        use std::io::Write;
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n{extra_headers}\r\n"
+        );
+        stream.write_all(head.as_bytes()).expect("the stub writes its response headers");
+        stream.flush().expect("the stub flushes its headers");
+    }
+
+    /// Writes one SSE event; a client that already timed out or cancelled is fine in a test stub.
+    fn write_event(stream: &mut std::net::TcpStream, event: &str) {
+        use std::io::Write;
+        let _ = stream.write_all(format!("data: {event}\n\n").as_bytes());
+        let _ = stream.flush();
+    }
+
+    /// Waits for the final reply or the error of a streaming request.
+    fn complete(backend: &mut OpenAi) -> Result<Reply, BackendError> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(answer) = backend.take() {
+                match answer {
+                    Ok(reply) if reply.more => continue,
+                    other => return other,
+                }
+            }
+            assert!(Instant::now() < deadline, "the request ended before the test deadline");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn the_chat_agent_has_only_phase_and_per_read_bounds_and_no_global_wall_clock() {
+        // J45: the old timeout_global(180 s) covered the whole response body and cut healthy long
+        // streams. The agent now bounds connect/send/headers and each idle read, with no total
+        // body or call budget; /models stays on its separate 15 s listing deadline.
+        assert_eq!(DEFAULT_IDLE_TIMEOUT, Duration::from_secs(180));
+        assert_eq!(LIST_TIMEOUT, Duration::from_secs(15));
+        let idle = Duration::from_secs(7);
+        let backend = OpenAi::new(Endpoint::new("http://127.0.0.1:1/v1", "m"), None).with_idle_timeout(idle);
+        let config = backend.agent.config();
+        assert_eq!(config.timeout_per_read(), Some(idle), "the idle bound is the configured per-read timeout");
+        assert_eq!(config.timeout_per_write(), Some(SEND_TIMEOUT));
+        let timeouts = config.timeouts();
+        assert_eq!(timeouts.global, None, "no total wall clock bounds a streamed answer");
+        assert_eq!(timeouts.per_call, None, "and no per-call deadline either");
+        assert_eq!(timeouts.recv_body, None, "the body has no total duration limit");
+        assert_eq!(timeouts.connect, Some(CONNECT_TIMEOUT));
+        assert_eq!(timeouts.send_request, Some(SEND_TIMEOUT));
+        assert_eq!(timeouts.send_body, Some(SEND_TIMEOUT));
+        assert_eq!(timeouts.recv_response, Some(RESPONSE_HEADER_TIMEOUT));
+        let listing = list_agent(LIST_TIMEOUT).config().timeouts();
+        assert_eq!(listing.global, Some(LIST_TIMEOUT), "the model list keeps its short deadline");
+        let zero = OpenAi::new(Endpoint::new("http://127.0.0.1:1/v1", "m"), None).with_idle_timeout(Duration::ZERO);
+        assert_eq!(
+            zero.agent.config().timeout_per_read(),
+            Some(DEFAULT_IDLE_TIMEOUT),
+            "zero falls back to the default"
+        );
+    }
+
+    #[test]
+    fn a_stream_longer_than_the_idle_timeout_keeps_reading_without_a_global_cut() {
+        // J45 with a short configured threshold instead of a 3-minute test: events arrive every
+        // 70 ms for 560 ms while the idle timeout is 300 ms, so the whole stream is longer than the
+        // bound but no gap between reads reaches it. The config test above proves global is None.
+        let (url, _requests) = testkit::stub_stream(|stream| {
+            write_stream_head(stream, "");
+            for index in 0..8 {
+                std::thread::sleep(Duration::from_millis(70));
+                write_event(stream, &json!({ "choices": [{ "delta": { "content": index.to_string() } }] }).to_string());
+            }
+            write_event(stream, "[DONE]");
+        });
+        let mut backend = OpenAi::new(Endpoint::new(url, "stub-model"), Some(keyed("openai-long-stream")))
+            .with_idle_timeout(Duration::from_millis(300));
+        let mut transcript = Conversation::new();
+        transcript.push(Speaker::Person, "write a long answer");
+        let started = Instant::now();
+        backend.ask(&transcript);
+        let reply = complete(&mut backend).expect("a healthy long stream is not cut off");
+        assert_eq!(reply.text, "01234567", "every streamed event arrived");
+        assert!(started.elapsed() >= Duration::from_millis(450), "the stream outlived the idle bound");
+    }
+
+    #[test]
+    fn a_silent_stream_times_out_locally_with_an_idle_message() {
+        // J45: a server that sends one piece then goes silent must report the local idle timeout,
+        // not a gateway cut, and the sentence names the endpoint and the bound.
+        let (url, _requests) = testkit::stub_stream(|stream| {
+            write_stream_head(stream, "");
+            write_event(stream, &json!({ "choices": [{ "delta": { "content": "one" } }] }).to_string());
+            std::thread::sleep(Duration::from_millis(700));
+            write_event(stream, "[DONE]");
+        });
+        let endpoint_url = url.clone();
+        let mut backend = OpenAi::new(Endpoint::new(url, "stub-model"), Some(keyed("openai-idle")))
+            .with_idle_timeout(Duration::from_millis(120));
+        let mut transcript = Conversation::new();
+        transcript.push(Speaker::Person, "say something");
+        let started = Instant::now();
+        backend.ask(&transcript);
+        let error = complete(&mut backend).expect_err("the silent server hits the idle bound");
+        assert!(started.elapsed() < Duration::from_millis(650), "the idle bound fired promptly");
+        let sentence = error.sentence();
+        assert!(sentence.contains("local idle timeout"), "the local timeout is named: {sentence}");
+        assert!(sentence.contains("120 ms"), "the configured bound is named: {sentence}");
+        assert!(sentence.contains(&endpoint_url), "the endpoint is named: {sentence}");
+        assert!(!sentence.contains("gateway closed"), "it is not misreported as a gateway cut: {sentence}");
+    }
+
+    #[test]
+    fn a_gateway_that_closes_a_truncated_body_is_reported_as_a_gateway_cut() {
+        // J45: a body shorter than its Content-Length / a dropped socket is the gateway's cut, a
+        // different sentence from the local idle timeout.
+        let (url, _requests) = testkit::stub_stream(|stream| {
+            write_stream_head(stream, "Content-Length: 4096\r\n");
+            write_event(stream, &json!({ "choices": [{ "delta": { "content": "half" } }] }).to_string());
+            // Returning drops the socket before the declared body length arrives.
+        });
+        let mut backend = OpenAi::new(Endpoint::new(url, "stub-model"), Some(keyed("openai-gateway-cut")))
+            .with_idle_timeout(Duration::from_secs(5));
+        let mut transcript = Conversation::new();
+        transcript.push(Speaker::Person, "say something");
+        backend.ask(&transcript);
+        let error = complete(&mut backend).expect_err("the truncated body is an error");
+        let sentence = error.sentence();
+        assert!(sentence.contains("gateway closed the connection"), "a gateway cut is named: {sentence}");
+        assert!(!sentence.contains("local idle timeout"), "and not confused with a local idle timeout: {sentence}");
+    }
+
+    #[test]
+    fn stop_cancels_the_in_flight_request_closes_the_socket_and_allows_the_next_turn() {
+        // J45: Stop must abort the request instead of waiting for the server, and the next message
+        // must still be able to use a fresh agent after the shut-down pool (ADR 0398).
+        let (opened_tx, opened_rx) = mpsc::channel();
+        let (closed_tx, closed_rx) = mpsc::channel();
+        let mut connections = 0usize;
+        let (url, _requests) = testkit::stub_stream(move |stream| {
+            connections = connections.saturating_add(1);
+            if connections == 1 {
+                write_stream_head(stream, "");
+                let _ = opened_tx.send(());
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut buffer = [0u8; 128];
+                let closed = loop {
+                    match std::io::Read::read(stream, &mut buffer) {
+                        Ok(0) => break true,
+                        Ok(_) => continue,
+                        Err(error)
+                            if error.kind() == std::io::ErrorKind::WouldBlock
+                                || error.kind() == std::io::ErrorKind::TimedOut =>
+                        {
+                            break false;
+                        }
+                        Err(_) => break true,
+                    }
+                };
+                let _ = closed_tx.send(closed);
+            } else {
+                use std::io::Write;
+                let body = Reply::saying("after cancel").into_wire().to_string();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        let mut backend = OpenAi::new(Endpoint::new(url, "stub-model"), Some(keyed("openai-cancel-socket")))
+            .with_idle_timeout(Duration::from_secs(5));
+        let mut transcript = Conversation::new();
+        transcript.push(Speaker::Person, "hello");
+        backend.ask(&transcript);
+        opened_rx.recv_timeout(Duration::from_secs(2)).expect("the stream opened");
+        assert!(!backend.waiting(), "the request is in flight");
+        backend.cancel();
+        assert!(backend.waiting(), "cancel drops the answer immediately");
+        assert!(
+            closed_rx.recv_timeout(Duration::from_secs(1)).expect("the stub noticed the close"),
+            "the socket was closed"
+        );
+        assert!(backend.take().is_none(), "no cancelled answer is delivered");
+
+        backend.ask(&transcript);
+        let reply = complete(&mut backend).expect("a fresh agent serves the next request");
+        assert_eq!(reply.text, "after cancel");
+    }
+
+    #[test]
+    fn a_silent_model_list_uses_its_short_timeout() {
+        let (url, _requests) = testkit::stub_stream(|_stream| {
+            std::thread::sleep(Duration::from_millis(600));
+        });
+        let started = Instant::now();
+        let error =
+            models_with_timeout(&url, None, Duration::from_millis(100)).expect_err("a silent listing times out");
+        let sentence = error.sentence();
+        assert!(sentence.contains("model list"), "the listing is named: {sentence}");
+        assert!(sentence.contains("100 ms"), "the short bound is named: {sentence}");
+        assert!(sentence.contains("timeout"), "it is reported as a timeout: {sentence}");
+        assert!(started.elapsed() < Duration::from_millis(550), "the listing returned on its deadline");
+    }
+
+    /// Captured warn lines from the crate's logger, for the logging test in this binary.
+    static LOG_LINES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+    /// A process-wide capture logger for the logging test.
+    struct Capture;
+
+    impl log::Log for Capture {
+        fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+            metadata.level() <= log::Level::Warn && metadata.target().starts_with("z3l")
+        }
+        fn log(&self, record: &log::Record<'_>) {
+            if self.enabled(record.metadata())
+                && let Ok(mut lines) = LOG_LINES.lock()
+            {
+                lines.push(format!("{}: {}", record.target(), record.args()));
+            }
+        }
+        fn flush(&self) {}
+    }
+
+    static CAPTURE: Capture = Capture;
+
+    /// Installs the capture logger once; other tests only add ignored lines.
+    fn install_log_capture() {
+        use std::sync::Once;
+        static ONCE: Once = Once::new();
+        ONCE.call_once(|| {
+            let _ = log::set_logger(&CAPTURE);
+            log::set_max_level(log::LevelFilter::Warn);
+        });
+    }
+
+    fn captured_line_for(url: &str) -> String {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let found =
+                LOG_LINES.lock().expect("log capture lock").iter().rev().find(|line| line.contains(url)).cloned();
+            if let Some(line) = found {
+                return line;
+            }
+            assert!(Instant::now() < deadline, "a warn line named {url} was logged");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn backend_failures_are_logged_at_warn_without_the_key() {
+        install_log_capture();
+        let folder = keyed("openai-log-capture");
+
+        let (url, _requests) = testkit::stub_endpoint_status(503, r#"{"error":{"message":"backend overloaded"}}"#);
+        let error = models(&url, Some(&folder)).expect_err("a 503 refusal is not a model list");
+        assert!(error.sentence().contains("backend overloaded"), "the refusal carries the provider sentence");
+        let line = captured_line_for(&url);
+        assert!(line.contains("z3l::mcp"), "the log line carries the crate target: {line}");
+        assert!(line.contains("failed"), "the log says the backend failed: {line}");
+        assert!(line.contains("backend overloaded"), "the provider sentence is in the log: {line}");
+        assert!(!line.contains(KEY_TEXT), "the key never enters a log line: {line}");
+
+        let (chat_url, _requests) = testkit::stub_endpoint_status(500, r#"{"error":{"message":"chat backend broke"}}"#);
+        let mut backend = OpenAi::new(Endpoint::new(chat_url.clone(), "stub-model"), Some(folder));
+        let mut transcript = Conversation::new();
+        transcript.push(Speaker::Person, "hello");
+        backend.ask(&transcript);
+        let error = complete(&mut backend).expect_err("a 500 refusal fails the turn");
+        assert!(error.sentence().contains("chat backend broke"));
+        let line = captured_line_for(&chat_url);
+        assert!(line.contains("failed") && line.contains("chat backend broke"), "the chat failure is logged: {line}");
+        assert!(!line.contains(KEY_TEXT), "and still never logs the key: {line}");
     }
 }
