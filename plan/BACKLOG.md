@@ -47,26 +47,6 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[ ]` **U233** A render window keeps the view switcher and a way back to the scene view and other layouts
-  Why: Owner report: when a viewport leaf is switched to the render window
-   (LeafContent::Render), the window offers no buttons to switch that leaf back to another view
-   or content (Scene) or to change the view layout — the normal view/layout cluster and its
-   switcher are unavailable from the render pane, so the person gets stuck in the render
-   window.
-  Shape: Restore access to the view switcher and exit from a render leaf: draw the view/layout
-   cluster (or an equivalent compact bar) over a render pane so the person can switch its
-   content back to Scene, change the layout/view kind, and return to another view exactly as
-   from a scene viewport; keep the existing live render pane controls and picture area clear of
-   the switcher, ensure the action is view state (no document revision or undo entry), works
-   for every layout/leaf and when the render pane is the only or active leaf, and add
-   headless/egui tests plus both-theme visual shots covering switching render->scene and
-   changing layout from a render window; follow ui-design skill (audit, placement, messages in
-   both languages).
-  Done: From a render window the person can see and use the view-content switcher and return to
-   the scene view or another layout/view without leaving the render pane; the control stays
-   clear of the picture and live render controls, works for all layouts and leaf states, is
-   view state only, and has tests and both-theme visual checks; cargo xtask ci is green.
-  `files: app/src/view_cluster.rs,app/src/document.rs,app/src/view_layout.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,crates/text/src/messages.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
 
 ## Bugs
 
@@ -125,6 +105,27 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
 
 ## Done
+
+- `[x]` **U233** A render window keeps the view switcher and a way back to the scene view and other layouts
+  Why: Owner report: when a viewport leaf is switched to the render window
+   (LeafContent::Render), the window offers no buttons to switch that leaf back to another view
+   or content (Scene) or to change the view layout — the normal view/layout cluster and its
+   switcher are unavailable from the render pane, so the person gets stuck in the render
+   window.
+  Shape: Restore access to the view switcher and exit from a render leaf: draw the view/layout
+   cluster (or an equivalent compact bar) over a render pane so the person can switch its
+   content back to Scene, change the layout/view kind, and return to another view exactly as
+   from a scene viewport; keep the existing live render pane controls and picture area clear of
+   the switcher, ensure the action is view state (no document revision or undo entry), works
+   for every layout/leaf and when the render pane is the only or active leaf, and add
+   headless/egui tests plus both-theme visual shots covering switching render->scene and
+   changing layout from a render window; follow ui-design skill (audit, placement, messages in
+   both languages).
+  Done: From a render window the person can see and use the view-content switcher and return to
+   the scene view or another layout/view without leaving the render pane; the control stays
+   clear of the picture and live render controls, works for all layouts and leaf states, is
+   view state only, and has tests and both-theme visual checks; cargo xtask ci is green.
+  `files: app/src/view_cluster.rs,app/src/document.rs,app/src/view_layout.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,crates/text/src/messages.rs,app/src/ui_shots.rs,app/src/frame_tests.rs` — `091d6c4`
 
 - `[x]` **Y55** Every enabled light casts its own shadow in the final render, including the area light alongside the sun
   Why: Owner report on /home/alx/Documents/Z3L/still_life.z3l: the scene has two lights — Light

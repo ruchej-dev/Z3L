@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- A render window now keeps a compact view switcher above its picture controls — Scene/Render content, the Layout/View preset/Active view menu and a way back to the scene — while the live picture and controls stay clear; switching content or layout is view state with no undo entry (U233).
+
 - The authored camera stays visible in the viewport and a selected camera draws the selection halo; lowering the focus distance or using Auto-focus/Pick focus now reaches the final render, the focus-centre handle drags continuously and snaps to the surface in front, a separate aim-target handle appears only for a selected camera in its camera view, and camera presets are an ordinary dropdown with search inside the popup (U232).
 
 - The live render's intermediate frames stay clean during camera orbit, pan and zoom, the previous draft stays visible until a clean full frame replaces it, and the full render settles after a short pause instead of a second (Y54, ADR 0394).
