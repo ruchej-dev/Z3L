@@ -862,7 +862,26 @@ pub const MIN_IDLE_TIMEOUT_SECS: u32 = 10;
 /// The longest idle timeout a workspace may store, in seconds.
 pub const MAX_IDLE_TIMEOUT_SECS: u32 = 3600;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// The reply allowance written when a person explicitly turns the optional turn limit on (J46).
+pub const DEFAULT_TURN_REPLY_LIMIT: u32 = 12;
+/// The smallest optional reply limit a workspace may store (J46).
+pub const MIN_TURN_REPLY_LIMIT: u32 = 1;
+/// The largest optional reply limit a workspace may store (J46).
+pub const MAX_TURN_REPLY_LIMIT: u32 = 1000;
+/// The soft turn-token warning threshold written when a person turns it on (J46).
+pub const DEFAULT_SOFT_TOKEN_LIMIT: u64 = 100_000;
+/// The smallest soft turn-token warning threshold a workspace may store (J46).
+pub const MIN_SOFT_TOKEN_LIMIT: u64 = 1_000;
+/// The largest soft turn-token warning threshold a workspace may store (J46).
+pub const MAX_SOFT_TOKEN_LIMIT: u64 = 100_000_000;
+/// The soft turn-cost warning threshold written when a person turns it on (J46).
+pub const DEFAULT_SOFT_COST_LIMIT: f64 = 1.0;
+/// The smallest soft turn-cost warning threshold a workspace may store (J46).
+pub const MIN_SOFT_COST_LIMIT: f64 = 0.01;
+/// The largest soft turn-cost warning threshold a workspace may store (J46).
+pub const MAX_SOFT_COST_LIMIT: f64 = 1_000_000.0;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AssistantSettings {
     /// Whether the window offers the loopback control channel.
@@ -880,6 +899,12 @@ pub struct AssistantSettings {
     /// J46 binds this field to the Settings → Assistant row; the default and the shell path are
     /// already here so the timeout is configuration data, not a constant in the wire.
     pub idle_timeout_secs: u32,
+    /// Optional reply allowance per turn; `None` (or zero when hand-edited) is unlimited until Stop.
+    pub turn_reply_limit: Option<u32>,
+    /// Optional soft warning threshold on a turn's reported total tokens; warning only, never stops.
+    pub soft_token_limit: Option<u64>,
+    /// Optional soft warning threshold on a turn's reported cost in the backend's currency.
+    pub soft_cost_limit: Option<f64>,
 }
 
 impl Default for AssistantSettings {
@@ -891,6 +916,9 @@ impl Default for AssistantSettings {
             model: String::new(),
             consent: Vec::new(),
             idle_timeout_secs: DEFAULT_IDLE_TIMEOUT_SECS,
+            turn_reply_limit: None,
+            soft_token_limit: None,
+            soft_cost_limit: None,
         }
     }
 }
@@ -1303,6 +1331,17 @@ impl Settings {
         self.files.weld_um = self.files.weld_um.min(MAX_WELD_UM);
         self.assistant.idle_timeout_secs =
             self.assistant.idle_timeout_secs.clamp(MIN_IDLE_TIMEOUT_SECS, MAX_IDLE_TIMEOUT_SECS);
+        self.assistant.turn_reply_limit = self
+            .assistant
+            .turn_reply_limit
+            .and_then(|limit| (limit > 0).then(|| limit.clamp(MIN_TURN_REPLY_LIMIT, MAX_TURN_REPLY_LIMIT)));
+        self.assistant.soft_token_limit = self
+            .assistant
+            .soft_token_limit
+            .and_then(|limit| (limit > 0).then(|| limit.clamp(MIN_SOFT_TOKEN_LIMIT, MAX_SOFT_TOKEN_LIMIT)));
+        self.assistant.soft_cost_limit = self.assistant.soft_cost_limit.and_then(|limit| {
+            (limit.is_finite() && limit > 0.0).then(|| limit.clamp(MIN_SOFT_COST_LIMIT, MAX_SOFT_COST_LIMIT))
+        });
         self.render_gpu_load = self
             .render_gpu_load
             .clamp(crate::render_page::MIN_GPU_LOAD_PERCENT, crate::render_page::MAX_GPU_LOAD_PERCENT);
@@ -1795,6 +1834,14 @@ fn assistant_ui(
         .unwrap_or(false);
     changed |= crate::section::section(
         ui,
+        "settings.assistant.limits",
+        Message::AssistantLimitsHeading.text(lang),
+        true,
+        |ui| limits_ui(ui, &mut settings.assistant, lang),
+    )
+    .unwrap_or(false);
+    changed |= crate::section::section(
+        ui,
         "settings.assistant.consent",
         Message::AssistantConsentList.text(lang),
         false,
@@ -1830,6 +1877,120 @@ fn assistant_ui(
         },
     )
     .unwrap_or(false);
+    changed
+}
+
+/// The *Limits and control* group of the Assistant page: optional turn limit, soft warnings and
+/// the per-read idle timeout; every limit is off by default (J46).
+fn limits_ui(ui: &mut Ui, assistant: &mut AssistantSettings, lang: Lang) -> bool {
+    let mut changed = false;
+    let reply_off = Message::AssistantLimitRepliesOff.text(lang).to_owned();
+
+    // Reply limit per turn: off means unlimited until Stop.
+    let mut reply_on = assistant.turn_reply_limit.is_some();
+    let mut reply_value = assistant.turn_reply_limit.unwrap_or(DEFAULT_TURN_REPLY_LIMIT);
+    if ui
+        .checkbox(&mut reply_on, Message::AssistantLimitReplies.text(lang))
+        .on_hover_text(Message::AssistantLimitRepliesHint.text(lang))
+        .changed()
+    {
+        assistant.turn_reply_limit = reply_on.then(|| reply_value.clamp(MIN_TURN_REPLY_LIMIT, MAX_TURN_REPLY_LIMIT));
+        changed = true;
+    }
+    ui.horizontal(|ui| {
+        ui.label(Message::AssistantLimitRepliesField.text(lang));
+        let response = ui
+            .add_enabled(
+                reply_on,
+                Scrub::new(&mut reply_value).range(MIN_TURN_REPLY_LIMIT..=MAX_TURN_REPLY_LIMIT).speed(0.2),
+            )
+            .on_hover_text(Message::AssistantLimitRepliesHint.text(lang));
+        let reply_changed = response.changed();
+        if !reply_on {
+            let _ = response.on_disabled_hover_text(reply_off.as_str());
+        }
+        if reply_changed && reply_on {
+            assistant.turn_reply_limit = Some(reply_value.clamp(MIN_TURN_REPLY_LIMIT, MAX_TURN_REPLY_LIMIT));
+            changed = true;
+        }
+    });
+    ui.label(egui::RichText::new(Message::AssistantLimitRepliesHint.text(lang)).small().color(theme::text_dim(ui)));
+
+    // Soft turn-token warning: off by default, warning only.
+    ui.add_space(theme::STEP);
+    let mut token_on = assistant.soft_token_limit.is_some();
+    let mut token_value = assistant.soft_token_limit.unwrap_or(DEFAULT_SOFT_TOKEN_LIMIT);
+    if ui
+        .checkbox(&mut token_on, Message::AssistantLimitTokens.text(lang))
+        .on_hover_text(Message::AssistantLimitSoftHint.text(lang))
+        .changed()
+    {
+        assistant.soft_token_limit = token_on.then(|| token_value.clamp(MIN_SOFT_TOKEN_LIMIT, MAX_SOFT_TOKEN_LIMIT));
+        changed = true;
+    }
+    ui.horizontal(|ui| {
+        ui.label(Message::AssistantLimitTokenField.text(lang));
+        let speed = ((MAX_SOFT_TOKEN_LIMIT - MIN_SOFT_TOKEN_LIMIT) as f64 / 400.0).max(1.0);
+        let response = ui
+            .add_enabled(
+                token_on,
+                Scrub::new(&mut token_value)
+                    .range(MIN_SOFT_TOKEN_LIMIT..=MAX_SOFT_TOKEN_LIMIT)
+                    .unit(Message::AssistantMetricTokens.text(lang))
+                    .speed(speed),
+            )
+            .on_hover_text(Message::AssistantLimitSoftHint.text(lang));
+        if response.changed() && token_on {
+            assistant.soft_token_limit = Some(token_value.clamp(MIN_SOFT_TOKEN_LIMIT, MAX_SOFT_TOKEN_LIMIT));
+            changed = true;
+        }
+    });
+    ui.label(egui::RichText::new(Message::AssistantLimitSoftHint.text(lang)).small().color(theme::text_dim(ui)));
+
+    // Soft turn-cost warning: compares only against a backend-reported amount and currency.
+    ui.add_space(theme::STEP);
+    let mut cost_on = assistant.soft_cost_limit.is_some();
+    let mut cost_value = assistant.soft_cost_limit.unwrap_or(DEFAULT_SOFT_COST_LIMIT);
+    if ui
+        .checkbox(&mut cost_on, Message::AssistantLimitCost.text(lang))
+        .on_hover_text(Message::AssistantLimitCostHint.text(lang))
+        .changed()
+    {
+        assistant.soft_cost_limit = cost_on.then(|| cost_value.clamp(MIN_SOFT_COST_LIMIT, MAX_SOFT_COST_LIMIT));
+        changed = true;
+    }
+    ui.horizontal(|ui| {
+        ui.label(Message::AssistantLimitCostField.text(lang));
+        let response = ui
+            .add_enabled(
+                cost_on,
+                Scrub::new(&mut cost_value).range(MIN_SOFT_COST_LIMIT..=MAX_SOFT_COST_LIMIT).decimals(2).speed(0.01),
+            )
+            .on_hover_text(Message::AssistantLimitCostHint.text(lang));
+        if response.changed() && cost_on {
+            assistant.soft_cost_limit = Some(cost_value.clamp(MIN_SOFT_COST_LIMIT, MAX_SOFT_COST_LIMIT));
+            changed = true;
+        }
+    });
+    ui.label(egui::RichText::new(Message::AssistantLimitCostHint.text(lang)).small().color(theme::text_dim(ui)));
+
+    // Existing J45 idle timeout, now with its control in the Assistant page.
+    ui.add_space(theme::STEP);
+    ui.horizontal(|ui| {
+        ui.label(Message::AssistantIdleTimeout.text(lang));
+        changed |= ui
+            .add(
+                Scrub::new(&mut assistant.idle_timeout_secs)
+                    .range(MIN_IDLE_TIMEOUT_SECS..=MAX_IDLE_TIMEOUT_SECS)
+                    .unit("s")
+                    .speed(0.5),
+            )
+            .on_hover_text(Message::AssistantIdleTimeoutHint.text(lang))
+            .changed();
+    });
+    ui.label(egui::RichText::new(Message::AssistantIdleTimeoutHint.text(lang)).small().color(theme::text_dim(ui)));
+    ui.add_space(theme::STEP);
+    ui.label(egui::RichText::new(Message::AssistantLimitsSafety.text(lang)).small().color(theme::text_dim(ui)));
     changed
 }
 
@@ -2445,7 +2606,17 @@ mod tests {
         keys.sort_unstable();
         assert_eq!(
             keys,
-            ["agent", "attach", "consent", "endpoint", "idle_timeout_secs", "model"],
+            [
+                "agent",
+                "attach",
+                "consent",
+                "endpoint",
+                "idle_timeout_secs",
+                "model",
+                "soft_cost_limit",
+                "soft_token_limit",
+                "turn_reply_limit",
+            ],
             "the section names no secret: {json}"
         );
     }
@@ -2468,6 +2639,52 @@ mod tests {
         let chosen = AssistantSettings { idle_timeout_secs: 90, ..AssistantSettings::default() };
         let json = Settings { assistant: chosen, ..Settings::default() }.to_json().expect("serialise");
         assert_eq!(Settings::from_json(&json).expect("reread").assistant.idle_timeout_secs, 90);
+    }
+
+    /// J46: limits are optional, off by default and clamped on read; zero/None is unlimited.
+    #[test]
+    fn assistant_limits_default_off_and_clamp_on_read() {
+        let fresh = AssistantSettings::default();
+        assert_eq!(fresh.turn_reply_limit, None, "no reply limit until explicitly enabled");
+        assert_eq!(fresh.soft_token_limit, None, "no token warning until explicitly enabled");
+        assert_eq!(fresh.soft_cost_limit, None, "no cost warning until explicitly enabled");
+
+        let off = Settings::from_json(
+            r#"{"version":1,"assistant":{"turn_reply_limit":0,"soft_token_limit":0,"soft_cost_limit":0}}"#,
+        )
+        .expect("parse zero as off");
+        assert_eq!(off.assistant.turn_reply_limit, None, "zero reply limit is unlimited");
+        assert_eq!(off.assistant.soft_token_limit, None, "zero token threshold is off");
+        assert_eq!(off.assistant.soft_cost_limit, None, "zero cost threshold is off");
+
+        let low = Settings::from_json(
+            r#"{"version":1,"assistant":{"turn_reply_limit":1,"soft_token_limit":1,"soft_cost_limit":0.001}}"#,
+        )
+        .expect("parse clamps");
+        assert_eq!(low.assistant.turn_reply_limit, Some(MIN_TURN_REPLY_LIMIT));
+        assert_eq!(low.assistant.soft_token_limit, Some(MIN_SOFT_TOKEN_LIMIT));
+        assert_eq!(low.assistant.soft_cost_limit, Some(MIN_SOFT_COST_LIMIT));
+
+        let high = Settings::from_json(
+            r#"{"version":1,"assistant":{"turn_reply_limit":999999,"soft_token_limit":999999999999,"soft_cost_limit":999999999}}"#,
+        )
+        .expect("parse clamps high");
+        assert_eq!(high.assistant.turn_reply_limit, Some(MAX_TURN_REPLY_LIMIT));
+        assert_eq!(high.assistant.soft_token_limit, Some(MAX_SOFT_TOKEN_LIMIT));
+        assert_eq!(high.assistant.soft_cost_limit, Some(MAX_SOFT_COST_LIMIT));
+
+        let chosen = AssistantSettings {
+            turn_reply_limit: Some(32),
+            soft_token_limit: Some(200_000),
+            soft_cost_limit: Some(2.5),
+            ..AssistantSettings::default()
+        };
+        let json = Settings { assistant: chosen, ..Settings::default() }.to_json().expect("serialise");
+        let reread = Settings::from_json(&json).expect("reread").assistant;
+        assert_eq!(
+            (reread.turn_reply_limit, reread.soft_token_limit, reread.soft_cost_limit),
+            (Some(32), Some(200_000), Some(2.5))
+        );
     }
 
     /// Every preset is one base URL the page accepts, and the row is derived from the field rather
@@ -2559,6 +2776,9 @@ mod tests {
                 model: "a-model".to_owned(),
                 consent: vec!["https://api.example.com/v1".to_owned()],
                 idle_timeout_secs: 240,
+                turn_reply_limit: Some(32),
+                soft_token_limit: Some(200_000),
+                soft_cost_limit: Some(2.5),
             },
             catalogue: CatalogueSettings { preferred_source: Some("erp".to_owned()) },
             render_gpu_load: 60,
@@ -2796,7 +3016,17 @@ mod tests {
         fields.sort_unstable();
         assert_eq!(
             fields,
-            ["agent", "attach", "consent", "endpoint", "idle_timeout_secs", "model"],
+            [
+                "agent",
+                "attach",
+                "consent",
+                "endpoint",
+                "idle_timeout_secs",
+                "model",
+                "soft_cost_limit",
+                "soft_token_limit",
+                "turn_reply_limit",
+            ],
             "no key, by construction"
         );
     }

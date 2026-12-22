@@ -2779,6 +2779,7 @@ impl App {
             document.chat.apply_agent(program.clone(), channel_open);
             document.chat.apply_problem(problem);
             document.chat.apply_model(endpoint.clone(), folder.clone(), assistant.idle_timeout());
+            document.chat.apply_limits(&assistant);
         }
     }
 
@@ -2842,6 +2843,9 @@ impl App {
                 for (_, document) in self.tabs.iter_mut() {
                     document.chat.set_activity(None);
                 }
+            }
+            ChatAction::Continue => {
+                self.chat_mut().continue_turn();
             }
             ChatAction::AllowEndpoint => self.allow_endpoint(lang),
             ChatAction::DenyEndpoint => self.chat_mut().clear_consent(),
@@ -2945,7 +2949,9 @@ impl App {
             self.chat_mut().request_consent(endpoint);
             return;
         }
+        let assistant = self.settings.assistant.clone();
         let document = self.tabs.active_mut();
+        document.chat.apply_limits(&assistant);
         document.chat.begin(&mut document.session, text, lang);
     }
 

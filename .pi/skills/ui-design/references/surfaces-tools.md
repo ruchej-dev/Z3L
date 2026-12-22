@@ -74,15 +74,17 @@ write, so it tints a part under the floor and keeps its shadow
 
 ## Assistant panel (`Ctrl+J`)
 
-**Owner:** `app/src/chat.rs` (`Chat`, `ChatAction` , the progress line: elapsed, requests, `Turn::current` ), `crates/mcp/src/chat.rs` (`Turn`, `ChatBackend` ,
-`Scripted` , `Reply::saying_so_far` ), `crates/mcp/src/openai.rs` (`read_stream`), `app/src/main.rs` (`serve_chat`, `assistant` , `plan_mode` )
+**Owner:** `app/src/chat.rs` (`Chat`, `ChatAction`, `status_strip`, `status_summary`, `detail_overlay`, `detail_open`, `threshold_warning`, `continue_turn` ), `crates/mcp/src/chat.rs` (`Turn`, `Turn::with_limit`, `Turn::resume_at_limit`, `Cost`, `Usage::cost`, `ChatBackend` ,
+`Scripted` , `Reply::saying_so_far` ), `crates/mcp/src/openai.rs` (`read_stream`), `crates/ui/src/settings.rs` (`AssistantSettings`, `limits_ui`), `app/src/main.rs` (`serve_chat`, `assistant` , `plan_mode` )
 
 **Decisions:** ADR 0186 (the panel is the shell's, the port is `mcp` 's), 0187 (one message is one undo entry, the turn runs at a frame boundary, the stop is between
 calls), 0189 (the model is an OpenAI-compatible endpoint and the key is never in the settings file), 0235 (the endpoint names its own models and the Go
 tier's session header stays the program's), 0190 (plan and build are the person's switch, held by the session), 0230 (an answer may arrive in pieces and the
-stop is the protocol's cancel); a `Window` like Settings and Home, one mode switch beside the sentence it stands for, one field with Send or Stop, a
-progress line carrying the seconds, the request count and the step the turn last dispatched while it works, and the turn's note line saying *plan* or *one
-undo entry*; U246: the transcript follows only while the person is at the bottom (scrolling up pauses
-follow until returning to the bottom or pressing Jump latest), and an expanded reasoning block is
-bounded to 200 pt in its own non-auto-scrolling ScrollArea with its Collapse/Expand and Copy header
-pinned outside it
+stop is the protocol's cancel); a `Window` like Settings and Home, one mode switch beside the sentence it stands for, and J46: an always-visible compact live
+status strip above the pinned field showing state (Ready / Thinking / Waiting for model / Executing / Stopped / limit / error / idle timeout), elapsed seconds,
+replies, turn/session tokens, backend-reported cost, step/checklist summary and one Stop (or Continue after an enabled reply limit); the field keeps Send
+disabled while busy, the old hidden session-info icon/panel is removed, a bounded 140 pt detail Area opens above the strip with full prompt/completion/total/
+cached usage, cost, checklist, backend and session id, and Settings › Assistant gains the Limits and control section (`turn_reply_limit` optional, soft token/
+cost warnings per turn, J45 idle timeout) with turns unlimited by default (ADR 0399); U243 Findings stays behind the header button, U246: the transcript
+follows only while the person is at the bottom (scrolling up pauses follow until returning to the bottom or pressing Jump latest), and an expanded reasoning
+block is bounded to 200 pt in its own non-auto-scrolling ScrollArea with its Collapse/Expand and Copy header pinned outside it

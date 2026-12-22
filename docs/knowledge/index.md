@@ -837,6 +837,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `adr:0396` | adr | 0396. Render batch targets follow the render mode and tiles partition each band evenly | `docs/decisions/0396-render-batch-targets-follow-the-mode-and-tiles-partition-each-band-evenly.md` |
 | `adr:0397` | adr | 0397. GPU use and `cargo xtask ci` are serialized across processes by lock files | `docs/decisions/0397-gpu-use-and-ci-runs-are-serialized-across-processes-by-lock-files.md` |
 | `adr:0398` | adr | 0398. Assistant request timeouts bound phases and idle reads, not the stream | `docs/decisions/0398-assistant-request-timeouts-bound-phases-and-idle-reads-not-the-stream.md` |
+| `adr:0399` | adr | 0399. Assistant turns are unlimited by default, with optional limits and a live status strip | `docs/decisions/0399-assistant-turns-are-unlimited-by-default-with-optional-limits-and-a-live-status-strip.md` |
 | `domain:basis-file` | domain | The Basis-Mebelshchik files: container, documents and the objects they carry | `docs/domain/basis-file.md` |
 | `domain:basis-file#contours-and-trajectories` | domain | Contours and trajectories | `docs/domain/basis-file.md` |
 | `domain:basis-file#materials-the-catalogue-and-the-library-set` | domain | Materials, the catalogue and the library set | `docs/domain/basis-file.md` |

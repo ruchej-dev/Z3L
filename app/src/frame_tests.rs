@@ -9357,6 +9357,47 @@ fn the_settings_window_offers_the_assistant_switch() {
 }
 
 #[test]
+fn the_assistant_settings_page_edits_optional_limits_that_default_off() {
+    // J46: Limits and control lives in Settings › Assistant, is off by default, and the reply
+    // checkbox enables the default 12-reply allowance; the idle timeout row is bound here too.
+    let mut harness = Harness::new("frame-assistant-limits-page");
+    harness.app.settings_open = true;
+    harness.app.settings_section = SettingsSection::Assistant;
+    harness.settle();
+    let address_header = harness.text_rect(Message::AssistantByAddress.text(Lang::En)).center();
+    harness.click(address_header, egui::PointerButton::Primary);
+    harness.settle();
+    let process_header = harness.text_rect(Message::AssistantByProcess.text(Lang::En)).center();
+    harness.click(process_header, egui::PointerButton::Primary);
+    harness.settle();
+
+    assert_eq!(harness.app.settings.assistant.turn_reply_limit, None, "reply limit is off by default");
+    assert_eq!(harness.app.settings.assistant.soft_token_limit, None, "token warning is off by default");
+    assert_eq!(harness.app.settings.assistant.soft_cost_limit, None, "cost warning is off by default");
+    for label in [
+        Message::AssistantLimitsHeading.text(Lang::En),
+        Message::AssistantLimitReplies.text(Lang::En),
+        Message::AssistantLimitTokens.text(Lang::En),
+        Message::AssistantLimitCost.text(Lang::En),
+        Message::AssistantIdleTimeout.text(Lang::En),
+    ] {
+        assert!(harness.drew(label), "the limits section draws `{label}`: {:?}", harness.drawn);
+    }
+    let reply_toggle = harness.text_rect(Message::AssistantLimitReplies.text(Lang::En)).center();
+    harness.click(reply_toggle, egui::PointerButton::Primary);
+    harness.settle();
+    assert_eq!(
+        harness.app.settings.assistant.turn_reply_limit,
+        Some(ui::settings::DEFAULT_TURN_REPLY_LIMIT),
+        "enabling the checkbox writes the default 12-reply limit"
+    );
+    let reply_toggle = harness.text_rect(Message::AssistantLimitReplies.text(Lang::En)).center();
+    harness.click(reply_toggle, egui::PointerButton::Primary);
+    harness.settle();
+    assert_eq!(harness.app.settings.assistant.turn_reply_limit, None, "unchecking returns to unlimited");
+}
+
+#[test]
 fn the_settings_scene_page_edits_the_active_scenes_factory_material_defaults() {
     // U225, ADR 0391: the scene page edits the active scene's board, edge and finish defaults. They
     // are saved with the scene (marking it dirty), never in the workspace settings, and Reset clears
@@ -9581,8 +9622,13 @@ fn the_panel_says_how_long_the_agent_has_worked_and_what_it_is_doing() {
     harness.frame();
     assert!(harness.app.chat_mut().is_busy());
     assert!(
-        harness.drawn.iter().any(|text| text.starts_with("The agent is working")),
-        "the panel says how long it has been working: {:?}",
+        harness.drew(Message::AssistantStatusWaiting.text(Lang::En)),
+        "the live strip names the waiting state: {:?}",
+        harness.drawn
+    );
+    assert!(
+        harness.drawn.iter().any(|text| text.contains("0 s") && text.contains("1 replies")),
+        "and shows elapsed seconds and the request count: {:?}",
         harness.drawn
     );
 
@@ -9615,7 +9661,8 @@ fn the_panel_says_how_long_the_agent_has_worked_and_what_it_is_doing() {
     drive_turn(&mut harness, 8);
     assert!(!harness.app.chat_mut().is_busy(), "the whole answer ends the turn");
     harness.frame();
-    assert!(!harness.drew("The agent is working"), "the progress line goes when the turn does");
+    assert!(harness.drew(Message::AssistantStatusReady.text(Lang::En)), "the strip returns to Ready when done");
+    assert!(!harness.drew(Message::AssistantStatusWaiting.text(Lang::En)), "the working state is gone");
 }
 
 #[test]
@@ -10723,7 +10770,11 @@ fn chat_findings_are_hidden_by_default_behind_a_severity_counted_header_button()
     assert!(scroll.height() <= 152.0, "the list is bounded and scrolls: {scroll:?}");
     assert!(panel_rect.height() <= 280.0, "the whole panel leaves the chat readable: {panel_rect:?}");
     assert!(harness.app.chat().last_field_rect().is_some_and(|rect| rect.height() > 0.0), "the input stays drawn");
-    assert!(harness.drew(Message::AssistantInputHint.text(Lang::En)), "and its hint stays readable");
+    assert!(
+        harness.drew(Message::AssistantInputHint.text(Lang::En)),
+        "and its hint stays readable: {:?}",
+        harness.drawn
+    );
 
     // Severity and rule-code filters both narrow the list and keep their counts.
     harness.click(drawn_point(&harness, "Warning (20)"), egui::PointerButton::Primary);
@@ -10958,12 +11009,12 @@ fn wait_for_reasoning(harness: &mut Harness) {
     for _ in 0..16 {
         harness.frame();
         if harness.app.chat().conversation.lines().iter().any(|line| line.speaker == mcp::Speaker::Reasoning)
-            && harness.drew(Message::AssistantReasoning.text(Lang::En))
+            && harness.drew(&format!("▸ {}", Message::AssistantReasoning.text(Lang::En)))
         {
             return;
         }
     }
-    panic!("the streamed reasoning block never appeared");
+    panic!("the streamed reasoning block never appeared: {:?}", harness.drawn);
 }
 
 /// Waits, bounded, until the inner reasoning scroll offset stops changing (U246).
@@ -11168,6 +11219,7 @@ fn the_chat_header_opens_session_info_and_clears_the_chat_safely() {
         completion_tokens: Some(7),
         total_tokens: Some(18),
         cached_tokens: Some(3),
+        ..Default::default()
     });
     harness.app.chat_mut().backend = Some(Box::new(mcp::Scripted::new(vec![reply])));
     harness.app.send_chat("hello".to_owned(), Lang::En);
@@ -11177,10 +11229,10 @@ fn the_chat_header_opens_session_info_and_clears_the_chat_safely() {
     let old_session = harness.app.chat().session_id().to_owned();
     harness.settle();
 
-    let info = harness.face(Message::AssistantInfo.text(Lang::En)).expect("the info button is published");
-    harness.click(info, egui::PointerButton::Primary);
+    let details = assistant_button(&harness, Message::AssistantDetailsExpand);
+    harness.click(details, egui::PointerButton::Primary);
     harness.settle();
-    assert!(harness.drew(Message::AssistantInfoTitle.text(Lang::En)), "the info panel is open: {:?}", harness.drawn);
+    assert!(harness.drew(Message::AssistantDetails.text(Lang::En)), "the detail panel is open: {:?}", harness.drawn);
     assert!(
         harness.drew("Session tokens: 11 prompt, 7 completion, 18 total, 3 cached"),
         "the panel shows the reported usage: {:?}",
@@ -11866,6 +11918,23 @@ impl mcp::ChatBackend for Silent {
     }
 }
 
+/// A backend that hands over one streamed piece and then stays waiting, so a live-usage/warning
+/// state can be inspected for as many frames as a test needs (J46).
+#[derive(Debug)]
+struct Reporting(Option<mcp::Reply>);
+
+impl mcp::ChatBackend for Reporting {
+    fn ask(&mut self, _transcript: &mcp::Conversation) {}
+
+    fn take(&mut self) -> Option<Result<mcp::Reply, mcp::BackendError>> {
+        self.0.take().map(Ok)
+    }
+
+    fn waiting(&self) -> bool {
+        self.0.is_none()
+    }
+}
+
 /// Writes the key's second home into `folder` with owner-only permissions.
 fn write_agent_key(folder: &std::path::Path) {
     let path = folder.join(mcp::KEY_FILE);
@@ -11952,10 +12021,9 @@ fn the_panel_in_plan_mode_draws_the_plan_and_writes_nothing() {
 }
 
 #[test]
-fn a_running_turn_draws_stop_where_send_was() {
-    // The panel took the shell's gesture for the turn's own state, so a working turn drew Send
-    // and the person could not stop the agent from the panel at all. The button follows the turn,
-    // and the gesture only postpones the next message.
+fn a_running_turn_draws_stop_in_the_live_status_strip() {
+    // J46: the live status strip owns the single Stop; the field row keeps Send disabled with its
+    // reason while the turn runs.
     let (mut harness, panel) = chat_fixture("frame-chat-stop-button");
     harness.app.assistant_open = true;
     harness.app.chat_mut().backend =
@@ -11967,16 +12035,194 @@ fn a_running_turn_draws_stop_where_send_was() {
     assert!(!harness.drew(Message::AssistantStop.text(Lang::En)), "and draws no Stop");
 
     harness.app.send_chat("rename the side".to_owned(), Lang::En);
-    // The frames before the answer lands draw the panel beside the turn it started.
-    let mut stopped = false;
-    for _ in 0..2 {
+    harness.frame();
+    // The first busy frame lays the taller status strip out; the next frame settles the field row.
+    harness.frame();
+    assert!(
+        harness.drew(Message::AssistantStop.text(Lang::En)),
+        "the strip draws Stop while busy: {:?}",
+        harness.drawn
+    );
+    assert!(
+        harness.drew(Message::AssistantSend.text(Lang::En)),
+        "Send stays in the input row disabled: {:?}",
+        harness.drawn
+    );
+    assert!(
+        harness.drawn.iter().any(|text| text.contains("Waiting for model") || text.contains("Executing")),
+        "and the strip names the live state: {:?}",
+        harness.drawn
+    );
+}
+
+#[test]
+fn an_unlimited_turn_runs_past_twelve_replies_by_default() {
+    // J46: the old MAX_CALLS=12 default is gone; a turn runs past twelve replies until the model
+    // stops asking or the person presses Stop.
+    let (mut harness, panel) = chat_fixture("frame-chat-unlimited");
+    harness.app.assistant_open = true;
+    harness.app.tabs.active_mut().session.set_agent_mode(engine::AgentMode::Build);
+    let mut answers = Vec::new();
+    for _ in 0..14 {
+        answers.push(mcp::Reply::calling(vec![rename_step(panel, "Left")]));
+    }
+    answers.push(mcp::Reply::saying("done"));
+    harness.app.chat_mut().backend = Some(Box::new(mcp::Scripted::new(answers)));
+    assert_eq!(harness.app.settings.assistant.turn_reply_limit, None, "a fresh workspace has no reply limit");
+
+    harness.app.send_chat("rename past twelve".to_owned(), Lang::En);
+    drive_turn(&mut harness, 80);
+    assert!(!harness.app.chat().is_busy(), "the turn ended on its final answer");
+    assert!(!harness.app.chat().is_paused_at_limit(), "never paused by an artificial limit");
+    assert_eq!(harness.app.chat().turns(), 1, "one turn completed");
+    assert_eq!(panel_name(&harness, panel).as_deref(), Some("Left"), "the repeated rename landed");
+    assert!(
+        !harness.drawn.iter().any(|text| text.contains("Turn paused at the")),
+        "the old default budget note never appeared: {:?}",
+        harness.drawn
+    );
+    assert!(
+        harness.drew(Message::AssistantStatusReady.text(Lang::En)),
+        "the strip is ready again: {:?}",
+        harness.drawn
+    );
+}
+
+#[test]
+fn an_enabled_reply_limit_pauses_with_a_note_and_continue_keeps_history_and_one_undo() {
+    // J46: an explicitly enabled limit pauses between calls, shows the notice and Continue, and
+    // Continue resumes the same message's edit scope without duplicating the Person line.
+    let (mut harness, panel) = chat_fixture("frame-chat-limit-continue");
+    harness.app.assistant_open = true;
+    harness.app.tabs.active_mut().session.set_agent_mode(engine::AgentMode::Build);
+    harness.app.settings.assistant.turn_reply_limit = Some(2);
+    harness.app.chat_mut().backend = Some(Box::new(mcp::Scripted::new(vec![
+        mcp::Reply::calling(vec![rename_step(panel, "Left")]),
+        mcp::Reply::calling(vec![rename_step(panel, "Right")]),
+        mcp::Reply::saying("done"),
+    ])));
+    let before = harness.revision();
+    harness.app.send_chat("rename twice".to_owned(), Lang::En);
+
+    for _ in 0..8 {
         harness.frame();
-        if harness.drew(Message::AssistantStop.text(Lang::En)) {
-            assert!(!harness.drew(Message::AssistantSend.text(Lang::En)), "Stop replaces Send, never beside it");
-            stopped = true;
+        if harness.app.chat().is_paused_at_limit() {
+            break;
         }
     }
-    assert!(stopped, "Stop is drawn while the turn runs: {:?}", harness.drawn);
+    assert!(harness.app.chat().is_paused_at_limit(), "the enabled limit paused the turn");
+    assert_eq!(harness.app.chat().turn_calls(), 2, "the configured reply allowance was consumed");
+    assert_eq!(panel_name(&harness, panel).as_deref(), Some("Right"), "both allowed replies landed");
+    assert!(!harness.app.chat().is_busy(), "a paused turn draws Continue instead of Stop");
+    assert!(
+        harness.drew(&Message::AssistantLimitNotice.with(Lang::En, ["2"])),
+        "the notice names the reply limit: {:?}",
+        harness.drawn
+    );
+    assert!(harness.drew(Message::AssistantContinue.text(Lang::En)), "Continue is offered");
+    assert!(!harness.drew(Message::AssistantStop.text(Lang::En)), "Stop is not offered while paused");
+    let person_before =
+        harness.app.chat().conversation.lines().iter().filter(|l| l.speaker == mcp::Speaker::Person).count();
+    assert_eq!(person_before, 1, "history holds the one Person message");
+
+    let cont = assistant_button(&harness, Message::AssistantContinue);
+    harness.click(cont, egui::PointerButton::Primary);
+    drive_turn(&mut harness, 12);
+    harness.settle();
+    assert!(!harness.app.chat().is_busy() && !harness.app.chat().is_paused_at_limit(), "the resumed turn finished");
+    assert_eq!(panel_name(&harness, panel).as_deref(), Some("Right"), "the continued answer finished");
+    assert_eq!(
+        harness.app.chat().conversation.lines().iter().filter(|l| l.speaker == mcp::Speaker::Person).count(),
+        1,
+        "Continue added no duplicate Person message"
+    );
+    assert!(
+        harness.app.chat().conversation.lines().iter().any(|l| l.text == "done"),
+        "the history kept the continued final answer"
+    );
+    assert_ne!(harness.revision(), before);
+    harness.app.tabs.active_mut().session.undo().expect("one undo takes both renames");
+    assert_eq!(panel_name(&harness, panel).as_deref(), Some("Side"), "both renames shared the message's undo scope");
+}
+
+#[test]
+fn the_live_strip_shows_usage_cost_warning_and_detail_without_inventing_absent_values() {
+    // J46: a streaming piece that reports tokens and cost updates the live strip and soft
+    // warnings; the detail lists prompt/completion/total/cached and the reported cost.
+    let (mut harness, _panel) = chat_fixture("frame-chat-live-status");
+    harness.app.assistant_open = true;
+    harness.app.settings.assistant.soft_token_limit = Some(150);
+    harness.app.settings.assistant.soft_cost_limit = Some(0.20);
+    let usage = mcp::Usage {
+        prompt_tokens: Some(120),
+        completion_tokens: Some(40),
+        total_tokens: Some(160),
+        cached_tokens: Some(30),
+        cost: Some(mcp::Cost { amount: 0.25, currency: "USD".to_owned() }),
+    };
+    let piece = mcp::Reply { text: "working".to_owned(), more: true, usage: Some(usage), ..Default::default() };
+    harness.app.chat_mut().backend = Some(Box::new(Reporting(Some(piece))));
+    harness.app.send_chat("do the long job".to_owned(), Lang::En);
+    harness.frame();
+    harness.frame();
+
+    assert!(harness.app.chat().is_busy(), "the streaming piece keeps the turn running");
+    assert!(harness.drew(Message::AssistantStatusThinking.text(Lang::En)), "strip says thinking: {:?}", harness.drawn);
+    assert!(harness.drew("160"), "strip shows the turn total tokens: {:?}", harness.drawn);
+    assert!(harness.drew("USD 0.25"), "strip shows the backend-reported cost: {:?}", harness.drawn);
+    assert!(
+        harness.drew(&Message::AssistantStatusWarning.with(Lang::En, ["tokens".to_owned(), "150".to_owned()])),
+        "soft token warning is shown without stopping: {:?}",
+        harness.drawn
+    );
+    assert!(harness.drew(Message::AssistantStop.text(Lang::En)), "Stop stays available");
+
+    let details = assistant_button(&harness, Message::AssistantDetailsExpand);
+    harness.click(details, egui::PointerButton::Primary);
+    assert!(harness.drew("Turn tokens: 120 prompt, 40 completion, 160 total, 30 cached"), "{:?}", harness.drawn);
+    assert!(harness.drew("Turn cost: USD 0.25"), "{:?}", harness.drawn);
+    let detail_rect = harness
+        .ctx
+        .memory(|memory| memory.area_rect(egui::Id::unique("assistant_detail")))
+        .expect("the detail overlay has a rectangle");
+    assert!(detail_rect.height() <= 150.0, "the detail panel stays bounded: {detail_rect:?}");
+    let field = harness.app.chat().last_field_rect().expect("the field stays drawn");
+    assert!(detail_rect.bottom() <= field.top() + 1.0, "the detail never covers the field: {detail_rect:?} {field:?}");
+    assert_eq!(
+        harness.app.chat().conversation.lines().len(),
+        2,
+        "no answer line invented beyond Person and streaming Agent"
+    );
+}
+
+#[test]
+fn a_soft_cost_warning_fires_only_when_the_backend_reports_cost_over_the_threshold() {
+    // J46: cost is optional and never estimated; only a reported amount+currency over the enabled
+    // threshold shows the warning, and the warning does not stop the turn.
+    let (mut harness, _panel) = chat_fixture("frame-chat-cost-warning");
+    harness.app.assistant_open = true;
+    harness.app.settings.assistant.soft_cost_limit = Some(0.20);
+    let usage = mcp::Usage {
+        prompt_tokens: Some(10),
+        cost: Some(mcp::Cost { amount: 0.25, currency: "EUR".to_owned() }),
+        ..Default::default()
+    };
+    let piece = mcp::Reply { text: "working".to_owned(), more: true, usage: Some(usage), ..Default::default() };
+    harness.app.chat_mut().backend = Some(Box::new(Reporting(Some(piece))));
+    harness.app.send_chat("costly job".to_owned(), Lang::En);
+    harness.frame();
+    harness.frame();
+    assert!(harness.app.chat().is_busy(), "the warning never stops the turn");
+    assert!(harness.drew(Message::AssistantStop.text(Lang::En)), "Stop stays available");
+    assert!(
+        harness.drew(&Message::AssistantStatusWarning.with(Lang::En, ["cost".to_owned(), "0.20".to_owned()])),
+        "the reported cost crossing the threshold warns: {:?}",
+        harness.drawn
+    );
+    assert!(harness.drew("EUR 0.25"), "the reported amount and currency are shown: {:?}", harness.drawn);
+    let details = assistant_button(&harness, Message::AssistantDetailsExpand);
+    harness.click(details, egui::PointerButton::Primary);
+    assert!(harness.drew("Turn cost: EUR 0.25"), "{:?}", harness.drawn);
 }
 
 #[test]
@@ -12050,8 +12296,12 @@ fn a_running_turn_keeps_its_field_and_a_click_on_stop_ends_it() {
     harness.run(vec![egui::Event::Text("rename the side".to_owned())]);
     harness.press(egui::Key::Enter, egui::Modifiers::NONE);
     assert!(harness.app.chat().is_busy(), "Enter sent the field as one turn");
-    assert!(harness.drew(Message::AssistantStop.text(Lang::En)), "the row draws Stop: {:?}", harness.drawn);
-    assert!(!harness.drew(Message::AssistantSend.text(Lang::En)), "Stop replaces Send, never beside it");
+    assert!(harness.drew(Message::AssistantStop.text(Lang::En)), "the strip draws Stop: {:?}", harness.drawn);
+    assert!(
+        harness.drew(Message::AssistantSend.text(Lang::En)),
+        "Send stays in the input row disabled: {:?}",
+        harness.drawn
+    );
 
     harness.run(vec![egui::Event::Text("the next message".to_owned())]);
     assert_eq!(harness.app.chat().input, "the next message", "the field stays typable while the agent works");
@@ -12109,9 +12359,13 @@ fn the_assistant_panel_opens_on_its_key_and_draws_its_two_modes() {
     assert!(harness.drew(Message::AssistantPlanMode.text(Lang::En)), "the plan segment is drawn");
     assert!(harness.drew(Message::AssistantBuildMode.text(Lang::En)), "and the build segment beside it");
     assert!(harness.drew(Message::AssistantPlanHint.text(Lang::En)), "with the sentence plan means");
+    assert!(harness.drew(Message::AssistantInfoNone.text(Lang::En)), "the status strip says no model is connected");
+    let details = assistant_button(&harness, Message::AssistantDetailsExpand);
+    harness.click(details, egui::PointerButton::Primary);
+    harness.settle();
     assert!(
         harness.drew(Message::AssistantNotConfigured.text(Lang::En)),
-        "and the sentence that says no model is connected"
+        "and the expanded detail explains that no model is connected"
     );
 }
 
