@@ -98,6 +98,30 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    (including 100% no pause and image equality), and Y62 shared GPU test device/serialization
    still works; cargo xtask ci is green.
   `files: crates/final/src/gpu/mod.rs,crates/final/src/job.rs,crates/final/src/lib.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,crates/ui/src/settings.rs,crates/text/src/messages.rs,app/src/main.rs,docs/performance.md,app/src/ui_shots.rs,app/src/frame_tests.rs`
+- `[ ]` **U237** Free-view aim cube follows the cursor 1:1 during drag, turning the camera and catching focus
+  Why: Owner bug from /home/alx/Pictures/Screenshots/Screenshot from 2026-12-22 16-12-33.png:
+   in the free view dragging the camera aim-target cube does not make the target follow the
+   cursor — the blue camera wireframe, orange aim cube with eye ray and the Focus 595.241 mm
+   label are visible, but during the drag the cube/reticle does not track the pointer. Cause in
+   U236: FocusGizmo/aim_edit in app/src/focus_gizmo.rs turns the camera by a fixed delta *
+   AIM_RADIANS_PER_POINT instead of moving the target under the cursor.
+  Shape: Fix the free/ordinary-view aim-cube drag so the target follows the cursor 1:1: project
+   the cursor ray onto the plane of the current target/depth to get the world point under the
+   pointer, keep the cube on the pointer, point the camera from its eye through that target
+   with camera.aim.set, and catch the focus of the surface along the new aim ray through
+   camera.lens.set inside the same single edit scope. Clamp or ignore an extreme target that
+   would go behind the camera or otherwise leave a sane range instead of flying away; Escape
+   rolls back; selection, free view and camera mode remain unchanged; do not break the U235
+   camera-view ring/cube or navigation. Add headless/egui tests for several pointer positions
+   asserting the projected cube follows the cursor and the target lies on the camera eye ray,
+   one undo scope restores aim/focus, and both-theme ui-shots of the free-view drag; follow
+   ui-design/design-operation skills.
+  Done: In the free/ordinary scene view dragging the aim cube keeps it under the cursor 1:1
+   (with sane clamping), turns the camera to look at the new target and catches focus on the
+   surface along the new aim ray in one undo scope; Escape cancels, selection/view/camera mode
+   stay intact, camera-view U235 ring/cube and navigation still work; projection-follow tests
+   for several cursor positions and both-theme visual checks pass, and cargo xtask ci is green.
+  `files: app/src/focus_gizmo.rs,app/src/document.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,crates/scene/src/lib.rs`
 
 ## Bugs
 
