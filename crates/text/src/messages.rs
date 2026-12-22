@@ -3043,6 +3043,29 @@ messages! {
     ],
     AssistantAttachmentFiles = ["PNG, JPEG and WebP images", "Изображения PNG, JPEG и WebP"],
     AssistantAttachmentRemove = ["Remove image", "Убрать изображение"],
+    AssistantClear = ["New chat", "Новый чат"],
+    AssistantClearHint = ["Clear the conversation and start a new chat session", "Очистить переписку и начать новый сеанс чата"],
+    AssistantClearBusy = ["Stop the turn before clearing the chat", "Остановите ответ перед очисткой чата"],
+    AssistantInfo = ["Session info", "Сведения о сеансе"],
+    AssistantInfoHint = ["Model, messages, calls and token usage", "Модель, сообщения, вызовы и расход токенов"],
+    AssistantInfoTitle = ["Session", "Сеанс"],
+    AssistantInfoProcess = ["Process: {}", "Процесс: {}"],
+    AssistantInfoEndpoint = ["Endpoint: {} · model: {}", "Адрес: {} · модель: {}"],
+    AssistantInfoNone = ["No model connected", "Модель не подключена"],
+    AssistantInfoCounts = [
+        "Messages: {} · turns: {} · last calls: {} · last time: {} s",
+        "Сообщений: {} · ответов: {} · вызовов: {} · время: {} с"
+    ],
+    AssistantInfoUsage = [
+        "Session tokens: {} prompt, {} completion, {} total, {} cached",
+        "Токены сеанса: {} вход, {} выход, {} всего, {} кэш"
+    ],
+    AssistantInfoLastUsage = [
+        "Last turn: {} prompt, {} completion, {} total, {} cached",
+        "Последний ответ: {} вход, {} выход, {} всего, {} кэш"
+    ],
+    AssistantInfoNoUsage = ["Usage: not reported by this backend", "Расход токенов: этот backend его не сообщает"],
+    AssistantInfoSession = ["Session id: {}", "Идентификатор сеанса: {}"],
     AssistantAttachmentLimit = [
         "A message may carry at most {} images",
         "К сообщению можно прикрепить не больше {} изображений"

@@ -33,7 +33,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use text::Lang;
 
-use crate::chat::{BATCH_TOOL, BackendError, CHECKLIST_TOOL, ChatBackend, Conversation, Reply, ToolCall};
+use crate::chat::{BATCH_TOOL, BackendError, CHECKLIST_TOOL, ChatBackend, Conversation, Reply, ToolCall, Usage};
 use crate::tools::{
     CommandListRequest, FindingsRequest, OpenRequest, StepRequest, TOOL_ACTION, TOOL_FINDINGS, TOOL_LIST,
     TOOL_MATERIALS, TOOL_OPEN, TOOL_QUERY, UiRequest,
@@ -425,6 +425,7 @@ fn request_body(endpoint: &Endpoint, transcript: &Conversation) -> Value {
         // the words appear instead of a still line (J26). An endpoint that ignores the flag answers
         // the whole completion, which is read exactly as before.
         "stream": true,
+        "stream_options": { "include_usage": true },
     })
 }
 
@@ -714,6 +715,7 @@ fn read_stream(
     let mut line = String::new();
     let mut said = String::new();
     let mut calls: Vec<StreamedCall> = Vec::new();
+    let mut usage: Option<Usage> = None;
     loop {
         line.clear();
         let read = std::io::BufRead::read_line(&mut reader, &mut line)
@@ -734,6 +736,9 @@ fn read_stream(
         let value: Value = serde_json::from_str(payload).map_err(|error| {
             BackendError::new(format!("`{}` sent a piece that is not JSON: {error}", endpoint.base_url()))
         })?;
+        if let Some(reported) = value.get("usage").and_then(Usage::from_wire) {
+            usage = Some(reported);
+        }
         let choice = value.get("choices").and_then(Value::as_array).and_then(|choices| choices.first());
         let Some(delta) = choice.and_then(|choice| choice.get("delta")) else { continue };
         let text = delta_text(delta.get("content"));
@@ -747,7 +752,7 @@ fn read_stream(
         }
         collect_calls(delta.get("tool_calls"), &mut calls);
     }
-    let mut reply = Reply { text: said, ..Reply::default() };
+    let mut reply = Reply { text: said, usage, ..Reply::default() };
     for call in &calls {
         read_call(&call.as_wire(), &mut reply)?;
     }
@@ -871,7 +876,11 @@ fn reply_from(value: &Value) -> Result<Reply, BackendError> {
         .and_then(|choices| choices.first())
         .and_then(|choice| choice.get("message"))
         .ok_or_else(|| BackendError::new("the endpoint answered no choice: the reply has no message to read"))?;
-    let mut reply = Reply { text: words(message.get("content")), ..Reply::default() };
+    let mut reply = Reply {
+        text: words(message.get("content")),
+        usage: value.get("usage").and_then(Usage::from_wire),
+        ..Reply::default()
+    };
     if let Some(calls) = message.get("tool_calls").and_then(Value::as_array) {
         for call in calls {
             read_call(call, &mut reply)?;
@@ -1140,6 +1149,50 @@ mod tests {
             std::thread::sleep(Duration::from_millis(2));
         }
         assert_eq!(answer.expect("an answer").expect("spoken").text, "I see the cabinet");
+    }
+
+    #[test]
+    fn usage_is_parsed_from_a_whole_reply_and_from_the_last_streamed_chunk() {
+        let whole = reply_from(&json!({
+            "choices": [{ "message": { "content": "done" } }],
+            "usage": { "prompt_tokens": 11, "completion_tokens": 7, "total_tokens": 18, "prompt_tokens_details": { "cached_tokens": 3 } }
+        }))
+        .expect("a whole reply");
+        let usage = whole.usage.expect("usage reported");
+        assert_eq!(
+            (usage.prompt_tokens, usage.completion_tokens, usage.total_tokens, usage.cached_tokens),
+            (Some(11), Some(7), Some(18), Some(3))
+        );
+
+        let (url, _requests) = testkit::stub_events(vec![
+            json!({ "choices": [{ "delta": { "content": "hi" } }] }).to_string(),
+            json!({ "choices": [], "usage": { "prompt_tokens": 4, "completion_tokens": 2, "total_tokens": 6 } })
+                .to_string(),
+        ]);
+        let mut backend = OpenAi::new(Endpoint::new(url, "stub-model"), Some(keyed("openai-usage")));
+        let mut transcript = Conversation::new();
+        transcript.push(Speaker::Person, "say hi");
+        backend.ask(&transcript);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut last = None;
+        while Instant::now() < deadline {
+            if let Some(answer) = backend.take() {
+                let reply = answer.expect("a streamed reply");
+                if reply.more {
+                    continue;
+                }
+                last = Some(reply);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let reply = last.expect("the stream ended");
+        assert_eq!(reply.text, "hi");
+        let usage = reply.usage.expect("the final chunk's usage");
+        assert_eq!((usage.prompt_tokens, usage.completion_tokens, usage.total_tokens), (Some(4), Some(2), Some(6)));
+
+        let absent = reply_from(&json!({ "choices": [{ "message": { "content": "no usage" } }] })).expect("reply");
+        assert_eq!(absent.usage, None, "a backend that reports nothing leaves usage absent");
     }
 
     #[test]

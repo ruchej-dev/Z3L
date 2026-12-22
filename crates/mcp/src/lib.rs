@@ -63,7 +63,7 @@ pub use attachment::{AttachmentError, ImageAttachment, MAX_ATTACHMENT_BYTES, MAX
 pub use channel::{Answering, BridgeError, Call, Channel, ChannelError, Mailbox, Pending, Wake, bridge, queued};
 pub use chat::{
     BATCH_TOOL, BackendError, CHECKLIST_TOOL, ChatBackend, Conversation, Line, Reply, Scripted, Speaker, ToolCall,
-    Tools, Turn,
+    Tools, Turn, Usage,
 };
 pub use inspect::{Tab, Window};
 pub use openai::{Endpoint, GO_SESSION_HEADER, KEY_ENV, KEY_FILE, ModelInfo, OpenAi, go_gateway, key, models};
