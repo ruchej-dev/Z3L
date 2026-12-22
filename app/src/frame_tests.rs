@@ -1252,6 +1252,65 @@ fn a_render_pane_switcher_returns_to_scene_and_changes_layout_without_a_document
 }
 
 #[test]
+fn camera_mode_fits_the_render_place_and_live_pane_to_the_camera_aspect() {
+    // Y61: choosing Camera 1 turns both the full Render window and a live render pane to the
+    // camera's 4500 x 3000 (3:2) film field, not the 16:9 window room.
+    let mut project = testkit::sample_project();
+    let root = project.root().id();
+    let camera = project
+        .add_camera(root, "Camera 1", model::Placement::IDENTITY, model::CameraProjection::DEFAULT)
+        .expect("a camera");
+    let size = model::CameraSize::new(4_500, 3_000).expect("Camera 1's frame");
+    project.set_camera_size(camera, size).expect("the camera frame size");
+    project.set_active_camera(Some(camera)).expect("the active camera");
+    let session = engine::Session::with_directory(project, testkit::sample_catalog());
+    let mut harness = Harness::with_session("frame-camera-aspect", session);
+    harness.settle();
+
+    harness.app.tabs.active_mut().render_open = true;
+    harness.settle();
+    {
+        let document = harness.app.tabs.active_mut();
+        let (settings, _, _, _) = document.render_place.page_parts();
+        assert!(settings.auto_size, "the draft follows the window");
+        assert_eq!(
+            settings.width * size.height(),
+            settings.height * size.width(),
+            "the full Render place draft is 3:2: {}x{}",
+            settings.width,
+            settings.height
+        );
+        assert_ne!(
+            (settings.width as u64) * 9,
+            (settings.height as u64) * 16,
+            "the draft is not the 16:9 window aspect"
+        );
+    }
+
+    harness.app.tabs.active_mut().render_open = false;
+    harness.app.tabs.active_mut().set_active_content(crate::view_layout::LeafContent::Render);
+    harness.settle();
+    {
+        let document = harness.app.tabs.active_mut();
+        let slot = document.render_pane_slots()[0];
+        let (settings, _, _, _) = document.render_slot_mut(slot).page_parts();
+        assert!(settings.auto_size, "the live pane draft also follows its room");
+        assert_eq!(
+            settings.width * size.height(),
+            settings.height * size.width(),
+            "the live pane draft is 3:2: {}x{}",
+            settings.width,
+            settings.height
+        );
+        assert_ne!(
+            (settings.width as u64) * 9,
+            (settings.height as u64) * 16,
+            "the live pane is not the 16:9 leaf aspect"
+        );
+    }
+}
+
+#[test]
 fn a_live_render_pane_settings_button_opens_the_full_render_place() {
     // Y49: the live pane's compact bar carries the gear to the full Render place instead of
     // duplicating the full settings in the preview leaf.

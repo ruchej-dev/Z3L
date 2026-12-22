@@ -271,6 +271,9 @@ pub(crate) struct RenderPlace {
     /// The scene camera the render is from, when the person chose one in the place; `None` follows
     /// the document's active camera and falls back to the viewport's own view (U167).
     camera_choice: Option<CameraChoice>,
+    /// The chosen authored camera's film frame, when the render is from one: its aspect shapes the
+    /// render request so the picture covers the camera's passepartout instead of the window (Y61).
+    camera_frame: Option<model::CameraSize>,
     /// Whether a picture gesture inspects the frozen image or moves the render's own camera (U167).
     mode: PictureMode,
     /// The picture viewer's zoom and pan, view state of this place (U167).
@@ -336,6 +339,7 @@ impl RenderPlace {
             free_camera: None,
             synced_projection: None,
             camera_choice: None,
+            camera_frame: None,
             mode: PictureMode::View,
             view: PictureView::default(),
             pending: None,
@@ -370,6 +374,35 @@ impl RenderPlace {
         self.light_bases = bases;
     }
 
+    /// Remembers the chosen authored camera's film frame, or clears it for the viewport's own view
+    /// (Y61). The shell sets this before planning and starting a run, so the request aspect matches
+    /// the camera's passepartout in the full place and a live pane alike.
+    pub(crate) fn set_camera_frame(&mut self, frame: Option<model::CameraSize>) {
+        self.camera_frame = frame;
+    }
+
+    /// The settings a run actually uses: an authored camera's film aspect fits the requested size
+    /// (Y61), and the mode without a camera keeps the window's own shape.
+    fn framed_settings(&self) -> Settings {
+        let mut settings = self.settings.clone();
+        settings.fit_to_camera(self.camera_frame);
+        settings
+    }
+
+    /// Brings the place's own numbers onto the chosen camera's film aspect before a run (Y61).
+    fn normalize_camera_frame(&mut self) {
+        if let Some(frame) = self.camera_frame {
+            let mut settings = self.settings.clone();
+            settings.fit_to_camera(Some(frame));
+            self.settings.width = settings.width;
+            self.settings.height = settings.height;
+            self.settings.crop_width = self.settings.crop_width.min(settings.width);
+            self.settings.crop_height = self.settings.crop_height.min(settings.height);
+            self.settings.crop_x = self.settings.crop_x.min(settings.width.saturating_sub(1));
+            self.settings.crop_y = self.settings.crop_y.min(settings.height.saturating_sub(1));
+        }
+    }
+
     /// The traced-window plan these settings, the chosen camera and the scene ask for (Y28).
     ///
     /// The shell resolves a region node against the document here; a rectangle out of the frame,
@@ -379,7 +412,8 @@ impl RenderPlace {
         camera: scene::Camera,
         project: Option<&model::Project>,
     ) -> Result<crate::render_plan::WindowPlan, String> {
-        crate::render_plan::from_settings(&self.settings, camera, project)
+        let settings = self.framed_settings();
+        crate::render_plan::from_settings(&settings, camera, project)
     }
 
     /// The frame-pixel rectangle the chosen region node projects to, when Region is the area
@@ -390,14 +424,9 @@ impl RenderPlace {
         }
         let id = self.settings.region?;
         let project = project?;
-        let rect = crate::render_plan::region_rect(
-            project,
-            id,
-            camera,
-            self.settings.width.max(1),
-            self.settings.height.max(1),
-        )
-        .ok()?;
+        let settings = self.framed_settings();
+        let rect =
+            crate::render_plan::region_rect(project, id, camera, settings.width.max(1), settings.height.max(1)).ok()?;
         Some(FrameRect { x: rect.x, y: rect.y, width: rect.width, height: rect.height })
     }
 
@@ -630,6 +659,7 @@ impl RenderPlace {
         self.settings.width = size.width();
         self.settings.height = size.height();
         self.settings.auto_size = false;
+        self.camera_frame = Some(size);
         self.settings.clamp(Self::bounds());
     }
 
@@ -1448,6 +1478,7 @@ impl RenderPlace {
         let Some(render_state) = render_state else {
             return Err("this machine has no device to render with".to_owned());
         };
+        self.normalize_camera_frame();
         let plan = match self.pending_plan.take() {
             Some(plan) => plan,
             None => self.plan(camera, None),
@@ -1570,6 +1601,7 @@ impl RenderPlace {
         let Some(render_state) = render_state else {
             return Err("this machine has no device to preview with".to_owned());
         };
+        self.normalize_camera_frame();
         let (width, height) = draft_size(self.settings.width, self.settings.height);
         let picture_frame = PictureFrame::full(self.settings.width.max(1), self.settings.height.max(1));
         let request = r#final::Request::new(width, height, DRAFT_SAMPLES).map_err(|error| error.to_string())?;
@@ -2198,6 +2230,68 @@ mod tests {
         assert!(matches!(place.saved.as_ref(), Some(Saved::Refused(_))));
         assert!(!path.exists(), "a cancelled run writes no file");
         place.release(&state);
+    }
+
+    #[test]
+    fn camera_mode_plans_the_camera_field_not_the_window_aspect() {
+        // Y61: Camera 1's 4500 x 3000 frame is 3:2; a 16:9 window or preset must not stretch the
+        // render to 16:9, and the rendered ray frame matches the passepartout field.
+        let size = model::CameraSize::new(4_500, 3_000).expect("Camera 1's frame");
+        let camera = scene::Camera::new(geom::DVec3::ZERO, 2_000.0)
+            .expect("a camera")
+            .with_projection(scene::Projection::Perspective { fov_y: 0.8 });
+        let mut place = RenderPlace::new();
+        place.set_camera_frame(Some(size));
+        place.settings.auto_size = false;
+        place.settings.width = 1_568;
+        place.settings.height = 863;
+        place.settings.samples = 1;
+        let plan = place.plan(camera, None).expect("the plan builds");
+        assert_eq!(plan.output_size(), (1_293, 862), "the largest exact 3:2 frame inside the window room");
+        assert_eq!(
+            plan.request.frame_width() * size.height(),
+            plan.request.frame_height() * size.width(),
+            "the request keeps the camera's exact film aspect"
+        );
+        let passepartout = crate::scene_gizmo::camera_render_frame(
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1_568.0, 863.0)),
+            size,
+        )
+        .expect("the camera frame exists");
+        let field_aspect = f64::from(passepartout.width() / passepartout.height());
+        let render_aspect = f64::from(plan.request.frame_width()) / f64::from(plan.request.frame_height().max(1));
+        assert!((field_aspect - render_aspect).abs() < 1.0e-6, "the render frame matches the passepartout");
+        let field_ray = camera.ray_ndc(1.0, 1.0, field_aspect);
+        let render_ray = camera.ray_ndc(1.0, 1.0, render_aspect);
+        assert!(
+            field_ray.direction().distance(render_ray.direction()) < 1.0e-9,
+            "the corner ray is the one the passepartout outlines"
+        );
+
+        // Manual sizes and presets keep the camera field too: 1920 x 1080 becomes 1620 x 1080.
+        place.settings.width = 1_920;
+        place.settings.height = 1_080;
+        assert_eq!(place.plan(camera, None).expect("the manual plan").output_size(), (1_620, 1_080));
+        place.settings.apply_for_camera(ui::render_page::Preset::Print, Some(size));
+        let printed = place.plan(camera, None).expect("the preset plan");
+        assert_eq!(printed.output_size(), (2_478, 1_652));
+        assert_eq!(
+            printed.output_size().0 * size.height(),
+            printed.output_size().1 * size.width(),
+            "the preset keeps the camera's aspect"
+        );
+        // Camera size is the camera's own frame; Draft is the same field at the room's scale.
+        place.use_camera_size(size);
+        assert_eq!(place.plan(camera, None).expect("the camera-size plan").output_size(), (4_500, 3_000));
+        place.set_camera_frame(None);
+        place.settings.auto_size = false;
+        place.settings.width = 1_568;
+        place.settings.height = 863;
+        assert_eq!(
+            place.plan(camera, None).expect("the view plan").output_size(),
+            (1_568, 863),
+            "the viewport view still follows the window aspect"
+        );
     }
 
     #[test]

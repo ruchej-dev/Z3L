@@ -163,26 +163,102 @@ pub const MAX_MIX_STRENGTH_PERCENT: f32 = 400.0;
 /// and the picture is shown one pixel per pixel rather than stretched (`fitted` never enlarges it).
 const AUTO_DRAFT_LONG_SIDE: u32 = 2560;
 
+/// The largest whole-pixel frame with `camera`'s aspect that fits inside `width` by `height`.
+///
+/// An authored camera's film aspect is part of its field (Y61): a render from it uses this shape
+/// instead of the window's, so the picture covers exactly the region its passepartout outlines.
+/// The arithmetic is in whole numbers, so a 4500 × 3000 camera is exactly 3:2 rather than a rounded
+/// float ratio that drifts by a pixel at print sizes.
+pub fn camera_frame_size(width: u32, height: u32, camera: model::CameraSize) -> (u32, u32) {
+    let width = u64::from(width.max(1));
+    let height = u64::from(height.max(1));
+    let (camera_width, camera_height) = (u64::from(camera.width().max(1)), u64::from(camera.height().max(1)));
+    // The reduced ratio lets a common camera (4500 × 3000 = 3:2) keep an exact integer aspect in
+    // the fitting frame instead of drifting by half a pixel when an odd room height is rounded.
+    let gcd = |mut a: u64, mut b: u64| {
+        while b != 0 {
+            let next = a % b;
+            a = b;
+            b = next;
+        }
+        a.max(1)
+    };
+    let divisor = gcd(camera_width, camera_height);
+    let (ratio_width, ratio_height) = (camera_width / divisor, camera_height / divisor);
+    let scale = (width / ratio_width).min(height / ratio_height);
+    if scale >= 1 {
+        let fitted_width = u32::try_from(scale.saturating_mul(ratio_width)).ok();
+        let fitted_height = u32::try_from(scale.saturating_mul(ratio_height)).ok();
+        if let (Some(fitted_width), Some(fitted_height)) = (fitted_width, fitted_height) {
+            return (fitted_width, fitted_height);
+        }
+    }
+    // An arbitrary camera frame whose reduced ratio is larger than the room still fits by
+    // rounding to whole pixels: the closest aspect that fits inside the requested rectangle.
+    if width.saturating_mul(camera_height) >= height.saturating_mul(camera_width) {
+        let fitted = height.saturating_mul(camera_width).saturating_add(camera_height / 2) / camera_height;
+        (fitted.clamp(1, width) as u32, height as u32)
+    } else {
+        let fitted = width.saturating_mul(camera_height).saturating_add(camera_width / 2) / camera_width;
+        (width as u32, fitted.clamp(1, height) as u32)
+    }
+}
+
+/// The frame height that keeps `camera`'s aspect for a chosen `width`.
+pub fn camera_frame_height(width: u32, camera: model::CameraSize) -> u32 {
+    (u64::from(width.max(1))
+        .saturating_mul(u64::from(camera.height().max(1)))
+        .saturating_add(u64::from(camera.width().max(1)) / 2)
+        / u64::from(camera.width().max(1)))
+    .max(1) as u32
+}
+
+/// The frame width that keeps `camera`'s aspect for a chosen `height`.
+pub fn camera_frame_width(height: u32, camera: model::CameraSize) -> u32 {
+    (u64::from(height.max(1))
+        .saturating_mul(u64::from(camera.width().max(1)))
+        .saturating_add(u64::from(camera.height().max(1)) / 2)
+        / u64::from(camera.height().max(1)))
+    .max(1) as u32
+}
+
 /// Fits a draft that follows the window to the picture's room in physical pixels.
 ///
 /// The field numbers are what a run uses, so they are updated to the room's own size: the preview is
-/// then exactly one pixel per pixel and no scaling blurs it. The long side is capped and the bounds
-/// are applied, so a large display or a strange window can never ask for an image the tracer refuses.
-fn fit_draft_to_room(settings: &mut Settings, room: egui::Rect, pixels_per_point: f32, bounds: Bounds) {
+/// then exactly one pixel per pixel and no scaling blurs it. When an authored camera is chosen the
+/// draft fits that camera's film aspect inside the room instead of taking the window's shape (Y61).
+/// The long side is capped and the bounds are applied, so a large display or a strange window can
+/// never ask for an image the tracer refuses.
+fn fit_draft_to_room(
+    settings: &mut Settings,
+    room: egui::Rect,
+    pixels_per_point: f32,
+    bounds: Bounds,
+    camera: Option<model::CameraSize>,
+) {
     if !settings.auto_size || !pixels_per_point.is_finite() || pixels_per_point <= 0.0 {
         return;
     }
     let encoded = |points: f32| (points * pixels_per_point).round().max(1.0) as u32;
     let (mut width, mut height) = (encoded(room.width()), encoded(room.height()));
+    if let Some(camera) = camera {
+        (width, height) = camera_frame_size(width, height, camera);
+    }
     let longest = width.max(height);
     if longest > AUTO_DRAFT_LONG_SIDE {
         let scale = AUTO_DRAFT_LONG_SIDE as f32 / longest as f32;
         width = ((width as f32 * scale).round() as u32).max(1);
         height = ((height as f32 * scale).round() as u32).max(1);
+        if let Some(camera) = camera {
+            (width, height) = camera_frame_size(width, height, camera);
+        }
     }
     settings.width = width;
     settings.height = height;
     settings.clamp(bounds);
+    if let Some(camera) = camera {
+        (settings.width, settings.height) = camera_frame_size(settings.width, settings.height, camera);
+    }
 }
 
 /// The limits a render's numbers are kept inside.
@@ -310,15 +386,33 @@ impl Preset {
         Message::RenderPreset.with(lang, [self.label().text(lang), self.detail(lang).as_str()])
     }
 
+    /// The size and sample count this preset stands for with `camera` selected (Y61): a non-draft
+    /// preset fits the camera's film aspect inside its nominal rectangle.
+    fn values_for(self, camera: Option<model::CameraSize>) -> (u32, u32, u32) {
+        let (width, height, samples) = self.values();
+        match camera {
+            Some(camera) if !matches!(self, Self::Draft) => {
+                let (width, height) = camera_frame_size(width, height, camera);
+                (width, height, samples)
+            }
+            _ => (width, height, samples),
+        }
+    }
+
     /// The preset the settings currently stand for, or `None` for a custom size or sample count.
     pub fn matching(settings: &Settings) -> Option<Self> {
+        Self::matching_with(settings, None)
+    }
+
+    /// The preset the settings currently stand for when `camera` is the chosen authored camera.
+    pub fn matching_with(settings: &Settings, camera: Option<model::CameraSize>) -> Option<Self> {
         if settings.auto_size {
             return Some(Self::Draft);
         }
         Self::ALL
             .into_iter()
             .filter(|preset| *preset != Self::Draft)
-            .find(|preset| preset.values() == (settings.width, settings.height, settings.samples))
+            .find(|preset| preset.values_for(camera) == (settings.width, settings.height, settings.samples))
     }
 }
 
@@ -611,6 +705,27 @@ impl Settings {
             self.crop_y = 0;
             self.crop_width = width;
             self.crop_height = height;
+        }
+    }
+
+    /// Applies `preset` while keeping an authored camera's film aspect (Y61). The draft keeps its
+    /// fallback size until the page fits it to the room; every other preset fits inside its nominal
+    /// rectangle so manual sizes and presets never break the camera field.
+    pub fn apply_for_camera(&mut self, preset: Preset, camera: Option<model::CameraSize>) {
+        self.apply(preset);
+        if let (Some(camera), false) = (camera, matches!(preset, Preset::Draft)) {
+            (self.width, self.height) = camera_frame_size(self.width, self.height, camera);
+        }
+        if self.area == RenderArea::Full {
+            self.crop_width = self.width;
+            self.crop_height = self.height;
+        }
+    }
+
+    /// Fits the current size inside an authored camera's film aspect (Y61).
+    pub fn fit_to_camera(&mut self, camera: Option<model::CameraSize>) {
+        if let Some(camera) = camera {
+            (self.width, self.height) = camera_frame_size(self.width, self.height, camera);
         }
     }
 
@@ -1450,7 +1565,7 @@ pub fn show(ui: &mut Ui, page: Page<'_>) -> Option<Action> {
         // the field and the picture say the same thing, and the picture is never a small render
         // stretched over a big room (U164).
         if !stage.is_running() {
-            fit_draft_to_room(settings, fit_room, ppp, bounds);
+            fit_draft_to_room(settings, fit_room, ppp, bounds, camera_size);
         }
         let base = picture.map(|picture| {
             if draft {
@@ -2233,7 +2348,7 @@ pub fn pane_show(ui: &mut Ui, rect: egui::Rect, id: egui::Id, active: bool, page
         camera_settings: _,
         region_frame,
         camera_selected,
-        camera_size: _,
+        camera_size,
         camera_free: _,
         environment,
         trace: _,
@@ -2261,6 +2376,9 @@ pub fn pane_show(ui: &mut Ui, rect: egui::Rect, id: egui::Id, active: bool, page
     painter.rect_filled(area, egui::CornerRadius::ZERO, panel_fill);
     paint_backdrop(ui, room);
     let fit_room = picture_fit_room(room);
+    if !stage.is_running() {
+        fit_draft_to_room(settings, fit_room, ui.ctx().pixels_per_point(), bounds, camera_size);
+    }
     let camera_name = cameras
         .iter()
         .find(|option| option.choice == camera_selected)
@@ -2380,7 +2498,7 @@ pub fn pane_show(ui: &mut Ui, rect: egui::Rect, id: egui::Id, active: bool, page
                     egui::Layout::left_to_right(egui::Align::Center).with_main_align(egui::Align::Center),
                     |ui| {
                         pane_camera_control(ui, id, cameras, camera_selected, &camera_name, &mut action);
-                        pane_preset_control(ui, id, settings, lang, &mut action);
+                        pane_preset_control(ui, id, settings, camera_size, lang, &mut action);
                         pane_samples_control(ui, settings, bounds, lang);
                     },
                 );
@@ -2390,7 +2508,7 @@ pub fn pane_show(ui: &mut Ui, rect: egui::Rect, id: egui::Id, active: bool, page
                     egui::Layout::left_to_right(egui::Align::Center).with_main_align(egui::Align::Center),
                     |ui| {
                         pane_camera_control(ui, id, cameras, camera_selected, &camera_name, &mut action);
-                        pane_preset_control(ui, id, settings, lang, &mut action);
+                        pane_preset_control(ui, id, settings, camera_size, lang, &mut action);
                         pane_samples_control(ui, settings, bounds, lang);
                         pane_back_control(ui, lang, &mut action);
                         pane_settings_control(ui, false, lang, &mut action);
@@ -2439,11 +2557,12 @@ fn pane_preset_control(
     ui: &mut Ui,
     id: egui::Id,
     settings: &mut Settings,
+    camera_size: Option<model::CameraSize>,
     lang: text::Lang,
     action: &mut Option<Action>,
 ) {
     let _ = action;
-    let preset_text = Preset::matching(settings)
+    let preset_text = Preset::matching_with(settings, camera_size)
         .map(|preset| preset.label().text(lang).to_owned())
         .unwrap_or_else(|| Message::RenderPresetCustom.text(lang).to_owned());
     egui::ComboBox::from_id_salt(("render.pane.preset", id))
@@ -2454,12 +2573,12 @@ fn pane_preset_control(
                 let row = ui
                     .add(
                         egui::Button::new(RichText::new(preset.label().text(lang)).color(theme::text(ui)))
-                            .selected(Preset::matching(settings) == Some(preset))
+                            .selected(Preset::matching_with(settings, camera_size) == Some(preset))
                             .min_size(egui::vec2(ui.available_width().max(0.0), 24.0)),
                     )
                     .on_hover_text(preset.headline(lang));
                 if row.clicked() {
-                    settings.apply(preset);
+                    settings.apply_for_camera(preset, camera_size);
                     ui.close();
                 }
             }
@@ -2756,12 +2875,13 @@ fn output_card(ui: &mut Ui, rail: &mut Rail<'_>) {
     let lang = rail.lang;
     let width = ui.available_width().max(0.0);
     let has_picture = rail.has_picture;
+    let camera_size = rail.camera_size;
     area_control(ui, settings, has_picture, action, lang);
     ui.add_space(theme::STEP * 1.5);
     ui.label(RichText::new(Message::RenderPresetLabel.text(lang)).strong().small());
-    preset_cards(ui, settings, lang);
+    preset_cards(ui, settings, camera_size, lang);
     ui.add_space(theme::STEP);
-    let current = Preset::matching(settings);
+    let current = Preset::matching_with(settings, camera_size);
     let selected_text = current
         .map(|preset| preset.headline(lang))
         .unwrap_or_else(|| Message::RenderPresetCustom.text(lang).to_owned());
@@ -2780,7 +2900,7 @@ fn output_card(ui: &mut Ui, rail: &mut Rail<'_>) {
                     );
                     let row = if row.hovered() { row.on_hover_text(text) } else { row };
                     if row.clicked() {
-                        settings.apply(preset);
+                        settings.apply_for_camera(preset, camera_size);
                         ui.close();
                     }
                 }
@@ -2813,9 +2933,25 @@ fn output_card(ui: &mut Ui, rail: &mut Rail<'_>) {
         let tallest = bounds.widest(settings.width);
         number(ui, Message::RenderHeight, &mut settings.height, bounds.min_side..=tallest, "");
     });
-    // A size a person typed is theirs: the draft stops following the window.
-    if (settings.width, settings.height) != typed_before {
+    // A size a person typed is theirs: the draft stops following the window. With an authored
+    // camera the edited side stays and the other follows the camera's film aspect (Y61), so a
+    // manual size can never stretch the picture away from its passepartout.
+    let typed_after = (settings.width, settings.height);
+    if typed_after != typed_before {
         settings.auto_size = false;
+        if let Some(camera) = camera_size {
+            let (width, height) = if typed_after.0 != typed_before.0 && typed_after.1 == typed_before.1 {
+                (settings.width, camera_frame_height(settings.width, camera))
+            } else if typed_after.1 != typed_before.1 && typed_after.0 == typed_before.0 {
+                (camera_frame_width(settings.height, camera), settings.height)
+            } else {
+                camera_frame_size(settings.width, settings.height, camera)
+            };
+            settings.width = width;
+            settings.height = height;
+            settings.clamp(bounds);
+            (settings.width, settings.height) = camera_frame_size(settings.width, settings.height, camera);
+        }
     }
     if let Some(reason) = settings.area_error(bounds, lang) {
         ui.add(
@@ -2955,8 +3091,8 @@ fn camera_section(ui: &mut Ui, rail: &mut Rail<'_>) {
 
 /// The three work presets as cards with a short description: Draft (window), Preview (Full HD) and
 /// Final (A4 print); the ready-size selector below still reaches every other plate (U219).
-fn preset_cards(ui: &mut Ui, settings: &mut Settings, lang: text::Lang) {
-    let current = Preset::matching(settings);
+fn preset_cards(ui: &mut Ui, settings: &mut Settings, camera: Option<model::CameraSize>, lang: text::Lang) {
+    let current = Preset::matching_with(settings, camera);
     let choices = [
         (Preset::Draft, Message::RenderPresetDraft, Message::RenderPresetDraftDesc),
         (Preset::ScreenFullHd, Message::RenderPresetPreview, Message::RenderPresetPreviewDesc),
@@ -3008,7 +3144,7 @@ fn preset_cards(ui: &mut Ui, settings: &mut Settings, lang: text::Lang) {
         }
         let response = response.on_hover_text(description.text(lang));
         if response.clicked() {
-            settings.apply(preset);
+            settings.apply_for_camera(preset, camera);
         }
         ui.add_space(theme::STEP);
     }
@@ -5638,15 +5774,15 @@ mod tests {
         // picture is never enlarged past the pixels it was rendered with.
         let room = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(943.0, 530.0));
         let mut settings = Settings::draft();
-        fit_draft_to_room(&mut settings, room, 1.0, bounds());
+        fit_draft_to_room(&mut settings, room, 1.0, bounds(), None);
         assert_eq!((settings.width, settings.height), (943, 530), "the draft is the room's own pixels");
 
-        fit_draft_to_room(&mut settings, room, 2.0, bounds());
+        fit_draft_to_room(&mut settings, room, 2.0, bounds(), None);
         assert_eq!((settings.width, settings.height), (1886, 1060), "and scales with the display's pixels");
 
         // A huge room is capped and stays inside the tracer's bounds.
         let huge = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(8_000.0, 4_500.0));
-        fit_draft_to_room(&mut settings, huge, 1.0, bounds());
+        fit_draft_to_room(&mut settings, huge, 1.0, bounds(), None);
         assert_eq!(settings.width.max(settings.height), AUTO_DRAFT_LONG_SIDE);
         assert!(u64::from(settings.width) * u64::from(settings.height) <= bounds().max_pixels);
 
@@ -5654,7 +5790,7 @@ mod tests {
         settings.apply(Preset::Print);
         assert!(!settings.auto_size);
         let print = (settings.width, settings.height);
-        fit_draft_to_room(&mut settings, room, 1.0, bounds());
+        fit_draft_to_room(&mut settings, room, 1.0, bounds(), None);
         assert_eq!((settings.width, settings.height), print, "a print plate does not follow the window");
         settings.apply(Preset::Draft);
         assert!(settings.auto_size);
@@ -5668,6 +5804,63 @@ mod tests {
         let fitted =
             native_window(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(100.0, 100.0)), 800, 400, 1.0);
         assert_eq!(fitted.size(), egui::vec2(100.0, 50.0));
+    }
+
+    #[test]
+    fn a_camera_mode_draft_and_size_keep_the_cameras_film_aspect() {
+        // Y61: a 4500 x 3000 camera is 3:2, so a 1568 x 863 window room fits a 3:2 frame, not 16:9.
+        let camera = model::CameraSize::new(4_500, 3_000).expect("Camera 1's frame");
+        let room = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1_568.0, 863.0));
+        let mut settings = Settings::draft();
+        fit_draft_to_room(&mut settings, room, 1.0, bounds(), Some(camera));
+        assert_eq!((settings.width, settings.height), (1_293, 862), "the largest exact 3:2 in the room");
+        assert_eq!(settings.width * camera.height(), settings.height * camera.width(), "the film aspect is exact");
+        assert_ne!(settings.width, 1_568, "the window's 16:9 is not forced onto the camera");
+
+        // A display scale and the long-side cap keep the camera's aspect too.
+        fit_draft_to_room(&mut settings, room, 2.0, bounds(), Some(camera));
+        assert_eq!(settings.width * camera.height(), settings.height * camera.width());
+        let huge = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(8_000.0, 4_500.0));
+        fit_draft_to_room(&mut settings, huge, 1.0, bounds(), Some(camera));
+        assert!(settings.width.max(settings.height) <= AUTO_DRAFT_LONG_SIDE);
+        assert!(settings.width >= AUTO_DRAFT_LONG_SIDE - 3, "the cap is still close to the long side");
+        assert_eq!(settings.width * camera.height(), settings.height * camera.width());
+
+        // Camera size, Draft and an arbitrary manual window all yield the same 3:2 field; presets
+        // fit the camera aspect inside their nominal rectangle and still name themselves.
+        assert_eq!(camera_frame_size(1_568, 863, camera), (1_293, 862));
+        assert_eq!(camera_frame_size(4_500, 3_000, camera), (4_500, 3_000));
+        assert_eq!(camera_frame_height(1_920, camera), 1_280);
+        assert_eq!(camera_frame_width(1_080, camera), 1_620);
+        settings.apply_for_camera(Preset::ScreenFullHd, Some(camera));
+        assert_eq!((settings.width, settings.height, settings.samples), (1_620, 1_080, 32));
+        assert_eq!(settings.width * camera.height(), settings.height * camera.width());
+        assert_eq!(Preset::matching_with(&settings, Some(camera)), Some(Preset::ScreenFullHd));
+        settings.apply_for_camera(Preset::Print, Some(camera));
+        assert_eq!(settings.width * camera.height(), settings.height * camera.width());
+        assert_eq!(Preset::matching_with(&settings, Some(camera)), Some(Preset::Print));
+        settings.apply_for_camera(Preset::Draft, Some(camera));
+        assert!(settings.auto_size);
+        fit_draft_to_room(&mut settings, room, 1.0, bounds(), Some(camera));
+        assert_eq!((settings.width, settings.height), (1_293, 862));
+        // Without a camera the page keeps the window's own shape as before.
+        let mut view = Settings::draft();
+        fit_draft_to_room(&mut view, room, 1.0, bounds(), None);
+        assert_eq!((view.width, view.height), (1_568, 863));
+    }
+
+    #[test]
+    fn the_full_page_fits_a_camera_draft_to_the_camera_aspect() {
+        let camera = model::CameraSize::new(4_500, 3_000).expect("Camera 1's frame");
+        let mut page = PageRun::new(Stage::Idle, false);
+        page.screen = egui::vec2(1_920.0, 1_000.0);
+        page.camera_selected = CameraChoice::Camera(model::Id::new(7).expect("id"));
+        page.camera_size = Some(camera);
+        page.cameras = vec![CameraOption { choice: page.camera_selected, name: "Camera 1".to_owned() }];
+        let _ = page.frame(Vec::new());
+        assert!(page.settings.auto_size);
+        assert_eq!(page.settings.width * camera.height(), page.settings.height * camera.width());
+        assert_ne!(page.settings.width, 1_568, "the page does not fit the 16:9 window");
     }
 
     #[test]

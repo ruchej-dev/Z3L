@@ -4082,6 +4082,161 @@ fn the_render_place_draws_the_dragged_region_frame() {
     }
 }
 
+/// Draws the Render place in camera mode with Camera 1's 4500 x 3000 (3:2) frame: the full
+/// Render window draft and picture, then a live render pane, in both themes (Y61). The picture
+/// fills the 3:2 frame instead of the 16:9 window room.
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/render-camera-frame-{dark,light}.png and render-camera-frame-pane-{dark,light}.png"]
+fn the_camera_frame_render_place_and_live_pane_are_painted_in_both_themes() {
+    use geom::{DQuat, DVec3};
+    use model::{CameraProjection, CameraSize, Placement};
+
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    for (variant, suffix) in [(ThemeChoice::Dark, "dark"), (ThemeChoice::Light, "light")] {
+        let render_state = match render_state() {
+            Ok(render_state) => render_state,
+            Err(reason) => {
+                println!("{reason}");
+                return;
+            }
+        };
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let workspace = testkit::scratch_dir("ui-shots").join(format!("render-camera-frame-{suffix}.json"));
+        let mut session = engine::Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
+        let root = session.project().root().id();
+        let target = [testkit::millimetres(450), testkit::millimetres(100), testkit::millimetres(400)];
+        let create = serde_json::to_value(engine::CameraCreate {
+            parent: root,
+            name: "Camera 1".to_owned(),
+            placement: Placement::new(DVec3::new(450.0, 900.0, 1_000.0), DQuat::IDENTITY).expect("placement"),
+            projection: CameraProjection::DEFAULT,
+            look_at: Some(target),
+        })
+        .expect("camera parameters");
+        let camera = session
+            .dispatch(engine::scene_cmds::CAMERA_CREATE_ID, &create)
+            .expect("the camera is created")
+            .created_id()
+            .expect("a camera id");
+        let size = CameraSize::new(4_500, 3_000).expect("Camera 1's frame");
+        session
+            .dispatch(
+                engine::scene_cmds::CAMERA_SIZE_SET_ID,
+                &serde_json::to_value(engine::scene_cmds::CameraSizeSet { camera, size }).expect("size parameters"),
+            )
+            .expect("the camera frame size is set");
+        session
+            .dispatch(
+                engine::scene_cmds::SCENE_ACTIVE_CAMERA_SET_ID,
+                &serde_json::to_value(engine::scene_cmds::SceneActiveCameraSet { camera: Some(camera) })
+                    .expect("active camera parameters"),
+            )
+            .expect("the camera is active");
+        let mut settings = Settings::default();
+        settings.appearance.theme = variant;
+        settings.appearance.panel_opacity = 100;
+        let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, settings, session)
+            .expect("the application builds");
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+        app.tabs.active_mut().render_open = true;
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+        {
+            let document = app.tabs.active_mut();
+            let (render, _, _, _) = document.render_place.page_parts();
+            assert_eq!(
+                u64::from(render.width) * u64::from(size.height()),
+                u64::from(render.height) * u64::from(size.width()),
+                "the full Render place draft is Camera 1's 3:2: {}x{}",
+                render.width,
+                render.height
+            );
+            render.samples = 4;
+            render.denoise = false;
+            render.global_light = true;
+            render.studio = 40.0;
+        }
+        app.start_render(&ctx);
+        app.tabs.active_mut().render_place.wait(&ctx, Some(&render_state));
+        {
+            let document = app.tabs.active_mut();
+            let run = document.render_place.stage().run().expect("the full render finished").clone();
+            assert_eq!(
+                u64::from(run.width) * u64::from(size.height()),
+                u64::from(run.height) * u64::from(size.width()),
+                "the full Render picture is 3:2: {}x{}",
+                run.width,
+                run.height
+            );
+        }
+        let jobs = settle(&mut app, &ctx, &render_state, screen);
+        let pixels_per_point = ctx.pixels_per_point();
+        let shot_size = [
+            (WINDOW.x * pixels_per_point).round().max(1.0) as u32,
+            (WINDOW.y * pixels_per_point).round().max(1.0) as u32,
+        ];
+        let rgba = paint(&render_state, &jobs, shot_size, pixels_per_point).expect("the render place paints");
+        let path = directory.join(format!("render-camera-frame-{suffix}.png"));
+        testkit::write_png(&path, shot_size[0], shot_size[1], &rgba).expect("the picture is written");
+        let picture = Picture { width: shot_size[0], height: shot_size[1], rgba };
+        assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+        println!("the camera-mode render place is in {}", path.display());
+
+        // The live render pane in the same scene uses the same camera field and aspect.
+        app.tabs.active_mut().render_open = false;
+        app.tabs.active_mut().set_active_content(crate::view_layout::LeafContent::Render);
+        let slot = {
+            let document = app.tabs.active_mut();
+            let slot = document.render_pane_slots()[0];
+            let (render, _, _, _) = document.render_slot_mut(slot).page_parts();
+            render.samples = 4;
+            render.denoise = false;
+            render.global_light = true;
+            render.studio = 40.0;
+            slot
+        };
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+        {
+            let document = app.tabs.active_mut();
+            let (render, _, _, _) = document.render_slot_mut(slot).page_parts();
+            assert_eq!(
+                u64::from(render.width) * u64::from(size.height()),
+                u64::from(render.height) * u64::from(size.width()),
+                "the live pane draft is Camera 1's 3:2: {}x{}",
+                render.width,
+                render.height
+            );
+            if document.render_slot(slot).is_some_and(|place| place.is_running()) {
+                document.render_slot_mut(slot).wait(&ctx, Some(&render_state));
+            }
+            let run = document.render_slot_mut(slot).stage().run().expect("the live pane render finished").clone();
+            assert_eq!(
+                u64::from(run.width) * u64::from(size.height()),
+                u64::from(run.height) * u64::from(size.width()),
+                "the live pane picture is 3:2: {}x{}",
+                run.width,
+                run.height
+            );
+        }
+        let jobs = settle(&mut app, &ctx, &render_state, screen);
+        let pixels_per_point = ctx.pixels_per_point();
+        let shot_size = [
+            (WINDOW.x * pixels_per_point).round().max(1.0) as u32,
+            (WINDOW.y * pixels_per_point).round().max(1.0) as u32,
+        ];
+        let rgba = paint(&render_state, &jobs, shot_size, pixels_per_point).expect("the live pane paints");
+        let path = directory.join(format!("render-camera-frame-pane-{suffix}.png"));
+        testkit::write_png(&path, shot_size[0], shot_size[1], &rgba).expect("the picture is written");
+        let picture = Picture { width: shot_size[0], height: shot_size[1], rgba };
+        assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+        println!("the camera-mode live pane is in {}", path.display());
+
+        app.tabs.active_mut().render_slot_mut(slot).release(&render_state);
+        app.tabs.active_mut().render_place.release(&render_state);
+        app.tabs.active_mut().release_target();
+    }
+}
+
 /// Draws the Render place's environment card with a bundled standard HDRI map selected and its
 /// standard-map list open, in both themes (Y53).
 #[test]
