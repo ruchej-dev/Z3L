@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- GPU tests and `cargo xtask ci` now take inter-process lock files (`z3l-gpu-test.lock` and `z3l-ci.lock`) and share one GPU device per process, so parallel test or ci processes wait instead of loading the GPU together and hanging it (I10, ADR 0397).
+
 - The Reasoning block is now bounded to 200 pt with its own non-auto-scrolling scroll area and a pinned header with Collapse/Expand and Copy working during streaming; the chat follows only when the user is at the bottom, scrolling up pauses follow until the user returns or clicks Jump to latest (U246).
 
 - Chat rule findings moved out of the permanent footer into a hidden-by-default header button with severity counts; the bounded scrollable panel filters and groups by severity and rule code, shows rule context and blamed nodes, selects/reveals nodes on click, aggregates repeated findings (for example N connections), and offers Suggest fix with explicit Plan/Build confirmation (never auto-write) while findings remain derived from session.inspect (U243).

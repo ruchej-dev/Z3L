@@ -294,6 +294,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `map:frustum-culling` | map | Frustum culling | `plan/map.md` |
 | `map:furniture-profile-profile-linear-member` | map | Furniture profile (profile linear member) | `plan/map.md` |
 | `map:geometry-naming` | map | Geometry naming | `plan/map.md` |
+| `map:gpu-test-and-ci-locks` | map | GPU test and CI locks | `plan/map.md` |
 | `map:ground-shadow` | map | Ground shadow | `plan/map.md` |
 | `map:guide-ink-and-widths` | map | Guide ink and widths | `plan/map.md` |
 | `map:hardware-set-import` | map | Hardware set import | `plan/map.md` |
