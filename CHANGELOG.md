@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- The live render stays responsive during continuous orbit, pan and wheel zoom, showing intermediate draft frames while the hand moves and settling to the full picture after a short pause (Y57, ADR 0395).
+
 - The window header now shows the running build version and commit beside the wordmark (with the full build line on hover and in the window title), and Settings gains an About page showing the full build line and a hint; the display is read-only and uses the binary's own build info with dirty preserved (U234).
 
 - A render window now keeps a compact view switcher above its picture controls — Scene/Render content, the Layout/View preset/Active view menu and a way back to the scene — while the live picture and controls stay clear; switching content or layout is view state with no undo entry (U233).
