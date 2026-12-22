@@ -47,30 +47,6 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[ ]` **Y61** Camera-mode rendering uses the camera field/aspect (passepartout frame), not the window aspect, in full window and live pane
-  Why: Owner bug from /home/alx/Pictures/Screenshots/Screenshot from 2026-12-22 14-23-42.png:
-   rendering in camera mode renders the view window instead of the camera field (the inner
-   rectangle/passepartout frame shown in the camera view). Camera 1 has frame size 4500x3000
-   (3:2), but the Render window Draft with fit-to-window shows 1568x863 (16:9) and the final
-   picture does not match the camera passepartout frame — black bars appear and the coverage is
-   different.
-  Shape: Fix the camera-mode render framing so a selected authored camera renders its own
-   field/aspect: the camera/frame calculation in camera_for and the render plan must produce
-   exactly the region outlined by the passepartout in the camera view; auto Draft sizing in
-   fit-to-window mode must letterbox/fit the camera frame preserving its aspect (4500x3000 =
-   3:2), not force the window aspect (16:9); verify on Camera 1 with frame 4500x3000 in both
-   the full Render window and a live render pane, and check that manual size entry/presets do
-   not break the camera field correspondence, while the Camera size path and the Draft fit mode
-   yield the same coverage. Add regression tests comparing the render dimensions/aspect/camera
-   ray frame against the camera passepartout field (including non-window aspect) and both-theme
-   ui-shots for the picture vs the camera frame.
-  Done: In camera mode the full Render window and live pane render exactly the authored camera
-   field/passepartout region and aspect (Camera 1 4500x3000 = 3:2) with no mismatched 16:9
-   coverage or unintended black bars; Draft fit-to-window sizes the picture to the camera
-   aspect, Camera size and Draft agree, manual size/presets keep the camera field
-   correspondence, and regression tests plus screenshots cover the case; cargo xtask ci is
-   green.
-  `files: crates/ui/src/render_page.rs,app/src/render_place.rs,app/src/main.rs,app/src/scene_gizmo.rs,app/src/document.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
 - `[ ]` **Y63** Limit GPU load during rendering with an Advanced duty-cycle setting (full render and live draft)
   Why: Owner request: limit GPU load while rendering so the system does not hang or lag. Today
    the loop in crates/final/src/gpu/mod.rs submits sample after sample with no pause, keeping
@@ -217,6 +193,31 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/ui/src/render_page.rs,app/src/render_place.rs,app/src/main.rs,crates/text/src/messages.rs,.pi/skills/ui-design/references/surfaces.md,.pi/skills/ui-design/references/render-screen.md,app/src/ui_shots.rs,app/src/frame_tests.rs,docs/decisions`
 
 ## Done
+
+- `[x]` **Y61** Camera-mode rendering uses the camera field/aspect (passepartout frame), not the window aspect, in full window and live pane
+  Why: Owner bug from /home/alx/Pictures/Screenshots/Screenshot from 2026-12-22 14-23-42.png:
+   rendering in camera mode renders the view window instead of the camera field (the inner
+   rectangle/passepartout frame shown in the camera view). Camera 1 has frame size 4500x3000
+   (3:2), but the Render window Draft with fit-to-window shows 1568x863 (16:9) and the final
+   picture does not match the camera passepartout frame — black bars appear and the coverage is
+   different.
+  Shape: Fix the camera-mode render framing so a selected authored camera renders its own
+   field/aspect: the camera/frame calculation in camera_for and the render plan must produce
+   exactly the region outlined by the passepartout in the camera view; auto Draft sizing in
+   fit-to-window mode must letterbox/fit the camera frame preserving its aspect (4500x3000 =
+   3:2), not force the window aspect (16:9); verify on Camera 1 with frame 4500x3000 in both
+   the full Render window and a live render pane, and check that manual size entry/presets do
+   not break the camera field correspondence, while the Camera size path and the Draft fit mode
+   yield the same coverage. Add regression tests comparing the render dimensions/aspect/camera
+   ray frame against the camera passepartout field (including non-window aspect) and both-theme
+   ui-shots for the picture vs the camera frame.
+  Done: In camera mode the full Render window and live pane render exactly the authored camera
+   field/passepartout region and aspect (Camera 1 4500x3000 = 3:2) with no mismatched 16:9
+   coverage or unintended black bars; Draft fit-to-window sizes the picture to the camera
+   aspect, Camera size and Draft agree, manual size/presets keep the camera field
+   correspondence, and regression tests plus screenshots cover the case; cargo xtask ci is
+   green.
+  `files: crates/ui/src/render_page.rs,app/src/render_place.rs,app/src/main.rs,app/src/scene_gizmo.rs,app/src/document.rs,app/src/ui_shots.rs,app/src/frame_tests.rs` — `2d9c320`
 
 - `[x]` **Y59** Fix urgent render-window defects: clipped status/Cancel, duplicate free-camera text, Frame region without a picture, and stale-picture detection
   Why: Urgent render-window interface defects from the audit (render-place-rendering.png and
