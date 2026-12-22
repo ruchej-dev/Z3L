@@ -96,43 +96,56 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    setting change marks a finished picture out of date; RawInput/egui tests and updated
    both-theme ui-shots cover every case; cargo xtask ci is green.
   `files: crates/ui/src/render_page.rs,crates/text/src/messages.rs,app/src/render_place.rs,app/src/main.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
-- `[ ]` **Y60** Rework the Render window and live pane per render-screen.md: Setup and Adjust tabs, one preset system, approved UI specification first
-  Why: Owner decision after the render-window audit: rework the Render window and live render
-   pane following the new ui-design/render-screen.md. The current screen mixes pre-render setup
-   and post-render adjustment in one long rail, duplicates preset selection
-   (Draft/Preview/Final cards plus a combo with the same values), puts engineering controls
-   (samples/bounces/time budget) in the main flow, hides Save in the middle of the scroll,
-   shows HDRI as a text path/ComboBox without a preview swatch, has no consistent out-of-date
-   state for pre-render changes, and makes the live pane scrub Samples. This rework needs an
-   owner-approved UI specification before any code is written.
-  Shape: FIRST write and show the owner a UI specification in this task using the
-   render-screen.md sections — TASK, BEFORE, NEXT, FREQUENCY, SUBJECT, EXISTS, PLACE, CONTROLS,
-   LAYOUT, STATES, KEYS, FEEDBACK, UNDO, REMOVED, CHECK — and WAIT for the owner
-   answer/approval before changing code (this is a window rework, not an incremental fix).
-   Shape to specify: two tabs — Setup (camera, frame/size/region, light/environment + HDRI
-   picker with preview/swatch, scene lights, quality presets Draft/Good/Final, Advanced with
-   samples/time budget/bounces/clamp/neural; light_mix toggle stays pre-render) and Adjust
-   (exposure, curve/temperature/tint/contrast/saturation, denoise switch+strength, per-light
-   light-mix rows when a mix is kept, collapsed Effects with glare/vignette/aberration, Reset
-   adjustments); Adjust is disabled with the localized reason "Render first" when there is no
-   picture; remove the duplicate preset system (Draft/Preview/Final cards plus combo) into one
-   choice; move engineering samples/bounces/time budget into Advanced; keep Save always
-   reachable beside the picture or at the end of Adjust, not in the middle of a scroll; show an
-   out-of-date badge/state for any pre-render setting change; order the flow by scenario view
-   -> frame -> light -> try -> final -> adjust -> save; the live pane uses a compact quality
-   preset instead of Samples scrubbing; HDRI environment is a picker with preview/swatch
-   instead of a plain text ComboBox; update EN/RU messages,
-   inventory/.pi/skills/ui-design/references/surfaces.md, ui-shots and tests; follow ui-design
-   skill and record any non-reversible decisions in an ADR.
-  Done: The UI specification covering
-   TASK/BEFORE/NEXT/FREQUENCY/SUBJECT/EXISTS/PLACE/CONTROLS/LAYOUT/STATES/KEYS/FEEDBACK/UNDO/REMOVED/CHECK
-   is presented in the task and explicitly approved by the owner before code starts; after
-   approval the Render window and live pane implement the approved Setup/Adjust split with one
-   preset system, Advanced engineering controls, always-reachable Save, disabled Adjust with
-   Render first, pre-render out-of-date badge, scenario order, compact live-pane quality
-   preset, HDRI picker with preview, EN/RU messages, updated surfaces.md/ui-shots/tests and any
-   ADR; cargo xtask ci is green.
-  `files: crates/ui/src/render_page.rs,app/src/render_place.rs,app/src/main.rs,crates/text/src/messages.rs,.pi/skills/ui-design/references/surfaces.md,.pi/skills/ui-design/references/render-screen.md,app/src/ui_shots.rs,app/src/frame_tests.rs,docs/decisions`
+- `[ ]` **U236** Camera aim-target cube and ray are drawn in free/ordinary scene views for the selected camera and drag turns it
+  Why: Owner screenshots /home/alx/Pictures/Screenshots/Screenshot from 2026-12-22 14-23-02.png
+   (and 14-23-42.png): in the ordinary/free scene view the blue Camera 1 wireframe is visible
+   on the right, but the camera aim-target cube and the ray from the camera to it are missing
+   (the owner drew the expected pink line and square on the screenshot). After U235 the
+   aim-target cube/ray is drawn only in the camera look-through overlay, not in a free/ordinary
+   view of a selected or active camera.
+  Shape: Draw the camera aim target in the ordinary/free scene view and in any view where the
+   camera is not the look-through camera: for the selected/active camera show an aim-target
+   cube on its view axis (at the focus distance or the specified target distance) plus a
+   visible ray/line from the camera position/apex to the cube; dragging that cube turns the
+   camera (pan/tilt around its eye, changing the view-axis direction) and catches focus on the
+   surface it points at through the same camera.aim.set + camera.lens.set in one undo scope,
+   with Escape cancelling; in the camera look-through view keep the current U235
+   overlay/ring/cube without duplicating the marker; show the marker only for the
+   selected/active camera and coordinate cleanly with U235 focus_gizmo and scene_gizmo (no
+   double draw, no stray marker for unselected cameras or lights). Add headless/egui tests for
+   free-view drawing, drag aim/focus rotation and undo, camera-view no-duplication, and
+   both-theme ui-shots covering free view with selected camera, the drag and the camera view.
+  Done: In a free/ordinary scene view the selected/active camera shows its aim-target cube and
+   the ray from the camera to it, and dragging the cube turns the camera and catches focus on
+   the aimed surface with a live label in one undo entry (Esc cancels); the camera look-through
+   view keeps its existing U235 overlay without duplication, the marker appears only for the
+   selected/active camera, and tests plus both-theme ui-shots cover free view, drag and camera
+   view; cargo xtask ci is green.
+  `files: app/src/focus_gizmo.rs,app/src/scene_gizmo.rs,app/src/document.rs,app/src/scene_build.rs,crates/ui/src/camera_card.rs,app/src/frame_tests.rs,app/src/ui_shots.rs`
+- `[ ]` **Y61** Camera-mode rendering uses the camera field/aspect (passepartout frame), not the window aspect, in full window and live pane
+  Why: Owner bug from /home/alx/Pictures/Screenshots/Screenshot from 2026-12-22 14-23-42.png:
+   rendering in camera mode renders the view window instead of the camera field (the inner
+   rectangle/passepartout frame shown in the camera view). Camera 1 has frame size 4500x3000
+   (3:2), but the Render window Draft with fit-to-window shows 1568x863 (16:9) and the final
+   picture does not match the camera passepartout frame — black bars appear and the coverage is
+   different.
+  Shape: Fix the camera-mode render framing so a selected authored camera renders its own
+   field/aspect: the camera/frame calculation in camera_for and the render plan must produce
+   exactly the region outlined by the passepartout in the camera view; auto Draft sizing in
+   fit-to-window mode must letterbox/fit the camera frame preserving its aspect (4500x3000 =
+   3:2), not force the window aspect (16:9); verify on Camera 1 with frame 4500x3000 in both
+   the full Render window and a live render pane, and check that manual size entry/presets do
+   not break the camera field correspondence, while the Camera size path and the Draft fit mode
+   yield the same coverage. Add regression tests comparing the render dimensions/aspect/camera
+   ray frame against the camera passepartout field (including non-window aspect) and both-theme
+   ui-shots for the picture vs the camera frame.
+  Done: In camera mode the full Render window and live pane render exactly the authored camera
+   field/passepartout region and aspect (Camera 1 4500x3000 = 3:2) with no mismatched 16:9
+   coverage or unintended black bars; Draft fit-to-window sizes the picture to the camera
+   aspect, Camera size and Draft agree, manual size/presets keep the camera field
+   correspondence, and regression tests plus screenshots cover the case; cargo xtask ci is
+   green.
+  `files: crates/ui/src/render_page.rs,app/src/render_place.rs,app/src/main.rs,app/src/scene_gizmo.rs,app/src/document.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
 
 ## Bugs
 
@@ -189,6 +202,43 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    end numbers with no refusal counted; an unrepresentable bend is still refused naming its
    object; cargo xtask ci is green.
   `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
+- `[ ]` **Y60** Rework the Render window and live pane per render-screen.md: Setup and Adjust tabs, one preset system, approved UI specification first
+  Why: Owner decision after the render-window audit: rework the Render window and live render
+   pane following the new ui-design/render-screen.md. The current screen mixes pre-render setup
+   and post-render adjustment in one long rail, duplicates preset selection
+   (Draft/Preview/Final cards plus a combo with the same values), puts engineering controls
+   (samples/bounces/time budget) in the main flow, hides Save in the middle of the scroll,
+   shows HDRI as a text path/ComboBox without a preview swatch, has no consistent out-of-date
+   state for pre-render changes, and makes the live pane scrub Samples. This rework needs an
+   owner-approved UI specification before any code is written.
+  Shape: FIRST write and show the owner a UI specification in this task using the
+   render-screen.md sections — TASK, BEFORE, NEXT, FREQUENCY, SUBJECT, EXISTS, PLACE, CONTROLS,
+   LAYOUT, STATES, KEYS, FEEDBACK, UNDO, REMOVED, CHECK — and WAIT for the owner
+   answer/approval before changing code (this is a window rework, not an incremental fix).
+   Shape to specify: two tabs — Setup (camera, frame/size/region, light/environment + HDRI
+   picker with preview/swatch, scene lights, quality presets Draft/Good/Final, Advanced with
+   samples/time budget/bounces/clamp/neural; light_mix toggle stays pre-render) and Adjust
+   (exposure, curve/temperature/tint/contrast/saturation, denoise switch+strength, per-light
+   light-mix rows when a mix is kept, collapsed Effects with glare/vignette/aberration, Reset
+   adjustments); Adjust is disabled with the localized reason "Render first" when there is no
+   picture; remove the duplicate preset system (Draft/Preview/Final cards plus combo) into one
+   choice; move engineering samples/bounces/time budget into Advanced; keep Save always
+   reachable beside the picture or at the end of Adjust, not in the middle of a scroll; show an
+   out-of-date badge/state for any pre-render setting change; order the flow by scenario view
+   -> frame -> light -> try -> final -> adjust -> save; the live pane uses a compact quality
+   preset instead of Samples scrubbing; HDRI environment is a picker with preview/swatch
+   instead of a plain text ComboBox; update EN/RU messages,
+   inventory/.pi/skills/ui-design/references/surfaces.md, ui-shots and tests; follow ui-design
+   skill and record any non-reversible decisions in an ADR.
+  Done: The UI specification covering
+   TASK/BEFORE/NEXT/FREQUENCY/SUBJECT/EXISTS/PLACE/CONTROLS/LAYOUT/STATES/KEYS/FEEDBACK/UNDO/REMOVED/CHECK
+   is presented in the task and explicitly approved by the owner before code starts; after
+   approval the Render window and live pane implement the approved Setup/Adjust split with one
+   preset system, Advanced engineering controls, always-reachable Save, disabled Adjust with
+   Render first, pre-render out-of-date badge, scenario order, compact live-pane quality
+   preset, HDRI picker with preview, EN/RU messages, updated surfaces.md/ui-shots/tests and any
+   ADR; cargo xtask ci is green.
+  `files: crates/ui/src/render_page.rs,app/src/render_place.rs,app/src/main.rs,crates/text/src/messages.rs,.pi/skills/ui-design/references/surfaces.md,.pi/skills/ui-design/references/render-screen.md,app/src/ui_shots.rs,app/src/frame_tests.rs,docs/decisions`
 
 ## Done
 
