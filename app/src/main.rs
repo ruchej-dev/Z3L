@@ -3271,6 +3271,7 @@ impl App {
             let active = self.tabs.active();
             (active.session.catalogue_shared(), active.session.materials_shared())
         };
+        let build = build_info::line();
         let outcome = ui::settings::show(
             ctx,
             &mut self.settings,
@@ -3281,6 +3282,7 @@ impl App {
                 catalogue: &catalogue,
                 materials: &materials,
             }),
+            &build,
         );
         if let Some(rect) = outcome.rect {
             self.assistant_ui.remember_rect("ui.surface.settings", rect);
@@ -4233,6 +4235,8 @@ impl App {
                 panels_hidden: !self.shell.panels.any_visible(),
                 panels_collapsed: self.shell.panels.all_collapsed(),
                 assistant_open: self.assistant_open,
+                build_short: build_info::short(),
+                build_line: build_info::line(),
             }
         };
         let mut header_action = None;
@@ -4455,9 +4459,10 @@ fn run_window(startup: Option<std::path::PathBuf>) -> eframe::Result {
 /// The window the shell asks `eframe` for: its title and its machine identity both come from the
 /// product constants, so a rename cannot leave one of them behind (ADR 0135).
 fn native_options() -> eframe::NativeOptions {
+    let title = format!("{} {}", theme::PRODUCT_NAME, build_info::short());
     eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title(theme::PRODUCT_NAME)
+            .with_title(title)
             .with_app_id(APP_ID)
             .with_inner_size([1280.0, 840.0])
             .with_min_inner_size([640.0, 480.0]),
@@ -4478,7 +4483,12 @@ mod tests {
     #[test]
     fn the_window_carries_the_product_identity() {
         let options = native_options();
-        assert_eq!(options.viewport.title.as_deref(), Some(theme::PRODUCT_NAME), "the title is the product name");
+        let title = options.viewport.title.as_deref().expect("the window has a title");
+        assert_eq!(
+            title,
+            format!("{} {}", theme::PRODUCT_NAME, build_info::short()),
+            "the title names product and build"
+        );
         assert_eq!(
             options.viewport.app_id.as_deref(),
             Some(APP_ID),

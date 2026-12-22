@@ -1342,11 +1342,14 @@ pub enum SettingsSection {
     Shortcuts,
     /// The assistant: the local control channel an agent attaches to.
     Assistant,
+    /// The running build: version, commit and scene file format (U234).
+    About,
 }
 
 impl SettingsSection {
     /// Every section in the order the window lists them, frequent sections first (U231).
-    pub const ALL: [Self; 5] = [Self::Appearance, Self::Viewport, Self::Scene, Self::Shortcuts, Self::Assistant];
+    pub const ALL: [Self; 6] =
+        [Self::Appearance, Self::Viewport, Self::Scene, Self::Shortcuts, Self::Assistant, Self::About];
 
     /// The user-visible name.
     pub const fn label(self) -> Message {
@@ -1356,6 +1359,7 @@ impl SettingsSection {
             Self::Scene => Message::SectionScene,
             Self::Shortcuts => Message::SectionShortcuts,
             Self::Assistant => Message::SectionAssistant,
+            Self::About => Message::SectionAbout,
         }
     }
 }
@@ -1405,6 +1409,7 @@ pub fn show(
     section: &mut SettingsSection,
     models: &ListedModels,
     scene: Option<SceneMaterialDefaults<'_>>,
+    build: &str,
 ) -> SettingsOutcome {
     let mut outcome = SettingsOutcome::default();
     let lang = settings.appearance.language.lang();
@@ -1476,6 +1481,9 @@ pub fn show(
                                     outcome.changed |=
                                         assistant_ui(ui, settings, models, lang, &mut outcome.list_models);
                                 }
+                                SettingsSection::About => {
+                                    about_ui(ui, build, lang);
+                                }
                             }
                         });
                 },
@@ -1496,6 +1504,15 @@ pub fn show(
 fn icon_action(ui: &mut Ui, icon: crate::icons::Icon, label: Message, lang: Lang) -> bool {
     let text = label.text(lang);
     crate::icons::icon_button_sized(ui, icon, 24.0, 14.0, text, true, false).clicked()
+}
+
+/// The *About* page: the running build's version, commit and scene file format (U234).
+fn about_ui(ui: &mut Ui, build: &str, lang: Lang) {
+    ui.heading(Message::SectionAbout.text(lang));
+    let _ = crate::section::section(ui, "settings.about.build", Message::AboutBuild.text(lang), true, |ui| {
+        ui.label(egui::RichText::new(build).monospace().strong());
+        ui.label(egui::RichText::new(Message::AboutBuildHint.text(lang)).small().color(theme::text_dim(ui)));
+    });
 }
 
 /// The *Appearance* page: theme, palette, accent, language, scale, icons and the side panels.
@@ -3221,7 +3238,14 @@ mod tests {
                 for _ in 0..3 {
                     let mut output =
                         ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
-                            outcome = show(ui.ctx(), &mut settings, &mut selected, &ListedModels::default(), None);
+                            outcome = show(
+                                ui.ctx(),
+                                &mut settings,
+                                &mut selected,
+                                &ListedModels::default(),
+                                None,
+                                "Z3L 0.1.0 (5574772, file format 62)",
+                            );
                         });
                     output.textures_delta.clear();
                 }

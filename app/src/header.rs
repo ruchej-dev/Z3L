@@ -109,6 +109,10 @@ pub struct HeaderState {
     pub panels_collapsed: bool,
     /// Whether the assistant's panel is up, so the cell offers to close it.
     pub assistant_open: bool,
+    /// The short build marker beside the wordmark, from `build_info::short`.
+    pub build_short: String,
+    /// The full line the marker's hover carries, from `build_info::line`.
+    pub build_line: String,
 }
 
 /// Draws the header row and returns the one action it asked for, if any.
@@ -151,6 +155,14 @@ pub fn show(ui: &mut Ui, state: &HeaderState, menus: impl FnOnce(&mut Ui)) -> Op
                     let mark = icons::wordmark(ui, 14.0, theme::text(ui));
                     mark.on_hover_text(theme::PRODUCT_NAME)
                         .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, theme::PRODUCT_NAME));
+                    ui.add_space(6.0);
+                    let build = ui.add(
+                        egui::Label::new(egui::RichText::new(&state.build_short).size(11.0).color(theme::text_dim(ui)))
+                            .selectable(false),
+                    );
+                    build
+                        .on_hover_text(&state.build_line)
+                        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &state.build_short));
                     ui.add_space(8.0);
                     theme::divider_of_height(ui, theme::HEADER_CONTROL_HEIGHT);
 
@@ -429,6 +441,8 @@ mod tests {
             panels_hidden: false,
             panels_collapsed: false,
             assistant_open: false,
+            build_short: crate::build_info::short(),
+            build_line: crate::build_info::line(),
         }
     }
 
@@ -523,6 +537,16 @@ mod tests {
         assert!(
             !words.iter().any(|word| word == Message::Render.text(text::Lang::En)),
             "the header's own cluster stopped drawing Render: {words:?}"
+        );
+    }
+
+    #[test]
+    fn the_header_draws_the_running_build_beside_the_wordmark() {
+        let header = state(vec![tab(0, "cabinet.z3l", false, true)], false);
+        let texts = drawn(&header);
+        assert!(
+            texts.iter().any(|text| text == &crate::build_info::short()),
+            "the header names the running build: {texts:?}"
         );
     }
 

@@ -632,6 +632,34 @@ fn the_whole_interface_frames_without_a_gpu_and_without_a_window() {
 }
 
 #[test]
+fn the_window_shows_the_build_marker_and_settings_about_shows_the_full_line() {
+    // U234: the header beside the wordmark names the running build, and Settings -> About prints
+    // the full build_info::line() in both languages without touching the document.
+    let mut harness = Harness::new("frame-build-info");
+    harness.settle();
+    assert!(
+        harness.drew(&crate::build_info::short()),
+        "the header shows the running build marker: {:?}",
+        harness.drawn
+    );
+    let revision = harness.revision();
+    harness.app.settings_open = true;
+    harness.app.settings_section = SettingsSection::About;
+    for (language, lang) in [(ui::settings::Language::English, Lang::En), (ui::settings::Language::Russian, Lang::Ru)] {
+        harness.app.settings.appearance.language = language;
+        harness.settle();
+        assert!(harness.drew(Message::SectionAbout.text(lang)), "{lang:?}: the page is named: {:?}", harness.drawn);
+        assert!(harness.drew(Message::AboutBuild.text(lang)), "{lang:?}: the build row is named: {:?}", harness.drawn);
+        assert!(
+            harness.drew(&crate::build_info::line()),
+            "{lang:?}: the full build line is drawn: {:?}",
+            harness.drawn
+        );
+    }
+    assert_eq!(harness.revision(), revision, "showing the build writes no document revision");
+}
+
+#[test]
 fn a_headless_run_leaves_the_workspace_file_alone() {
     // The store the headless application is built with points at a scratch file, never at the
     // workspace in the OS config directory, and a frame that changes no setting writes nothing.
