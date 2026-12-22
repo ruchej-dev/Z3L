@@ -9501,6 +9501,129 @@ fn the_camera_figure_size_setting_rebuilds_the_drawn_camera() {
 }
 
 #[test]
+fn a_selected_camera_gets_the_selection_halo_and_its_wireframe_stays_drawn() {
+    // U232: a camera draws as line chains, which geometry_ids_under leaves out, so the pick must
+    // add the camera's own chains to the highlight and the screen-space halo. The figure stays in
+    // the drawn frame before, during and after the selection.
+    let mut project = testkit::sample_project();
+    let root = project.root().id();
+    let camera = project
+        .add_camera(root, "Camera", model::Placement::IDENTITY, model::CameraProjection::DEFAULT)
+        .expect("a camera");
+    let session = engine::Session::with_directory(project, testkit::sample_catalog());
+    let mut harness = Harness::with_session("frame-camera-halo", session);
+    harness.settle();
+    let camera_chains = |document: &crate::document::Document| -> usize {
+        document.drawn_frame().polylines().iter().filter(|line| line.id == camera).count()
+    };
+    assert_eq!(camera_chains(harness.app.tabs.active()), 6, "the camera wireframe is drawn in the free view");
+
+    harness.app.tabs.active_mut().editor.select_nodes(vec![camera]);
+    harness.settle();
+    let chains = harness.app.tabs.active().highlighted_chains();
+    assert_eq!(chains.len(), 6, "the selected camera's six chains carry the halo");
+    assert!(chains.iter().all(|chain| chain.id == camera), "every halo chain belongs to the camera");
+    assert!(
+        chains.iter().all(|chain| chain.color == Some(scene::SELECTION_LINE_COLOR)),
+        "the camera wireframe takes the selection ink"
+    );
+    assert_eq!(camera_chains(harness.app.tabs.active()), 6, "the camera figure stays drawn while selected");
+
+    harness.app.tabs.active_mut().editor.select_nodes(Vec::new());
+    harness.settle();
+    assert!(harness.app.tabs.active().highlighted_chains().is_empty(), "clearing the selection drops the halo");
+    assert_eq!(camera_chains(harness.app.tabs.active()), 6, "and the camera figure remains in the scene");
+}
+
+#[test]
+fn focusing_the_still_life_spheres_reaches_its_lens_and_a_free_render_camera() {
+    // U232: reproduce on the still life. Picking the glass ball (sphere 2) and the brass ball
+    // (sphere 1) writes two different focal depths, the frame camera carries the new focus, and a
+    // render place that has been orbited re-reads that lens instead of keeping its old focus.
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("recipes")
+        .join("studio")
+        .join("studio-still-life.z3l");
+    let scene = project::SceneFile::read(&path).expect("the still life reads");
+    let project = scene.into_document();
+    let camera = project
+        .camera_ids()
+        .into_iter()
+        .find(|id| project.camera(*id).is_some_and(|camera| camera.name() == "Still life"))
+        .expect("the still life camera");
+    let session = engine::Session::with_directory(project, testkit::sample_catalog());
+    let mut harness = Harness::with_session("frame-still-life-focus", session);
+    {
+        let document = harness.app.tabs.active_mut();
+        let active = document.layout.active();
+        document
+            .layout
+            .leaf_mut(active)
+            .expect("the active leaf exists")
+            .set_camera_mode(crate::view_layout::CameraMode::Authored(camera));
+        document.editor.select_nodes(vec![camera]);
+    }
+    harness.settle();
+    let rect = harness.app.tabs.active().scene_rect().expect("the settled frame gives a scene rectangle");
+    let (brass, glass, camera_at_start) = {
+        let document = harness.app.tabs.active();
+        let camera_scene = crate::scene_build::camera_by_id(document.session.project(), camera).expect("the camera");
+        // The upper part of each ball is clear of the block in front of it, so the ray reaches
+        // the sphere exactly as the maker sees it.
+        let brass = crate::gizmo_math::screen_point(camera_scene, rect, geom::DVec3::new(360.0, 520.0, 330.0))
+            .expect("the brass ball projects");
+        let glass = crate::gizmo_math::screen_point(camera_scene, rect, geom::DVec3::new(760.0, 620.0, 250.0))
+            .expect("the glass ball projects");
+        (brass, glass, camera_scene)
+    };
+    assert_eq!(camera_at_start.focus(), 1_900.0, "the still life starts focused on the glass ball");
+
+    // Pick focus on the glass ball (sphere 2).
+    {
+        let document = harness.app.tabs.active_mut();
+        assert!(
+            document.pick_focus_in_view(camera, rect, glass, Lang::En).expect("the glass ball is hit"),
+            "the glass ball answers the ray"
+        );
+    }
+    let glass_focus =
+        harness.app.tabs.active().session.project().camera(camera).expect("camera").lens().focus().millimetres_f64();
+    assert!(
+        (1_400.0..1_900.0).contains(&glass_focus),
+        "the pick lands on the glass sphere's surface in front of the camera: {glass_focus}"
+    );
+    let camera_after_glass =
+        crate::scene_build::camera_by_id(harness.app.tabs.active().session.project(), camera).expect("the camera");
+    assert_eq!(camera_after_glass.focus(), glass_focus, "the render camera carries the picked focus");
+
+    // Pick focus on the brass ball (sphere 1): it sits nearer, so focus comes closer than the glass.
+    {
+        let document = harness.app.tabs.active_mut();
+        assert!(
+            document.pick_focus_in_view(camera, rect, brass, Lang::En).expect("the brass ball is hit"),
+            "the brass ball answers the ray"
+        );
+    }
+    let brass_focus =
+        harness.app.tabs.active().session.project().camera(camera).expect("camera").lens().focus().millimetres_f64();
+    assert!(
+        brass_focus < glass_focus - 80.0,
+        "the brass ball is well outside the glass sphere's plane: {brass_focus} vs {glass_focus}"
+    );
+    let camera_after_brass =
+        crate::scene_build::camera_by_id(harness.app.tabs.active().session.project(), camera).expect("the camera");
+    assert_eq!(camera_after_brass.focus(), brass_focus);
+
+    // A render place that orbited before the focus edit still renders the new focus next time.
+    let mut place = crate::render_place::RenderPlace::new();
+    place.orbit(camera_at_start, 12.0, 4.0);
+    let rendered = place.camera_for(camera_after_brass);
+    assert_eq!(rendered.focus(), brass_focus, "the free render camera follows the document's new focus");
+    assert_ne!(rendered.eye(), camera_after_brass.eye(), "while keeping the orbit the person gave it");
+}
+
+#[test]
 fn the_workspace_settings_reach_every_open_tab() {
     // The backend is the tab's, so a settings change is applied to every tab and not only to the one
     // in front: a scene that comes forward is already able to send (J24).

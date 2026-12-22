@@ -161,7 +161,7 @@ fn studio_still_life() -> Project {
         .add_object(
             root,
             "Glass ball",
-            Placement::new(DVec3::new(760.0, 560.0, 160.0), DQuat::IDENTITY).expect("a placement"),
+            Placement::new(DVec3::new(760.0, 620.0, 160.0), DQuat::IDENTITY).expect("a placement"),
             Geometry::Primitive(Primitive::sphere(mm(120), 64, 32).expect("a ball")),
         )
         .expect("the glass ball");
@@ -184,7 +184,11 @@ fn studio_still_life() -> Project {
         .add_camera(root, "Still life", aimed(eye, DVec3::new(700.0, 400.0, 220.0)), model::CameraProjection::DEFAULT)
         .expect("the camera");
     // The still life is seen through this camera: a scene without an active one is rendered from the
-    // fitted view, which frames the lights and the floor as well as the board.
+    // fitted view, which frames the lights and the floor as well as the board. Its lens is shallow
+    // enough that the two balls at slightly different depths read differently: focus sits on the
+    // glass ball (sphere 2), while the brass ball in front of it drifts out of the focal plane (U232).
+    let lens = model::CameraLens::with_sensor_height(mm(120), mm(1_900), mm(24)).expect("the still life lens");
+    project.set_camera_lens(camera, lens).expect("the camera's lens");
     project.set_active_camera(Some(camera)).expect("the active camera");
 
     // Three studio sources: a large key softbox from the left, a fill from the right and a rim

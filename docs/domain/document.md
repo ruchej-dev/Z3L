@@ -203,16 +203,23 @@ Choosing or leaving a view camera writes no field and moves no revision; the sce
 The viewport's cutaway rule reads the active leaf's effective eye, while the final render and
 headless renders cut from the document active camera ([ADR 0049](../decisions/0049-the-viewport-toggles-its-own-projection.md)).
 While a view looks through an authored camera, the viewport draws that camera's focus target on its
-aim axis with the readable distance, and the cube handle drags the focus distance; *Auto-focus*
+aim axis with the readable distance, and the cube handle drags the focus distance continuously along
+the aim axis, catching a solid surface the aim ray crosses; when that camera is selected a separate
+aim-target ring appears around the centre and focuses on the solid under the pointer. *Auto-focus*
 writes the nearest solid hit along the aim ray and *Pick focus* writes the depth of the solid under
-the next viewport click. All three write the same stored `CameraLens::focus` through
-`camera.lens.set`, so no focus target is stored and free view draws no overlay (U227).
+the next viewport click. All write the same stored `CameraLens::focus` through `camera.lens.set` in
+one edit scope, so no focus target is stored and free view draws no overlay (U227, U232). The
+viewport omits an authored camera's own figure only when that view actually looks through it, by id,
+never by a coincident eye; a selected camera joins the same selection halo as other selected
+objects, and a free render orbit follows the document camera's projection and lens so a focus edit
+reaches the next render (U232).
 
-The camera card's *Camera presets* section lists a built-in table of camera and phone lenses
-(`model::CAMERA_PRESETS`), each carrying its sensor height, focal length, f-stop, default focus and
-frame size as rounded public photographic facts; applying one dispatches projection, lens and frame
-in one edit scope and one undo entry, while the maker's own values stay editable and any mix that
-matches no row reads as *Custom* — no preset id is stored in the document (U228).
+The camera card's *Camera presets* row is an ordinary dropdown list of a built-in table of camera
+and phone lenses (`model::CAMERA_PRESETS`), with an optional search field inside the popup; each row
+carries its sensor height, focal length, f-stop, default focus and frame size as rounded public
+photographic facts. Applying one dispatches projection, lens and frame in one edit scope and one undo
+entry, while the maker's own values stay editable and any mix that matches no row reads as *Custom*
+— no preset id is stored in the document (U228, U232).
 
 A viewport leaf also chooses what it shows: the editable scene, or a live render pane. The pane is
 view state of the tab, keyed with its layout and leaf, keeps its own render place (camera, size,
