@@ -89,6 +89,37 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    regression tests and both-theme visual checks cover ring focus, cube aim/focus and
    post-release camera visibility; cargo xtask ci is green.
   `files: app/src/focus_gizmo.rs,app/src/document.rs,app/src/scene_build.rs,app/src/view_layout.rs,crates/ui/src/camera_card.rs,app/src/scene_gizmo.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
+- `[ ]` **Y57** Live render stays responsive and shows intermediate drafts during continuous orbit, pan and wheel zoom (Y54 regression)
+  Why: Owner regression report after Y54 in the live render (camera mode and scene render
+   window): the mouse wheel no longer responds in the render; moving/rotating the scene is very
+   sluggish and the scene movement is not visible in the render; while dragging/rotating in the
+   render there are no intermediate draft results — the picture updates only after release. It
+   used to feel fast. Likely cause in the Y54 code: app/src/render_place.rs request_draft()
+   immediately cancels the running draft on every orbit/pan/zoom (draft.progress.cancel();
+   draft_pending = true) and only starts a new one after the tracker returns, so continuous
+   mouse/wheel events cancel the draft before it can publish its first snapshot/frame
+   (starvation); each wheel notch sends a zoom that triggers the same cancellation.
+  Shape: Fix the Y54 live-render regression in app/src/render_place.rs and the camera/draft
+   scheduling path: coalesce camera moves instead of cancelling the running draft on every
+   orbit/pan/zoom event — let the current draft publish at least its first/subsequent
+   checkpoint or finish and replace its camera with the latest pose, never accumulating a queue
+   of draft jobs; make wheel/zoom responsive so every event or at least every frame updates the
+   camera/picture without the impression that the wheel is dead; preserve the continuous
+   picture from Y54 (no blank frames and no garbage) and fast settling after the hand stops.
+   Verify both a render-window scene leaf and the camera live-render mode, and check the draft
+   scheduling does not stall the frame loop. Add a regression test for a continuous
+   burst/stream of orbit and wheel events (not a stepwise test that waits between moves)
+   proving an intermediate draft snapshot appears during motion and is not cancelled/starved
+   until motion stops, plus headless/performance timing and a visual check; record the
+   decision/fix in docs/decisions or the task note and update docs/performance.md where the
+   timing budget is documented.
+  Done: In the live render (camera mode and scene render window) the wheel responds and zooming
+   is smooth, continuous orbit/pan/zoom shows visible scene movement and intermediate draft
+   frames while the gesture is in flight, no draft starvation or queued jobs/build-up, the
+   picture stays continuous without garbage and settles quickly after release; a
+   continuous-event regression test proves draft snapshots publish during motion, and cargo
+   xtask ci is green.
+  `files: app/src/render_place.rs,app/src/main.rs,crates/ui/src/render_page.rs,app/src/document.rs,app/src/ui_shots.rs,docs/decisions,crates/final/src,plan/notes`
 
 ## Bugs
 
