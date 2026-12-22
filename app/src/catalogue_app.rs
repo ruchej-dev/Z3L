@@ -163,6 +163,8 @@ struct CatalogueWindow {
     picker: Picker,
     /// The query worker, or `None` when the platform refused a thread.
     queries: Option<Queries>,
+    /// Whether Discard already released the close the OS asked for.
+    closing: bool,
 }
 
 impl CatalogueWindow {
@@ -180,7 +182,27 @@ impl CatalogueWindow {
             }
         };
         editor.set_materials(library);
-        Self { editor, picker: Picker::new(), queries: Queries::start(ctx) }
+        Self { editor, picker: Picker::new(), queries: Queries::start(ctx), closing: false }
+    }
+
+    /// Guards unsaved edits when the OS asks to close the window, and releases the close once the
+    /// person discards them. A clean record closes at once without taking over the event.
+    fn handle_close(&mut self, ctx: &egui::Context) {
+        if ctx.input(|input| input.viewport().close_requested()) && !self.closing && self.editor.request_close() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
+        if self.editor.take_close_request() {
+            self.closing = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
+    /// Ctrl+S saves what the open tab edits through the same path as the Save button.
+    fn shortcut(&mut self, ctx: &egui::Context) {
+        if ctx.input(|input| input.key_pressed(egui::Key::S) && input.modifiers.command) {
+            let lang = ui::language(ctx);
+            let _ = self.editor.save_active(lang);
+        }
     }
 
     /// Turns the card's *Import prices* press into a request to the system file manager.
@@ -303,6 +325,8 @@ impl CatalogueWindow {
 
 impl eframe::App for CatalogueWindow {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.handle_close(ui.ctx());
+        self.shortcut(ui.ctx());
         self.take_prices(ui.ctx());
         if self.editor.take_import_request() {
             self.ask_for_prices(ui.ctx());
@@ -315,18 +339,13 @@ impl eframe::App for CatalogueWindow {
         if self.editor.take_set_request() {
             self.ask_for_set(ui.ctx());
         }
-        if ui.input(|input| input.key_pressed(egui::Key::S) && input.modifiers.command) {
-            let lang = ui::language(ui.ctx());
-            // The refusal is the status line: the save writes its own sentence there, and the tab
-            // says what it saves — the record or the rule table the Registries tab has open.
-            let _ = self.editor.save_active(lang);
-        }
         // The answer the worker finished, filed before the frame draws; then the frame, which asks
         // for the next one; then the question, which the worker takes (ADR 0257).
         if let Some(answered) = self.queries.as_ref().and_then(Queries::take) {
             self.editor.set_answer(answered.query, answered.answer);
         }
         self.editor.show(ui);
+        self.handle_close(ui.ctx());
         if let Some(query) = self.editor.take_query() {
             self.ask(query);
         }
@@ -538,5 +557,184 @@ mod tests {
         assert!(window.editor.take_model_request());
         window.ask_for_model(&ctx);
         assert_eq!(window.picker.produced(), 1, "the shell asked the system file manager");
+    }
+
+    /// A one-kind package the window can edit.
+    fn editable_package(name: &str) -> std::path::PathBuf {
+        let root = testkit::scratch_dir(name);
+        let package = root.join("packages").join("starter");
+        std::fs::create_dir_all(package.join("items")).expect("the package folder");
+        std::fs::write(
+            root.join("directory.json"),
+            serde_json::json!({ "version": 1, "packages": ["starter"] }).to_string(),
+        )
+        .expect("the listing");
+        std::fs::write(
+            package.join("manifest.json"),
+            serde_json::to_string(&catalog::ManifestWire::new(1, "Starter")).expect("a manifest"),
+        )
+        .expect("the manifest");
+        std::fs::write(
+            package.join("registry.json"),
+            serde_json::json!({
+                "version": catalog::REGISTRY_VERSION,
+                "kinds": [{ "code": 1, "slug": "sheet-material", "label": "Sheet material", "accepts": [1, 2], "required": [1] }],
+                "properties": [
+                    { "code": 1, "slug": "thickness", "label": "Thickness", "type": "length", "min_um": 1000, "max_um": 40000 },
+                    { "code": 2, "slug": "decor", "label": "Decor", "type": "text", "max_chars": 48 }
+                ]
+            })
+            .to_string(),
+        )
+        .expect("the registry");
+        root
+    }
+
+    fn painted(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String, egui::Rect)> {
+        fn walk(shape: &egui::epaint::Shape, out: &mut Vec<(String, egui::Rect)>) {
+            match shape {
+                egui::epaint::Shape::Text(text) => {
+                    out.push((text.galley.text().to_owned(), egui::Rect::from_min_size(text.pos, text.galley.size())));
+                }
+                egui::epaint::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        walk(shape, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for shape in shapes {
+            walk(&shape.shape, &mut out);
+        }
+        out
+    }
+
+    fn window_frame(
+        ctx: &egui::Context,
+        window: &mut CatalogueWindow,
+        events: Vec<egui::Event>,
+    ) -> Vec<(String, egui::Rect)> {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1500.0, 1000.0))),
+            events,
+            ..Default::default()
+        };
+        let output = ctx.run_ui(input, |ui| window.editor.show(ui));
+        let drawn = painted(&output.shapes);
+        output.drop_without_applying_deltas();
+        drawn
+    }
+
+    fn window_click(ctx: &egui::Context, window: &mut CatalogueWindow, drawn: &[(String, egui::Rect)], word: &str) {
+        let at = drawn
+            .iter()
+            .find(|(text, _)| text == word)
+            .map(|(_, rect)| rect.center())
+            .unwrap_or_else(|| panic!("the frame painted no `{word}`"));
+        for pressed in [true, false] {
+            let events = vec![
+                egui::Event::PointerMoved(at),
+                egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ];
+            let _ = window_frame(ctx, window, events);
+        }
+    }
+
+    #[test]
+    fn ctrl_s_saves_the_rule_the_registries_tab_has_open() {
+        let root = editable_package("catalogue-app-shortcut");
+        let ctx = egui::Context::default();
+        ui::set_language(&ctx, ui::Lang::En);
+        let mut window = CatalogueWindow::new(root, &ctx);
+        let drawn = window_frame(&ctx, &mut window, Vec::new());
+        window_click(&ctx, &mut window, &drawn, "Registries");
+        window.editor.new_rule(ui::Lang::En);
+        assert!(window.editor.open_rule().is_some(), "new_rule opened a draft");
+        let input = egui::RawInput {
+            events: vec![
+                egui::Event::ModifiersChanged(egui::Modifiers::COMMAND),
+                egui::Event::Key {
+                    key: egui::Key::S,
+                    physical_key: Some(egui::Key::S),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::COMMAND,
+                },
+            ],
+            ..Default::default()
+        };
+        let output = ctx.run_ui(input, |ui| window.shortcut(ui.ctx()));
+        output.drop_without_applying_deltas();
+        assert!(
+            window.editor.catalogue().is_some_and(|catalogue| catalogue.rule("shop-pattern").is_some()),
+            "Ctrl+S ran the shared save_active path: {:?}",
+            window.editor.status()
+        );
+    }
+
+    #[test]
+    fn a_close_request_waits_for_discard_when_the_draft_is_dirty() {
+        let root = editable_package("catalogue-app-close");
+        let ctx = egui::Context::default();
+        ui::set_language(&ctx, ui::Lang::En);
+        let mut window = CatalogueWindow::new(root, &ctx);
+        window.editor.new_item(ui::Lang::En);
+        let drawn = window_frame(&ctx, &mut window, Vec::new());
+        let name = drawn
+            .iter()
+            .find(|(text, _)| text == "Name")
+            .map(|(_, rect)| *rect)
+            .expect("the card paints the Name label");
+        let field = egui::pos2(name.right() + 80.0, name.center().y);
+        for pressed in [true, false] {
+            let events = vec![
+                egui::Event::PointerMoved(field),
+                egui::Event::PointerButton {
+                    pos: field,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ];
+            let _ = window_frame(&ctx, &mut window, events);
+        }
+        let _ = window_frame(&ctx, &mut window, vec![egui::Event::Text("Draft".to_owned())]);
+        assert!(window.editor.is_dirty(), "typing into the open record makes a dirty draft");
+
+        let mut viewports = egui::ViewportIdMap::default();
+        viewports.insert(
+            egui::ViewportId::ROOT,
+            egui::ViewportInfo { events: vec![egui::ViewportEvent::Close], ..Default::default() },
+        );
+        let output = ctx.run_ui(egui::RawInput { viewports, ..Default::default() }, |ui| {
+            window.handle_close(ui.ctx());
+        });
+        assert!(
+            output
+                .viewport_output
+                .get(&egui::ViewportId::ROOT)
+                .is_some_and(|viewport| viewport.commands.contains(&egui::ViewportCommand::CancelClose)),
+            "the OS close was cancelled to show the guard"
+        );
+        let drawn = window_frame(&ctx, &mut window, Vec::new());
+        assert!(drawn.iter().any(|(text, _)| text == "Discard changes"), "the guard is painted");
+        window_click(&ctx, &mut window, &drawn, "Discard changes");
+        assert!(!window.editor.is_dirty());
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| window.handle_close(ui.ctx()));
+        assert!(
+            output
+                .viewport_output
+                .get(&egui::ViewportId::ROOT)
+                .is_some_and(|viewport| viewport.commands.contains(&egui::ViewportCommand::Close)),
+            "Discard releases the close the OS asked for"
+        );
+        assert!(window.closing);
     }
 }

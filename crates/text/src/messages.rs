@@ -2680,6 +2680,18 @@ messages! {
         "Archive {} records? They leave the live list.",
         "Снять с производства {} записей? Они уйдут из активного списка."
     ],
+    CatalogueConfirmValues = [
+        "Write the changed fields into {} records?",
+        "Записать изменённые поля в {} записей?"
+    ],
+    CatalogueConfirmDeleteFolder = ["Delete folder `{}`?", "Удалить папку `{}`?"],
+    CatalogueUnsaved = ["Unsaved changes", "Несохранённые изменения"],
+    CatalogueUnsavedGuard = [
+        "Save or discard the changes to this record before you continue.",
+        "Сохраните или отмените изменения этой записи, чтобы продолжить."
+    ],
+    CatalogueSaveAndContinue = ["Save and continue", "Сохранить и продолжить"],
+    CatalogueDiscard = ["Discard changes", "Отменить изменения"],
     CatalogueConfirm = ["Confirm", "Подтвердить"],
     CatalogueAppearance = ["Render appearance", "Материал рендера"],
     CatalogueBase = ["Base", "Основа"],
