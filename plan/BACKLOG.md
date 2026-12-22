@@ -68,6 +68,34 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    presence/format, and ui-shots show the header and About row in both themes; cargo xtask ci
    is green.
   `files: app/src/build_info.rs,app/src/main.rs,crates/ui/src/settings.rs,crates/ui/src/home.rs,crates/text/src/messages.rs,app/src/header.rs,app/src/ui_shots.rs`
+- `[ ]` **U235** Camera icon stays visible after dragging the focus aim reticle in the camera view, and the reticle follows the cursor onto the pointed surface
+  Why: Owner bug found after U232: in the view from an authored camera (perspective camera
+   view, owner still_life scene / Camera 1), dragging the focus aim-target ring/focus handle
+   makes the camera icon disappear and it does not come back. The owner expects the aim
+   reticle/target to follow the cursor and catch focus on the pointed object. The view
+   currently hangs two different focus drags on the overlay (U232: the centre cube is a
+   vertical distance drag, while the separate target ring is a pointer-follow drag with surface
+   ray-pick), so the drag path must be reproduced and the camera
+   visibility/selection/camera-mode loss traced and fixed.
+  Shape: Reproduce in a perspective view through an authored camera on the owner still_life
+   scene / Camera 1: drag the aim-target ring and the centre focus handle and observe what each
+   currently does (centre cube vertical distance drag vs target ring pointer-follow ray-pick of
+   the solid surface), and trace why the camera icon/halo disappears and never returns after
+   the drag (look-through camera omission keyed on the wrong camera id/eye, selection dropped,
+   CameraMode falling out of Authored/Pinned to Free, or the updated scene/frame cache losing
+   the camera figure). Fix it so in the camera view the aim reticle can be dragged with the
+   cursor, follows the pointer, catches/focuses the solid surface under the pointer with a live
+   Focus <mm> label, and after release the camera, its selection/figure and camera mode remain
+   or return correctly (icon/halo visible in the free or other views as expected). Keep one
+   EditScope/undo entry for the drag, Escape cancels and rolls back, no document write outside
+   camera.lens.set; add headless/egui regression tests for the drag, camera figure/selection
+   retention and Escape rollback, and both-theme ui-shots; follow ui-design skill.
+  Done: In the camera view dragging the focus aim reticle follows the cursor and focuses the
+   surface under it with a live distance label and one undo entry (Esc cancels); after the drag
+   the camera icon/figure, selection state and camera mode remain intact and the icon never
+   disappears permanently; regression tests and both-theme visual checks cover the camera-view
+   drag and post-release visibility; cargo xtask ci is green.
+  `files: app/src/focus_gizmo.rs,app/src/document.rs,app/src/scene_build.rs,app/src/view_layout.rs,crates/ui/src/camera_card.rs,app/src/scene_gizmo.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
 
 ## Bugs
 
