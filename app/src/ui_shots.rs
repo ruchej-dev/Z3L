@@ -1996,6 +1996,197 @@ fn the_catalogue_o48_toolbar_fits_seven_twenty_in_both_languages() {
     }
 }
 
+/// Draws the O49 nomenclature card and kind-specific table for a board, hardware and a tool, at
+/// the wide window and at 720 px in both themes.
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/catalogue-o49-*.png"]
+fn the_catalogue_o49_kind_cards_and_tables_are_painted_in_both_themes() {
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    let root = testkit::scratch_dir("ui-shots/catalogue-o49");
+    let package = root.join("packages").join("starter");
+    std::fs::create_dir_all(package.join("items")).expect("the package folder");
+    std::fs::create_dir_all(package.join("overlays")).expect("the overlays folder");
+    std::fs::write(root.join("directory.json"), r#"{"version":1,"packages":["starter"]}"#).expect("the list");
+    std::fs::write(package.join("manifest.json"), r#"{"version":2,"id":1,"name":"Starter"}"#).expect("the manifest");
+    std::fs::write(
+        package.join("registry.json"),
+        serde_json::json!({
+            "version": 2,
+            "kinds": [
+                {
+                    "code": 1, "slug": "sheet-material", "label": "Sheet material",
+                    "accepts": [1, 2, 3, 4, 5, 6], "required": [1],
+                    "traits": ["sheet", "nestable", "bought", "price-sheet"]
+                },
+                {
+                    "code": 2, "slug": "component", "label": "Component",
+                    "accepts": [7, 8, 9, 10, 5, 6], "required": [7, 8, 9],
+                    "traits": ["piece", "bought", "price-piece"]
+                },
+                {
+                    "code": 3, "slug": "saw-blade", "label": "Saw blade",
+                    "accepts": [11, 12, 5, 6], "required": [11],
+                    "traits": ["saw", "piece", "bought", "price-piece"]
+                }
+            ],
+            "properties": [
+                {"code": 1, "slug": "thickness", "label": "Thickness", "type": "length", "min_um": 400, "max_um": 1000000},
+                {"code": 2, "slug": "color", "label": "Decor", "type": "text", "max_chars": 48},
+                {"code": 3, "slug": "sheet-length", "label": "Sheet length", "type": "length", "min_um": 400, "max_um": 6000000},
+                {"code": 4, "slug": "sheet-width", "label": "Sheet width", "type": "length", "min_um": 400, "max_um": 6000000},
+                {"code": 5, "slug": "price", "label": "Price", "type": "money"},
+                {"code": 6, "slug": "group", "label": "Stock group", "type": "text", "max_chars": 64},
+                {"code": 7, "slug": "length", "label": "Length", "type": "length", "min_um": 400, "max_um": 6000000},
+                {"code": 8, "slug": "width", "label": "Width", "type": "length", "min_um": 400, "max_um": 1000000},
+                {"code": 9, "slug": "depth", "label": "Depth", "type": "length", "min_um": 400, "max_um": 1000000},
+                {"code": 10, "slug": "article", "label": "Article", "type": "text", "max_chars": 32},
+                {"code": 11, "slug": "kerf", "label": "Kerf", "type": "length", "min_um": 400, "max_um": 1000000},
+                {"code": 12, "slug": "cutting-length", "label": "Cutting length", "type": "length", "min_um": 400, "max_um": 1000000}
+            ],
+            "folders": [
+                {"code": 1, "slug": "materials", "label": "Materials"},
+                {"code": 2, "slug": "components", "label": "Components"},
+                {"code": 3, "slug": "tools", "label": "Tools"}
+            ],
+            "systems": [{"id": "erp", "label": "ERP"}]
+        })
+        .to_string(),
+    )
+    .expect("the registry");
+    let money = |minor: u64| {
+        serde_json::to_value(catalog::PropertyValue::Money(catalog::Price::typed(
+            catalog::Money::from_minor(minor),
+            catalog::Currency::new("RUB", 100).expect("a currency"),
+        )))
+        .expect("a price value")
+    };
+    std::fs::write(
+        package.join("items").join("sheet-material-1.json"),
+        serde_json::json!({
+            "id": "1-1", "kind": "sheet-material", "name": "White melamine chipboard 18 mm", "slug": "white-melamine",
+            "folder": "materials",
+            "props": {
+                "thickness": {"type": "length", "value": 18000},
+                "color": {"type": "text", "value": "white"},
+                "sheet-length": {"type": "length", "value": 2800000},
+                "sheet-width": {"type": "length", "value": 2070000},
+                "group": {"type": "text", "value": "chipboard-18-white"},
+                "price": money(240_000)
+            },
+            "render_material": {"base": 4}
+        })
+        .to_string(),
+    )
+    .expect("the board record");
+    std::fs::write(
+        package.join("items").join("component-2.json"),
+        serde_json::json!({
+            "id": "1-2", "kind": "component", "name": "Adjustable leg 60 x 60 x 50", "slug": "leg-60",
+            "folder": "components",
+            "props": {
+                "length": {"type": "length", "value": 60000},
+                "width": {"type": "length", "value": 60000},
+                "depth": {"type": "length", "value": 50000},
+                "article": {"type": "text", "value": "LEG-60"},
+                "group": {"type": "text", "value": "leg-60"},
+                "price": money(18_000)
+            }
+        })
+        .to_string(),
+    )
+    .expect("the hardware record");
+    std::fs::write(
+        package.join("items").join("saw-blade-3.json"),
+        serde_json::json!({
+            "id": "1-3", "kind": "saw-blade", "name": "4 mm kerf blade", "slug": "blade-4",
+            "folder": "tools",
+            "props": {
+                "kerf": {"type": "length", "value": 4000},
+                "cutting-length": {"type": "length", "value": 30000},
+                "group": {"type": "text", "value": "blade-4"},
+                "price": money(45_000)
+            }
+        })
+        .to_string(),
+    )
+    .expect("the tool record");
+    std::fs::write(
+        package.join("overlays").join("erp-stock.json"),
+        serde_json::json!({
+            "version": 1, "kind": "stock", "source": "erp",
+            "date": { "year": 2026, "month": 11, "day": 20 },
+            "rows": [
+                {"id": "1-1", "on_hand": 24},
+                {"id": "1-2", "on_hand": 120},
+                {"id": "1-3", "on_hand": 6}
+            ]
+        })
+        .to_string(),
+    )
+    .expect("the stock overlay");
+    let materials = materials::Catalog::from(
+        materials::Library::new([materials::Material::of_base(
+            materials::MaterialId::new(4).expect("an id"),
+            "EGGER H1424 Oak",
+            materials::Base::matte([0.72, 0.65, 0.56]).expect("a base"),
+        )
+        .expect("a material")])
+        .expect("a library"),
+    );
+    let targets = [
+        (1u16, model::ItemId::new(1, 1).expect("an id"), "board"),
+        (2, model::ItemId::new(1, 2).expect("an id"), "hardware"),
+        (3, model::ItemId::new(1, 3).expect("an id"), "tool"),
+    ];
+    for (preference, theme_name) in [(egui::ThemePreference::Dark, "dark"), (egui::ThemePreference::Light, "light")] {
+        for (kind, id, kind_name) in targets {
+            for (width, width_name) in [(1400.0f32, "wide"), (720.0, "720")] {
+                let ctx = egui::Context::default();
+                ui::theme::install_with(&ctx, preference, ThemePreset::GraphiteCopper, None);
+                ui::set_language(&ctx, ui::Lang::En);
+                ctx.all_styles_mut(|style| style.animation_time = 0.0);
+                let mut editor = ui::CatalogueEditor::open(&root);
+                editor.set_materials(materials.clone());
+                editor.set_price_aging(Some(catalog::Date::new(2026, 11, 20).expect("a date")), Some(365));
+                editor.set_preferred_source(Some("erp".to_owned()));
+                editor.select(id);
+                editor.set_kind_filter(catalog::KindCode::new(kind));
+                let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, WINDOW.y));
+                let mut jobs = Vec::new();
+                for _ in 0..SETTLE_FRAMES {
+                    jobs = paint_frame(&ctx, &render_state, screen, Vec::new(), |ui| {
+                        ui.painter().rect_filled(ui.max_rect(), 0.0, ui::theme::surface(ui));
+                        editor.show(ui);
+                    });
+                    while let Some(query) = editor.take_query() {
+                        let Some(catalogue) = editor.catalogue_shared() else { break };
+                        let answer = catalogue.query(&query);
+                        editor.set_answer(query, answer);
+                    }
+                }
+                let pixels_per_point = ctx.pixels_per_point();
+                let size = [
+                    (screen.width() * pixels_per_point).round().max(1.0) as u32,
+                    (screen.height() * pixels_per_point).round().max(1.0) as u32,
+                ];
+                let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the catalogue window paints");
+                let path = directory.join(format!("catalogue-o49-{kind_name}-{width_name}-{theme_name}.png"));
+                testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+                let picture = Picture { width: size[0], height: size[1], rgba };
+                assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+                println!("the O49 catalogue shot is in {}", path.display());
+            }
+        }
+    }
+}
+
 /// Draws the fastener section and its parameter card in both theme variants.
 ///
 /// The picture answers what rectangles cannot: the main card is one short row per line and the

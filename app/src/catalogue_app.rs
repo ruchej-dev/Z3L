@@ -711,7 +711,7 @@ mod tests {
         let drawn = window_frame(&ctx, &mut window, Vec::new());
         let name = drawn
             .iter()
-            .find(|(text, _)| text == "Name")
+            .find(|(text, _)| text.starts_with("Name"))
             .map(|(_, rect)| *rect)
             .expect("the card paints the Name label");
         let field = egui::pos2(name.right() + 80.0, name.center().y);

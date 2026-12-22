@@ -39,6 +39,7 @@ use text::{Lang, Message};
 use units::Length;
 
 use crate::scrub::{CommitPolicy, Scrub};
+use crate::theme;
 
 /// The width of the navigator's column.
 const NAVIGATOR_WIDTH: f32 = 210.0;
@@ -55,6 +56,8 @@ const CARD_WIDTH: (f32, f32) = (280.0, 420.0);
 const ROW_HEIGHT: f32 = 24.0;
 /// How many refused rows the status line quotes: a list of forty lines is a report, not a sentence.
 const REFUSALS_SHOWN: usize = 3;
+/// The width of the card's label column, in points.
+const CARD_LABEL_WIDTH: f32 = 92.0;
 
 /// The tab the window shows: one surface per tab, never one tab per kind (ADR 0257).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -143,6 +146,15 @@ struct Draft {
     render_material: Option<Appearance>,
     /// Whether the record is not in the folder yet.
     is_new: bool,
+}
+
+/// One field of the card, used to mark and focus the field an inline refusal names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum FieldKey {
+    Name,
+    Slug,
+    Property(PropertyCode),
+    RenderMaterial,
 }
 
 /// Which registry row the Registries tab has open, by its package and code.
@@ -299,6 +311,10 @@ pub struct CatalogueEditor {
     pending: Option<Query>,
     /// The last thing the application said, and whether it is good news.
     status: Option<String>,
+    /// Inline refusals of the open draft, keyed by the field they belong to.
+    field_errors: BTreeMap<FieldKey, String>,
+    /// Whether the next card frame scrolls to and focuses the first refused field.
+    scroll_to_error: bool,
     /// Whether the person asked for a price list this frame; the shell takes it and asks for a file.
     import_requested: bool,
     /// Whether the person asked to choose a part model file for the open record (O41).
@@ -341,9 +357,196 @@ struct PriceAging {
 
 impl PriceAging {
     /// How old a price is by this judgement, when both halves are known.
+    #[cfg(test)]
     fn freshness(&self, price: &Price) -> Option<catalog::Freshness> {
         Some(price.freshness(self.today?, self.max_age_days?))
     }
+
+    /// How old a measured date is by this judgement, when both halves are known.
+    fn freshness_of_date(&self, date: catalog::Date) -> Option<catalog::Freshness> {
+        let today = self.today?;
+        let limit = self.max_age_days?;
+        let elapsed = today.days_since_epoch().saturating_sub(date.days_since_epoch()).max(0);
+        let days = u64::try_from(elapsed).unwrap_or(u64::MAX);
+        let limit_days = u64::from(limit);
+        Some(if days > limit_days {
+            catalog::Freshness::Stale { days, limit_days }
+        } else {
+            catalog::Freshness::Fresh { days }
+        })
+    }
+}
+
+/// A section heading in the record card.
+fn card_section(ui: &mut Ui, title: Message, lang: Lang) {
+    ui.add_space(8.0);
+    ui.strong(title.text(lang));
+}
+
+/// One label cell of the card, truncated with the full label on hover.
+fn card_label(ui: &mut Ui, label: &str, required: bool) {
+    let text = if required { format!("{label} *") } else { label.to_owned() };
+    ui.add_sized([CARD_LABEL_WIDTH, 20.0], egui::Label::new(egui::RichText::new(&text).small()).truncate())
+        .on_hover_text(label);
+}
+
+/// Draws the inline refusal under a card row, and focuses the first refused field once.
+fn card_error(ui: &mut Ui, error: Option<&String>, scroll: &mut bool, response: Option<&egui::Response>) {
+    if let Some(sentence) = error {
+        let label = ui.colored_label(theme::danger(ui), sentence);
+        if *scroll {
+            if let Some(response) = response {
+                response.scroll_to_me(Some(egui::Align::Center));
+                ui.ctx().memory_mut(|memory| memory.request_focus(response.id));
+            } else {
+                label.scroll_to_me(Some(egui::Align::Center));
+            }
+            *scroll = false;
+        }
+    }
+}
+
+/// What one property row needs to draw its control.
+struct CardFieldCtx<'a> {
+    catalogue: &'a Catalogue,
+    kind: &'a catalog::Kind,
+    lang: Lang,
+    aging: PriceAging,
+    price_unit: Option<&'a str>,
+}
+
+/// Draws one labelled property row with its required mark and inline error.
+fn draw_property_row(
+    ui: &mut Ui,
+    ctx: &CardFieldCtx<'_>,
+    draft: &mut Draft,
+    code: PropertyCode,
+    errors: &mut BTreeMap<FieldKey, String>,
+    scroll: &mut bool,
+) {
+    let Some(row) = ctx.catalogue.properties().get(code) else { return };
+    let label = property_label(row.slug().as_str(), row.label(), ctx.lang);
+    let required = ctx.kind.required().contains(&code);
+    let mut response = None;
+    ui.horizontal(|ui| {
+        card_label(ui, &label, required);
+        let value = draft.values.get(&code).cloned();
+        let rules = match row.ty() {
+            PropertyType::Rule { family } => ctx.catalogue.rules_for(*family, draft.id),
+            _ => Vec::new(),
+        };
+        let context = FieldContext {
+            aging: ctx.aging,
+            lang: ctx.lang,
+            unit: number_unit(ctx.catalogue, row.ty()),
+            rules: &rules,
+            code,
+            price_unit: ctx.price_unit,
+            width: if ctx.price_unit.is_some() { 64.0 } else { crate::scrub::FIELD_WIDTH },
+        };
+        let output = field(ui, row.ty(), value, &context);
+        response = output.response;
+        if let Some(value) = output.written {
+            draft.values.insert(code, value);
+            errors.remove(&FieldKey::Property(code));
+        }
+    });
+    let error = errors.get(&FieldKey::Property(code)).cloned();
+    card_error(ui, error.as_ref(), scroll, response.as_ref());
+}
+
+/// Draws the decor fact separately from the render appearance, with its own swatch.
+fn draw_decor_row(
+    ui: &mut Ui,
+    ctx: &CardFieldCtx<'_>,
+    materials: &materials::Catalog,
+    draft: &mut Draft,
+    code: PropertyCode,
+    errors: &mut BTreeMap<FieldKey, String>,
+    scroll: &mut bool,
+) {
+    let Some(row) = ctx.catalogue.properties().get(code) else { return };
+    let required = ctx.kind.required().contains(&code);
+    let visual = draft_swatch(ui, ctx.catalogue, materials, draft);
+    let mut response = None;
+    ui.horizontal(|ui| {
+        card_label(ui, Message::CatalogueDecorForCut.text(ctx.lang), required);
+        draw_swatch(ui, &visual);
+        let value = draft.values.get(&code).cloned();
+        let context = FieldContext {
+            aging: ctx.aging,
+            lang: ctx.lang,
+            unit: number_unit(ctx.catalogue, row.ty()),
+            rules: &[],
+            code,
+            price_unit: None,
+            width: crate::scrub::FIELD_WIDTH,
+        };
+        let output = field(ui, row.ty(), value, &context);
+        response = output.response;
+        if let Some(value) = output.written {
+            draft.values.insert(code, value);
+            errors.remove(&FieldKey::Property(code));
+        }
+    });
+    let error = errors.get(&FieldKey::Property(code)).cloned();
+    card_error(ui, error.as_ref(), scroll, response.as_ref());
+}
+
+/// Draws the sheet length and width on one row, `2800 × 2070 mm`.
+fn draw_sheet_size_row(
+    ui: &mut Ui,
+    ctx: &CardFieldCtx<'_>,
+    draft: &mut Draft,
+    length_code: Option<PropertyCode>,
+    width_code: Option<PropertyCode>,
+    errors: &mut BTreeMap<FieldKey, String>,
+    scroll: &mut bool,
+) {
+    let mut responses: Vec<(PropertyCode, Option<egui::Response>)> = Vec::new();
+    ui.horizontal(|ui| {
+        card_label(ui, Message::CatalogueSheetSize.text(ctx.lang), false);
+        if let Some(code) = length_code {
+            responses.push((code, draw_length_control(ui, ctx, draft, code, errors)));
+        }
+        if length_code.is_some() && width_code.is_some() {
+            ui.small("×");
+        }
+        if let Some(code) = width_code {
+            responses.push((code, draw_length_control(ui, ctx, draft, code, errors)));
+        }
+    });
+    for (code, response) in responses {
+        let error = errors.get(&FieldKey::Property(code)).cloned();
+        card_error(ui, error.as_ref(), scroll, response.as_ref());
+    }
+}
+
+/// One length scrub inside the sheet size row.
+fn draw_length_control(
+    ui: &mut Ui,
+    ctx: &CardFieldCtx<'_>,
+    draft: &mut Draft,
+    code: PropertyCode,
+    errors: &mut BTreeMap<FieldKey, String>,
+) -> Option<egui::Response> {
+    let row = ctx.catalogue.properties().get(code)?;
+    let value = draft.values.get(&code).cloned();
+    let context = FieldContext {
+        aging: ctx.aging,
+        lang: ctx.lang,
+        unit: number_unit(ctx.catalogue, row.ty()),
+        rules: &[],
+        code,
+        price_unit: None,
+        width: 40.0,
+    };
+    let output = field(ui, row.ty(), value, &context);
+    if let Some(value) = output.written {
+        draft.values.insert(code, value);
+        errors.remove(&FieldKey::Property(code));
+    }
+    output.response
 }
 
 impl CatalogueEditor {
@@ -385,6 +588,8 @@ impl CatalogueEditor {
             answer: None,
             pending: None,
             status: None,
+            field_errors: BTreeMap::new(),
+            scroll_to_error: false,
             import_requested: false,
             model_requested: false,
             set_requested: false,
@@ -591,6 +796,8 @@ impl CatalogueEditor {
         self.cursor = None;
         self.guard = None;
         self.folder_delete = None;
+        self.field_errors.clear();
+        self.scroll_to_error = false;
         if let Some(id) = self.selection
             && self.catalogue.as_ref().is_none_or(|catalogue| catalogue.item(id).is_none())
         {
@@ -644,6 +851,11 @@ impl CatalogueEditor {
         self.materials = library;
     }
 
+    /// Narrows the table to one kind, as the kind tree does (O49).
+    pub fn set_kind_filter(&mut self, kind: Option<KindCode>) {
+        self.kind = kind;
+    }
+
     /// The render library the card reads.
     pub const fn materials(&self) -> &materials::Catalog {
         &self.materials
@@ -673,6 +885,8 @@ impl CatalogueEditor {
         self.draft = Some(draft);
         self.guard = None;
         self.status = None;
+        self.field_errors.clear();
+        self.scroll_to_error = false;
     }
 
     /// Opens a record the folder does not carry yet: the next free serial of the chosen package.
@@ -710,6 +924,8 @@ impl CatalogueEditor {
         self.draft = Some(draft);
         self.guard = None;
         self.status = None;
+        self.field_errors.clear();
+        self.scroll_to_error = false;
     }
 
     /// Writes the open record into its package, and reads the folder again.
@@ -720,6 +936,16 @@ impl CatalogueEditor {
     pub fn save(&mut self, lang: Lang) -> Result<ItemId, String> {
         if self.read_only {
             return Err(self.refuse_read_only(lang));
+        }
+        if let (Some(draft), Some(catalogue)) = (self.draft.as_ref(), self.catalogue.as_deref()) {
+            let problems = draft.validate(catalogue, &self.materials, lang);
+            if let Some((_, first)) = problems.first() {
+                let sentence = first.clone();
+                self.field_errors = problems.into_iter().collect();
+                self.scroll_to_error = true;
+                self.status = Some(sentence.clone());
+                return Err(sentence);
+            }
         }
         let (id, package, read_only, request) = {
             let draft = self.draft.as_ref().ok_or_else(|| Message::CataloguePickItem.text(lang))?;
@@ -760,6 +986,8 @@ impl CatalogueEditor {
             }
         };
         let pending = self.guard.take();
+        self.field_errors.clear();
+        self.scroll_to_error = false;
         self.reload_now();
         self.select_now(id);
         if let Some(draft) = self.draft.as_mut() {
@@ -1682,44 +1910,24 @@ impl CatalogueEditor {
             ui.small(Message::CatalogueNothingMatched.text(lang));
             return;
         }
-        const HEADERS: [CatalogueColumn; 7] = [
-            CatalogueColumn::Name,
-            CatalogueColumn::Kind,
-            CatalogueColumn::Decor,
-            CatalogueColumn::Thickness,
-            CatalogueColumn::Price,
-            CatalogueColumn::Folder,
-            CatalogueColumn::Archived,
-        ];
         let mut sort = self.sort;
         let mut opened = None;
         let modifiers = ui.input(|input| input.modifiers);
         let width = ui.available_width().max(160.0);
-        let scaled = |share: f32, least: f32, most: f32| (width * share).clamp(least, most);
         let narrow = width < 380.0;
-        let headers: Vec<CatalogueColumn> = if narrow {
-            vec![CatalogueColumn::Name, CatalogueColumn::Kind, CatalogueColumn::Thickness, CatalogueColumn::Price]
-        } else {
-            HEADERS.to_vec()
-        };
-        let mut builder = TableBuilder::new(ui)
-            .id_salt("catalogue-table")
-            .striped(true)
-            .sense(egui::Sense::click_and_drag())
-            .column(TableColumn::remainder().at_least(50.0).clip(true));
-        if narrow {
-            builder = builder
-                .column(TableColumn::initial(scaled(0.27, 36.0, 90.0)).at_least(34.0).clip(true))
-                .column(TableColumn::initial(scaled(0.22, 34.0, 80.0)).at_least(32.0).clip(true))
-                .column(TableColumn::initial(scaled(0.24, 36.0, 90.0)).at_least(34.0).clip(true));
-        } else {
-            builder = builder
-                .column(TableColumn::initial(scaled(0.16, 32.0, 110.0)).at_least(30.0).clip(true))
-                .column(TableColumn::initial(scaled(0.12, 26.0, 80.0)).at_least(24.0).clip(true))
-                .column(TableColumn::initial(scaled(0.12, 30.0, 80.0)).at_least(28.0).clip(true))
-                .column(TableColumn::initial(scaled(0.13, 34.0, 90.0)).at_least(32.0).clip(true))
-                .column(TableColumn::initial(scaled(0.15, 26.0, 110.0)).at_least(24.0).clip(true))
-                .column(TableColumn::initial(scaled(0.09, 20.0, 70.0)).at_least(18.0).clip(true));
+        let active_kind = self.kind.and_then(|code| catalogue.kinds().get(code));
+        let headers = table_columns(&catalogue, active_kind, narrow);
+        let shares: Vec<f32> = headers
+            .iter()
+            .map(|column| if narrow { narrow_column_width(*column) } else { column_width(*column).0 })
+            .collect();
+        let total_share: f32 = shares.iter().sum();
+        let mut builder =
+            TableBuilder::new(ui).id_salt("catalogue-table").striped(true).sense(egui::Sense::click_and_drag());
+        for (column, share) in headers.iter().zip(shares) {
+            let (_, least, _) = column_width(*column);
+            let initial = if total_share > 0.0 { (width * share / total_share).max(least.min(18.0)) } else { 60.0 };
+            builder = builder.column(TableColumn::initial(initial).at_least(18.0).clip(true));
         }
         builder
             .header(24.0, |mut header| {
@@ -1730,12 +1938,13 @@ impl CatalogueEditor {
                             Sort::Column { column: sorted, descending } if sorted == column => Some(descending),
                             _ => None,
                         };
+                        let name = column_label(column, lang);
                         let label = match active {
-                            Some(true) => format!("{} ▼", column_label(column, lang)),
-                            Some(false) => format!("{} ▲", column_label(column, lang)),
-                            None => column_label(column, lang),
+                            Some(true) => format!("{name} ▼"),
+                            Some(false) => format!("{name} ▲"),
+                            None => name.clone(),
                         };
-                        if ui.selectable_label(active.is_some(), label).clicked() {
+                        if ui.selectable_label(active.is_some(), label).on_hover_text(name).clicked() {
                             sort = Sort::Column { column, descending: active == Some(false) };
                         }
                     });
@@ -1750,15 +1959,35 @@ impl CatalogueEditor {
                         || self.selected.contains(&id)
                         || self.draft.as_ref().is_some_and(|draft| draft.id == id);
                     row.set_selected(selected);
+                    let visual = item_swatch(&catalogue, &self.materials, item);
                     for column in &headers {
                         let column = *column;
                         row.col(|ui| {
-                            let cell_response = ui.add(
-                                egui::Label::new(cell(&catalogue, item, column, lang))
-                                    .truncate()
-                                    .sense(egui::Sense::click_and_drag()),
+                            let text = cell_in(
+                                &catalogue,
+                                item,
+                                column,
+                                lang,
+                                self.preferred_source.as_deref(),
+                                self.price_aging,
                             );
-                            cell_response.dnd_set_drag_payload(id);
+                            if column == CatalogueColumn::Name {
+                                ui.horizontal(|ui| {
+                                    draw_swatch(ui, &visual);
+                                    let response = ui.add(
+                                        egui::Label::new(text.clone()).truncate().sense(egui::Sense::click_and_drag()),
+                                    );
+                                    let response = response.on_hover_text(&text);
+                                    response.dnd_set_drag_payload(id);
+                                });
+                            } else {
+                                let cell_response = ui.add(
+                                    egui::Label::new(text.clone()).truncate().sense(egui::Sense::click_and_drag()),
+                                );
+                                let cell_response =
+                                    if text.is_empty() { cell_response } else { cell_response.on_hover_text(&text) };
+                                cell_response.dnd_set_drag_payload(id);
+                            }
                         });
                     }
                     let response = row.response();
@@ -1904,8 +2133,10 @@ impl CatalogueEditor {
                     unit: number_unit(&catalogue, row.ty()),
                     rules: &rules,
                     code: *code,
+                    price_unit: None,
+                    width: crate::scrub::FIELD_WIDTH,
                 };
-                ui.horizontal(|ui| written = field(ui, row.ty(), value, &context));
+                ui.horizontal(|ui| written = field(ui, row.ty(), value, &context).written);
                 if let Some(new_value) = written
                     && self.bulk_drafts.get(code) != Some(&new_value)
                 {
@@ -2702,26 +2933,51 @@ impl CatalogueEditor {
         if dirty {
             ui.small(Message::CatalogueUnsaved.text(lang));
         }
-        ui.add_enabled_ui(!self.read_only, |ui| {
-            let kinds: Vec<(KindCode, String)> = catalogue
-                .kinds()
-                .iter()
-                .map(|kind| (kind.code(), kind_label(kind.slug().as_str(), kind.label(), lang)))
-                .collect();
+        let mut errors = std::mem::take(&mut self.field_errors);
+        let mut scroll_error = self.scroll_to_error;
+        self.scroll_to_error = false;
+        let writable = !self.read_only;
+        let materials = &self.materials;
+        let aging = self.price_aging;
+        let preferred = self.preferred_source.as_deref();
+        let packages = &self.packages;
+        let root = &self.root;
+        let kinds: Vec<(KindCode, String)> = catalogue
+            .kinds()
+            .iter()
+            .map(|kind| (kind.code(), kind_label(kind.slug().as_str(), kind.label(), lang)))
+            .collect();
+        let mut model_requested = false;
+        ui.add_enabled_ui(writable, |ui| {
+            let kind = catalogue.kinds().get(draft.kind);
+            card_section(ui, Message::CatalogueSectionMain, lang);
+
+            let name_visual = draft_swatch(ui, catalogue, materials, &draft);
+            let mut name_response = None;
             ui.horizontal(|ui| {
-                ui.small(Message::CatalogueIdentifier.text(lang));
-                ui.monospace(format!("{}", draft.id));
+                card_label(ui, Message::CatalogueName.text(lang), true);
+                draw_swatch(ui, &name_visual);
+                let response = ui.add(TextEdit::singleline(&mut draft.name));
+                let response = if draft.name.is_empty() { response } else { response.on_hover_text(&draft.name) };
+                if response.changed() {
+                    errors.remove(&FieldKey::Name);
+                    if draft.slug_follows_name {
+                        draft.slug = slug_of(&draft.name);
+                        errors.remove(&FieldKey::Slug);
+                    }
+                }
+                name_response = Some(response);
+            });
+            let name_error = errors.get(&FieldKey::Name).cloned();
+            card_error(ui, name_error.as_ref(), &mut scroll_error, name_response.as_ref());
+
+            ui.horizontal(|ui| {
+                card_label(ui, Message::CatalogueKind.text(lang), true);
                 if draft.is_new {
-                    ui.separator();
-                    ui.small(Message::CatalogueKind.text(lang));
                     let selected = kinds
                         .iter()
                         .find(|(code, _)| *code == draft.kind)
                         .map_or_else(String::new, |(_, label)| label.clone());
-                    // The combo writes a copy and the draft answers the new kind once, in one place:
-                    // writing `draft.kind` on its own left the old kind's rows in the draft, so the
-                    // rows the new kind accepts had no value and drew a dash nothing could be typed
-                    // into (O43).
                     let mut chosen = draft.kind;
                     egui::ComboBox::from_id_salt("catalogue-kind").selected_text(selected).show_ui(ui, |ui| {
                         for (code, label) in &kinds {
@@ -2730,151 +2986,252 @@ impl CatalogueEditor {
                     });
                     if chosen != draft.kind {
                         draft.change_kind(chosen, catalogue);
+                        errors.retain(|key, _| !matches!(key, FieldKey::Property(_)));
                     }
-                } else if let Some(kind) = catalogue.kinds().get(draft.kind) {
-                    ui.separator();
-                    ui.small(Message::CatalogueKind.text(lang));
+                } else if let Some(kind) = kind {
                     ui.label(kind_label(kind.slug().as_str(), kind.label(), lang));
                 }
             });
 
-            ui.horizontal(|ui| {
-                ui.small(Message::CatalogueName.text(lang));
-                ui.add(TextEdit::singleline(&mut draft.name));
-            });
-            ui.horizontal(|ui| {
-                ui.small(Message::CatalogueSlug.text(lang));
-                if ui.add(TextEdit::singleline(&mut draft.slug)).changed() {
-                    draft.slug_follows_name = false;
+            if let Some(kind) = kind {
+                let article_code = property_code_for_kind(catalogue, kind, "article");
+                if let Some(code) = article_code {
+                    let ctx = CardFieldCtx { catalogue, kind, lang, aging, price_unit: None };
+                    draw_property_row(ui, &ctx, &mut draft, code, &mut errors, &mut scroll_error);
                 }
-            });
-            ui.checkbox(&mut draft.archived, Message::CatalogueArchived.text(lang));
-            ui.horizontal(|ui| {
-                ui.small(Message::CatalogueFolders.text(lang));
-                let selected = draft.folder.and_then(|code| catalogue.folders().get(code)).map_or_else(
-                    || Message::CatalogueUnfiled.text(lang).to_owned(),
-                    |folder| folder.label().to_owned(),
-                );
-                egui::ComboBox::from_id_salt("catalogue-item-folder").selected_text(selected).show_ui(ui, |ui| {
-                    ui.selectable_value(&mut draft.folder, None, Message::CatalogueUnfiled.text(lang));
-                    for folder in catalogue.folders().iter() {
-                        ui.selectable_value(&mut draft.folder, Some(folder.code()), folder.label());
-                    }
+
+                ui.horizontal(|ui| {
+                    card_label(ui, Message::CatalogueFolders.text(lang), false);
+                    let selected = draft.folder.and_then(|code| catalogue.folders().get(code)).map_or_else(
+                        || Message::CatalogueUnfiled.text(lang).to_owned(),
+                        |folder| folder.label().to_owned(),
+                    );
+                    egui::ComboBox::from_id_salt("catalogue-item-folder").selected_text(selected).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut draft.folder, None, Message::CatalogueUnfiled.text(lang));
+                        for folder in catalogue.folders().iter() {
+                            ui.selectable_value(&mut draft.folder, Some(folder.code()), folder.label());
+                        }
+                    });
                 });
-            });
-            ui.separator();
-            ui.strong(Message::CatalogueAppearance.text(lang));
-            if let Some(changed) = crate::material_slot::appearance(ui, &self.materials, draft.render_material) {
-                draft.render_material = changed;
-            }
-            ui.separator();
-            ui.strong(Message::CatalogueModel.text(lang));
-            let existing = catalogue.item(draft.id);
-            match existing.and_then(|item| item.part()) {
-                Some(part) => {
-                    ui.small(part.path().as_str());
-                    let file = self
-                        .packages
-                        .iter()
-                        .find(|package| package.id == draft.id.package())
-                        .map(|package| self.root.join("packages").join(&package.folder).join(part.path().as_str()));
-                    let state = match file.as_ref().map(std::fs::read) {
-                        Some(Ok(bytes)) => {
-                            if &catalog::ContentHash::of_bytes(&bytes) == part.hash() {
-                                Message::CatalogueModelLinked
-                            } else {
-                                Message::CatalogueModelChanged
+
+                // Other required facts that are not dimensions, price or appearance (the fastener rule).
+                for slug in ["layout-rule"] {
+                    let Some(code) = property_code_for_kind(catalogue, kind, slug) else { continue };
+                    let required = kind.required().contains(&code);
+                    let present = draft.values.get(&code).is_some_and(|value| !draft_value_blank(value));
+                    if required || present {
+                        let ctx = CardFieldCtx { catalogue, kind, lang, aging, price_unit: None };
+                        draw_property_row(ui, &ctx, &mut draft, code, &mut errors, &mut scroll_error);
+                    }
+                }
+
+                // Dimensions: sheet size pair and the other accepted dimension slugs.
+                let sheet_length = property_code_for_kind(catalogue, kind, catalog::SHEET_LENGTH_SLUG);
+                let sheet_width = property_code_for_kind(catalogue, kind, catalog::SHEET_WIDTH_SLUG);
+                let sheet_row = sheet_length.is_some() || sheet_width.is_some();
+                let mut dimension_codes = Vec::new();
+                for slug in [
+                    catalog::THICKNESS_SLUG,
+                    catalog::LENGTH_SLUG,
+                    catalog::WIDTH_SLUG,
+                    catalog::DEPTH_SLUG,
+                    catalog::DIAMETER_SLUG,
+                    catalog::KERF_SLUG,
+                    catalog::CUTTING_LENGTH_SLUG,
+                    "point-angle",
+                    catalog::CUT_MULTIPLE_SLUG,
+                ] {
+                    let Some(code) = property_code_for_kind(catalogue, kind, slug) else { continue };
+                    let required = kind.required().contains(&code);
+                    let present = draft.values.get(&code).is_some_and(|value| !draft_value_blank(value));
+                    if required || present {
+                        dimension_codes.push(code);
+                    }
+                }
+                if sheet_row || !dimension_codes.is_empty() {
+                    card_section(ui, Message::CatalogueSectionDimensions, lang);
+                    let ctx = CardFieldCtx { catalogue, kind, lang, aging, price_unit: None };
+                    let thickness_code = property_code_for_kind(catalogue, kind, catalog::THICKNESS_SLUG)
+                        .filter(|code| dimension_codes.contains(code));
+                    if let Some(code) = thickness_code {
+                        draw_property_row(ui, &ctx, &mut draft, code, &mut errors, &mut scroll_error);
+                    }
+                    if sheet_row {
+                        draw_sheet_size_row(
+                            ui,
+                            &ctx,
+                            &mut draft,
+                            sheet_length,
+                            sheet_width,
+                            &mut errors,
+                            &mut scroll_error,
+                        );
+                    }
+                    for code in dimension_codes {
+                        if Some(code) == thickness_code {
+                            continue;
+                        }
+                        draw_property_row(ui, &ctx, &mut draft, code, &mut errors, &mut scroll_error);
+                    }
+                }
+
+                // Price and purchase: one price row, then the read-only supplier and stock summary.
+                let price_code = property_code_for_kind(catalogue, kind, "price");
+                let group_code = property_code_for_kind(catalogue, kind, "group");
+                let existing_item = catalogue.item(draft.id);
+                let summary = existing_item
+                    .map(|item| supplier_stock_text(catalogue, item, preferred, aging, lang))
+                    .unwrap_or_default();
+                if price_code.is_some() || group_code.is_some() || !summary.is_empty() {
+                    card_section(ui, Message::CatalogueSectionPrice, lang);
+                    if let Some(code) = price_code {
+                        let unit_label = kind.price_unit().map(|unit| price_unit_label(unit, lang));
+                        let ctx = CardFieldCtx { catalogue, kind, lang, aging, price_unit: unit_label.as_deref() };
+                        draw_property_row(ui, &ctx, &mut draft, code, &mut errors, &mut scroll_error);
+                    }
+                    if let Some(code) = group_code {
+                        let ctx = CardFieldCtx { catalogue, kind, lang, aging, price_unit: None };
+                        draw_property_row(ui, &ctx, &mut draft, code, &mut errors, &mut scroll_error);
+                    }
+                    if !summary.is_empty() {
+                        ui.horizontal(|ui| {
+                            card_label(ui, Message::CatalogueWhereToBuy.text(lang), false);
+                            let response = ui.add(egui::Label::new(egui::RichText::new(&summary).small()).truncate());
+                            let _ = response.on_hover_text(&summary);
+                        });
+                    }
+                }
+
+                // Render look: the cutting decor and the render material stay two distinct facts.
+                let appearance_kind = kind.has(catalog::Trait::Sheet)
+                    || kind.has(catalog::Trait::Banded)
+                    || kind.has(catalog::Trait::Linear);
+                let color_code = property_code_for_kind(catalogue, kind, catalog::COLOR_SLUG);
+                let color_present =
+                    color_code.and_then(|code| draft.values.get(&code)).is_some_and(|value| !draft_value_blank(value));
+                let decor_code = color_code.filter(|_| appearance_kind || color_present);
+                let show_render = appearance_kind || draft.render_material.is_some();
+                if decor_code.is_some() || show_render {
+                    card_section(ui, Message::CatalogueSectionRender, lang);
+                    let ctx = CardFieldCtx { catalogue, kind, lang, aging, price_unit: None };
+                    if let Some(code) = decor_code {
+                        draw_decor_row(ui, &ctx, materials, &mut draft, code, &mut errors, &mut scroll_error);
+                    }
+                    if show_render {
+                        if let Some(changed) = crate::material_slot::appearance(ui, materials, draft.render_material) {
+                            draft.render_material = changed;
+                            errors.remove(&FieldKey::RenderMaterial);
+                        }
+                        let error = errors.get(&FieldKey::RenderMaterial).cloned();
+                        card_error(ui, error.as_ref(), &mut scroll_error, None);
+                    }
+                }
+
+                // Model only when the record is a part or its kind carries a part document.
+                let part = existing_item.and_then(|item| item.part());
+                if kind.has(catalog::Trait::Expandable) || part.is_some() {
+                    card_section(ui, Message::CatalogueSectionModel, lang);
+                    match part {
+                        Some(part) => {
+                            ui.small(part.path().as_str());
+                            let file = packages
+                                .iter()
+                                .find(|package| package.id == draft.id.package())
+                                .map(|package| root.join("packages").join(&package.folder).join(part.path().as_str()));
+                            let state = match file.as_ref().map(std::fs::read) {
+                                Some(Ok(bytes)) => {
+                                    if &catalog::ContentHash::of_bytes(&bytes) == part.hash() {
+                                        Message::CatalogueModelLinked
+                                    } else {
+                                        Message::CatalogueModelChanged
+                                    }
+                                }
+                                _ => Message::CatalogueModelGone,
+                            };
+                            ui.small(state.text(lang));
+                        }
+                        None => {
+                            ui.small(Message::CatalogueNoModel.text(lang));
+                        }
+                    }
+                    if ui.button(Message::CatalogueChooseModelFile.text(lang)).clicked() {
+                        model_requested = true;
+                    }
+                }
+
+                // More: slug, id, archived and every accepted property the named groups did not take.
+                let known = [
+                    "article",
+                    "layout-rule",
+                    "thickness",
+                    "sheet-length",
+                    "sheet-width",
+                    "length",
+                    "width",
+                    "depth",
+                    "diameter",
+                    "kerf",
+                    "cutting-length",
+                    "point-angle",
+                    "cut-multiple",
+                    "price",
+                    "group",
+                    "color",
+                ];
+                let remaining: Vec<PropertyCode> = kind
+                    .accepts()
+                    .iter()
+                    .copied()
+                    .filter(|code| {
+                        catalogue.properties().get(*code).is_some_and(|row| !known.contains(&row.slug().as_str()))
+                    })
+                    .collect();
+                let advanced_open = remaining.iter().any(|code| kind.required().contains(code))
+                    || errors.keys().any(|key| match key {
+                        FieldKey::Slug => true,
+                        FieldKey::Property(code) => remaining.contains(code),
+                        _ => false,
+                    });
+                egui::CollapsingHeader::new(Message::CatalogueSectionAdvanced.text(lang))
+                    .id_salt("catalogue-advanced")
+                    .default_open(advanced_open)
+                    .show(ui, |ui| {
+                        let mut response = None;
+                        ui.horizontal(|ui| {
+                            card_label(ui, Message::CatalogueSlug.text(lang), true);
+                            let field_response = ui.add(TextEdit::singleline(&mut draft.slug));
+                            if field_response.changed() {
+                                draft.slug_follows_name = false;
+                                errors.remove(&FieldKey::Slug);
                             }
+                            response = Some(field_response);
+                        });
+                        let error = errors.get(&FieldKey::Slug).cloned();
+                        card_error(ui, error.as_ref(), &mut scroll_error, response.as_ref());
+                        ui.horizontal(|ui| {
+                            card_label(ui, Message::CatalogueIdentifier.text(lang), false);
+                            ui.monospace(format!("{}", draft.id));
+                        });
+                        ui.checkbox(&mut draft.archived, Message::CatalogueArchived.text(lang));
+                        let ctx = CardFieldCtx { catalogue, kind, lang, aging, price_unit: None };
+                        for code in remaining {
+                            draw_property_row(ui, &ctx, &mut draft, code, &mut errors, &mut scroll_error);
                         }
-                        _ => Message::CatalogueModelGone,
-                    };
-                    ui.small(state.text(lang));
-                }
-                None => {
-                    ui.small(Message::CatalogueNoModel.text(lang));
-                }
-            }
-            if ui.button(Message::CatalogueChooseModelFile.text(lang)).clicked() {
-                self.model_requested = true;
-            }
-            ui.separator();
-
-            let mut quotes: Vec<&catalog::Quote> = catalogue.quotes(draft.id).collect();
-            let mut stocks: Vec<&catalog::OnHand> = catalogue.stocks(draft.id).collect();
-            if !quotes.is_empty() || !stocks.is_empty() {
-                let preferred = self.preferred_source.as_deref();
-                let rank = |source: &str| if Some(source) == preferred { 0 } else { 1 };
-                quotes.sort_by_key(|quote| (rank(quote.source().as_str()), quote.source().as_str().to_owned()));
-                stocks.sort_by_key(|stock| (rank(stock.source().as_str()), stock.source().as_str().to_owned()));
-                ui.strong(Message::CatalogueWhereToBuy.text(lang));
-                if !quotes.is_empty() {
-                    ui.small(Message::CatalogueQuotes.text(lang));
-                    for quote in quotes {
-                        ui.small(format!(
-                            "{}: {} {} · {} · {}",
-                            quote.source().as_str(),
-                            quote.currency().format_money(quote.amount()),
-                            quote.currency().code(),
-                            date_text(quote.date()),
-                            quote.overlay()
-                        ));
-                    }
-                }
-                if !stocks.is_empty() {
-                    ui.small(Message::CatalogueStockOnHand.text(lang));
-                    for stock in stocks {
-                        ui.small(format!(
-                            "{}: {} · {}",
-                            stock.source().as_str(),
-                            stock.count(),
-                            date_text(stock.date())
-                        ));
-                    }
-                }
-                ui.separator();
-            }
-
-            ui.strong(Message::CatalogueProperties.text(lang));
-            if let Some(kind) = catalogue.kinds().get(draft.kind) {
-                let rows: Vec<Property> =
-                    kind.accepts().iter().filter_map(|code| catalogue.properties().get(*code).cloned()).collect();
-                egui::Grid::new("catalogue-props").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
-                    for row in rows {
-                        let required = kind.required().contains(&row.code());
-                        let name = property_label(row.slug().as_str(), row.label(), lang);
-                        ui.label(if required { format!("{name} *") } else { name });
-                        let value = draft.values.get(&row.code()).cloned();
-                        // The number box draws its unit as a caption beside itself, which a grid cell
-                        // cannot hold: a row of its own gives the field the layout it expects.
-                        let mut written = None;
-                        let rules = match row.ty() {
-                            PropertyType::Rule { family } => catalogue.rules_for(*family, draft.id),
-                            _ => Vec::new(),
-                        };
-                        let context = FieldContext {
-                            aging: self.price_aging,
-                            lang,
-                            unit: number_unit(catalogue, row.ty()),
-                            rules: &rules,
-                            code: row.code(),
-                        };
-                        ui.horizontal(|ui| written = field(ui, row.ty(), value, &context));
-                        if let Some(value) = written {
-                            draft.values.insert(row.code(), value);
-                        }
-                        ui.end_row();
-                    }
-                });
+                    });
             }
         });
-        if self.read_only {
-            ui.separator();
-            ui.small(Message::CatalogueStarterReadOnly.text(lang));
-        }
         if draft.slug_follows_name && !draft.name.is_empty() {
             draft.slug = slug_of(&draft.name);
         }
         self.draft = Some(draft);
+        self.field_errors = errors;
+        if model_requested {
+            self.model_requested = true;
+        }
+        if self.read_only {
+            ui.separator();
+            ui.small(Message::CatalogueStarterReadOnly.text(lang));
+        }
     }
 
     /// The status line: where the folder is, and what the application last said.
@@ -3048,6 +3405,78 @@ impl Draft {
             item = item.with_appearance(appearance);
         }
         Ok(item)
+    }
+
+    /// Every field the card must mark when this draft cannot be written, in reading order.
+    fn validate(&self, catalogue: &Catalogue, materials: &materials::Catalog, lang: Lang) -> Vec<(FieldKey, String)> {
+        let mut problems = Vec::new();
+        if self.name.trim().is_empty() {
+            problems.push((FieldKey::Name, Message::CatalogueNameRequired.text(lang).to_owned()));
+        }
+        if let Err(error) = Slug::new(&self.slug) {
+            problems.push((
+                FieldKey::Slug,
+                Message::CatalogueFieldInvalid
+                    .with(lang, [Message::CatalogueSlug.text(lang), "slug", error.to_string().as_str()]),
+            ));
+        }
+        if let Some(appearance) = self.render_material {
+            if materials::MaterialId::new(appearance.base().get()).is_none_or(|id| materials.get(id).is_none()) {
+                problems.push((
+                    FieldKey::RenderMaterial,
+                    Message::CatalogueRenderBaseMissing.with(lang, [appearance.base()]),
+                ));
+            }
+            if let Some(finish) = appearance.finish()
+                && materials::MaterialId::new(finish.get()).is_none_or(|id| materials.get(id).is_none())
+            {
+                problems.push((FieldKey::RenderMaterial, Message::CatalogueRenderFinishMissing.with(lang, [finish])));
+            }
+        }
+        let Some(kind) = catalogue.kinds().get(self.kind) else { return problems };
+        for code in kind.accepts() {
+            let Some(row) = catalogue.properties().get(*code) else { continue };
+            let label = property_label(row.slug().as_str(), row.label(), lang);
+            let value = self.values.get(code);
+            let blank = value.is_none_or(draft_value_blank);
+            if blank {
+                if kind.required().contains(code) {
+                    problems.push((
+                        FieldKey::Property(*code),
+                        Message::CatalogueFieldRequired.with(lang, [label.as_str(), row.slug().as_str()]),
+                    ));
+                }
+                continue;
+            }
+            let Some(value) = value else { continue };
+            let unit = number_unit(catalogue, row.ty());
+            match value.to_value(row.ty(), unit) {
+                Err(reason) => problems.push((
+                    FieldKey::Property(*code),
+                    Message::CatalogueFieldInvalid.with(lang, [label.as_str(), row.slug().as_str(), reason.as_str()]),
+                )),
+                Ok(written) => {
+                    if let Err(reason) = row.check(&written) {
+                        problems.push((
+                            FieldKey::Property(*code),
+                            Message::CatalogueFieldInvalid
+                                .with(lang, [label.as_str(), row.slug().as_str(), reason.as_str()]),
+                        ));
+                    }
+                }
+            }
+        }
+        problems
+    }
+}
+
+/// Whether a draft value is the empty row a required check refuses or an optional row hides.
+fn draft_value_blank(value: &ValueDraft) -> bool {
+    match value {
+        ValueDraft::Text(text) => text.trim().is_empty(),
+        ValueDraft::Rule(None) => true,
+        ValueDraft::Kept(PropertyValue::Text(text)) => text.trim().is_empty(),
+        _ => false,
     }
 }
 
@@ -3478,54 +3907,71 @@ struct FieldContext<'a> {
     unit: Option<&'a Unit>,
     rules: &'a [String],
     code: PropertyCode,
+    /// The localized "per sheet / per metre / per piece / per set" caption of a price row.
+    price_unit: Option<&'a str>,
+    /// The scrub box width in points; the card narrows it where two fields share a row.
+    width: f32,
 }
 
-fn field(ui: &mut Ui, ty: &PropertyType, value: Option<ValueDraft>, context: &FieldContext<'_>) -> Option<ValueDraft> {
+/// What one property control did this frame: the value it wrote and the response to focus.
+struct FieldOutput {
+    written: Option<ValueDraft>,
+    response: Option<egui::Response>,
+}
+
+fn field(ui: &mut Ui, ty: &PropertyType, value: Option<ValueDraft>, context: &FieldContext<'_>) -> FieldOutput {
     let aging = context.aging;
     let lang = context.lang;
     let unit = context.unit;
     let mut written = None;
+    let mut response = None;
     match (ty, value) {
         (PropertyType::Length { min, max }, Some(ValueDraft::Number(mut millimetres))) => {
             let range = min.millimetres_f64()..=max.millimetres_f64();
-            let outcome =
-                Scrub::new(&mut millimetres).decimals(1).unit("mm").range(range).policy(CommitPolicy::Live).show(ui);
+            let outcome = Scrub::new(&mut millimetres)
+                .decimals(1)
+                .unit("mm")
+                .width(context.width)
+                .range(range)
+                .policy(CommitPolicy::Live)
+                .show(ui);
+            response = Some(outcome.response);
             if outcome.commit {
                 written = Some(ValueDraft::Number(millimetres));
             }
         }
         (PropertyType::Count { max }, Some(ValueDraft::Number(mut count))) => {
-            let outcome =
-                Scrub::new(&mut count).decimals(0).range(0.0..=*max as f64).policy(CommitPolicy::Live).show(ui);
+            let outcome = Scrub::new(&mut count)
+                .decimals(0)
+                .width(context.width)
+                .range(0.0..=*max as f64)
+                .policy(CommitPolicy::Live)
+                .show(ui);
+            response = Some(outcome.response);
             if outcome.commit {
                 written = Some(ValueDraft::Number(count));
             }
         }
-        (PropertyType::Number { min, max, .. }, Some(ValueDraft::Number(mut typed))) => {
-            // The field shows what the unit says a person types, so a 118° point is 118 in the box and
-            // 118 000 in the file (`§5.4`).
-            match unit {
-                Some(unit) => {
-                    let scale = f64::from(unit.scale());
-                    let range = (*min as f64 / scale)..=(*max as f64 / scale);
-                    let outcome = Scrub::new(&mut typed)
-                        .decimals(usize::from(unit.decimals()))
-                        .unit(unit.slug().as_str())
-                        .range(range)
-                        .policy(CommitPolicy::Live)
-                        .show(ui);
-                    if outcome.commit {
-                        written = Some(ValueDraft::Number(typed));
-                    }
-                }
-                // A number whose unit row is missing cannot be scaled by the card, and the loader
-                // refuses such a row before a record reaches it: a box that wrote an unscaled number
-                // would file a value nothing can read.
-                None => {
-                    ui.small("—");
+        (PropertyType::Number { min, max, .. }, Some(ValueDraft::Number(mut typed))) => match unit {
+            Some(unit) => {
+                let scale = f64::from(unit.scale());
+                let range = (*min as f64 / scale)..=(*max as f64 / scale);
+                let outcome = Scrub::new(&mut typed)
+                    .decimals(usize::from(unit.decimals()))
+                    .unit(unit.slug().as_str())
+                    .width(context.width)
+                    .range(range)
+                    .policy(CommitPolicy::Live)
+                    .show(ui);
+                response = Some(outcome.response);
+                if outcome.commit {
+                    written = Some(ValueDraft::Number(typed));
                 }
             }
-        }
+            None => {
+                response = Some(ui.small(""));
+            }
+        },
         (PropertyType::Money, Some(ValueDraft::Money { minor, price })) => {
             ui.horizontal(|ui| match &price {
                 Some(price) => {
@@ -3533,26 +3979,19 @@ fn field(ui: &mut Ui, ty: &PropertyType, value: Option<ValueDraft>, context: &Fi
                     let decimals = currency.decimals();
                     let mut major = currency.major(Money::from_minor(minor));
                     let max = u64::MAX as f64 / f64::from(currency.minor_scale());
-                    let outcome =
-                        Scrub::new(&mut major).decimals(decimals).range(0.0..=max).policy(CommitPolicy::Live).show(ui);
-                    ui.small(format!("{} · {}", currency.code(), price.source()));
-                    if let Some(date) = price.date() {
-                        ui.small(date.iso());
-                    }
-                    // The age is said in the card's own words and only when the shell supplied
-                    // both halves of the rule, so a card never invents a shelf life.
-                    match aging.freshness(price) {
-                        Some(catalog::Freshness::Stale { days, limit_days }) => {
-                            ui.small(Message::PriceStale.with(lang, [days, limit_days]));
-                        }
-                        Some(catalog::Freshness::Fresh { days }) => {
-                            ui.small(Message::PriceFresh.with(lang, [days]));
-                        }
-                        Some(catalog::Freshness::Undated) => {
-                            ui.small(Message::PriceUndated.text(lang));
-                        }
-                        None => {}
-                    }
+                    let outcome = Scrub::new(&mut major)
+                        .decimals(decimals)
+                        .width(context.width)
+                        .range(0.0..=max)
+                        .policy(CommitPolicy::Live)
+                        .show(ui);
+                    response = Some(outcome.response);
+                    let caption = match context.price_unit {
+                        Some(unit) => format!("{} / {}", currency.code(), unit),
+                        None => currency.code().to_owned(),
+                    };
+                    ui.small(caption);
+                    let _ = aging;
                     if outcome.commit
                         && let Some(amount) = currency.minor_from_major(major)
                     {
@@ -3560,53 +3999,52 @@ fn field(ui: &mut Ui, ty: &PropertyType, value: Option<ValueDraft>, context: &Fi
                     }
                 }
                 None => {
-                    ui.small(Message::PriceNoCurrency.text(lang));
+                    response = Some(ui.small(Message::PriceNoCurrency.text(lang)));
                 }
             });
         }
         (PropertyType::Text { .. }, Some(ValueDraft::Text(mut text))) => {
-            if ui.add(TextEdit::singleline(&mut text)).changed() {
+            let field_response = ui.add(TextEdit::singleline(&mut text));
+            let field_response = if text.is_empty() { field_response } else { field_response.on_hover_text(&text) };
+            if field_response.changed() {
                 written = Some(ValueDraft::Text(text));
             }
+            response = Some(field_response);
         }
         (PropertyType::Rule { .. }, Some(ValueDraft::Rule(mut chosen))) => {
             let original = chosen.clone();
             let label = chosen.clone().unwrap_or_else(|| Message::CatalogueNoRule.text(lang).to_owned());
-            egui::ComboBox::from_id_salt(("catalogue-rule", context.code.get())).selected_text(label).show_ui(
-                ui,
-                |ui| {
+            let combo = egui::ComboBox::from_id_salt(("catalogue-rule", context.code.get()))
+                .selected_text(label)
+                .show_ui(ui, |ui| {
                     ui.selectable_value(&mut chosen, None, Message::CatalogueNoRule.text(lang));
                     for option in context.rules {
                         ui.selectable_value(&mut chosen, Some(option.clone()), option.as_str());
                     }
-                },
-            );
+                });
+            response = Some(combo.response);
             if chosen != original {
                 written = Some(ValueDraft::Rule(chosen));
             }
         }
         (PropertyType::Enum(options), Some(ValueDraft::Choice(mut chosen))) => {
-            egui::ComboBox::from_id_salt(format!("catalogue-enum-{chosen}")).selected_text(chosen.clone()).show_ui(
-                ui,
-                |ui| {
+            let combo = egui::ComboBox::from_id_salt(format!("catalogue-enum-{chosen}"))
+                .selected_text(chosen.clone())
+                .show_ui(ui, |ui| {
                     for option in options {
                         ui.selectable_value(&mut chosen, option.clone(), option.clone());
                     }
-                },
-            );
+                });
+            response = Some(combo.response);
             written = Some(ValueDraft::Choice(chosen));
         }
         (_, Some(ValueDraft::Kept(value))) => {
-            ui.monospace(describe(&value));
+            response = Some(ui.monospace(describe(&value)));
         }
-        (_, None) => {
-            ui.small("—");
-        }
-        _ => {
-            ui.small("—");
-        }
+        (_, None) => {}
+        _ => {}
     }
-    written
+    FieldOutput { written, response }
 }
 
 /// A value in the words a person reads, for the rows the card cannot edit yet.
@@ -3630,20 +4068,450 @@ fn describe(value: &PropertyValue) -> String {
     }
 }
 
-/// The type of a registry row, in the words the registry view prints.
-/// The word a kind is drawn with.
-///
-/// The starter rows ship with this build, so their slugs are ours and answer the interface's
-/// language; a slug no table knows keeps the label its package wrote, because a supplier's
-/// vocabulary is the supplier's own (X140).
-/// What one row of the table says in one column.
-fn cell(catalogue: &Catalogue, item: &NomenclatureItem, column: CatalogueColumn, lang: Lang) -> String {
+/// A small visual swatch: the fill colour and the initial letter when no colour is known.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SwatchVisual {
+    fill: Option<egui::Color32>,
+    initial: Option<String>,
+}
+
+/// The columns the table draws for the active kind, or the mixed set when no kind is chosen.
+fn table_columns(catalogue: &Catalogue, active: Option<&catalog::Kind>, narrow: bool) -> Vec<CatalogueColumn> {
+    let mut columns = vec![CatalogueColumn::Name];
+    if let Some(kind) = active {
+        let sheet = kind.has(catalog::Trait::Sheet);
+        let banded = kind.has(catalog::Trait::Banded) && !sheet;
+        let linear = kind.has(catalog::Trait::Linear);
+        let appearance = sheet || banded || linear;
+        let has = |slug: &str| kind_accepts_slug(catalogue, kind, slug);
+        if narrow {
+            let key = if sheet && has("sheet-length") && has("sheet-width") {
+                CatalogueColumn::SheetSize
+            } else if has("thickness") {
+                CatalogueColumn::Thickness
+            } else {
+                CatalogueColumn::Dimensions
+            };
+            columns.push(key);
+            if has("price") || kind_has_overlays(catalogue, Some(kind.code())) {
+                columns.push(CatalogueColumn::Price);
+            }
+            if has("article") {
+                columns.push(CatalogueColumn::Article);
+            } else {
+                columns.push(CatalogueColumn::Kind);
+            }
+        } else {
+            columns.push(CatalogueColumn::Kind);
+            if has("article") {
+                columns.push(CatalogueColumn::Article);
+            }
+            if appearance && has("color") {
+                columns.push(CatalogueColumn::Decor);
+            }
+            if has("thickness") {
+                columns.push(CatalogueColumn::Thickness);
+            }
+            if has("sheet-length") && has("sheet-width") {
+                columns.push(CatalogueColumn::SheetSize);
+            }
+            if ["length", "width", "depth", "diameter", "kerf", "cutting-length", "point-angle", "cut-multiple"]
+                .iter()
+                .any(|slug| has(slug))
+            {
+                columns.push(CatalogueColumn::Dimensions);
+            }
+            if has("price") || kind_has_overlays(catalogue, Some(kind.code())) {
+                columns.push(CatalogueColumn::Price);
+            }
+            if kind_has_overlays(catalogue, Some(kind.code())) {
+                columns.push(CatalogueColumn::SupplierStock);
+            }
+            columns.push(CatalogueColumn::Folder);
+            columns.push(CatalogueColumn::Archived);
+        }
+    } else if narrow {
+        columns.push(CatalogueColumn::Size);
+        columns.push(CatalogueColumn::Price);
+        columns.push(CatalogueColumn::Kind);
+    } else {
+        columns.push(CatalogueColumn::Kind);
+        columns.push(CatalogueColumn::Size);
+        columns.push(CatalogueColumn::Price);
+        if kind_has_overlays(catalogue, None) {
+            columns.push(CatalogueColumn::SupplierStock);
+        }
+        columns.push(CatalogueColumn::Folder);
+        columns.push(CatalogueColumn::Archived);
+    }
+    columns
+}
+
+/// The relative width, minimum and maximum of one column, in points.
+fn column_width(column: CatalogueColumn) -> (f32, f32, f32) {
+    match column {
+        CatalogueColumn::Name => (0.20, 50.0, 180.0),
+        CatalogueColumn::Kind => (0.12, 34.0, 100.0),
+        CatalogueColumn::Article => (0.10, 34.0, 90.0),
+        CatalogueColumn::Decor => (0.09, 30.0, 80.0),
+        CatalogueColumn::Thickness => (0.13, 34.0, 100.0),
+        CatalogueColumn::SheetSize => (0.16, 44.0, 130.0),
+        CatalogueColumn::Dimensions => (0.22, 44.0, 170.0),
+        CatalogueColumn::Size => (0.22, 44.0, 150.0),
+        CatalogueColumn::Price => (0.17, 44.0, 130.0),
+        CatalogueColumn::SupplierStock => (0.16, 40.0, 140.0),
+        CatalogueColumn::Folder => (0.08, 26.0, 80.0),
+        CatalogueColumn::Archived => (0.09, 20.0, 70.0),
+    }
+}
+
+/// The relative width of one of the four priority columns at 720 px.
+fn narrow_column_width(column: CatalogueColumn) -> f32 {
+    match column {
+        CatalogueColumn::Name => 0.28,
+        CatalogueColumn::Price => 0.22,
+        CatalogueColumn::Kind | CatalogueColumn::Article => 0.20,
+        _ => 0.30,
+    }
+}
+
+/// The property code a kind accepts under `slug`, when it accepts one.
+fn property_code_for_kind(catalogue: &Catalogue, kind: &catalog::Kind, slug: &str) -> Option<PropertyCode> {
+    let wanted = Slug::new(slug).ok()?;
+    kind.accepts()
+        .iter()
+        .copied()
+        .find(|code| catalogue.properties().get(*code).is_some_and(|row| row.slug() == &wanted))
+}
+
+/// Whether a kind accepts a property named by `slug`.
+fn kind_accepts_slug(catalogue: &Catalogue, kind: &catalog::Kind, slug: &str) -> bool {
+    property_code_for_kind(catalogue, kind, slug).is_some()
+}
+
+/// Whether any overlay names a record of `kind`, or any record when `kind` is `None`.
+fn kind_has_overlays(catalogue: &Catalogue, kind: Option<KindCode>) -> bool {
+    for overlay in catalogue.overlays() {
+        let named = |id: ItemId| kind.is_none_or(|kind| catalogue.item(id).is_some_and(|item| item.kind() == kind));
+        match overlay {
+            catalog::Overlay::Stock(stock) => {
+                if stock.rows().any(|(id, _)| named(id)) {
+                    return true;
+                }
+            }
+            catalog::Overlay::Prices(prices) => {
+                if prices.rows().any(|(id, _)| named(id)) {
+                    return true;
+                }
+            }
+            catalog::Overlay::Variants(_) => {}
+        }
+    }
+    false
+}
+
+/// A property value in the compact words a table cell and a card read.
+fn property_value_text(catalogue: &Catalogue, row: &Property, value: &PropertyValue) -> String {
+    match (row.ty(), value) {
+        (PropertyType::Number { unit, .. }, PropertyValue::Number(number)) => {
+            let unit_row = catalogue.units().by_slug(unit.as_str());
+            let shown_number = shown(*number, unit_row);
+            let unit_name = unit_row.map_or(unit.as_str(), |row| row.slug().as_str());
+            format!("{} {}", number_text(shown_number), unit_name)
+        }
+        _ => describe(value),
+    }
+}
+
+/// The compact dimensions of a record: its accepted length, section and tool facts in a row.
+fn dimensions_text(catalogue: &Catalogue, item: &NomenclatureItem, lang: Lang) -> String {
+    const SLUGS: [&str; 8] =
+        ["length", "width", "depth", "diameter", "kerf", "cutting-length", "point-angle", "cut-multiple"];
+    let Some(kind) = catalogue.kinds().get(item.kind()) else { return String::new() };
+    let mut parts = Vec::new();
+    for slug in SLUGS {
+        let Some(code) = property_code_for_kind(catalogue, kind, slug) else { continue };
+        let Some(value) = item.prop(code) else { continue };
+        let Some(row) = catalogue.properties().get(code) else { continue };
+        let label = property_label(row.slug().as_str(), row.label(), lang);
+        parts.push(format!("{label} {}", property_value_text(catalogue, row, value)));
+    }
+    parts.join(" · ")
+}
+
+/// The sheet size a board is bought in, `2800 × 2070 mm`.
+fn sheet_size_text(catalogue: &Catalogue, item: &NomenclatureItem) -> String {
+    let length = property_of(catalogue, item, catalog::SHEET_LENGTH_SLUG);
+    let width = property_of(catalogue, item, catalog::SHEET_WIDTH_SLUG);
+    match (length, width) {
+        (Some(PropertyValue::Length(length)), Some(PropertyValue::Length(width))) => {
+            format!("{} × {} mm", number_text(length.millimetres_f64()), number_text(width.millimetres_f64()))
+        }
+        _ => String::new(),
+    }
+}
+
+/// A key size cell chosen for a mixed-kind table row.
+fn size_text(catalogue: &Catalogue, item: &NomenclatureItem, lang: Lang) -> String {
+    let Some(kind) = catalogue.kinds().get(item.kind()) else { return String::new() };
+    if kind.has(catalog::Trait::Sheet) {
+        let thickness = property_of(catalogue, item, catalog::THICKNESS_SLUG).and_then(|value| match value {
+            PropertyValue::Length(length) => Some(length.to_string()),
+            _ => None,
+        });
+        let sheet = sheet_size_text(catalogue, item);
+        return match (thickness, sheet.is_empty()) {
+            (Some(thickness), false) => format!("{thickness} · {sheet}"),
+            (Some(thickness), true) => thickness,
+            (None, false) => sheet,
+            (None, true) => String::new(),
+        };
+    }
+    if let Some(value) = property_of(catalogue, item, catalog::THICKNESS_SLUG)
+        && let PropertyValue::Length(length) = value
+    {
+        return length.to_string();
+    }
+    dimensions_text(catalogue, item, lang)
+}
+
+/// The localized word for what one price buys.
+fn price_unit_label(unit: catalog::PriceUnit, lang: Lang) -> String {
+    match unit {
+        catalog::PriceUnit::Sheet => Message::CataloguePriceUnitSheet.text(lang).to_owned(),
+        catalog::PriceUnit::Metre => Message::CataloguePriceUnitMetre.text(lang).to_owned(),
+        catalog::PriceUnit::Piece => Message::CataloguePriceUnitPiece.text(lang).to_owned(),
+        catalog::PriceUnit::Set => Message::CataloguePriceUnitSet.text(lang).to_owned(),
+    }
+}
+
+/// A price with its currency and the unit its kind buys, for a table cell.
+fn price_cell(catalogue: &Catalogue, item: &NomenclatureItem, lang: Lang) -> String {
+    catalogue.price(item).map_or_else(String::new, |view| {
+        format!(
+            "{} {} / {}",
+            view.price.currency().format_money(view.price.value()),
+            view.price.currency().code(),
+            price_unit_label(view.unit, lang)
+        )
+    })
+}
+
+/// The freshness sentence of a measured date, when the shell supplied the rule.
+fn freshness_text(freshness: catalog::Freshness, lang: Lang) -> String {
+    match freshness {
+        catalog::Freshness::Stale { days, limit_days } => Message::PriceStale.with(lang, [days, limit_days]),
+        catalog::Freshness::Fresh { days } => Message::PriceFresh.with(lang, [days]),
+        catalog::Freshness::Undated => Message::PriceUndated.text(lang).to_owned(),
+    }
+}
+
+/// The read-only supplier, stock and freshness summary for one record, without a price.
+fn supplier_stock_text(
+    catalogue: &Catalogue,
+    item: &NomenclatureItem,
+    preferred: Option<&str>,
+    aging: PriceAging,
+    lang: Lang,
+) -> String {
+    let mut quotes: Vec<&catalog::Quote> = catalogue.quotes(item.id()).collect();
+    let mut stocks: Vec<&catalog::OnHand> = catalogue.stocks(item.id()).collect();
+    if quotes.is_empty() && stocks.is_empty() {
+        return String::new();
+    }
+    let rank = |source: &str| if Some(source) == preferred { 0 } else { 1 };
+    quotes.sort_by_key(|quote| (rank(quote.source().as_str()), quote.source().as_str().to_owned()));
+    stocks.sort_by_key(|stock| (rank(stock.source().as_str()), stock.source().as_str().to_owned()));
+    let mut lines = Vec::new();
+    for quote in quotes {
+        let mut line = format!("{} · {}", quote.source().as_str(), date_text(quote.date()));
+        if let Some(freshness) = aging.freshness_of_date(quote.date()) {
+            line.push_str(" · ");
+            line.push_str(&freshness_text(freshness, lang));
+        }
+        lines.push(line);
+    }
+    for stock in stocks {
+        let mut line = format!("{} · {} · {}", stock.source().as_str(), stock.count(), date_text(stock.date()));
+        if let Some(freshness) = aging.freshness_of_date(stock.date()) {
+            line.push_str(" · ");
+            line.push_str(&freshness_text(freshness, lang));
+        }
+        lines.push(line);
+    }
+    lines.join("; ")
+}
+
+/// A known decor word as an RGB colour, or `None` when the value names an unknown colour.
+fn decor_colour(text: &str) -> Option<[u8; 3]> {
+    let lower = text.to_lowercase();
+    let has = |word: &str| lower.contains(word);
+    if has("white") || has("бел") {
+        Some([235, 233, 226])
+    } else if has("black") || has("черн") {
+        Some([38, 38, 42])
+    } else if has("oak") || has("дуб") {
+        Some([176, 128, 72])
+    } else if has("walnut") || has("орех") {
+        Some([99, 68, 46])
+    } else if has("beech") || has("бук") {
+        Some([203, 158, 105])
+    } else if has("raw") || has("сыр") {
+        Some([198, 178, 144])
+    } else if has("grey") || has("gray") || has("сер") {
+        Some([132, 134, 136])
+    } else if has("red") || has("красн") {
+        Some([170, 55, 45])
+    } else if has("blue") || has("син") {
+        Some([62, 92, 162])
+    } else if has("green") || has("зелен") {
+        Some([70, 132, 76])
+    } else if has("yellow") || has("желт") {
+        Some([212, 182, 70])
+    } else {
+        None
+    }
+}
+
+/// The swatch fill and initial of a record, from its render material or its decor.
+fn swatch_visual(
+    _ui: &Ui,
+    materials: &materials::Catalog,
+    appearance: Option<Appearance>,
+    decor: Option<&str>,
+    decor_rgb: Option<[u8; 3]>,
+    fallback_name: &str,
+) -> SwatchVisual {
+    if let Some(base) = appearance.and_then(|appearance| materials::MaterialId::new(appearance.base().get()))
+        && let Some(material) = materials.get(base)
+        && let Some(base) = material.base()
+    {
+        let channels = base.colour();
+        let to_byte = |value: f32| (value.clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0).round() as u8;
+        return SwatchVisual {
+            fill: Some(egui::Color32::from_rgb(to_byte(channels[0]), to_byte(channels[1]), to_byte(channels[2]))),
+            initial: None,
+        };
+    }
+    if let Some([red, green, blue]) = decor_rgb {
+        return SwatchVisual { fill: Some(egui::Color32::from_rgb(red, green, blue)), initial: None };
+    }
+    if let Some(text) = decor {
+        if let Some([red, green, blue]) = decor_colour(text) {
+            return SwatchVisual { fill: Some(egui::Color32::from_rgb(red, green, blue)), initial: None };
+        }
+        let initial = text.chars().find(|letter| letter.is_alphanumeric()).map(|letter| {
+            let mut upper = letter.to_uppercase();
+            upper.next().map_or_else(String::new, |letter| letter.to_string())
+        });
+        return SwatchVisual { fill: None, initial };
+    }
+    let initial = fallback_name.chars().find(|letter| letter.is_alphanumeric()).map(|letter| {
+        let mut upper = letter.to_uppercase();
+        upper.next().map_or_else(String::new, |letter| letter.to_string())
+    });
+    SwatchVisual { fill: None, initial }
+}
+
+/// The swatch of a stored record.
+fn item_swatch(catalogue: &Catalogue, materials: &materials::Catalog, item: &NomenclatureItem) -> SwatchVisual {
+    let decor = property_of(catalogue, item, catalog::COLOR_SLUG).and_then(|value| match value {
+        PropertyValue::Text(text) => Some(text.as_str()),
+        _ => None,
+    });
+    let decor_rgb = property_of(catalogue, item, catalog::COLOR_SLUG).and_then(|value| match value {
+        PropertyValue::Color(rgb) => Some([rgb.red, rgb.green, rgb.blue]),
+        _ => None,
+    });
+    if let Some(base) = item.appearance().and_then(|appearance| materials::MaterialId::new(appearance.base().get()))
+        && let Some(material) = materials.get(base)
+        && let Some(base) = material.base()
+    {
+        let channels = base.colour();
+        let to_byte = |value: f32| (value.clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0).round() as u8;
+        return SwatchVisual {
+            fill: Some(egui::Color32::from_rgb(to_byte(channels[0]), to_byte(channels[1]), to_byte(channels[2]))),
+            initial: None,
+        };
+    }
+    if let Some([red, green, blue]) = decor_rgb {
+        return SwatchVisual { fill: Some(egui::Color32::from_rgb(red, green, blue)), initial: None };
+    }
+    if let Some(text) = decor
+        && let Some([red, green, blue]) = decor_colour(text)
+    {
+        return SwatchVisual { fill: Some(egui::Color32::from_rgb(red, green, blue)), initial: None };
+    }
+    let source = decor.unwrap_or(item.name());
+    let initial = source.chars().find(|letter| letter.is_alphanumeric()).map(|letter| {
+        let mut upper = letter.to_uppercase();
+        upper.next().map_or_else(String::new, |letter| letter.to_string())
+    });
+    SwatchVisual { fill: None, initial }
+}
+
+/// Draws one small swatch chip and answers its response.
+fn draw_swatch(ui: &mut Ui, visual: &SwatchVisual) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    let fill = visual.fill.unwrap_or_else(|| theme::control(ui));
+    painter.rect_filled(rect, egui::CornerRadius::same(theme::RADIUS), fill);
+    painter.rect_stroke(
+        rect,
+        egui::CornerRadius::same(theme::RADIUS),
+        egui::Stroke::new(1.0, theme::line(ui)),
+        egui::StrokeKind::Inside,
+    );
+    if let Some(initial) = &visual.initial {
+        painter.text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            initial,
+            egui::FontId::proportional(10.0),
+            theme::text_dim(ui),
+        );
+    }
+    response
+}
+
+/// The swatch of the open draft (its unsaved decor and render appearance).
+fn draft_swatch(ui: &Ui, catalogue: &Catalogue, materials: &materials::Catalog, draft: &Draft) -> SwatchVisual {
+    let kind = catalogue.kinds().get(draft.kind);
+    let code = kind.and_then(|kind| property_code_for_kind(catalogue, kind, catalog::COLOR_SLUG));
+    let value = code.and_then(|code| draft.values.get(&code));
+    let decor = value.and_then(|value| match value {
+        ValueDraft::Text(text) | ValueDraft::Choice(text) => Some(text.as_str()),
+        ValueDraft::Kept(PropertyValue::Text(text)) => Some(text.as_str()),
+        _ => None,
+    });
+    let decor_rgb = value.and_then(|value| match value {
+        ValueDraft::Kept(PropertyValue::Color(rgb)) => Some([rgb.red, rgb.green, rgb.blue]),
+        _ => None,
+    });
+    swatch_visual(ui, materials, draft.render_material, decor, decor_rgb, &draft.name)
+}
+
+/// What one row of the table says in one column, with the preferred source and price aging.
+fn cell_in(
+    catalogue: &Catalogue,
+    item: &NomenclatureItem,
+    column: CatalogueColumn,
+    lang: Lang,
+    preferred: Option<&str>,
+    aging: PriceAging,
+) -> String {
     match column {
         CatalogueColumn::Name => item.name().to_owned(),
         CatalogueColumn::Kind => catalogue
             .kinds()
             .get(item.kind())
             .map_or_else(String::new, |kind| kind_label(kind.slug().as_str(), kind.label(), lang)),
+        CatalogueColumn::Article => {
+            property_of(catalogue, item, "article").map_or_else(String::new, |value| match value {
+                PropertyValue::Text(text) => text.clone(),
+                _ => String::new(),
+            })
+        }
         CatalogueColumn::Decor => {
             property_of(catalogue, item, catalog::COLOR_SLUG).map_or_else(String::new, |value| match value {
                 PropertyValue::Text(text) => text.clone(),
@@ -3656,9 +4524,11 @@ fn cell(catalogue: &Catalogue, item: &NomenclatureItem, column: CatalogueColumn,
                 _ => String::new(),
             })
         }
-        CatalogueColumn::Price => catalogue.price(item).map_or_else(String::new, |view| {
-            format!("{} {}", view.price.currency().format_money(view.price.value()), view.price.currency().code())
-        }),
+        CatalogueColumn::SheetSize => sheet_size_text(catalogue, item),
+        CatalogueColumn::Dimensions => dimensions_text(catalogue, item, lang),
+        CatalogueColumn::Size => size_text(catalogue, item, lang),
+        CatalogueColumn::SupplierStock => supplier_stock_text(catalogue, item, preferred, aging, lang),
+        CatalogueColumn::Price => price_cell(catalogue, item, lang),
         CatalogueColumn::Folder => item
             .folder()
             .and_then(|code| catalogue.folders().get(code))
@@ -3674,6 +4544,12 @@ fn cell(catalogue: &Catalogue, item: &NomenclatureItem, column: CatalogueColumn,
     }
 }
 
+/// What one row of the table says in one column, without overlays' preference.
+#[cfg(test)]
+fn cell(catalogue: &Catalogue, item: &NomenclatureItem, column: CatalogueColumn, lang: Lang) -> String {
+    cell_in(catalogue, item, column, lang, None, PriceAging::default())
+}
+
 /// The value a record carries in the property with `slug`, when the directory declares it.
 fn property_of<'a>(catalogue: &Catalogue, item: &'a NomenclatureItem, slug: &str) -> Option<&'a PropertyValue> {
     let code = catalogue.properties().by_slug(slug)?.code();
@@ -3685,9 +4561,14 @@ fn column_label(column: CatalogueColumn, lang: Lang) -> String {
     match column {
         CatalogueColumn::Name => Message::CatalogueName.text(lang).to_owned(),
         CatalogueColumn::Kind => Message::CatalogueKind.text(lang).to_owned(),
+        CatalogueColumn::Article => Message::CatalogueArticle.text(lang).to_owned(),
         CatalogueColumn::Decor => Message::CatalogueDecor.text(lang).to_owned(),
         CatalogueColumn::Thickness => Message::CatalogueThickness.text(lang).to_owned(),
-        CatalogueColumn::Price => Message::CataloguePrice.text(lang).to_owned(),
+        CatalogueColumn::SheetSize => Message::CatalogueSheetSize.text(lang).to_owned(),
+        CatalogueColumn::Dimensions => Message::CatalogueDimensions.text(lang).to_owned(),
+        CatalogueColumn::Size => Message::CatalogueSize.text(lang).to_owned(),
+        CatalogueColumn::SupplierStock => Message::CatalogueSupplierStock.text(lang).to_owned(),
+        CatalogueColumn::Price => Message::CataloguePriceColumn.text(lang).to_owned(),
         CatalogueColumn::Folder => Message::CatalogueFolder.text(lang).to_owned(),
         CatalogueColumn::Archived => Message::CatalogueArchived.text(lang).to_owned(),
     }
@@ -4931,7 +5812,7 @@ mod tests {
                 required: vec![1],
                 sets: Vec::new(),
                 axes: Vec::new(),
-                traits: Vec::new(),
+                traits: vec![serde_json::from_str("\"sheet\"").expect("a trait")],
             }],
             properties: vec![
                 PropertyWire {
@@ -5222,7 +6103,7 @@ mod tests {
         crate::set_language(&context, Lang::En);
         let placed = frame(&context, &mut editor, Vec::new());
         let drawn = words(&placed);
-        for word in ["Render appearance", "Base", "Oak veneer", "Finish", "Satin lacquer"] {
+        for word in ["Render look", "Base", "Oak veneer", "Finish", "Satin lacquer"] {
             assert!(drawn.iter().any(|text| text == word), "the card draws `{word}`: {drawn:?}");
         }
         click(&context, &mut editor, &placed, "Oak veneer");
@@ -5262,7 +6143,7 @@ mod tests {
         let context = egui::Context::default();
         crate::set_language(&context, Lang::En);
         let blank = words(&frame(&context, &mut editor, Vec::new()));
-        for word in ["Render appearance", "No material", "No finish", "Choose a base material first"] {
+        for word in ["Render look", "No material", "No finish", "Choose a base material first"] {
             assert!(blank.iter().any(|text| text == word), "an unset appearance draws `{word}`: {blank:?}");
         }
         {
@@ -6293,14 +7174,14 @@ mod tests {
 
         let context = egui::Context::default();
         crate::set_language(&context, Lang::En);
-        let first = frame(&context, &mut editor, Vec::new());
         let _ = frame(&context, &mut editor, Vec::new());
-        let from = first
+        let second = frame(&context, &mut editor, Vec::new());
+        let from = second
             .iter()
             .find(|(text, _)| text == "Oak shelf")
             .map(|(_, rect)| rect.center())
             .expect("the table draws the record");
-        let to = first
+        let to = second
             .iter()
             .find(|(text, _)| text == "Sheets")
             .map(|(_, rect)| rect.center())
@@ -6711,7 +7592,7 @@ mod tests {
         editor.select(id);
         let catalogue = editor.catalogue().expect("read").clone();
         let item = catalogue.item(id).expect("the record");
-        assert_eq!(cell(&catalogue, item, CatalogueColumn::Price, Lang::En), "1234.50 RUB");
+        assert_eq!(cell(&catalogue, item, CatalogueColumn::Price, Lang::En), "1234.50 RUB / sheet");
         let original = match item.prop(PropertyCode::new(2).expect("a code")) {
             Some(PropertyValue::Money(price)) => price.clone(),
             other => panic!("the record carries a price: {other:?}"),
@@ -6720,9 +7601,14 @@ mod tests {
         crate::set_language(&context, Lang::En);
         let drawn = words(&frame(&context, &mut editor, Vec::new()));
         assert!(drawn.iter().any(|text| text == "1234.5"), "the card shows major units: {drawn:?}");
+        assert!(drawn.iter().any(|text| text == "RUB / sheet"), "the price row shows its currency and unit: {drawn:?}");
         assert!(
-            drawn.iter().any(|text| text == "erp: 9990.50 RUB · 2026-11-20 · erp-prices"),
-            "the source quote is in human units: {drawn:?}"
+            drawn.iter().any(|text| text == "erp · 2026-11-20"),
+            "Where to buy is the read-only supplier summary without a second price: {drawn:?}"
+        );
+        assert!(
+            !drawn.iter().any(|text| text.contains("9990.50") || text.contains("999050")),
+            "the quote's amount is not repeated: {drawn:?}"
         );
         assert!(!drawn.iter().any(|text| text == "123450" || text == "1234.50"), "no raw minor units");
 
@@ -6739,7 +7625,7 @@ mod tests {
         let mut yen = CatalogueEditor::open(&jpy);
         let catalogue = yen.catalogue().expect("read").clone();
         let item = catalogue.item(id).expect("the yen record");
-        assert_eq!(cell(&catalogue, item, CatalogueColumn::Price, Lang::En), "1234 JPY");
+        assert_eq!(cell(&catalogue, item, CatalogueColumn::Price, Lang::En), "1234 JPY / sheet");
         yen.select(id);
     }
 
@@ -7184,5 +8070,379 @@ mod tests {
         assert!(editor.filter.is_empty(), "Escape clears the Library filter");
         let _ = frame(&context, &mut editor, vec![command(egui::Key::N)]);
         assert!(editor.draft.is_some(), "Ctrl+N creates a new record when no text field owns the keyboard");
+    }
+
+    #[test]
+    fn the_card_groups_facts_by_kind_and_hides_empty_rows() {
+        let root = testkit::scratch_dir("catalogue-o49-card-kinds");
+        let mut editor = CatalogueEditor::open(&root);
+        let context = egui::Context::default();
+        crate::set_language(&context, Lang::En);
+        let catalogue = editor.catalogue().expect("the default catalogue").clone();
+        let id_of =
+            |name: &str| catalogue.items().find(|item| item.name() == name).unwrap_or_else(|| panic!("{name}")).id();
+        let board = id_of("White melamine chipboard");
+        let hardware = id_of("Adjustable leg 60 x 60 x 50");
+        let tool = id_of("4 mm kerf blade");
+        let band = id_of("Oak ABS edge");
+        let frame_words = |editor: &mut CatalogueEditor, id: ItemId| {
+            editor.select(id);
+            let _ = frame_size(&context, editor, Vec::new(), egui::vec2(1200.0, 1200.0));
+            words(&frame_size(&context, editor, Vec::new(), egui::vec2(1200.0, 1200.0)))
+        };
+
+        let board_words = frame_words(&mut editor, board);
+        for expected in [
+            "Main",
+            "Dimensions",
+            "Price and purchase",
+            "Render look",
+            "Decor (for cutting)",
+            "Thickness *",
+            "Sheet size",
+            "Base",
+            "Finish",
+            "RUB / sheet",
+        ] {
+            assert!(
+                board_words.iter().any(|text| text == expected),
+                "the board card draws `{expected}`: {board_words:?}"
+            );
+        }
+        assert!(!board_words.iter().any(|text| text == "Model"), "a board carries no model block");
+        assert!(!board_words.iter().any(|text| text == "—"), "no placeholder dashes: {board_words:?}");
+
+        let hardware_words = frame_words(&mut editor, hardware);
+        for expected in ["Main", "Dimensions", "Length *", "Width *", "Depth *", "Price and purchase", "RUB / piece"] {
+            assert!(
+                hardware_words.iter().any(|text| text == expected),
+                "the hardware card draws `{expected}`: {hardware_words:?}"
+            );
+        }
+        for absent in ["Decor (for cutting)", "Render look", "Thickness *", "Sheet size", "Model"] {
+            assert!(
+                !hardware_words.iter().any(|text| text == absent),
+                "the hardware card hides `{absent}`: {hardware_words:?}"
+            );
+        }
+        assert!(!hardware_words.iter().any(|text| text == "—"), "no placeholder dashes: {hardware_words:?}");
+
+        let tool_words = frame_words(&mut editor, tool);
+        for expected in ["Main", "Dimensions", "Kerf *", "Cutting length", "Price and purchase"] {
+            assert!(tool_words.iter().any(|text| text == expected), "the tool card draws `{expected}`: {tool_words:?}");
+        }
+        for absent in ["Decor (for cutting)", "Render look", "Model", "Sheet size"] {
+            assert!(!tool_words.iter().any(|text| text == absent), "the tool card hides `{absent}`: {tool_words:?}");
+        }
+
+        let band_words = frame_words(&mut editor, band);
+        for expected in ["Decor (for cutting)", "Render look", "Thickness *", "Width *", "RUB / m"] {
+            assert!(band_words.iter().any(|text| text == expected), "the band card draws `{expected}`: {band_words:?}");
+        }
+
+        // A hardware record shows the render row only when it explicitly carries a render look.
+        editor.select(hardware);
+        editor.draft.as_mut().expect("the hardware draft").render_material =
+            Some(Appearance::base_only(model::MaterialRef::new(1).expect("a material ref")));
+        let _ = frame_size(&context, &mut editor, Vec::new(), egui::vec2(1200.0, 1200.0));
+        let explicit = words(&frame_size(&context, &mut editor, Vec::new(), egui::vec2(1200.0, 1200.0)));
+        assert!(explicit.iter().any(|text| text == "Render look"), "an explicit render look is shown: {explicit:?}");
+    }
+
+    #[test]
+    fn the_table_columns_follow_the_active_kind_and_narrow_priority() {
+        let root = testkit::scratch_dir("catalogue-o49-table-kinds");
+        let mut editor = CatalogueEditor::open(&root);
+        let context = egui::Context::default();
+        crate::set_language(&context, Lang::En);
+        let catalogue = editor.catalogue().expect("the default catalogue").clone();
+        let kind_code = |slug: &str| catalogue.kinds().by_slug(slug).unwrap_or_else(|| panic!("kind {slug}")).code();
+        let board = kind_code("chipboard");
+        let hardware = kind_code("component");
+        let tool = kind_code("saw-blade");
+        let render = |editor: &mut CatalogueEditor, size: egui::Vec2| {
+            let _ = frame_size(&context, editor, Vec::new(), size);
+            words(&frame_size(&context, editor, Vec::new(), size))
+        };
+
+        let kind_of = |code| catalogue.kinds().get(code).expect("a kind");
+        assert_eq!(
+            table_columns(&catalogue, Some(kind_of(board)), false),
+            vec![
+                CatalogueColumn::Name,
+                CatalogueColumn::Kind,
+                CatalogueColumn::Decor,
+                CatalogueColumn::Thickness,
+                CatalogueColumn::SheetSize,
+                CatalogueColumn::Price,
+                CatalogueColumn::Folder,
+                CatalogueColumn::Archived,
+            ]
+        );
+        assert_eq!(
+            table_columns(&catalogue, Some(kind_of(hardware)), false),
+            vec![
+                CatalogueColumn::Name,
+                CatalogueColumn::Kind,
+                CatalogueColumn::Dimensions,
+                CatalogueColumn::Price,
+                CatalogueColumn::Folder,
+                CatalogueColumn::Archived,
+            ]
+        );
+        assert_eq!(
+            table_columns(&catalogue, Some(kind_of(tool)), false),
+            vec![
+                CatalogueColumn::Name,
+                CatalogueColumn::Kind,
+                CatalogueColumn::Dimensions,
+                CatalogueColumn::Price,
+                CatalogueColumn::Folder,
+                CatalogueColumn::Archived,
+            ]
+        );
+        assert_eq!(
+            table_columns(&catalogue, Some(kind_of(board)), true),
+            vec![CatalogueColumn::Name, CatalogueColumn::SheetSize, CatalogueColumn::Price, CatalogueColumn::Kind,]
+        );
+        assert_eq!(
+            table_columns(&catalogue, Some(kind_of(hardware)), true),
+            vec![CatalogueColumn::Name, CatalogueColumn::Dimensions, CatalogueColumn::Price, CatalogueColumn::Kind,]
+        );
+
+        editor.kind = Some(board);
+        let wide = render(&mut editor, egui::vec2(1500.0, 900.0));
+        for expected in ["Name", "Kind", "Decor", "Thickness", "Sheet size", "Price / unit", "Folder", "Archived"] {
+            assert!(wide.iter().any(|text| text == expected), "the board table draws `{expected}`: {wide:?}");
+        }
+        assert!(!wide.iter().any(|text| text == "Dimensions"), "a board has no tool dimensions column");
+
+        editor.kind = Some(hardware);
+        let hardware_wide = render(&mut editor, egui::vec2(1500.0, 900.0));
+        for expected in ["Name", "Kind", "Dimensions", "Price / unit", "Folder", "Archived"] {
+            assert!(
+                hardware_wide.iter().any(|text| text == expected),
+                "the hardware table draws `{expected}`: {hardware_wide:?}"
+            );
+        }
+        for absent in ["Decor", "Thickness", "Sheet size"] {
+            assert!(
+                !hardware_wide.iter().any(|text| text == absent),
+                "the hardware table has no `{absent}` column: {hardware_wide:?}"
+            );
+        }
+
+        editor.kind = Some(tool);
+        let tool_wide = render(&mut editor, egui::vec2(1500.0, 900.0));
+        for expected in ["Name", "Kind", "Dimensions", "Price / unit", "Folder", "Archived"] {
+            assert!(tool_wide.iter().any(|text| text == expected), "the tool table draws `{expected}`: {tool_wide:?}");
+        }
+        for absent in ["Decor", "Thickness", "Sheet size"] {
+            assert!(
+                !tool_wide.iter().any(|text| text == absent),
+                "the tool table has no `{absent}` column: {tool_wide:?}"
+            );
+        }
+
+        // At 720 px the table keeps its four priority columns and drops Folder/Archived.
+        editor.kind = Some(board);
+        let narrow = render(&mut editor, egui::vec2(720.0, 600.0));
+        for expected in ["Name", "Sheet size", "Price / unit", "Kind"] {
+            assert!(narrow.iter().any(|text| text == expected), "the 720 board table draws `{expected}`: {narrow:?}");
+        }
+        for absent in ["Decor", "Thickness"] {
+            assert!(!narrow.iter().any(|text| text == absent), "the 720 board table drops `{absent}`: {narrow:?}");
+        }
+        editor.kind = Some(hardware);
+        let narrow_hardware = render(&mut editor, egui::vec2(720.0, 600.0));
+        for expected in ["Name", "Dimensions", "Price / unit", "Kind"] {
+            assert!(
+                narrow_hardware.iter().any(|text| text == expected),
+                "the 720 hardware table draws `{expected}`: {narrow_hardware:?}"
+            );
+        }
+        for absent in ["Decor", "Thickness", "Sheet size"] {
+            assert!(
+                !narrow_hardware.iter().any(|text| text == absent),
+                "the 720 hardware table drops `{absent}`: {narrow_hardware:?}"
+            );
+        }
+
+        // The filter and the order survive a kind switch and a save.
+        editor.kind = Some(board);
+        editor.filter = "oak".to_owned();
+        editor.sort = Sort::Column { column: CatalogueColumn::Decor, descending: false };
+        let _ = render(&mut editor, egui::vec2(1500.0, 900.0));
+        assert_eq!(editor.filter, "oak");
+        assert_eq!(editor.sort, Sort::Column { column: CatalogueColumn::Decor, descending: false });
+    }
+
+    #[test]
+    fn table_cells_carry_kind_facts_and_localized_price_units() {
+        let catalogue = catalog::default_catalogue().expect("the starter catalogue");
+        let id_of =
+            |name: &str| catalogue.items().find(|item| item.name() == name).unwrap_or_else(|| panic!("{name}")).id();
+        let board = catalogue.item(id_of("White melamine chipboard")).expect("the board");
+        assert_eq!(cell(&catalogue, board, CatalogueColumn::Decor, Lang::En), "white");
+        assert_eq!(cell(&catalogue, board, CatalogueColumn::Thickness, Lang::En), "18 mm");
+        assert_eq!(cell(&catalogue, board, CatalogueColumn::SheetSize, Lang::En), "2800 × 2070 mm");
+        assert_eq!(cell(&catalogue, board, CatalogueColumn::Price, Lang::En), "2400.00 RUB / sheet");
+        assert!(!cell(&catalogue, board, CatalogueColumn::Price, Lang::En).contains('₽'));
+
+        let hardware = catalogue.item(id_of("Adjustable leg 60 x 60 x 50")).expect("the hardware");
+        let dimensions = cell(&catalogue, hardware, CatalogueColumn::Dimensions, Lang::En);
+        assert!(dimensions.contains("Length 60 mm"), "{dimensions}");
+        assert!(dimensions.contains("Depth 50 mm"), "{dimensions}");
+        assert_eq!(cell(&catalogue, hardware, CatalogueColumn::Price, Lang::En), "180.00 RUB / piece");
+        assert_eq!(cell(&catalogue, hardware, CatalogueColumn::Decor, Lang::En), "");
+
+        let tool = catalogue.item(id_of("4 mm kerf blade")).expect("the tool");
+        let tool_dimensions = cell(&catalogue, tool, CatalogueColumn::Dimensions, Lang::En);
+        assert!(tool_dimensions.contains("Kerf 4 mm"), "{tool_dimensions}");
+        assert!(tool_dimensions.contains("Cutting length 30 mm"), "{tool_dimensions}");
+        assert_eq!(cell(&catalogue, tool, CatalogueColumn::Decor, Lang::En), "");
+
+        assert_eq!(price_unit_label(catalog::PriceUnit::Sheet, Lang::En), "sheet");
+        assert_eq!(price_unit_label(catalog::PriceUnit::Metre, Lang::En), "m");
+        assert_eq!(price_unit_label(catalog::PriceUnit::Piece, Lang::En), "piece");
+        assert_eq!(price_unit_label(catalog::PriceUnit::Set, Lang::En), "set");
+        assert_eq!(price_unit_label(catalog::PriceUnit::Sheet, Lang::Ru), "лист");
+        assert_eq!(price_unit_label(catalog::PriceUnit::Metre, Lang::Ru), "м");
+        assert_eq!(price_unit_label(catalog::PriceUnit::Piece, Lang::Ru), "шт");
+        assert_eq!(price_unit_label(catalog::PriceUnit::Set, Lang::Ru), "комплект");
+    }
+
+    #[test]
+    fn a_swatch_prefers_the_render_material_then_the_decor_colour_or_initial() {
+        let catalogue = catalog::default_catalogue().expect("the starter catalogue");
+        let board = catalogue.items().find(|item| item.name() == "White melamine chipboard").expect("the board");
+        let empty = materials::Catalog::default();
+        let white = item_swatch(&catalogue, &empty, board);
+        assert_eq!(white.fill, Some(egui::Color32::from_rgb(235, 233, 226)));
+        assert!(white.initial.is_none());
+
+        let library = materials::Catalog::from(
+            materials::Library::new([materials::Material::of_base(
+                materials::MaterialId::new(4).expect("an id"),
+                "Red lacquer",
+                materials::Base::matte([1.0, 0.0, 0.0]).expect("a base"),
+            )
+            .expect("a material")])
+            .expect("a library"),
+        );
+        let red = board.clone().with_appearance(Appearance::base_only(model::MaterialRef::new(4).expect("a ref")));
+        let rendered = item_swatch(&catalogue, &library, &red);
+        assert_eq!(rendered.fill, Some(egui::Color32::from_rgb(255, 0, 0)));
+
+        let unknown = board.clone().with_prop(
+            catalogue.properties().by_slug(catalog::COLOR_SLUG).expect("color").code(),
+            PropertyValue::Text("graphite".to_owned()),
+        );
+        let initial = item_swatch(&catalogue, &empty, &unknown);
+        assert!(initial.fill.is_none(), "an unknown decor has no colour");
+        assert_eq!(initial.initial.as_deref(), Some("G"), "and falls back to an initial");
+    }
+
+    #[test]
+    fn the_card_marks_every_invalid_required_field_and_keeps_the_input() {
+        let root = folder("catalogue-o49-inline");
+        let mut editor = CatalogueEditor::open(&root);
+        editor.new_item(Lang::En);
+        let thickness = PropertyCode::new(1).expect("a code");
+        let decor = PropertyCode::new(2).expect("a code");
+        {
+            let draft = editor.draft.as_mut().expect("a new record");
+            draft.name = String::new();
+            draft.slug = "oak-shelf".to_owned();
+            draft.values.remove(&thickness);
+            draft.values.insert(decor, ValueDraft::Text("oak".to_owned()));
+        }
+        let refusal = editor.save(Lang::En).expect_err("a blank name and missing thickness are refused");
+        assert_eq!(refusal, Message::CatalogueNameRequired.text(Lang::En));
+        assert_eq!(editor.status(), Some(refusal.as_str()));
+        assert!(editor.field_errors.contains_key(&FieldKey::Name));
+        assert!(editor.field_errors.contains_key(&FieldKey::Property(thickness)));
+        assert_eq!(
+            editor.draft.as_ref().and_then(|draft| draft.values.get(&decor)),
+            Some(&ValueDraft::Text("oak".to_owned())),
+            "the typed input stays after the refusal"
+        );
+
+        let context = egui::Context::default();
+        crate::set_language(&context, Lang::En);
+        let drawn = words(&frame_size(&context, &mut editor, Vec::new(), egui::vec2(900.0, 900.0)));
+        assert!(drawn.iter().any(|text| text == Message::CatalogueNameRequired.text(Lang::En)), "{drawn:?}");
+        let thickness_error = Message::CatalogueFieldRequired.with(Lang::En, ["Thickness", "thickness"]);
+        assert!(drawn.iter().any(|text| text == &thickness_error), "every invalid field is marked: {drawn:?}");
+        assert!(context.memory(|memory| memory.focused()).is_some(), "the first invalid field takes focus");
+
+        {
+            let draft = editor.draft.as_mut().expect("the open record");
+            draft.name = "Oak shelf".to_owned();
+            draft.values.insert(thickness, ValueDraft::Number(18.0));
+        }
+        editor.save(Lang::En).expect("the corrected record saves");
+        assert!(editor.field_errors.is_empty(), "a successful save clears the inline errors");
+    }
+
+    #[test]
+    fn the_card_keeps_unknown_accepted_properties_in_the_collapsible_advanced_section() {
+        let root = folder("catalogue-o49-advanced");
+        let mut editor = CatalogueEditor::open(&root);
+        editor.new_item(Lang::En);
+        {
+            let draft = editor.draft.as_mut().expect("a new record");
+            draft.name = "Oak shelf".to_owned();
+            draft.slug = "oak-shelf".to_owned();
+            draft.values.insert(PropertyCode::new(1).expect("a code"), ValueDraft::Number(18.0));
+            draft.values.insert(PropertyCode::new(2).expect("a code"), ValueDraft::Text("white".to_owned()));
+        }
+        let id = editor.save(Lang::En).expect("the record saves");
+        editor.select(id);
+        let context = egui::Context::default();
+        crate::set_language(&context, Lang::En);
+        context.all_styles_mut(|style| style.animation_time = 0.0);
+        let _ = frame_size(&context, &mut editor, Vec::new(), egui::vec2(900.0, 1400.0));
+        let collapsed = frame_size(&context, &mut editor, Vec::new(), egui::vec2(900.0, 1400.0));
+        assert!(words(&collapsed).iter().any(|text| text == "More"), "the advanced section is closed by default");
+        click(&context, &mut editor, &collapsed, "More");
+        let opened = words(&frame_size(&context, &mut editor, Vec::new(), egui::vec2(900.0, 1400.0)));
+        assert!(opened.iter().any(|text| text == "Decor"), "an unknown accepted property is not hidden: {opened:?}");
+    }
+
+    #[test]
+    fn the_price_is_edited_once_and_where_to_buy_is_a_read_only_summary() {
+        let root = priced_record_folder("catalogue-o49-summary", "RUB", 100, 123_450, 999_050);
+        let package = root.join("packages").join("starter");
+        std::fs::create_dir_all(package.join("overlays")).expect("the overlays folder");
+        std::fs::write(
+            package.join("overlays").join("erp-stock.json"),
+            json!({
+                "version": 1, "kind": "stock", "source": "erp",
+                "date": { "year": 2026, "month": 11, "day": 20 },
+                "rows": [{ "id": "1-1", "on_hand": 24 }]
+            })
+            .to_string(),
+        )
+        .expect("the stock overlay");
+        let mut editor = CatalogueEditor::open(&root);
+        assert!(editor.catalogue().is_some(), "{:?}", editor.refusal());
+        editor.set_price_aging(Some(catalog::Date::new(2026, 11, 20).expect("a date")), Some(365));
+        editor.select(ItemId::new(1, 1).expect("an id"));
+        let context = egui::Context::default();
+        crate::set_language(&context, Lang::En);
+        let _ = frame_size(&context, &mut editor, Vec::new(), egui::vec2(1200.0, 1000.0));
+        let drawn = frame_size(&context, &mut editor, Vec::new(), egui::vec2(1200.0, 1000.0));
+        let texts = words(&drawn);
+        assert!(texts.iter().any(|text| text == "RUB / sheet"), "{texts:?}");
+        assert!(texts.iter().any(|text| text == "1234.5"), "the one price scrub: {texts:?}");
+        assert!(
+            texts.iter().any(|text| text.contains("erp") && text.contains("24") && text.contains("2026-11-20")),
+            "the supplier summary names the stock and date: {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|text| text.contains("9990.50") || text.contains("999050")),
+            "the quote amount is not repeated as a second price editor: {texts:?}"
+        );
     }
 }
