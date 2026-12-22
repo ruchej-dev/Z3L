@@ -69,32 +69,40 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    is green.
   `files: app/src/build_info.rs,app/src/main.rs,crates/ui/src/settings.rs,crates/ui/src/home.rs,crates/text/src/messages.rs,app/src/header.rs,app/src/ui_shots.rs`
 - `[ ]` **U235** Camera icon stays visible after dragging the focus aim reticle in the camera view, and the reticle follows the cursor onto the pointed surface
-  Why: Owner bug found after U232: in the view from an authored camera (perspective camera
-   view, owner still_life scene / Camera 1), dragging the focus aim-target ring/focus handle
-   makes the camera icon disappear and it does not come back. The owner expects the aim
-   reticle/target to follow the cursor and catch focus on the pointed object. The view
-   currently hangs two different focus drags on the overlay (U232: the centre cube is a
-   vertical distance drag, while the separate target ring is a pointer-follow drag with surface
-   ray-pick), so the drag path must be reproduced and the camera
-   visibility/selection/camera-mode loss traced and fixed.
+  Why: Owner bug found after U232 and clarified by the owner: in the view from an authored
+   camera (perspective camera view, owner still_life scene / Camera 1), dragging the focus
+   handle makes the camera icon disappear and it does not come back. In U232 the central square
+   is the focus cube (vertical drag changes distance) while the separate aim-target ring
+   (pointer-follow drag with surface ray-pick) appears only when the camera is selected; the
+   owner dragged the square thinking it was for aiming and asks what the square is — aiming
+   must work from the central square itself without requiring a separate camera selection. The
+   expected behaviour is that grabbing/dragging the central square in the camera view makes the
+   aim reticle follow the cursor, catch focus on the pointed surface under the cursor, and keep
+   the camera icon visible after the drag.
   Shape: Reproduce in a perspective view through an authored camera on the owner still_life
-   scene / Camera 1: drag the aim-target ring and the centre focus handle and observe what each
-   currently does (centre cube vertical distance drag vs target ring pointer-follow ray-pick of
-   the solid surface), and trace why the camera icon/halo disappears and never returns after
-   the drag (look-through camera omission keyed on the wrong camera id/eye, selection dropped,
-   CameraMode falling out of Authored/Pinned to Free, or the updated scene/frame cache losing
-   the camera figure). Fix it so in the camera view the aim reticle can be dragged with the
-   cursor, follows the pointer, catches/focuses the solid surface under the pointer with a live
-   Focus <mm> label, and after release the camera, its selection/figure and camera mode remain
-   or return correctly (icon/halo visible in the free or other views as expected). Keep one
-   EditScope/undo entry for the drag, Escape cancels and rolls back, no document write outside
-   camera.lens.set; add headless/egui regression tests for the drag, camera figure/selection
-   retention and Escape rollback, and both-theme ui-shots; follow ui-design skill.
-  Done: In the camera view dragging the focus aim reticle follows the cursor and focuses the
-   surface under it with a live distance label and one undo entry (Esc cancels); after the drag
-   the camera icon/figure, selection state and camera mode remain intact and the icon never
-   disappears permanently; regression tests and both-theme visual checks cover the camera-view
-   drag and post-release visibility; cargo xtask ci is green.
+   scene / Camera 1, then change the focus gizmo so the central square itself is the aim
+   handle: when the central square is visible/grabbed in the camera view, dragging it moves the
+   aim reticle continuously with the pointer, ray-picks the solid surface under the cursor and
+   sets focus there with a live Focus <mm> label, without requiring the camera to be separately
+   selected (aiming is available whenever the central square is shown/grabbed); the ring/target
+   marker may remain as visual feedback around the cursor/target, but the primary drag is on
+   the square. Keep the vertical distance drag only if it still has a clear, discoverable place
+   or merge it into the square aim drag, and document the resulting interaction. Also trace and
+   fix why after such a drag the camera icon/halo disappears and never returns (look-through
+   camera omission keyed on the wrong camera id/eye, selection dropped, CameraMode falling out
+   of Authored/Pinned to Free, or the updated scene/frame cache losing the camera figure), so
+   after release the camera, its selection/figure and camera mode remain or return correctly.
+   Keep one EditScope/undo entry for the drag, Escape cancels and rolls back, no document write
+   outside camera.lens.set; add headless/egui regression tests for square-drag aiming without
+   extra camera selection, camera figure/selection retention and Escape rollback, and
+   both-theme ui-shots; follow ui-design skill.
+  Done: In the camera view dragging the central square itself makes the aim reticle follow the
+   cursor and focus the solid surface under the pointer with a live distance label and one undo
+   entry, without requiring a separate camera selection; the ring/marker may show feedback
+   around the cursor/target while the square is the primary drag handle; after the drag the
+   camera icon/figure, selection state and camera mode remain intact and the icon never
+   disappears permanently; regression tests and both-theme visual checks cover the square-drag
+   aiming and post-release visibility; cargo xtask ci is green.
   `files: app/src/focus_gizmo.rs,app/src/document.rs,app/src/scene_build.rs,app/src/view_layout.rs,crates/ui/src/camera_card.rs,app/src/scene_gizmo.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
 
 ## Bugs
