@@ -47,6 +47,39 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
+- `[ ]` **Y64** Fine-grained GPU duty-cycle pacing and no full-FPS idle repaint during a background render
+  Why: Measured performance problem on the running instance (PID 360356, target/debug/z3l
+   f2607f1b, ~17:17–17:21): one process with 30 threads, RSS ~1.3–1.5 GB; one active
+   z3l-final-render worker plus 16 sleeping z3l-open-scene threads; main CPU 0.16–0.25 core
+   (peaks 0.7–1.0); GPU (RTX 5060 Ti, 2805 MHz, ~40–44 W) shows 2–4 s bursts at 100%
+   alternating with ~1–1.5 s pauses, so average load is far below the 75% limit because pacing
+   is coarse-grained (one sample lasts seconds and duty_pause sleeps only between whole
+   samples); heavy-scene renders take minutes; and app/src/main.rs poll_render_panes/animating
+   returns is_running() causing ctx.request_repaint() every frame, so the window and both side
+   panels (render + scene) repaint at full frame rate during a render.
+  Shape: Fix the render pacing and idle repaint measured above: (1) make the duty-cycle pause
+   fine-grained — split one sample into row/strip or tile batches of ~30–100 ms of GPU work and
+   insert the interruptible pause between batches, preserving the image, samples and
+   checkpoints — so a 75% (or lower) limit no longer produces multi-second 100% GPU peaks;
+   measure batch durations and average GPU load. (2) stop the constant full-FPS repaint during
+   a background render: poll_render_panes/poll must not report is_running() as changed for
+   immediate request_repaint(); repaint on a ~30 ms timer or only on a new snapshot/checkpoint,
+   and the scene/second viewport must not spin at 60 fps because a render runs. (3) Review the
+   automatic first render in a live pane on a heavy scene (32 samples at 1568×863 taking
+   minutes): propose or implement a safe start (for example an adaptive draft/fewer samples or
+   a time budget for the first frame) without introducing a new default without owner approval;
+   if changing render_gpu_load default, attach measurements and mark it explicitly as a
+   proposal for owner approval. (4) Add a perf probe/test for granular pacing and absence of
+   idle repaint during a render; update docs/performance.md with measured numbers and the task
+   note.
+  Done: A render at 75% or lower GPU load shows smooth fine-grained pacing with no multi-second
+   100% bursts (stdlib/tracer image, sample count and checkpoints unchanged), the window and
+   side panels do not repaint at full frame rate because a background render is running
+   (repaint ~30 ms or on new snapshot), the live-pane auto-start concern is addressed or
+   documented as an owner decision with proposals, a perf probe/test covers batch pacing and
+   idle-repaint absence, and docs/performance.md plus the note record the measurements; cargo
+   xtask ci is green.
+  `files: crates/final/src/gpu/mod.rs,crates/final/src/job.rs,crates/final/src/lib.rs,app/src/render_place.rs,app/src/main.rs,app/src/document.rs,crates/ui/src/render_page.rs,docs/performance.md,app/src/frame_tests.rs,app/src/ui_shots.rs`
 
 ## Bugs
 
