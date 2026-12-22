@@ -286,6 +286,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `map:figure-object-card` | map | Figure object card | `plan/map.md` |
 | `map:fill-plan` | map | Fill plan | `plan/map.md` |
 | `map:final-render-tracer-image-png` | map | Final render (tracer, image, PNG) | `plan/map.md` |
+| `map:findings-panel` | map | Findings panel | `plan/map.md` |
 | `map:finish-channels-subsurface-anisotropy-dispersion` | map | Finish channels (subsurface, anisotropy, dispersion) | `plan/map.md` |
 | `map:flat-path-value` | map | Flat path value | `plan/map.md` |
 | `map:floating-side-panels` | map | Floating side panels | `plan/map.md` |
