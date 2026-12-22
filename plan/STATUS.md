@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=- state=idle base=5d0b2b11f5141ba092bb724772b71e6b0825d35a updated=2026-12-22
+STATE: milestone=M7 phase=T task=- state=idle base=c6d4f0c1028384dc587aa5849cbd49552a900ad5 updated=2026-12-22
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L import=I core=A,B,C,D,E,F,G,H,K,M,N,P,R,S,T,U,V,W,X
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
