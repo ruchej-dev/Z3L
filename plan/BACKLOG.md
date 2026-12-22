@@ -232,26 +232,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    consistent minor-scale format, EN/RU messages/tests/ui-shots pass, and cargo xtask ci is
    green.
   `files: crates/ui/src/catalogue.rs,app/src/catalogue_app.rs,crates/text/src/messages.rs,crates/catalog/src/money.rs,crates/catalog/src/import.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
-- `[ ]` **U239** Camera card lens fields preview live in the viewport during scrub/drag with one undo scope (Focal length, F-stop, Sensor height, Focus)
-  Why: Owner feedback on camera lens editing: the Focal length, F-stop, Sensor height and Focus
-   fields in crates/ui/src/camera_card.rs use CommitPolicy::OnRelease, so the viewport updates
-   only after the drag/scrub is released. The maker wants to see the live framing/depth
-   response while scrubbing, with the drag still one undo entry. See
-   .pi/skills/ui-design/SKILL.md and .pi/skills/design-operation/SKILL.md.
-  Shape: Implement U239 (P1): make Focal length, F-stop, Sensor height and Focus in camera_card
-   preview live while scrubbing/dragging (write through the existing camera projection/lens
-   commands inside one EditScope per gesture) while keeping a single undo entry for the
-   drag/release and Escape rollback; the viewport must update during the gesture, not only on
-   release, and the card field text must remain stable while dragging. Preserve U235/U237/U238
-   camera aim/focus interactions and U213 camera view frame. Add RawInput/egui tests that the
-   viewport/settings update during the gesture and one undo restores the previous value, and
-   Escape cancels; update both-theme ui-shots and audit the fields; cargo xtask ci green.
-  Done: Focal length, F-stop, Sensor height and Focus show live viewport feedback while
-   scrubbing/dragging with one undo scope per gesture and Escape rollback, the release commits
-   the same single entry, card dragging remains stable; RawInput/frame tests prove mid-gesture
-   viewport updates and one-undo rollback/Escape; both-theme ui-shots and audit pass; cargo
-   xtask ci is green.
-  `files: crates/ui/src/camera_card.rs,app/src/focus_gizmo.rs,app/src/document.rs,app/src/scene_gizmo.rs,app/src/render_place.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,crates/text/src/messages.rs`
 - `[ ]` **U240** Viewport depth-of-field/focus preview for the camera view (spec-first, ADR and frame-cost measurements before code)
   Why: Owner proposal (P2): preview depth of field / focus in the viewport so aperture, sensor
    height, focus distance and focal length show their effect live through a CoC/depth blur.
@@ -655,6 +635,27 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/ui/src/render_page.rs,app/src/render_place.rs,app/src/main.rs,crates/text/src/messages.rs,.pi/skills/ui-design/references/surfaces.md,.pi/skills/ui-design/references/render-screen.md,app/src/ui_shots.rs,app/src/frame_tests.rs,docs/decisions`
 
 ## Done
+
+- `[x]` **U239** Camera card lens fields preview live in the viewport during scrub/drag with one undo scope (Focal length, F-stop, Sensor height, Focus)
+  Why: Owner feedback on camera lens editing: the Focal length, F-stop, Sensor height and Focus
+   fields in crates/ui/src/camera_card.rs use CommitPolicy::OnRelease, so the viewport updates
+   only after the drag/scrub is released. The maker wants to see the live framing/depth
+   response while scrubbing, with the drag still one undo entry. See
+   .pi/skills/ui-design/SKILL.md and .pi/skills/design-operation/SKILL.md.
+  Shape: Implement U239 (P1): make Focal length, F-stop, Sensor height and Focus in camera_card
+   preview live while scrubbing/dragging (write through the existing camera projection/lens
+   commands inside one EditScope per gesture) while keeping a single undo entry for the
+   drag/release and Escape rollback; the viewport must update during the gesture, not only on
+   release, and the card field text must remain stable while dragging. Preserve U235/U237/U238
+   camera aim/focus interactions and U213 camera view frame. Add RawInput/egui tests that the
+   viewport/settings update during the gesture and one undo restores the previous value, and
+   Escape cancels; update both-theme ui-shots and audit the fields; cargo xtask ci green.
+  Done: Focal length, F-stop, Sensor height and Focus show live viewport feedback while
+   scrubbing/dragging with one undo scope per gesture and Escape rollback, the release commits
+   the same single entry, card dragging remains stable; RawInput/frame tests prove mid-gesture
+   viewport updates and one-undo rollback/Escape; both-theme ui-shots and audit pass; cargo
+   xtask ci is green.
+  `files: crates/ui/src/camera_card.rs,app/src/focus_gizmo.rs,app/src/document.rs,app/src/scene_gizmo.rs,app/src/render_place.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,crates/text/src/messages.rs` — `a26fef7`
 
 - `[x]` **O49** Nomenclature table/card P1 domain rework: kind-specific columns and swatches, clear board vs render material, grouped card with inline errors and ellipsis (spec first)
   Why: P1 nomenclature table/card domain rework from the application audit
