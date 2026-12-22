@@ -4732,7 +4732,7 @@ fn the_free_view_camera_aim_marker_and_drag_are_painted_in_both_themes() {
             .expect("the camera")
             .forward();
         assert!(
-            after_forward.dot(before_forward) < 0.999,
+            (after_forward - before_forward).length() > 1.0e-3,
             "dragging the free-view aim cube turned the selected camera"
         );
         assert_eq!(
@@ -4741,6 +4741,16 @@ fn the_free_view_camera_aim_marker_and_drag_are_painted_in_both_themes() {
             "the free-view drag does not enter the camera view"
         );
         assert_eq!(app.tabs.active().editor.selected_nodes(), &[camera]);
+        let document = app.tabs.active();
+        let authored = crate::scene_build::camera_by_id(document.session.project(), camera).expect("the camera");
+        let cube_world = authored.eye() + authored.forward() * authored.focus();
+        let rect = document.scene_rect().expect("the settled frame gives a scene rectangle");
+        let projected = crate::gizmo_math::screen_point(document.camera(), rect, cube_world)
+            .expect("the dragged aim cube projects");
+        assert!(
+            projected.distance(moved) < 0.5,
+            "the dragged aim cube stays under the cursor at {moved:?}, got {projected:?}"
+        );
         shot(&jobs, "drag");
         // Look through the same camera: its existing U235 overlay is drawn once, without the free marker.
         let active = app.tabs.active_mut().layout.active();

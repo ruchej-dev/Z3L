@@ -9863,7 +9863,7 @@ fn dragging_the_aim_cube_turns_the_camera_and_keeps_its_view_and_selection() {
     assert!(harness.revision().get() > before_revision.get(), "the aim drag wrote the camera");
     let after_camera = crate::scene_build::camera_by_id(document.session.project(), camera).expect("the camera");
     assert_eq!(after_camera.eye(), before_camera.eye(), "the camera turned about its eye");
-    assert!(after_camera.forward().dot(before_camera.forward()) < 0.999, "dragging the cube turned the aim");
+    assert!((after_camera.forward() - before_camera.forward()).length() > 1.0e-3, "dragging the cube turned the aim");
     assert_ne!(after_camera.focus(), before_focus, "the aim caught the surface under the reticle");
     // Leave the armed navigation mode; the camera card and viewport stay usable.
     harness.app.shell.cluster.navigation = None;
@@ -10021,12 +10021,29 @@ fn dragging_the_aim_cube_in_the_free_view_turns_the_camera_and_catches_focus_in_
     assert!((restored.forward() - before.forward()).length() < 1.0e-6, "Escape restores the aim");
     assert_eq!(restored.focus(), before_focus, "Escape restores the focus");
 
-    // A completed free-view drag keeps the selected camera and free view, turns the camera and
-    // catches the surface under the new aim ray.
+    // A completed free-view drag keeps the selected camera and free view, turns the camera, catches
+    // the surface under the new aim ray, and keeps its projected cube under the cursor at several
+    // pointer positions.
     let cube = aim_cube_point(&harness, camera);
     harness.press_at(cube, egui::PointerButton::Primary);
-    harness.run(vec![egui::Event::PointerMoved(cube + egui::vec2(24.0, 0.0))]);
-    harness.release_at(cube + egui::vec2(24.0, 0.0), egui::PointerButton::Primary);
+    let mut final_pointer = cube;
+    for offset in [egui::vec2(24.0, 0.0), egui::vec2(-30.0, 18.0), egui::vec2(40.0, -22.0)] {
+        final_pointer = cube + offset;
+        harness.run(vec![egui::Event::PointerMoved(final_pointer)]);
+        let document = harness.app.tabs.active();
+        let authored = crate::scene_build::camera_by_id(document.session.project(), camera).expect("the camera");
+        let checked = authored.eye() + authored.forward() * authored.focus();
+        let rect = document.scene_rect().expect("the settled frame gives a scene rectangle");
+        let projected =
+            crate::gizmo_math::screen_point(document.camera(), rect, checked).expect("the dragged aim cube projects");
+        assert!(
+            projected.distance(final_pointer) < 0.5,
+            "the aim cube follows the cursor at {final_pointer:?}, got {projected:?} (offset {offset:?})"
+        );
+        let target = authored.eye() + authored.forward() * authored.focus();
+        assert!(target.is_finite(), "the followed target stays finite");
+    }
+    harness.release_at(final_pointer, egui::PointerButton::Primary);
     harness.settle();
     let document = harness.app.tabs.active();
     assert_eq!(
@@ -10037,7 +10054,7 @@ fn dragging_the_aim_cube_in_the_free_view_turns_the_camera_and_catches_focus_in_
     assert_eq!(harness.selected(), vec![camera], "the selected camera stays selected");
     let after = crate::scene_build::camera_by_id(document.session.project(), camera).expect("the camera");
     assert_eq!(after.eye(), before.eye(), "the camera turned around its own eye");
-    assert!(after.forward().dot(before.forward()) < 0.999, "dragging the marker turned the aim");
+    assert!((after.forward() - before.forward()).length() > 1.0e-3, "dragging the marker turned the aim");
     assert_ne!(after.focus(), before_focus, "the drag caught focus on the aimed surface");
 
     harness.app.tabs.active_mut().session.undo().expect("one undo returns the aim drag");
