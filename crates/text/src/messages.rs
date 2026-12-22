@@ -3270,6 +3270,33 @@ messages! {
     AssistantFindings = ["Findings", "Замечания"],
     AssistantFindingsNone = ["No rule has a finding.", "Правила замечаний не нашли."],
     AssistantFindingsMore = ["and {} more", "и ещё {}"],
+    AssistantFindingsBadge = ["Findings {} · {}", "Замечания {} · {}"],
+    AssistantFindingsBadgeEmpty = ["Findings 0", "Замечания 0"],
+    AssistantFindingsErrorShort = ["{}E", "{}О"],
+    AssistantFindingsWarningShort = ["{}W", "{}П"],
+    AssistantFindingsInfoShort = ["{}I", "{}С"],
+    AssistantFindingsHint = [
+        "Findings: {} errors, {} warnings, {} info. Click to show or hide the list.",
+        "Замечания: ошибок {}, предупреждений {}, сведений {}. Нажмите, чтобы показать или скрыть список."
+    ],
+    AssistantFindingsTitle = ["Findings ({})", "Замечания ({})"],
+    AssistantFindingsRuleAll = ["All rules", "Все правила"],
+    AssistantFindingsNodes = ["nodes {}", "узлы {}"],
+    AssistantFindingsConnections = ["{} connections", "Соединений: {}"],
+    AssistantFindingsRepeated = ["{} findings", "Замечаний: {}"],
+    AssistantFindingsNoMatch = ["No finding matches the filter.", "Нет замечаний под этот фильтр."],
+    AssistantFindingsCommands = ["Commands: {}", "Команды: {}"],
+    AssistantFindingsSuggestFix = ["Suggest fix", "Предложить исправление"],
+    AssistantFindingsFixPlan = [
+        "Plan: {} command(s); nothing will be written.",
+        "План: команд — {}, ничего не будет записано."
+    ],
+    AssistantFindingsFixBuild = [
+        "Build: {} command(s) will apply as one undo entry.",
+        "Сборка: команд — {} будет применено одной записью истории."
+    ],
+    AssistantFindingsFixConfirmPlan = ["Run plan", "Показать план"],
+    AssistantFindingsFixConfirmBuild = ["Apply fix", "Применить исправление"],
     FindingSeverityError = ["Error", "Ошибка"],
     FindingSeverityWarning = ["Warning", "Предупреждение"],
     FindingSeverityInfo = ["Info", "Сведения"],

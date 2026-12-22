@@ -118,34 +118,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    where needed and cargo xtask ci is green.
   `files: app/src/chat.rs,crates/mcp/src/chat.rs,crates/mcp/src/acp.rs,crates/mcp/src/openai.rs,crates/text/src/messages.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
 
-- `[ ]` **Y70** Restore first-frame latency and render throughput after Y65 adaptive tiling (revisit batch target/modes, multi-inflight/larger tiles, keep p95 ≤16 ms and no pauses)
-  Why: Urgent performance regression after Y65: the adaptive tiling scheduler default batch
-   target of 8 ms dropped throughput by ~54% (balanced tile occupancy floor) and the old
-   880×600 first-frame probe grew to 1485.7 ms against its 150 ms budget (measured and recorded
-   in plan/notes/Y66.md and docs/performance.md). Y64 removed pauses and Y66 added a persistent
-   worker, but the first interactive frame and full render throughput must be restored without
-   reintroducing pauses or 60 fps idle repaint.
-  Shape: Restore first-frame latency and render throughput without bringing back
-   pauses/throttling or full-FPS idle repaint: revisit the Default batch target and separate
-   interactive vs progressive vs final batch modes; evaluate multi-inflight (2+) or larger
-   tiles/adaptive size/more work per submit while keeping p95 Balanced ≤16 ms, per-batch
-   cancellation, no partial-sample publication, no pauses, correct accumulation/seams and Y66
-   latest-wins/worker semantics. Measure the 4/8/16/32/64 ms targets and first-frame/full
-   throughput against the 1.58 Msample-px/s baseline (and the 150 ms first-picture budget) on
-   the same scene, returning p95 Balanced ≤16 ms and the first-frame budget; if no single
-   default satisfies both, justify and select the optimal targets/modes with measured data.
-   Add/update perf tests and docs/performance.md; record an ADR if the scheduling decision
-   changes; keep Y54–Y66 fixes intact and cargo xtask ci green.
-  Done: First-frame latency and full throughput are restored (first 880×600 picture within its
-   150 ms budget where physically feasible and throughput close to the 1.58 Msample-px/s
-   baseline) with no pauses, no 60 fps idle repaint, p95 Balanced GPU batch ≤16 ms, per-batch
-   cancellation ≤50 ms, unchanged image/seams/sample counts and Y66
-   persistent-worker/latest-wins behavior; target experiments 4/8/16/32/64 ms,
-   multi-inflight/larger-tile findings and the chosen default are measured and documented in
-   docs/performance.md (and an ADR if a scheduling decision changes) with tests; cargo xtask ci
-   is green.
-  `files: crates/final/src/gpu/mod.rs,crates/final/src/job.rs,crates/final/src/lib.rs,crates/final/src/device_tests.rs,app/src/render_place.rs,app/src/frame_tests.rs,docs/performance.md,docs/research/render-performance-Y64-Y68.md`
-
 - `[ ]` **Y67** GPU Scene Cache: profile reloads, cache by geometry/material/light/camera revisions with selective invalidation and zero BVH rebuild on camera rotation
   Why: Expert analysis docs/research/render-performance-Y64-Y68.md (Y67 P2: GPU Scene Cache):
    repeated geometry/BVH/pipeline/bind-group/texture uploads may be happening during live
@@ -561,6 +533,36 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    display/absence, live status, settings serialization off by default, RawInput/egui +
    both-theme ui-shots, and cargo xtask ci is green.
   `files: crates/mcp/src/chat.rs,crates/mcp/src/openai.rs,crates/mcp/src/acp.rs,app/src/chat.rs,crates/ui/src/settings.rs,app/src/settings_store.rs,crates/text/src/messages.rs,app/src/main.rs,app/src/ui_shots.rs,app/src/frame_tests.rs,plan/notes`
+- `[ ]` **Y72** Volumetric light in final render: fog/haze scattering and light shafts through glazing (spec-first, ADR question in plan/notes/Y72.md)
+  Why: Owner decision: the first volumetric-light version should be simple and cheap in render
+   time, but structured so it can grow later. The owner wants to use it to see volume with
+   light coming through a window or from a lamp. Today the final render is a GPU ray tracer
+   (BVH, glass Fresnel/absorption Y37) with no participating media/volume. The spec remains
+   spec-first in plan/notes/Y72.md (no code before owner approval).
+  Shape: SPEC-FIRST: write/update the specification in plan/notes/Y72.md and wait for owner
+   approval before code. Owner decision for the MVP: a simple cheap global fog/haze volume with
+   single scattering — direct light from the sun (including light that passed through a
+   window/glass with Fresnel/absorption transmittance) and from point/lamp lights; minimal
+   parameters (on/off, density, colour/brightness, optionally anisotropy) and no heavy
+   multi-scattering. Use cheap deterministic sampling (fixed small number of steps or an
+   analytic/clamped evaluation along the ray, jitter/blue-noise, no noisy expensive fallback).
+   Put the volume in a separate module/parameters struct with extensible points designed for
+   future height falloff, bounded volume box, multiple scattering and denoise, but do not
+   implement those now. Add Render page controls (EN/RU, default OFF so existing scenes are
+   unchanged, preview and final). Measure the time cost and do not break Y70/Y67/Y68/Y69. The
+   spec covers the MVP model, parameter/API structures for future extension, performance
+   budget, compatibility, GPU opt-in and CPU math tests and UI audit; questions for the owner
+   are light shafts vs general fog, bounded vs global (default global), and acceptable
+   render-time cost.
+  Done: The owner-approved Y72 specification in plan/notes/Y72.md defines the simple cheap
+   global fog/haze MVP (single scattering from sun including glass transmittance and point/lamp
+   lights; on/off, density, colour/brightness, optional anisotropy; no heavy multi-scattering),
+   cheap deterministic fixed-step/analytic jittered sampling, a separate volume
+   module/parameter API with documented extension points (height falloff, bounded volume,
+   multiple scattering, denoise) left unimplemented, Render page controls EN/RU default OFF for
+   preview/final, measured cost budget and compatibility with Y70/Y67/Y68/Y69, plus GPU
+   opt-in/CPU math tests and UI audit; no code starts until the owner approves the spec.
+  `files: crates/final/src/gpu/mod.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/lib.rs,crates/final/src/job.rs,crates/final/src/device_tests.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,crates/model/src/environment.rs,docs/decisions,plan/notes`
 
 ## Bugs
 
@@ -656,6 +658,34 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/ui/src/render_page.rs,app/src/render_place.rs,app/src/main.rs,crates/text/src/messages.rs,.pi/skills/ui-design/references/surfaces.md,.pi/skills/ui-design/references/render-screen.md,app/src/ui_shots.rs,app/src/frame_tests.rs,docs/decisions`
 
 ## Done
+
+- `[x]` **Y70** Restore first-frame latency and render throughput after Y65 adaptive tiling (revisit batch target/modes, multi-inflight/larger tiles, keep p95 ≤16 ms and no pauses)
+  Why: Urgent performance regression after Y65: the adaptive tiling scheduler default batch
+   target of 8 ms dropped throughput by ~54% (balanced tile occupancy floor) and the old
+   880×600 first-frame probe grew to 1485.7 ms against its 150 ms budget (measured and recorded
+   in plan/notes/Y66.md and docs/performance.md). Y64 removed pauses and Y66 added a persistent
+   worker, but the first interactive frame and full render throughput must be restored without
+   reintroducing pauses or 60 fps idle repaint.
+  Shape: Restore first-frame latency and render throughput without bringing back
+   pauses/throttling or full-FPS idle repaint: revisit the Default batch target and separate
+   interactive vs progressive vs final batch modes; evaluate multi-inflight (2+) or larger
+   tiles/adaptive size/more work per submit while keeping p95 Balanced ≤16 ms, per-batch
+   cancellation, no partial-sample publication, no pauses, correct accumulation/seams and Y66
+   latest-wins/worker semantics. Measure the 4/8/16/32/64 ms targets and first-frame/full
+   throughput against the 1.58 Msample-px/s baseline (and the 150 ms first-picture budget) on
+   the same scene, returning p95 Balanced ≤16 ms and the first-frame budget; if no single
+   default satisfies both, justify and select the optimal targets/modes with measured data.
+   Add/update perf tests and docs/performance.md; record an ADR if the scheduling decision
+   changes; keep Y54–Y66 fixes intact and cargo xtask ci green.
+  Done: First-frame latency and full throughput are restored (first 880×600 picture within its
+   150 ms budget where physically feasible and throughput close to the 1.58 Msample-px/s
+   baseline) with no pauses, no 60 fps idle repaint, p95 Balanced GPU batch ≤16 ms, per-batch
+   cancellation ≤50 ms, unchanged image/seams/sample counts and Y66
+   persistent-worker/latest-wins behavior; target experiments 4/8/16/32/64 ms,
+   multi-inflight/larger-tile findings and the chosen default are measured and documented in
+   docs/performance.md (and an ADR if a scheduling decision changes) with tests; cargo xtask ci
+   is green.
+  `files: crates/final/src/gpu/mod.rs,crates/final/src/job.rs,crates/final/src/lib.rs,crates/final/src/device_tests.rs,app/src/render_place.rs,app/src/frame_tests.rs,docs/performance.md,docs/research/render-performance-Y64-Y68.md` — `67b1971`
 
 - `[x]` **U242** Show the camera target cube/focus marker only when that camera is selected, in look-through and free views; no overlay or hit without selection
   Why: Owner feedback: the camera target marker (the cube with the focus label) should appear

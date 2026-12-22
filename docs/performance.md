@@ -838,3 +838,77 @@ Measurements (dev profile, RTX 5060 Ti, 2026-12-22):
 Remaining risk: the per-place persistent worker still serialises one request per place and the
 Progressive preview is a medium raw trace (not a full denoised accumulation); multi-place GPU
 contention and FPS under an owner kitchen scene need live measurement on the target hardware.
+
+### 1.15 Mode batch targets and balanced band tiles (Y70)
+
+Y70 restores the first-frame latency and final throughput lost in Y65 without bringing back
+pauses or full-FPS idle repaint. The Y65 probe on `etalon-scene.z3l` (1568 × 863, 6 samples,
+24 bounces, no denoise, dev profile, RTX 5060 Ti) reproduced the regression: the 8 ms default
+target measured 0.72 Msample-px/s and the first 880 × 600 demo picture 1485.7 ms against its
+150 ms budget. Re-measured under the same conditions, the single-tile-per-band baseline was
+**1.41 Msample-px/s** (historical Y65 note 1.58; the machine load varies a few percent).
+
+Mode targets (`crates/final/src/gpu/mod.rs`):
+- `INTERACTIVE_BATCH_TARGET = 8 ms` — the 480 px / 4-sample camera draft keeps short batches for
+  a moving camera.
+- `PROGRESSIVE_BATCH_TARGET = DEFAULT_BATCH_TARGET = 16 ms` — the Balanced preview band; p95
+  14.31 ms ≤ 16 ms.
+- `FINAL_BATCH_TARGET = 256 ms` — an explicit final render; the adaptive tile grows to the
+  ~400 px square that occupies the device's SMs and restores 1.37 vs 1.41 Msample-px/s (97 % of
+  the current single-tile baseline, 87 % of the historical 1.58). `Settings::batch_target`
+  carries the target (default final) and `preview_batch_target` sets 8/16 ms for drafts/previews
+  in `app/src/render_place.rs`.
+
+Scheduler and layout: the initial tile side scales with the square root of the target's ratio to
+8 ms (64 px at 8 ms, 90 px at 16 ms, 362 px at 256 ms), quantised to the 8 px workgroup and
+clamped to 48..8192 px. Each band is partitioned by `tile_grid` into near-equal tiles
+(`ceil(width/side)` columns of `ceil(width/columns)` px and the same for rows), so a 1568 × 318
+band at 256 px becomes seven 224 × 159 tiles rather than full tiles plus a thin 62 px remainder
+strip. One side is chosen per sample and adapted once after the sample from its slowest tile,
+with a hard threshold `max(22 ms, 2 × target)` and the existing plateau floor; adapting per row
+strip or on partial strips oscillated the side.
+
+Measured target sweep, same scene/settings (batches, p50/p95/p99/max ms, wall s, Msample-px/s):
+
+| Target | Batches | p50 | p95 | p99 | max | Wall s | Msample-px/s |
+|---|---|---|---|---|---|---|---|
+| 4 ms | 3762 | 7.95 | 9.77 | 10.43 | 11.96 | 27.59 | 0.29 |
+| 8 ms | 2226 | 8.31 | 10.08 | 10.88 | 12.83 | 17.36 | 0.47 |
+| 16 ms (Balanced) | 967 | 9.12 | 14.31 | 18.33 | 21.81 | 9.11 | 0.89 |
+| 32 ms | 460 | 15.15 | 25.48 | 29.96 | 33.98 | 7.43 | 1.09 |
+| 64 ms | 239 | 25.16 | 44.38 | 52.82 | 53.48 | 6.47 | 1.25 |
+| 128 ms | 119 | 41.19 | 95.67 | 105.65 | 114.22 | 6.10 | 1.33 |
+| 256 ms (Final) | 66 | 78.88 | 137.13 | 155.11 | 155.11 | 5.91 | 1.37 |
+| single tile/band | 18 | 297.52 | 371.29 | 371.29 | 371.29 | 5.76 | 1.41 |
+
+The 4 ms target sits below the small-tile floor; the conflict between ≤16 ms p95 and full
+throughput is physical (a 64–100 px tile is only 130–300 warps of the ~1700 full occupancy
+needs). Y70 tested multi-in-flight (2+, including 8 pending submissions) on the same heavy scene:
+the single queue does not overlap tile submissions (per-tile intervals stayed at the single-tile
+time) and deeper pending queues only lengthen the cancel/queue tail, so multi-in-flight was
+rejected; larger tiles plus mode targets is the chosen mechanism (ADR 0397).
+
+Cancellation: `wait_tile` polls each tile submission in `CANCEL_POLL_SLICE = 8 ms` slices and
+checks `progress.outdated()` on timeout, so a 256 ms final tile answers a cancel without waiting
+a whole batch. Heavy-scene cancel at the final target: **11.48 ms** after one completed sample
+(asserted ≤ 50 ms; fixture cancel test remains ≤ 50 ms). A cancelled tile returns before progress
+advances or a checkpoint publishes, so no partial sample is announced or published; the Y65 seam
+and sample-count tests (`a_tiled_sample_matches_a_single_tile_without_seams_or_drift`,
+`a_cancel_between_batches_stops_promptly_and_never_publishes_a_partial_sample`) pass unchanged
+and the `a_tiled_sample` comparison now runs through the balanced grid.
+
+First-frame/preview budget probe (`app::render_place::tests::interactive_and_first_render_timings_meet_the_budget`,
+same dev build): background warm 1784.2 ms, **first 880 × 600 render picture 55.5 ms** (budget
+150 ms; Y66 measured 1485.7 ms), done **642.0 ms**, interactive draft **44.1 ms**, preview after
+moving during a full render **21.8 ms**, worst headless UI frame 9.6 ms during a draft and 0.4 ms
+during a full render. Y64's no-pause/no-full-FPS repaint and Y66's persistent worker,
+latest-wins queue, generation/revision stale checks and Interactive→Progressive→Final states are
+unchanged.
+
+Tests added/updated: `final::gpu::tests::the_balanced_tile_grid_covers_a_band_without_a_thin_remainder`,
+`the_batch_scheduler_starts_at_64_and_adapts_with_bounds_and_smoothing` (mode targets and
+sqrt-scaled initial tile), `the_sample_loop_is_tiled_with_in_flight_one_and_no_pause` (balanced
+grid, `wait_tile` sliced poll, no pause/readback), `final::job::tests::a_final_render_defaults_to_the_final_batch_target_and_accepts_a_mode_override`,
+`app::render_place::tests::preview_modes_use_the_interactive_and_progressive_batch_targets`; the
+ignored 4/8/16/32/64-target probe now defaults to all five targets plus 256 ms and measures the
+heavy final-target cancel.
