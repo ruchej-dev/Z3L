@@ -912,12 +912,13 @@ impl RenderPlace {
         }
     }
 
-    /// Sets the workspace's average GPU load limit on this place and its runs (Y63).
+    /// Sets the legacy workspace GPU load value on this place (Y63); the value is kept for
+    /// metadata/workspace compatibility and never pauses a run (Y64).
     pub(crate) fn set_gpu_load_limit(&mut self, percent: u32) {
         self.settings.gpu_load_limit = percent.clamp(r#final::MIN_GPU_LOAD_PERCENT, r#final::MAX_GPU_LOAD_PERCENT);
     }
 
-    /// The average GPU load limit this place's page currently shows, in percent (Y63).
+    /// The legacy workspace GPU load value this place holds, in percent (Y63/Y64).
     pub(crate) fn gpu_load_limit(&self) -> u32 {
         self.settings.gpu_load_limit
     }
@@ -1179,10 +1180,12 @@ impl RenderPlace {
             // progress poll interval, so a continuous gesture keeps refreshing the picture (Y57).
             ctx.request_repaint();
         } else if self.draft.is_some() || self.job.is_some() || self.has_pending_draft() || self.pending.is_some() {
+            // Y64: draft previews refresh at 10–15 Hz, progress/final preview at 5–10 Hz; new
+            // snapshots and finished answers still return changed for one immediate notification.
             let interval = if self.draft.is_some() || self.has_pending_draft() {
-                Duration::from_millis(16)
+                Duration::from_millis(80)
             } else {
-                Duration::from_millis(30)
+                Duration::from_millis(100)
             };
             ctx.request_repaint_after(interval);
         }
@@ -1887,6 +1890,71 @@ mod tests {
         }
     }
 
+    impl RenderPlace {
+        /// Installs a running placeholder draft that stays alive until cancelled, for timer tests.
+        pub(crate) fn hold_test_draft(&mut self) {
+            let progress = Arc::new(Progress::new(4));
+            let snapshots = Arc::new(Snapshots::new());
+            let worker = Arc::clone(&progress);
+            let thread = std::thread::spawn(move || {
+                while !worker.cancelled() {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                (Err("the test draft was cancelled".to_owned()), None)
+            });
+            self.draft = Some(Job {
+                progress,
+                snapshots,
+                thread,
+                width: 8,
+                height: 8,
+                total: 4,
+                started: Instant::now(),
+                inner: None,
+                frame: PictureFrame::full(8, 8),
+                metadata: test_metadata(),
+                inputs: test_inputs(),
+            });
+        }
+    }
+
+    #[test]
+    fn a_running_render_polls_at_the_progress_and_draft_cadence_not_full_rate() {
+        // Y64: progress/final preview at 5–10 Hz (100 ms timer) and live draft at 10–15 Hz
+        // (80 ms timer); new snapshots/finished runs still notify immediately by returning changed.
+        let delays = Arc::new(std::sync::Mutex::new(Vec::<Duration>::new()));
+        let sink = Arc::clone(&delays);
+        let ctx = eframe::egui::Context::default();
+        ctx.set_request_repaint_callback(move |info| {
+            sink.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(info.delay);
+        });
+        let mut place = RenderPlace::live_pane();
+        place.hold_test_job();
+        assert!(!place.poll(&ctx, None), "a running job is not a change");
+        {
+            let seen = delays.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            assert!(seen.contains(&Duration::from_millis(100)), "the full-run poll timer is 100 ms: {seen:?}");
+            assert!(seen.iter().all(|delay| !delay.is_zero()), "no immediate repaint is requested: {seen:?}");
+        }
+        place.cancel();
+        place.wait(&ctx, None);
+        delays.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+        place.hold_test_draft();
+        assert!(!place.poll(&ctx, None), "a running draft is not a change");
+        {
+            let seen = delays.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            assert!(seen.contains(&Duration::from_millis(80)), "the draft poll timer is 80 ms: {seen:?}");
+            assert!(seen.iter().all(|delay| !delay.is_zero()), "draft polling requests no immediate repaint: {seen:?}");
+        }
+        if let Some(draft) = &place.draft {
+            draft.progress.cancel();
+        }
+        while place.draft.as_ref().is_some_and(|draft| !draft.thread.is_finished()) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        place.poll(&ctx, None);
+    }
+
     #[test]
     fn a_live_pane_keeps_a_light_draft_and_never_schedules_a_settled_full_run() {
         // Y64: in a live pane a camera move cancels a running heavy full render and asks only for
@@ -2583,14 +2651,14 @@ mod tests {
     }
 
     #[test]
-    fn the_gpu_load_limit_reaches_the_full_render_and_a_camera_draft() {
-        // Y63: the page's GPU load limit is carried into both the full render and the live draft,
-        // defaults to 75%, accepts 100% (no pause) and can be lowered to 10%.
+    fn the_gpu_load_value_defaults_to_full_speed_and_reaches_both_settings_paths() {
+        // Y63/Y64: the legacy value defaults to 100% (full speed), is carried into both the full
+        // render and draft settings for metadata/workspace compatibility, and never pauses a run.
         let mut place = RenderPlace::new();
         let request = r#final::Request::new(64, 48, 4).expect("a request");
-        assert_eq!(place.settings.gpu_load_limit, 75);
-        assert_eq!(place.render_settings(request).expect("full settings").gpu_load_limit(), 75);
-        assert_eq!(place.draft_settings(request).expect("draft settings").gpu_load_limit(), 75);
+        assert_eq!(place.settings.gpu_load_limit, 100);
+        assert_eq!(place.render_settings(request).expect("full settings").gpu_load_limit(), 100);
+        assert_eq!(place.draft_settings(request).expect("draft settings").gpu_load_limit(), 100);
         place.settings.gpu_load_limit = 40;
         assert_eq!(place.render_settings(request).expect("full settings").gpu_load_limit(), 40);
         assert_eq!(place.draft_settings(request).expect("draft settings").gpu_load_limit(), 40);
@@ -2599,7 +2667,7 @@ mod tests {
         assert_eq!(place.render_settings(request).expect("full settings").gpu_load_limit(), 100);
         assert_eq!(place.draft_settings(request).expect("draft settings").gpu_load_limit(), 100);
         place.set_gpu_load_limit(5);
-        assert_eq!(place.gpu_load_limit(), 10, "a hostile limit clamps to the floor");
+        assert_eq!(place.gpu_load_limit(), 10, "a hostile legacy value clamps to the floor");
     }
 
     #[test]

@@ -999,114 +999,46 @@ impl Tracer {
         }
         let mut checkpoints = Checkpoints::new(request.samples());
         let started = Instant::now();
-        // Y64: below full speed, one sample is split into short row batches and the duty-cycle
-        // pause sits between every batch, not after a whole multi-second sample. The band owns the
-        // same accumulator and the shader offsets its row by `camera.batch.x`, so the bands, the
-        // samples, the checkpoints, the cancellation and the picture stay exactly as before.
-        let paced = watch.gpu_load_limit < crate::MAX_GPU_LOAD_PERCENT;
-        let mut batch_rows = BATCH_INITIAL_ROWS;
-        #[cfg(test)]
-        let probe_started = Instant::now();
         for sample in 0..request.samples() {
             if watch.progress.cancelled() {
                 return Err(watch.progress.refusal());
             }
-            let sample_started = Instant::now();
-            let mut last_batch_active = Duration::ZERO;
-            if paced {
-                let total_bands = accumulators.bands.len();
-                for (band_index, band) in accumulators.bands.iter().enumerate() {
-                    let mut band_quality = quality;
-                    band_quality.reservoir_base = layout::reservoir_base(band.rows, request.width(), mix.channels);
-                    let mut uniform = layout::uniform_quality(
-                        camera,
-                        lighting,
-                        request,
-                        counts,
-                        (band.first_row, band.rows),
-                        sample,
-                        band_quality,
-                    )?;
-                    let mut row_offset = 0u32;
-                    while row_offset < band.rows {
-                        if watch.progress.cancelled() {
-                            return Err(watch.progress.refusal());
-                        }
-                        let rows = batch_rows.min(band.rows - row_offset);
-                        uniform.batch = [row_offset, 0, 0, 0];
-                        let active = Instant::now();
-                        queue.write_buffer(&band.uniform, 0, bytemuck::bytes_of(&uniform));
-                        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                            label: Some("Z3L final render batch"),
-                        });
-                        {
-                            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                                label: Some("Z3L final render batch"),
-                                timestamp_writes: None,
-                            });
-                            pass.set_pipeline(&self.pipeline);
-                            pass.set_bind_group(0, &band.frame, &[]);
-                            pass.set_bind_group(1, &band.tracing, &[]);
-                            let workgroups = |extent: u32| extent.div_ceil(8).max(1);
-                            pass.dispatch_workgroups(workgroups(request.width()), workgroups(rows), 1);
-                        }
-                        queue.submit([encoder.finish()]);
-                        device.poll(wgpu::PollType::wait_indefinitely()).map_err(|error| FinalError::Device {
-                            reason: format!("the device did not finish a sample batch: {error}"),
-                        })?;
-                        let elapsed = active.elapsed();
-                        #[cfg(test)]
-                        pacing_probe::record(elapsed);
-                        row_offset = row_offset.saturating_add(rows);
-                        batch_rows = batch_rows_after(rows, elapsed);
-                        let last_of_sample = row_offset >= band.rows && band_index + 1 == total_bands;
-                        if last_of_sample {
-                            last_batch_active = elapsed;
-                        } else {
-                            let pause = duty_pause(elapsed, watch.gpu_load_limit);
-                            sleep_unless_cancelled(watch.progress, pause)?;
-                        }
-                    }
-                }
-            } else {
-                // Every band owns its uniform, so one dispatch pass covers the whole image and one
-                // submit and one fence carry a sample: the driver no longer drains the pipe between
-                // bands, which on an A4 plate was nine sync waits per sample (U165).
-                for band in &accumulators.bands {
-                    let mut band_quality = quality;
-                    band_quality.reservoir_base = layout::reservoir_base(band.rows, request.width(), mix.channels);
-                    let uniform = layout::uniform_quality(
-                        camera,
-                        lighting,
-                        request,
-                        counts,
-                        (band.first_row, band.rows),
-                        sample,
-                        band_quality,
-                    )?;
-                    queue.write_buffer(&band.uniform, 0, bytemuck::bytes_of(&uniform));
-                }
-                let mut encoder = device
-                    .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("Z3L final render sample") });
-                {
-                    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                        label: Some("Z3L final render sample"),
-                        timestamp_writes: None,
-                    });
-                    pass.set_pipeline(&self.pipeline);
-                    let workgroups = |extent: u32| extent.div_ceil(8).max(1);
-                    for band in &accumulators.bands {
-                        pass.set_bind_group(0, &band.frame, &[]);
-                        pass.set_bind_group(1, &band.tracing, &[]);
-                        pass.dispatch_workgroups(workgroups(request.width()), workgroups(band.rows), 1);
-                    }
-                }
-                queue.submit([encoder.finish()]);
-                device.poll(wgpu::PollType::wait_indefinitely()).map_err(|error| FinalError::Device {
-                    reason: format!("the device did not finish a sample: {error}"),
-                })?;
+            // Every band owns its uniform, so one dispatch pass covers the whole image and one submit
+            // and one fence carry a sample: the driver no longer drains the pipe between bands, which
+            // on an A4 plate was nine sync waits per sample (U165).
+            for band in &accumulators.bands {
+                let mut band_quality = quality;
+                band_quality.reservoir_base = layout::reservoir_base(band.rows, request.width(), mix.channels);
+                let uniform = layout::uniform_quality(
+                    camera,
+                    lighting,
+                    request,
+                    counts,
+                    (band.first_row, band.rows),
+                    sample,
+                    band_quality,
+                )?;
+                queue.write_buffer(&band.uniform, 0, bytemuck::bytes_of(&uniform));
             }
-            let sample_active = if paced { last_batch_active } else { sample_started.elapsed() };
+            let mut encoder = device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("Z3L final render sample") });
+            {
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("Z3L final render sample"),
+                    timestamp_writes: None,
+                });
+                pass.set_pipeline(&self.pipeline);
+                let workgroups = |extent: u32| extent.div_ceil(8).max(1);
+                for band in &accumulators.bands {
+                    pass.set_bind_group(0, &band.frame, &[]);
+                    pass.set_bind_group(1, &band.tracing, &[]);
+                    pass.dispatch_workgroups(workgroups(request.width()), workgroups(band.rows), 1);
+                }
+            }
+            queue.submit([encoder.finish()]);
+            device.poll(wgpu::PollType::wait_indefinitely()).map_err(|error| FinalError::Device {
+                reason: format!("the device did not finish a sample: {error}"),
+            })?;
             watch.progress.advance();
             // A cancel that arrived during the sample stops here, before the checkpoint's reduce and
             // read-back pay for a picture nobody will use (Y43).
@@ -1123,17 +1055,7 @@ impl Tracer {
             {
                 break;
             }
-            // Y63/Y64: the last batch of a sample pays the pause for the whole sample before the next
-            // sample starts; intermediate batches already paid theirs above. At 100% `paced` was false
-            // and `duty_pause` is zero: the run keeps the samples, the image and the algorithm of
-            // before.
-            if sample + 1 < request.samples() {
-                let pause = duty_pause(sample_active, watch.gpu_load_limit);
-                sleep_unless_cancelled(watch.progress, pause)?;
-            }
         }
-        #[cfg(test)]
-        pacing_probe::record_trace_wall(probe_started.elapsed());
         Ok(())
     }
 
@@ -1224,118 +1146,6 @@ impl Checkpoints {
     }
 }
 
-/// The active GPU time one row batch of a paced sample aims for (Y64): long enough to keep the
-/// submit and fence overhead small, short enough that a 100% GPU burst is a slice a desktop can
-/// ride out while the duty-cycle pause keeps the average at the chosen load.
-const BATCH_TARGET: Duration = Duration::from_millis(50);
-
-/// The most rows one batch traces; a fast scene stops growing here instead of one batch per sample.
-const BATCH_MAX_ROWS: u32 = 256;
-
-/// The fewest rows one batch traces; a row slower than the target still gets its own batch.
-const BATCH_MIN_ROWS: u32 = 1;
-
-/// The first batch's rows before a measurement sizes the next, small so even a very heavy row
-/// does not produce a multi-second first burst.
-const BATCH_INITIAL_ROWS: u32 = 8;
-
-/// The next batch's row count after `rows` took `active`, aiming at [`BATCH_TARGET`].
-///
-/// A short batch grows until [`BATCH_MAX_ROWS`], a slow one shrinks down to [`BATCH_MIN_ROWS`];
-/// the clamp is the guarantee that a hostile scene cannot turn one batch into a sample-long burst.
-fn batch_rows_after(rows: u32, active: Duration) -> u32 {
-    if active.is_zero() {
-        return BATCH_MAX_ROWS;
-    }
-    let target = BATCH_TARGET.as_nanos();
-    let measured = active.as_nanos().max(1);
-    let scaled = u128::from(rows.max(1)).saturating_mul(target) / measured;
-    scaled.clamp(u128::from(BATCH_MIN_ROWS), u128::from(BATCH_MAX_ROWS)) as u32
-}
-
-/// What the pacing tests observed about the GPU batches of the last paced run (Y64): not a
-/// production counter, only a thread-safe readout for the device probe.
-#[cfg(test)]
-pub(crate) mod pacing_probe {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::time::Duration;
-
-    static BATCHES: AtomicU64 = AtomicU64::new(0);
-    static LONGEST_NS: AtomicU64 = AtomicU64::new(0);
-    static TOTAL_NS: AtomicU64 = AtomicU64::new(0);
-    static TRACE_NS: AtomicU64 = AtomicU64::new(0);
-
-    /// Forgets the previous run's batches.
-    pub(crate) fn reset() {
-        BATCHES.store(0, Ordering::Relaxed);
-        LONGEST_NS.store(0, Ordering::Relaxed);
-        TOTAL_NS.store(0, Ordering::Relaxed);
-        TRACE_NS.store(0, Ordering::Relaxed);
-    }
-
-    /// Records the wall time of the whole sample loop (active batches plus duty pauses).
-    pub(crate) fn record_trace_wall(wall: Duration) {
-        TRACE_NS.store(wall.as_nanos().min(u128::from(u64::MAX)) as u64, Ordering::Relaxed);
-    }
-
-    /// The wall time of the sample loop.
-    pub(crate) fn trace_wall() -> Duration {
-        Duration::from_nanos(TRACE_NS.load(Ordering::Relaxed))
-    }
-
-    /// Records one batch's active wall time.
-    pub(crate) fn record(active: Duration) {
-        BATCHES.fetch_add(1, Ordering::Relaxed);
-        let ns = active.as_nanos().min(u128::from(u64::MAX)) as u64;
-        LONGEST_NS.fetch_max(ns, Ordering::Relaxed);
-        TOTAL_NS.fetch_add(ns, Ordering::Relaxed);
-    }
-
-    /// How many batches ran, their summed active time and the longest one.
-    pub(crate) fn statistics() -> (u64, Duration, Duration) {
-        (
-            BATCHES.load(Ordering::Relaxed),
-            Duration::from_nanos(TOTAL_NS.load(Ordering::Relaxed)),
-            Duration::from_nanos(LONGEST_NS.load(Ordering::Relaxed)),
-        )
-    }
-}
-
-/// How long the loop should sleep after an active sample, for an average load of `limit_percent`.
-///
-/// The active sample takes `active`; sleeping `pause` makes the period `active + pause`, so the
-/// active share of the period is `active / (active + pause) = limit_percent / 100`. At 100% the
-/// pause is exactly zero (no sleep call at all); a lower value sleeps proportionally longer.
-fn duty_pause(active: Duration, limit_percent: u32) -> Duration {
-    let percent = limit_percent.clamp(crate::MIN_GPU_LOAD_PERCENT, crate::MAX_GPU_LOAD_PERCENT);
-    if percent >= crate::MAX_GPU_LOAD_PERCENT || active.is_zero() {
-        return Duration::ZERO;
-    }
-    let active_ns = active.as_nanos();
-    let pause_ns = active_ns * u128::from(crate::MAX_GPU_LOAD_PERCENT - percent) / u128::from(percent);
-    let clamped = pause_ns.min(u128::from(u64::MAX)) as u64;
-    Duration::from_nanos(clamped)
-}
-
-/// Sleeps for `pause`, checking the cancel flag every few milliseconds so a Cancel responds before
-/// the pause ends; a cancel during the pause returns the same refusal as one at a sample boundary.
-fn sleep_unless_cancelled(progress: &Progress, pause: Duration) -> Result<(), FinalError> {
-    if pause.is_zero() {
-        return Ok(());
-    }
-    let deadline = Instant::now() + pause;
-    loop {
-        if progress.cancelled() {
-            return Err(progress.refusal());
-        }
-        let now = Instant::now();
-        if now >= deadline {
-            return Ok(());
-        }
-        std::thread::sleep((deadline - now).min(Duration::from_millis(5)));
-    }
-}
-
 /// The empty light-id mapping the ordinary watch borrows (Y27).
 static NO_LIGHT_IDS: crate::job::LightIds = crate::job::LightIds { key: None, points: Vec::new(), areas: Vec::new() };
 
@@ -1368,7 +1178,8 @@ pub struct Watch<'a> {
     pub bounces: u32,
     /// The radiance ceiling of one sample, in linear units (`crate::MAX_SAMPLE_CLAMP` is off).
     pub sample_clamp: f32,
-    /// The average GPU load limit in percent (Y63); 100 is full speed with no pause.
+    /// The recorded GPU load limit in percent (Y63); accepted for metadata/workspace
+    /// compatibility, and the tracer runs continuously at full speed without any pause (Y64).
     pub gpu_load_limit: u32,
     /// Whether the photon pass runs and the diffuse gather replaces the diffuse continuation (Y26).
     pub photon_map: bool,
@@ -2035,59 +1846,18 @@ mod tests {
     }
 
     #[test]
-    fn the_batch_planner_keeps_each_gpu_slice_near_its_target() {
-        // Y64: a batch that took twice the target halves its rows, one that took half doubles them,
-        // and every answer stays inside the row bounds so a hostile frame cannot produce one long
-        // burst. The zero-duration case takes the ceiling instead of dividing by zero.
-        assert_eq!(batch_rows_after(8, Duration::ZERO), BATCH_MAX_ROWS, "an instant batch grows to the cap");
-        assert_eq!(
-            batch_rows_after(8, Duration::from_millis(100)),
-            4,
-            "a batch twice the 50 ms target halves its rows"
-        );
-        assert_eq!(batch_rows_after(8, Duration::from_millis(25)), 16, "a batch under the target grows proportionally");
-        assert_eq!(
-            batch_rows_after(1, Duration::from_secs(1)),
-            BATCH_MIN_ROWS,
-            "a very slow row still gets a single-row batch"
-        );
-        assert_eq!(batch_rows_after(1000, Duration::from_nanos(1)), BATCH_MAX_ROWS, "the row cap bounds every growth");
-        assert_eq!(BATCH_INITIAL_ROWS, 8, "the first batch is small enough for a heavy row");
-        assert!(BATCH_TARGET >= Duration::from_millis(30) && BATCH_TARGET <= Duration::from_millis(80));
-    }
-
-    #[test]
-    fn the_duty_cycle_pauses_proportionally_and_is_exactly_zero_at_full_load() {
-        // Y63: at 100% there is no pause at all, and a lower limit sleeps the remainder of the
-        // sample period: active = limit/100 * (active + pause).
-        let active = Duration::from_millis(300);
-        assert_eq!(duty_pause(active, 100), Duration::ZERO, "100% keeps the old no-pause loop");
-        assert_eq!(duty_pause(active, 75), Duration::from_millis(100), "75% sleeps a third of the active time");
-        assert_eq!(duty_pause(active, 50), Duration::from_millis(300), "50% doubles the period");
-        assert_eq!(duty_pause(active, 25), Duration::from_millis(900), "25% quadruples the period");
-        assert_eq!(duty_pause(active, 10), Duration::from_millis(2700), "10% is the longest pause");
-        assert_eq!(duty_pause(Duration::ZERO, 50), Duration::ZERO, "a zero-length sample has no remainder");
-    }
-
-    #[test]
-    fn a_cancel_interrupts_the_duty_pause_without_waiting_it_out() {
-        // Y63: the pause checks the cancel flag in small slices, so Cancel during a long pause ends
-        // the run promptly with the cancelled refusal instead of after the whole pause.
-        let progress = std::sync::Arc::new(Progress::new(4));
-        let worker = std::sync::Arc::clone(&progress);
-        let started = Instant::now();
-        let handle = std::thread::spawn(move || sleep_unless_cancelled(&worker, Duration::from_secs(2)));
-        std::thread::sleep(Duration::from_millis(20));
-        let cancel_at = Instant::now();
-        progress.cancel();
-        let outcome = handle.join().expect("the sleeper thread ends");
-        assert!(matches!(outcome, Err(FinalError::Cancelled { .. })), "the pause reports the cancel: {outcome:?}");
-        assert!(
-            cancel_at.elapsed() < Duration::from_millis(100),
-            "the pause ended promptly: {:?}",
-            cancel_at.elapsed()
-        );
-        assert!(started.elapsed() < Duration::from_secs(1), "it did not wait out the two-second pause");
+    fn the_sample_loop_has_no_pause_and_runs_every_sample_back_to_back() {
+        // Y64: the Y63 duty-cycle pause and the Y64 row-batch pause were removed completely; the
+        // tracer must stay a continuous full-speed loop with one submit per sample and no sleep.
+        let source = include_str!("mod.rs");
+        let trace = &source[source.find("fn trace(").expect("trace exists")..];
+        let loop_start = trace.find("for sample in 0..request.samples()").expect("the sample loop");
+        let loop_end = trace[loop_start..].find("Ok(())").expect("the loop end") + loop_start;
+        let loop_body = &trace[loop_start..loop_end];
+        for forbidden in ["duty_pause", "sleep_unless_cancelled", "std::thread::sleep", "batch_rows_after"] {
+            assert!(!loop_body.contains(forbidden), "the sample loop must not contain `{forbidden}`");
+        }
+        assert!(loop_body.contains("queue.submit([encoder.finish()])"), "one sample submit");
     }
 
     #[test]

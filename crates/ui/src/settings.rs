@@ -1154,8 +1154,8 @@ pub struct Settings {
     pub assistant: AssistantSettings,
     /// The catalogue window's preferences.
     pub catalogue: CatalogueSettings,
-    /// The average GPU load limit the Render place starts with, in percent (Y63); view state, never
-    /// document data.
+    /// The recorded GPU load value for Render places, in percent (Y63); view state, never document
+    /// data. Fresh workspaces default to 100% and the tracer never pauses (Y64).
     pub render_gpu_load: u32,
 }
 
@@ -2601,22 +2601,24 @@ mod tests {
     }
 
     #[test]
-    fn the_render_gpu_load_limit_is_workspace_state_bounded_to_10_100() {
-        // Y63: the render load limit lives in the workspace file (never the document), defaults to
-        // 75% and is clamped when a hand-edited file carries a hostile value.
+    fn the_render_gpu_load_value_defaults_to_full_speed_and_stays_compatible() {
+        // Y64: the workspace setting defaults to 100% and old files carrying a lower value still
+        // load and persist; the value no longer pauses any render.
         let fresh = Settings::default();
-        assert_eq!(fresh.render_gpu_load, 75);
+        assert_eq!(fresh.render_gpu_load, 100);
         let mut edited = fresh.clone();
         edited.render_gpu_load = 0;
         edited.sanitize();
-        assert_eq!(edited.render_gpu_load, 10, "below the floor clamps to 10%");
+        assert_eq!(edited.render_gpu_load, 10, "below the legacy floor clamps to 10%");
         edited.render_gpu_load = 999;
         edited.sanitize();
         assert_eq!(edited.render_gpu_load, 100, "past full speed clamps to 100%");
         edited.render_gpu_load = 40;
         let json = edited.to_json().expect("serialise");
-        assert!(json.contains("\"render_gpu_load\": 40"), "the workspace file carries the limit: {json}");
+        assert!(json.contains("\"render_gpu_load\": 40"), "the workspace file carries the legacy value: {json}");
         assert_eq!(Settings::from_json(&json).expect("parse").render_gpu_load, 40);
+        let old = Settings::from_json(r#"{"version":1,"render_gpu_load":75}"#).expect("an older workspace");
+        assert_eq!(old.render_gpu_load, 75, "an already-recorded workspace still opens");
     }
 
     #[test]

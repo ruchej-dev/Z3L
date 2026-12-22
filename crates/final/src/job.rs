@@ -87,7 +87,8 @@ pub struct Settings {
     time_budget: f32,
     bounces: u32,
     sample_clamp: f32,
-    /// The average GPU load a render is paced to, in percent (Y63); 100 leaves no pause.
+    /// The recorded GPU load value in percent (Y63); kept for metadata/workspace compatibility.
+    /// The tracer never pauses and runs at full speed regardless of this value (Y64).
     gpu_load_limit: u32,
     photon_map: bool,
     photon_count: u32,
@@ -238,11 +239,10 @@ impl Settings {
         if self.sample_clamp > 0.0 { self.sample_clamp } else { crate::MAX_SAMPLE_CLAMP }
     }
 
-    /// The same render paced to an average GPU load, in percent (Y63).
+    /// The same render with a legacy GPU load value recorded, in percent (Y63/Y64).
     ///
-    /// The run sleeps between samples by a duty cycle so its average GPU load does not exceed this
-    /// percentage: 100 is full speed and byte-identical to a run with no limit, and a lower value
-    /// lengthens each sample's period without changing any sample, the accumulation or the image. A
+    /// The value is kept for metadata/workspace compatibility (a lower value recorded by an older
+    /// build still loads), but it adds no pause: the run is continuous and full speed always. A
     /// value outside [`crate::MIN_GPU_LOAD_PERCENT`] to [`crate::MAX_GPU_LOAD_PERCENT`] is refused
     /// by name.
     pub fn with_gpu_load_limit(mut self, percent: u32) -> Result<Self, FinalError> {
@@ -257,7 +257,7 @@ impl Settings {
         Ok(self)
     }
 
-    /// The average GPU load limit in percent; 100 is no pause (Y63).
+    /// The recorded GPU load value in percent; the default is 100 (Y64), and no value pauses.
     pub fn gpu_load_limit(&self) -> u32 {
         self.gpu_load_limit
     }
@@ -1107,12 +1107,13 @@ mod tests {
     }
 
     #[test]
-    fn a_gpu_load_limit_is_bounded_and_defaults_to_75_percent() {
-        // Y63: 10..=100 percent, default 75; 100 is full speed and out-of-range values are refused.
+    fn a_gpu_load_limit_is_bounded_and_defaults_to_100_percent() {
+        // Y64: the legacy field still validates 10..=100 for workspace/metadata compatibility and
+        // defaults to 100% (full speed); no value slows the run.
         let request = Request::new(64, 48, 4).expect("a request");
         let defaults = Settings::default_for(request).expect("a setting");
         assert_eq!(defaults.gpu_load_limit(), crate::DEFAULT_GPU_LOAD_PERCENT);
-        assert_eq!(defaults.gpu_load_limit(), 75);
+        assert_eq!(defaults.gpu_load_limit(), 100);
         let full = defaults.clone().with_gpu_load_limit(100).expect("100% is full speed");
         assert_eq!(full.gpu_load_limit(), 100);
         let low = defaults.clone().with_gpu_load_limit(crate::MIN_GPU_LOAD_PERCENT).expect("the floor");

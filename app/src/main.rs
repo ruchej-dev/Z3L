@@ -4093,7 +4093,7 @@ impl App {
         if self.tabs.active().render_place.has_pending_re_render()
             || self.tabs.active().render_place.has_pending_draft()
         {
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
         }
         // The live render panes of the visible layout advance on the same boundary: a due draft or
         // settled run starts here, and a fresh pane asks for its first render once (U219).
@@ -4128,7 +4128,7 @@ impl App {
                 .render_slot(slot)
                 .is_some_and(|place| place.has_pending_re_render() || place.has_pending_draft())
             {
-                ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
             }
         }
         if animating {

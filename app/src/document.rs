@@ -946,7 +946,8 @@ pub(crate) struct Document {
     pub(crate) render_open: bool,
     /// Whether the status bar should report the render save path was copied (Y50).
     pub(crate) render_copied: bool,
-    /// The workspace's average GPU load limit for this tab's render places, in percent (Y63).
+    /// The legacy workspace GPU load value for this tab's render places, in percent (Y63); kept
+    /// for compatibility and never pauses a run (Y64).
     render_gpu_load: u32,
     /// How many times this tab has evaluated a new scene, for the X158 kitchen probes: a gesture
     /// that previews in view state moves no revision and evaluates nothing.
@@ -2435,7 +2436,7 @@ impl Document {
         self.settings
     }
 
-    /// Applies the workspace's average GPU load limit to every render place and live pane in this
+    /// Applies the workspace's legacy GPU load value to every render place and live pane in this
     /// tab without touching the document, its revision or undo history (Y63).
     pub(crate) fn set_render_gpu_load(&mut self, percent: u32) {
         self.render_gpu_load = percent;

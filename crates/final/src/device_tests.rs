@@ -3327,47 +3327,74 @@ fn a_time_budget_stops_the_run_on_the_samples_it_has() {
 }
 
 #[test]
-fn a_gpu_load_limit_keeps_the_picture_byte_identical_and_a_cancel_stops_the_pause() {
-    // Y63: a lower average GPU load only sleeps between samples, so the accumulated samples and the
-    // finished picture are byte-identical to the 100% run; Cancel during the paced run returns
-    // promptly and reports the samples it took.
+fn a_legacy_gpu_load_value_never_pauses_and_keeps_the_picture_identical() {
+    // Y64: a lower legacy load value is accepted and recorded for workspace/metadata
+    // compatibility, but the tracer runs every sample continuously at full speed with no sleep or
+    // artificial delay; the picture stays byte-identical to the 100% run and cancel stays prompt.
     let Some((device, queue, _guard)) = gpu_device() else {
-        println!("this machine has no GPU adapter to pace a render on");
+        println!("this machine has no GPU adapter to measure the legacy load value on");
         return;
     };
     let (frame, camera) = fixture();
-    let request = Request::new(96, 72, 4).expect("a small render");
+    let request = Request::new(96, 72, 32).expect("a render long enough to cancel at a sample boundary");
     let full = Settings::default_for(request).expect("a setting").with_gpu_load_limit(100).expect("100%");
-    let paced = Settings::default_for(request).expect("a setting").with_gpu_load_limit(10).expect("10%");
-    let render = |settings: &Settings, frame: &SceneFrame| {
-        let mut tracer = Tracer::new(&device).expect("the integrator compiles");
-        let progress = Progress::new(request.samples());
-        let pictures = run(
-            &mut tracer,
-            &device,
-            &queue,
-            Input { frame, camera, revision: 631, light_ids: &crate::LightIds::default() },
-            settings,
-            &progress,
-            &Snapshots::new(),
-        )
-        .expect("the render finishes");
-        (pictures.raw().clone(), pictures.finished(settings).expect("the pair blends"))
-    };
-    let (fast_raw, fast_finished) = render(&full, &frame);
-    let (slow_raw, slow_finished) = render(&paced, &frame);
-    assert_eq!(slow_raw, fast_raw, "the paced run's samples and raw picture match 100% byte for byte");
-    assert_eq!(slow_finished, fast_finished, "and the finished picture is identical too");
+    let low = Settings::default_for(request).expect("a setting").with_gpu_load_limit(10).expect("10%");
+    let mut tracer = Tracer::new(&device).expect("the integrator compiles");
+    // Warm the lazy pipeline/frame cache once, then time both values on the same tracer.
+    let _warm = run(
+        &mut tracer,
+        &device,
+        &queue,
+        Input { frame: &frame, camera, revision: 631, light_ids: &crate::LightIds::default() },
+        &low,
+        &Progress::new(request.samples()),
+        &Snapshots::new(),
+    )
+    .expect("the warm-up render finishes");
+    let started = std::time::Instant::now();
+    let pictures_full = run(
+        &mut tracer,
+        &device,
+        &queue,
+        Input { frame: &frame, camera, revision: 631, light_ids: &crate::LightIds::default() },
+        &full,
+        &Progress::new(request.samples()),
+        &Snapshots::new(),
+    )
+    .expect("the 100% render finishes");
+    let full_elapsed = started.elapsed();
+    let started = std::time::Instant::now();
+    let pictures_low = run(
+        &mut tracer,
+        &device,
+        &queue,
+        Input { frame: &frame, camera, revision: 631, light_ids: &crate::LightIds::default() },
+        &low,
+        &Progress::new(request.samples()),
+        &Snapshots::new(),
+    )
+    .expect("the legacy 10% render finishes");
+    let low_elapsed = started.elapsed();
+    assert_eq!(pictures_low.raw(), pictures_full.raw(), "the legacy value's raw picture matches 100%");
+    assert_eq!(
+        pictures_low.finished(&low).expect("blend"),
+        pictures_full.finished(&full).expect("blend"),
+        "and the finished picture is identical too"
+    );
+    assert!(
+        low_elapsed <= full_elapsed.saturating_mul(2) + std::time::Duration::from_millis(100),
+        "a legacy 10% value must not add a duty pause: 100% {full_elapsed:?}, 10% {low_elapsed:?}"
+    );
+    println!("legacy GPU load 10% vs 100%: {low_elapsed:?} vs {full_elapsed:?} on 96 x 72 x 32");
 
-    // A paced run cancelled after its first sample returns promptly instead of sleeping out its
-    // duty-cycle pause; progress is readable while the worker is in the pause.
+    // A cancel still returns the refusal at a sample boundary and reports the samples it took.
     let progress = Arc::new(Progress::new(request.samples()));
     let snapshots = Arc::new(Snapshots::new());
     let (device_worker, queue_worker) = (device.clone(), queue.clone());
     let frame_worker = frame.clone();
     let progress_worker = Arc::clone(&progress);
     let snapshots_worker = Arc::clone(&snapshots);
-    let paced_worker = paced.clone();
+    let low_worker = low.clone();
     let worker = std::thread::spawn(move || {
         let mut tracer = Tracer::new(&device_worker).expect("the integrator compiles");
         run(
@@ -3375,124 +3402,29 @@ fn a_gpu_load_limit_keeps_the_picture_byte_identical_and_a_cancel_stops_the_paus
             &device_worker,
             &queue_worker,
             Input { frame: &frame_worker, camera, revision: 632, light_ids: &crate::LightIds::default() },
-            &paced_worker,
+            &low_worker,
             &progress_worker,
             &snapshots_worker,
         )
     });
     let waited = std::time::Instant::now();
     while progress.done() < 1 && !worker.is_finished() {
-        assert!(waited.elapsed() < std::time::Duration::from_secs(10), "the paced run started a sample");
+        assert!(waited.elapsed() < std::time::Duration::from_secs(10), "the render started a sample");
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
-    assert_eq!(progress.done(), 1, "progress advances while the run is paced");
+    assert!(progress.done() >= 1, "progress advances as samples finish");
     let cancel_at = std::time::Instant::now();
     progress.cancel();
     let outcome = worker.join().expect("the worker thread ends");
-    let error = outcome.expect_err("a cancelled paced run does not finish");
+    let error = outcome.expect_err("a cancelled run does not finish every sample");
     assert!(error.is_cancelled(), "{error}");
     assert!(
         cancel_at.elapsed() < std::time::Duration::from_millis(250),
-        "a cancel in the duty pause is honoured promptly: {:?}",
+        "a cancel is honoured promptly: {:?}",
         cancel_at.elapsed()
     );
-    assert_eq!(progress.done(), 1, "the cancelled run reports the samples it took");
-}
-
-#[test]
-#[ignore = "performance probe; measures GPU batch pacing at 75% on the interior fixture"]
-fn a_heavy_paced_render_keeps_batches_short_and_the_average_at_the_limit() {
-    // Y64 probe: a 640 x 480, 16-sample interior at the 75% default. Every batch is short (the
-    // adaptive planner aims at BATCH_TARGET) and the measured active share stays at the limit.
-    let Some((device, queue, _guard)) = gpu_device() else {
-        println!("this machine has no GPU adapter to measure paced batches on");
-        return;
-    };
-    let (frame, camera) = bench_interior();
-    let request = Request::new(960, 540, 16).expect("a heavy enough paced frame");
-    let settings =
-        Settings::default_for(request).expect("a setting").without_denoise().with_gpu_load_limit(75).expect("75%");
-    let mut tracer = Tracer::new(&device).expect("the integrator compiles");
-    let progress = Progress::new(request.samples());
-    crate::gpu::pacing_probe::reset();
-    let started = std::time::Instant::now();
-    let pictures = run(
-        &mut tracer,
-        &device,
-        &queue,
-        Input { frame: &frame, camera, revision: 634, light_ids: &crate::LightIds::default() },
-        &settings,
-        &progress,
-        &Snapshots::new(),
-    )
-    .expect("the paced interior renders");
-    let wall = started.elapsed();
-    let (batches, active, longest) = crate::gpu::pacing_probe::statistics();
-    let trace_wall = crate::gpu::pacing_probe::trace_wall();
-    let share = active.as_secs_f64() / trace_wall.as_secs_f64().max(f64::EPSILON);
-    println!(
-        "paced interior 960 x 540 x 16 at 75%: {batches} batches, average {:.1} ms, longest {:.1} ms, active {:.1}% of the {:.1} s trace ({:.1} s whole run), samples {}",
-        active.as_secs_f64() * 1000.0 / batches.max(1) as f64,
-        longest.as_secs_f64() * 1000.0,
-        share * 100.0,
-        trace_wall.as_secs_f64(),
-        wall.as_secs_f64(),
-        pictures.samples_taken()
-    );
-    assert!(batches > u64::from(request.samples()) * 2, "samples were split into multiple GPU batches: {batches}");
-    assert!(longest <= std::time::Duration::from_millis(400), "no multi-second GPU burst; longest batch {longest:?}");
-    assert!(
-        share <= 0.85,
-        "the active share of the sample loop stays near the 75% limit, measured {:.1}%",
-        share * 100.0
-    );
-    assert!(pictures.samples_taken() >= 1, "the probe produced samples");
-}
-
-#[test]
-fn a_paced_render_splits_samples_into_short_batches_and_keeps_the_picture_identical() {
-    // Y64: a paced sample is submitted in row batches sized near BATCH_TARGET instead of one
-    // multi-second dispatch; the band accumulators and shader row offset keep the picture exactly
-    // the same as the 100% run, and the longest observed GPU slice stays bounded.
-    let Some((device, queue, _guard)) = gpu_device() else {
-        println!("this machine has no GPU adapter to measure render batches on");
-        return;
-    };
-    let (frame, camera) = fixture();
-    let request = Request::new(64, 260, 2).expect("a tall enough image for several row batches");
-    let full = Settings::default_for(request).expect("a setting").with_gpu_load_limit(100).expect("100%");
-    let paced = Settings::default_for(request).expect("a setting").with_gpu_load_limit(50).expect("50%");
-    let render = |settings: &Settings, frame: &SceneFrame| {
-        let mut tracer = Tracer::new(&device).expect("the integrator compiles");
-        let progress = Progress::new(request.samples());
-        let pictures = run(
-            &mut tracer,
-            &device,
-            &queue,
-            Input { frame, camera, revision: 633, light_ids: &crate::LightIds::default() },
-            settings,
-            &progress,
-            &Snapshots::new(),
-        )
-        .expect("the render finishes");
-        (pictures.raw().clone(), pictures.finished(settings).expect("the pair blends"))
-    };
-    let (fast_raw, fast_finished) = render(&full, &frame);
-    crate::gpu::pacing_probe::reset();
-    let (slow_raw, slow_finished) = render(&paced, &frame);
-    let (batches, _active, longest) = crate::gpu::pacing_probe::statistics();
-    assert_eq!(slow_raw, fast_raw, "batched samples and the raw picture match 100% byte for byte");
-    assert_eq!(slow_finished, fast_finished, "and the finished picture match too");
-    let expected_at_least = u64::from(request.samples()) * 2;
-    assert!(
-        batches >= expected_at_least,
-        "a 260-row sample on a 50% limit ran in at least two row batches: {batches} batches, expected at least {expected_at_least}"
-    );
-    assert!(
-        longest <= std::time::Duration::from_millis(500),
-        "no GPU batch burst lasted longer than half a second: {longest:?}"
-    );
-    println!("paced 64 x 260 x 2 at 50%: {batches} batches, longest {longest:?}");
+    let done = progress.done();
+    assert!(done >= 1 && done < request.samples(), "the cancelled run stops on a whole sample: {done}");
 }
 
 /// A small helper so the budget test reads the cancel flag without naming its type.

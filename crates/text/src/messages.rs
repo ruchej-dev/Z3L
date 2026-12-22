@@ -1496,11 +1496,6 @@ messages! {
         "Ceiling on one sample's linear radiance; 0 is off and a lower number tames bright fireflies",
         "Потолок яркости одного сэмпла; 0 — выключено, меньшее значение гасит яркие «светлячки»"
     ],
-    RenderGpuLoad = ["GPU load", "Нагрузка GPU"],
-    RenderGpuLoadHint = [
-        "Average GPU load while rendering; 100 % is full speed, lower values pause between samples so the system stays responsive",
-        "Средняя нагрузка GPU при рендере; 100 % — полная скорость, меньшее значение делает паузы между сэмплами, чтобы система не тормозила"
-    ],
     RenderIrradianceCache = ["Light cache", "Кэш света"],
     RenderIrradianceCacheHint = [
         "Caches diffuse indirect light in a world-space grid for the next render; glossy paths stay traced",

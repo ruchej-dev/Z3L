@@ -189,9 +189,6 @@ struct Uniform {
     // enabled and zero when every pixel takes every sample (Y39); w: one when the frame uses the
     // two-level instance layout (Y48).
     strip: vec4<u32>,
-    // x: the first row of this dispatch inside its strip, for fine-grained GPU pacing (Y64);
-    // yzw unused.
-    batch: vec4<u32>,
     // x: the fewest samples a pixel takes before it may retire; y: the relative error a finished image
     // is held to; z: the dimmest light a relative error is measured against; w: the wider standard-
     // error bar a retired pixel must fall under (`crate::denoise::MIN_SAMPLES`, `TARGET_RELATIVE_ERROR`,
@@ -4678,11 +4675,10 @@ fn photons(@builtin(global_invocation_id) id: vec3<u32>) {
 @compute @workgroup_size(8, 8, 1)
 fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let width = u32(camera.view.z);
-    let row = id.y + camera.batch.x;
-    if (id.x >= width || row >= camera.strip.y) {
+    if (id.x >= width || id.y >= camera.strip.y) {
         return;
     }
-    let pixel = row * width + id.x;
+    let pixel = id.y * width + id.x;
     if (pixel >= arrayLength(&pixels)) {
         return;
     }
@@ -4703,7 +4699,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         camera.frame.x - 1.0,
     ));
     let full_row = u32(clamp(
-        floor(camera.window.y + (f32(camera.strip.x + row) + 0.5) / camera.view.w * camera.window.w),
+        floor(camera.window.y + (f32(camera.strip.x + id.y) + 0.5) / camera.view.w * camera.window.w),
         0.0,
         camera.frame.y - 1.0,
     ));
@@ -4723,8 +4719,8 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     // sequence's stratification (Y5).
     let lens_sample = sample_pair(1u, sample, pixel_seed);
     // The row is the image's own row, not the strip's: the camera ray must not know about strips.
-    let image_row = f32(camera.strip.x + row);
-    let centre = vec2<f32>(f32(id.x), image_row) + vec2<f32>(0.5);
+    let row = f32(camera.strip.x + id.y);
+    let centre = vec2<f32>(f32(id.x), row) + vec2<f32>(0.5);
     // The guide is what the filter knows about this pixel, so it is the pixel's own centre ray and
     // not the jittered sample: a guide taken through a random sub-pixel offset is noise of its own,
     // and a board's grain is exactly what it has to stop the filter at (Y4, Y9).
@@ -4921,7 +4917,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 wo,
                 position,
                 inside,
-                vec2<u32>(id.x, row),
+                vec2<u32>(id.x, id.y),
                 pixel,
                 sample,
                 full_pixel,
