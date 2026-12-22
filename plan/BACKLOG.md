@@ -48,41 +48,153 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 - `[ ]` **Y64** Fine-grained GPU duty-cycle pacing and no full-FPS idle repaint during a background render
-  Why: Owner decision on the measured render stall (PID 360356, target/debug/z3l f2607f1b):
-   remove the pauses between renders completely — "убирай паузы между рендерами". Y63
-   duty-cycle pacing (duty_pause/sleep_unless_cancelled between samples, default 75% GPU load,
-   Advanced GPU load row) only slows every render and leaves coarse 2–4 s bursts; the renderer
-   must run samples continuously at full speed again. The measured idle-repaint problem
-   remains: app/src/main.rs poll_render_panes/animating returns is_running() so
-   ctx.request_repaint() runs every frame, keeping the window and both side panels at full
-   frame rate during a background render; and the live pane restarts a full render on every
-   camera move/settle instead of showing a light draft and running the full render only when
-   the hand stops or Render is pressed.
-  Shape: Owner decision: remove the pauses between samples and renders completely. (a) Remove
-   the Y63 pause: duty_pause and sleep_unless_cancelled must not sleep or delay any render;
-   restore the continuous full-speed sample loop. Set render_gpu_load default to 100 and remove
-   the Advanced "GPU load" control (update messages and ui-shots); keep metadata/workspace
-   compatibility without breaking already-recorded files (the field may stay in the structures,
-   but it must not slow rendering). (b) Remove the constant full-FPS repaint during a
-   background render: poll_render_panes/animating must not report is_running() as changed for
-   an immediate request_repaint(); repaint on a ~30 ms timer or only when a new
-   snapshot/checkpoint arrives, so the scene and second viewport do not spin at 60 fps because
-   a render runs. (c) Remove the full-render restart storm in the live pane on every camera
-   movement/settle: show a light draft while moving and run/settle the full render only when
-   the hand stops or the Render button is pressed. (d) Add tests/perf probes proving there is
-   no artificial delay (samples run continuously at full speed) and no idle full-FPS repaint
-   during a background render; measure timings and update docs/performance.md and the task
-   note.
-  Done: Rendering runs continuously at full speed with no pauses or throttling (Y63
-   duty_pause/sleep_unless_cancelled removed or bypassed; render_gpu_load defaults to 100 and
-   the Advanced GPU load control is removed with messages/ui-shots updated; metadata/workspace
-   remain compatible and recorded files still load); a running background render no longer
-   causes full-FPS repaint of the window and side panels (repaint ~30 ms or only on a new
-   snapshot/checkpoint); the live pane shows a light draft during motion and does not restart
-   the full render on every move/settle (full render only on stop or button); tests/probes and
-   measured numbers cover continuous full-speed rendering and absent idle repaint,
-   docs/performance.md and the note are updated; cargo xtask ci is green.
+  Why: Owner decision and the expert analysis in docs/research/render-performance-Y64-Y68.md
+   (Y64 P1: Stabilize Live Render): remove the pauses between samples/renders completely —
+   "убирай паузы между рендерами". Y63 duty-cycle pacing (duty_pause/sleep_unless_cancelled,
+   default 75% GPU load, Advanced GPU load row) only slows every render; the renderer must run
+   continuous full speed. The measured live-render stall also includes: app/src/main.rs
+   poll_render_panes/animating returns is_running() so ctx.request_repaint() runs every frame,
+   keeping the window and both side panels at full frame rate during a background render; the
+   live pane restarts a heavy full render after every camera movement/settle instead of showing
+   a light draft and running the full render only on demand; and opening a Render Pane
+   auto-starts a heavy full render instead of showing a saved preview or light draft. See
+   docs/research/render-performance-Y64-Y68.md for the expert diagnosis and acceptance
+   criteria.
+  Shape: Implement the Y64 P1 recommendations from docs/research/render-performance-Y64-Y68.md
+   together with the owner decision to remove pauses. (a) Remove the Y63 pause completely:
+   duty_pause/sleep_unless_cancelled must not sleep or delay any render; restore the continuous
+   full-speed sample loop; set render_gpu_load default to 100 and remove the Advanced "GPU
+   load" control (update messages/ui-shots); keep metadata/workspace compatibility without
+   breaking already-recorded files (the field may stay in structures, no slowdown). (b) Remove
+   the constant full-FPS repaint during a background render: poll_render_panes/animating must
+   not report is_running() as changed for immediate request_repaint(); update progress at 5–10
+   Hz, live draft at 10–15 Hz, final preview at 2–5 Hz, preferring notifications on a new
+   snapshot/checkpoint or request_repaint_after(100 ms); UI never waits on the GPU. (c) On
+   opening a Render Pane show the saved preview or a light draft, never auto-start a heavy full
+   render; full render runs by default only on the Render button. Freeze a snapshot of the
+   scene and camera for a result; when the document changes mark it Out of date. (d) Coalesce
+   camera movement requests, keep only the latest active request, and do not restart a heavy
+   full render after each settle (light draft while moving, full render only on stop/button per
+   owner decision); no restart storm. (e) Add tests/perf probes and measurements for continuous
+   full-speed rendering with no artificial delay, absent idle full-FPS repaint, no heavy
+   auto-start on pane open, Out of date on document change and coalesced movement, coverage of
+   viewport ≥30/60 FPS, UI frame p95 ≤33 ms, cancel ≤50 ms and GPU batch p95 Balanced ≤16 ms
+   where measurable; preserve Y54–Y62 fixes; update docs/performance.md and the task note.
+  Done: Per docs/research/render-performance-Y64-Y68.md Y64 P1 and owner decision: rendering
+   runs continuously at full speed with no Y63 duty-cycle pauses/throttling (render_gpu_load
+   defaults to 100, Advanced GPU load control removed with messages/ui-shots updated;
+   metadata/workspace remain compatible and recorded files still load); opening a Render Pane
+   shows a saved preview or light draft and never auto-starts a heavy full render (full render
+   by Render button, result tied to a frozen scene/camera snapshot and marked Out of date on
+   document change); camera movement is coalesced with no heavy full-render restart storm after
+   settle; progress refreshes 5–10 Hz, draft 10–15 Hz, final preview 2–5 Hz via new-snapshot
+   notifications or request_repaint_after(100 ms), and the UI never waits on the GPU (no
+   full-FPS repaint from is_running()); tests/probes and measured numbers cover continuous
+   full-speed rendering, absent idle repaint, no auto full-render and Out of date/coalescing,
+   with the acceptance targets viewport ≥30/60 FPS, UI frame p95 ≤33 ms, cancel ≤50 ms, GPU
+   batch p95 Balanced ≤16 ms; Y54–Y62 fixes preserved, docs/performance.md and note updated;
+   cargo xtask ci is green.
   `files: crates/final/src/gpu/mod.rs,crates/final/src/job.rs,crates/final/src/lib.rs,app/src/render_place.rs,app/src/main.rs,app/src/document.rs,crates/ui/src/render_page.rs,docs/performance.md,app/src/frame_tests.rs,app/src/ui_shots.rs`
+- `[ ]` **Y65** Adaptive GPU Batch Scheduler: bounded strips/tiles per sample with in-flight 1, adaptive batch sizing and cancellation per batch
+  Why: Expert analysis docs/research/render-performance-Y64-Y68.md (Y65 P1: Adaptive GPU Batch
+   Scheduler): one sample on a heavy scene is a single 2–4 s GPU dispatch/one queue.submit, so
+   GPU monopolizes the device and the compositor/UI starve; reducing sample count does not
+   limit per-batch latency and whole-sample duty-cycle pauses (Y63, removed by Y64) do not fix
+   the multi-second peaks. The sample must be broken into bounded GPU batches with one
+   in-flight batch and cancellation checks between batches.
+  Shape: Per docs/research/render-performance-Y64-Y68.md Y65: split one sample into bounded
+   strips/tiles with separate submits in crates/final/src/gpu/mod.rs; if a strip is still
+   heavy, split it further; do not submit all strips/tiles up front. Starting experiment
+   parameters: interactive batch 4–8 ms, balanced/background 8–16 ms, shrink threshold 20–25
+   ms, initial tile 64×64 px, in-flight batches 1, artificial pause 0 ms, cancellation check
+   after every batch. Adapt batch size from measured GPU time with min/max bounds and
+   smoothing; compare 4/8/16/32 ms variants and throughput; blocking poll is allowed only in
+   the worker (never UI); do not readback every tile; preserve global coordinates, seed,
+   accumulation, sample count and checkpoints; never publish a partially updated sample as
+   complete; check buffer alignment and uniform-update races; prefer the installed wgpu
+   per-submission completion mechanism and verify API signatures. Add tests for cancellation,
+   stale snapshots, accumulation correctness and tile seams; measure p50/p95/p99/max and
+   throughput and record in docs/performance.md and the task note. Keep Y54–Y62 fixes and Y64
+   changes intact.
+  Done: A heavy-scene sample runs as bounded adaptive batches with in-flight 1, zero artificial
+   pause, per-batch cancellation and no partial-sample publication;
+   image/seed/coordinates/accumulation/sample count/checkpoints are unchanged with no tile
+   seams; measured GPU batch p95 Balanced ≤16 ms, cancel latency ≤50 ms, throughput loss
+   without interaction ≤5–10%, viewport interaction ≥30/60 FPS and UI frame p95 ≤33 ms where
+   measurable, with p50/p95/p99/max timings in docs/performance.md and note; tests cover
+   cancel, stale snapshot, accumulation and seams; cargo xtask ci is green.
+  `files: crates/final/src/gpu/mod.rs,crates/final/src/gpu/layout.rs,crates/final/src/job.rs,crates/final/src/lib.rs,crates/final/src/device_tests.rs,app/src/render_place.rs,app/src/main.rs,app/src/frame_tests.rs,docs/performance.md,docs/research/render-performance-Y64-Y68.md`
+- `[ ]` **Y66** Persistent Render Worker: latest-wins queue, generation/revision checks, interactive/progressive/final states without restart storm
+  Why: Expert analysis docs/research/render-performance-Y64-Y68.md (Y66 P2: Persistent Render
+   Worker): live rendering currently recreates worker threads/jobs on camera movement or
+   settle, so a heavy full render restarts and old tasks can accumulate or publish stale
+   snapshots. A persistent worker with latest-wins scheduling and generation checks removes the
+   restart storm and keeps stale results out of the UI.
+  Shape: Per docs/research/render-performance-Y64-Y68.md Y66: replace recreated render worker
+   threads with one persistent render worker; use a latest-wins queue with
+   generation_id/scene_revision, check freshness at each batch boundary and again before
+   publishing a snapshot, and never accumulate stale tasks. States: opening the panel shows a
+   saved preview or Interactive Preview; after 600–1000 ms of stillness enter Progressive
+   Preview; new movement returns to Interactive Preview; Final Render is explicit and
+   cancelable; a scene/document change marks the picture Out of date. Define draft vs
+   explicitly requested final priority without starving either. Add tests for no restart storm,
+   stale-snapshot rejection and state transitions; preserve Y54–Y62 fixes and Y64/Y65 behavior;
+   record timings in docs/performance.md and the task note.
+  Done: One persistent render worker handles preview/draft/final work with
+   latest-wins/generation checks, no thread churn or stale snapshot publication; opening shows
+   preview/Interactive Preview, 600–1000 ms stillness enters Progressive Preview, movement
+   returns to Interactive Preview, final render is explicit/cancelable, scene changes mark Out
+   of date, and priorities do not starve draft or final; tests cover no restart storm and stale
+   snapshots; measured cancel ≤50 ms, 0 spontaneous full-render restarts, viewport interaction
+   ≥30/60 FPS and UI frame p95 ≤33 ms where measurable; docs/performance.md and note updated;
+   cargo xtask ci is green.
+  `files: app/src/render_place.rs,app/src/main.rs,app/src/document.rs,crates/final/src/job.rs,crates/final/src/gpu/mod.rs,crates/ui/src/render_page.rs,crates/ui/src/settings.rs,app/src/frame_tests.rs,docs/performance.md,docs/research/render-performance-Y64-Y68.md`
+- `[ ]` **Y67** GPU Scene Cache: profile reloads, cache by geometry/material/light/camera revisions with selective invalidation and zero BVH rebuild on camera rotation
+  Why: Expert analysis docs/research/render-performance-Y64-Y68.md (Y67 P2: GPU Scene Cache):
+   repeated geometry/BVH/pipeline/bind-group/texture uploads may be happening during live
+   rendering and camera movement; the analysis requires measuring what is re-uploaded/rebuilt
+   before assuming a fix, especially ensuring camera rotation does not rebuild the BVH.
+  Shape: Per docs/research/render-performance-Y64-Y68.md Y67: profile and measure repeated
+   uploads of geometry, BVH, pipelines, bind groups and textures across frames/renders before
+   claiming any reload is proven; make camera movement reuse the cached scene/BVH (camera
+   changes must not rebuild the BVH); cache resources keyed by independent revisions for
+   geometry, materials, lighting and camera; invalidate only the affected resources; add
+   measurements and tests proving camera rotation causes 0 BVH rebuilds and that
+   geometry/material/light changes invalidate only what changed; preserve Y54–Y62 fixes and
+   Y64–Y66 behavior; record findings/timings in docs/performance.md and the note.
+  Done: Profiling establishes what was actually re-uploaded/rebuilt; the GPU scene cache is
+   keyed by geometry/material/light/camera revisions with targeted invalidation so
+   rotating/moving the camera rebuilds the BVH 0 times and reuses pipelines/bind
+   groups/textures; unnecessary uploads are removed without changing rendered output; tests and
+   measured numbers (0 BVH rebuilds on camera rotation, throughput loss ≤5–10% where relevant)
+   are recorded in docs/performance.md and the note; cargo xtask ci is green.
+  `files: crates/final/src/gpu/mod.rs,crates/final/src/gpu/layout.rs,crates/final/src/job.rs,crates/final/src/lib.rs,crates/final/src/device_tests.rs,app/src/scene_build.rs,app/src/document.rs,docs/performance.md,docs/research/render-performance-Y64-Y68.md`
+- `[ ]` **Y68** Adaptive Interactive Preview: 320-480 px interactive, 480-960 px progressive and full-quality explicit final, with Interactive/Balanced/Maximum performance modes
+  Why: Expert analysis docs/research/render-performance-Y64-Y68.md (Y68 P3: Adaptive
+   Interactive Preview): a live pane currently renders one fixed heavy/full quality, so
+   interaction is slow on heavy scenes. Preview modes should adapt resolution/sample depth for
+   responsiveness while the explicit Final Render keeps full quality; Y63 GPU load percent is
+   replaced by explicit preview/performance modes.
+  Shape: Per docs/research/render-performance-Y64-Y68.md Y68: introduce three modes —
+   Interactive Preview 320–480 px, 1 sample with simplified computations/adaptive resolution;
+   Progressive Preview 480–960 px accumulating samples while the camera is still with a bounded
+   GPU budget; Final Render full resolution/quality started explicitly. Adapt resolution/ray
+   depth only for preview, never degrade the final image without owner agreement. Replace the
+   GPU load percentage setting with explicit performance modes: Interactive (target batch 4 ms,
+   up to 15 FPS preview), Balanced default (8 ms, up to 10 FPS), Maximum performance (32 ms, up
+   to 2 FPS); carry as workspace/view state with EN/RU messages and UI audit/ui-shots. Add
+   tests/measurements for mode transitions, preview resolution/accumulation and final quality
+   unchanged; preserve Y54–Y62 fixes and Y64–Y67 behavior; record criteria in
+   docs/performance.md and the note.
+  Done: Interactive Preview runs at 320–480 px/1 sample, Progressive Preview accumulates
+   480–960 px while still within a bounded GPU budget, and Final Render stays full
+   resolution/quality on explicit start (no preview degradation of final); performance modes
+   Interactive 4 ms/15 FPS, Balanced default 8 ms/10 FPS, Maximum 32 ms/2 FPS replace the GPU
+   load percentage as workspace/view state with EN/RU labels, tests and ui-shots; measured
+   viewport interaction ≥30/60 FPS, UI frame p95 ≤33 ms, cancel ≤50 ms, GPU batch p95 Balanced
+   ≤16 ms and 0 spontaneous full-render restarts where measurable; docs/performance.md and note
+   updated; cargo xtask ci is green.
+  `files: crates/final/src/gpu/mod.rs,crates/final/src/job.rs,crates/final/src/lib.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,crates/ui/src/settings.rs,crates/text/src/messages.rs,app/src/main.rs,app/src/ui_shots.rs,app/src/frame_tests.rs,docs/performance.md,docs/research/render-performance-Y64-Y68.md`
 
 ## Bugs
 
