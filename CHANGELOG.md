@@ -22,6 +22,10 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- The Render window's Advanced section gains a GPU load limit (10–100%, default 75%) that pauses between samples by duty cycle so a full render or live draft leaves the desktop responsive; 100% keeps the previous full-speed behaviour, and the limit is workspace/render state recorded in render metadata (Y63).
+
+- **File format:** Saved render pictures (PNG, PNG16 and TIFF16) whose embedded `z3l:render` metadata block is version 1 no longer report their render metadata to `z3l render-info` — this build reads and writes version 2, which adds the GPU load limit (Y63).
+
 - In the free view the camera aim cube now follows the cursor 1:1 during drag: the camera turns from its eye to face the pointed target and catches focus on the surface along the new aim ray in one undo entry, with Escape cancelling and the camera view's ring/cube unchanged (U237).
 
 - In authored-camera mode the Render window now renders the camera's own field and film aspect, matching the camera view's passepartout frame: Draft fit-to-window, Camera size, presets and manual width/height keep the camera aspect (for example 4500×3000 stays 3:2 instead of the window's 16:9) in both the full window and a live pane (Y61).
