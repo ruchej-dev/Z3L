@@ -7788,7 +7788,7 @@ impl Document {
                 ui.painter().with_clip_rect(area).rect_filled(area, 0.0, ui.visuals().extreme_bg_color);
             }
         }
-        self.paint_render_panes(ui, &regions, target_leaf);
+        self.paint_render_panes(ui, &regions, target_leaf, opacity);
         self.paint_view_camera_modes(ui, &regions);
         // The overlaid feedback is drawn per view, with that view's camera and rectangle, so a
         // camera glyph or a selection outline lands where its own pass drew the model. A piece in
@@ -8380,15 +8380,30 @@ impl Document {
         self.render_slot_mut(slot).start_draft(ctx, render_state, frame, camera, revision)
     }
 
-    /// Paints every live render pane of the current layout into its leaf's region (U219).
-    fn paint_render_panes(&mut self, ui: &mut egui::Ui, regions: &[(LeafId, egui::Rect)], active: LeafId) {
+    /// Paints every live render pane of the current layout into its leaf's region (U219), with its
+    /// compact view switcher above the control bar (U233).
+    fn paint_render_panes(
+        &mut self,
+        ui: &mut egui::Ui,
+        regions: &[(LeafId, egui::Rect)],
+        active: LeafId,
+        opacity: u32,
+    ) {
         let lang = ui::language(ui.ctx());
         let layout = self.layout.kind();
-        let panes: Vec<(LeafId, egui::Rect, PaneKey)> = regions
+        let panes: Vec<(LeafId, egui::Rect, PaneKey, Option<ui::display::OpeningView>, LeafContent)> = regions
             .iter()
             .filter_map(|(leaf, rect)| {
-                let content = self.layout.leaf(*leaf)?.content();
-                (content == LeafContent::Render).then_some((*leaf, *rect, PaneKey { layout, leaf: *leaf }))
+                let leaf_state = self.layout.leaf(*leaf)?;
+                let content = leaf_state.content();
+                let preset = self.layout.preset(*leaf);
+                (content == LeafContent::Render).then_some((
+                    *leaf,
+                    *rect,
+                    PaneKey { layout, leaf: *leaf },
+                    preset,
+                    content,
+                ))
             })
             .collect();
         if panes.is_empty() {
@@ -8396,7 +8411,8 @@ impl Document {
         }
         let mut places = std::mem::take(&mut self.render_panes);
         let mut actions = Vec::new();
-        for (leaf_id, rect, key) in panes {
+        let mut view_actions = Vec::new();
+        for (leaf_id, rect, key, preset, content) in panes {
             let place = places.entry(key).or_insert_with(|| {
                 let mut place = crate::render_place::RenderPlace::new();
                 place.set_mode(ui::render_page::PictureMode::Camera);
@@ -8435,9 +8451,32 @@ impl Document {
             if let Some(action) = ui::render_page::pane_show(ui, rect, id, leaf_id == active, page) {
                 actions.push((crate::render_place::RenderSlot::Pane(key), action));
             }
+            let switcher = ui::render_page::pane_layout(rect).switcher;
+            let view = view_cluster::RenderSwitcherView { layout, preset, content };
+            let switcher_id = ui.make_persistent_id(("render.switcher", key));
+            if let Some(action) =
+                view_cluster::render_switcher(ui, switcher, switcher_id, place.view_menu_open(), view, opacity)
+            {
+                view_actions.push((key, action));
+            }
         }
         self.render_panes = places;
         self.render_pane_actions.extend(actions);
+        for (key, action) in view_actions {
+            match action {
+                ClusterAction::SetLayout(kind) => self.set_layout(kind),
+                ClusterAction::SetPreset(preset) => {
+                    self.layout.set_active(key.leaf);
+                    self.apply_view_preset(preset);
+                }
+                ClusterAction::SetContent(content) => {
+                    self.layout.set_active(key.leaf);
+                    self.set_pane_content(key, content);
+                    self.scene.camera = self.active_view_camera();
+                }
+                _ => {}
+            }
+        }
     }
 
     /// The page arguments of one render place: cameras, lights, regions and environment (U219).

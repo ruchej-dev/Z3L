@@ -2049,6 +2049,12 @@ fn picture_navigation(
 /// The largest the pane's floating control bar grows, in points.
 pub(crate) const PANE_BAR_MAX_WIDTH: f32 = 680.0;
 
+/// The largest the compact view switcher above the control bar grows, in points.
+pub(crate) const PANE_SWITCHER_MAX_WIDTH: f32 = 280.0;
+
+/// The height of the compact view switcher band above the control bar (U233).
+pub(crate) const PANE_SWITCHER_HEIGHT: f32 = 32.0;
+
 /// Below this bar width the controls stack onto two centred rows (Y49).
 const PANE_BAR_COMPACT_WIDTH: f32 = 480.0;
 
@@ -2056,38 +2062,48 @@ const PANE_BAR_COMPACT_WIDTH: f32 = 480.0;
 const PANE_BAR_HEIGHT: f32 = 42.0;
 const PANE_COMPACT_BAR_HEIGHT: f32 = 78.0;
 
-/// The live render pane's two rectangles: the room the picture is fitted into and the floating
-/// control bar centred under it (Y49).
+/// The live render pane's three rectangles: the room the picture is fitted into, the compact view
+/// switcher and the floating control bar, each centred under the one above it (Y49, U233).
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct PaneLayout {
+pub struct PaneLayout {
     /// The picture, empty state and badges live here; the picture is centred and letterboxed in it.
-    pub(crate) room: egui::Rect,
+    pub room: egui::Rect,
+    /// The compact view switcher band clear above the control bar and below the room (U233).
+    pub switcher: egui::Rect,
     /// The compact control bar, centred horizontally in the leaf and clear of the room.
-    pub(crate) bar: egui::Rect,
+    pub bar: egui::Rect,
 }
 
 /// Lays out a live render pane in its leaf rectangle.
 ///
 /// The bar is capped at [`PANE_BAR_MAX_WIDTH`] and centred in the leaf so side panels that cover the
 /// leaf's edges never cover the controls; it stacks into two rows under [`PANE_BAR_COMPACT_WIDTH`].
-/// The picture room takes the rest above the bar, so the floating controls never sit on the image.
-pub(crate) fn pane_layout(area: egui::Rect) -> PaneLayout {
+/// The compact view switcher sits in a fixed band above the bar, and the picture room takes the rest
+/// above them both, so no floating control ever sits on the image (U233).
+pub fn pane_layout(area: egui::Rect) -> PaneLayout {
     let pad = theme::STEP * 2.0;
     let inner = area.shrink(pad);
     if !inner.is_positive() {
-        return PaneLayout { room: area, bar: area };
+        return PaneLayout { room: area, switcher: area, bar: area };
     }
     let width = inner.width().min(PANE_BAR_MAX_WIDTH);
     let compact = width < PANE_BAR_COMPACT_WIDTH;
     let wanted = if compact { PANE_COMPACT_BAR_HEIGHT } else { PANE_BAR_HEIGHT };
-    let height = wanted.min(inner.height() * 0.6);
+    let available = inner.height();
+    let height = wanted.min(available * 0.45);
+    let switcher_height = PANE_SWITCHER_HEIGHT.min(available * 0.2);
+    let gap = theme::STEP;
     let bar = egui::Rect::from_center_size(
         egui::pos2(area.center().x, inner.bottom() - height * 0.5),
         egui::vec2(width, height),
     );
-    let room_bottom = (bar.top() - theme::STEP).max(inner.top());
+    let switcher = egui::Rect::from_center_size(
+        egui::pos2(area.center().x, bar.top() - gap - switcher_height * 0.5),
+        egui::vec2(inner.width().min(PANE_SWITCHER_MAX_WIDTH), switcher_height),
+    );
+    let room_bottom = (switcher.top() - gap).max(inner.top());
     let room = egui::Rect::from_min_max(inner.min, egui::pos2(inner.right(), room_bottom));
-    PaneLayout { room, bar }
+    PaneLayout { room, switcher, bar }
 }
 
 /// The live render pane a viewport leaf can become: the render image fitted and letterboxed in the
@@ -5602,11 +5618,25 @@ mod tests {
             let layout = pane_layout(area);
             assert!(layout.room.is_positive(), "a positive picture room at {area:?}");
             assert!(layout.bar.is_positive(), "a positive control bar at {area:?}");
+            assert!(layout.switcher.is_positive(), "a positive view switcher at {area:?}");
             assert!((layout.bar.center().x - area.center().x).abs() < 1.0e-3, "the bar is centred at {area:?}");
+            assert!(
+                (layout.switcher.center().x - area.center().x).abs() < 1.0e-3,
+                "the switcher is centred at {area:?}"
+            );
             assert!(area.contains_rect(layout.room), "the room stays inside the leaf at {area:?}");
             assert!(area.contains_rect(layout.bar), "the bar stays inside the leaf at {area:?}");
+            assert!(area.contains_rect(layout.switcher), "the switcher stays inside the leaf at {area:?}");
             assert!(layout.bar.width() <= PANE_BAR_MAX_WIDTH + 1.0e-3, "the bar is capped at {area:?}");
-            assert!(layout.room.bottom() <= layout.bar.top() + 1.0e-3, "the bar never covers the room at {area:?}");
+            assert!(layout.switcher.width() <= PANE_SWITCHER_MAX_WIDTH + 1.0e-3, "the switcher is capped at {area:?}");
+            assert!(
+                layout.room.bottom() <= layout.switcher.top() + 1.0e-3,
+                "the switcher never covers the room at {area:?}"
+            );
+            assert!(
+                layout.switcher.bottom() <= layout.bar.top() + 1.0e-3,
+                "the switcher never covers the bar at {area:?}"
+            );
         }
         let wide = pane_layout(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 620.0)));
         let narrow = pane_layout(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 240.0)));

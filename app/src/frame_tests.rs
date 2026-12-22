@@ -1097,6 +1097,93 @@ fn the_render_button_turns_the_workspace_into_this_scene_s_render_place_and_back
 }
 
 #[test]
+fn a_render_pane_switcher_returns_to_scene_and_changes_layout_without_a_document_edit() {
+    // U233: a leaf showing a live render keeps its view-content switch and layout menu, and both
+    // are view state only — no document revision and no undo entry.
+    let mut harness = Harness::new("frame-render-switcher");
+    harness.settle();
+    let revision = harness.revision();
+    let undo_before = harness.app.tabs.active().session.can_undo();
+    harness.app.tabs.active_mut().set_active_content(crate::view_layout::LeafContent::Render);
+    harness.settle();
+    assert_eq!(
+        harness.app.tabs.active().layout.active_content(),
+        crate::view_layout::LeafContent::Render,
+        "the leaf is a live render pane"
+    );
+    // Several surfaces name Scene; the switcher's own button is the bottom one over the render
+    // pane, not the header's tab.
+    let scene = harness
+        .faces
+        .iter()
+        .rfind(|(role, name, _)| {
+            *role == egui::accesskit::Role::Button && name == Message::ViewContentScene.text(Lang::En)
+        })
+        .map(|(_, _, rect)| rect.center())
+        .expect("the render switcher draws its Scene choice");
+    harness.click(scene, egui::PointerButton::Primary);
+    harness.settle();
+    assert_eq!(
+        harness.app.tabs.active().layout.active_content(),
+        crate::view_layout::LeafContent::Scene,
+        "the switcher returns the render pane to the scene view"
+    );
+    assert_eq!(harness.revision(), revision, "switching content is view state");
+    assert_eq!(harness.app.tabs.active().session.can_undo(), undo_before, "and leaves no undo entry");
+
+    harness.app.tabs.active_mut().set_active_content(crate::view_layout::LeafContent::Render);
+    harness.settle();
+    let layout = harness
+        .faces
+        .iter()
+        .rfind(|(role, name, _)| *role == egui::accesskit::Role::Button && name == Message::Layout.text(Lang::En))
+        .map(|(_, _, rect)| rect.center())
+        .expect("the render switcher draws its Layout cell");
+    harness.click(layout, egui::PointerButton::Primary);
+    harness.settle();
+    harness.click(drawn_point(&harness, Message::LayoutTwoVertical.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+    assert_eq!(
+        harness.app.tabs.active().layout.kind(),
+        crate::view_layout::LayoutKind::TwoColumns,
+        "the layout menu changes the layout from a render pane"
+    );
+    assert_eq!(harness.revision(), revision, "changing layout is view state too");
+    assert_eq!(harness.app.tabs.active().session.can_undo(), undo_before, "and still no undo entry");
+
+    // A render pane also keeps its switcher in a split, and it works while the pane is not the
+    // active leaf: pressing Scene returns that leaf to the scene without changing the split.
+    let (first, second) = {
+        let document = harness.app.tabs.active();
+        let area = document.scene_rect().expect("the workspace laid out the views");
+        let mut ids = document.layout.regions(area).into_iter().map(|(leaf, _)| leaf);
+        (ids.next().expect("first view"), ids.next().expect("second view"))
+    };
+    let key = crate::view_layout::PaneKey { layout: crate::view_layout::LayoutKind::TwoColumns, leaf: first };
+    harness.app.tabs.active_mut().set_pane_content(key, crate::view_layout::LeafContent::Render);
+    harness.app.tabs.active_mut().layout.set_active(second);
+    harness.settle();
+    let left_scene = harness
+        .faces
+        .iter()
+        .rfind(|(role, name, rect)| {
+            *role == egui::accesskit::Role::Button
+                && name == Message::ViewContentScene.text(Lang::En)
+                && rect.center().x < screen().center().x
+                && rect.center().y > screen().center().y
+        })
+        .map(|(_, _, rect)| rect.center())
+        .expect("the inactive render pane still draws its Scene switch");
+    harness.click(left_scene, egui::PointerButton::Primary);
+    harness.settle();
+    let document = harness.app.tabs.active();
+    assert_eq!(document.layout.leaf(first).map(|leaf| leaf.content()), Some(crate::view_layout::LeafContent::Scene));
+    assert_eq!(document.layout.kind(), crate::view_layout::LayoutKind::TwoColumns, "the split stays");
+    assert_eq!(document.layout.active(), first, "pressing a pane's switch makes that pane active");
+    assert_eq!(harness.revision(), revision, "the split switch writes no document");
+}
+
+#[test]
 fn a_live_render_pane_settings_button_opens_the_full_render_place() {
     // Y49: the live pane's compact bar carries the gear to the full Render place instead of
     // duplicating the full settings in the preview leaf.
