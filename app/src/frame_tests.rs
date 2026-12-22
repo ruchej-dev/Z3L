@@ -10262,11 +10262,17 @@ fn aim_cube_point(harness: &Harness, camera: Id) -> egui::Pos2 {
 }
 
 #[test]
-fn the_free_view_draws_the_aim_marker_for_the_selected_or_active_camera_only() {
-    // U236: in the ordinary/free view the selected camera shows its aim-target cube, ray and live
-    // label; clearing selection hides it unless that camera is the document's active render camera.
+fn the_free_view_draws_the_aim_marker_only_for_a_selected_camera() {
+    // U242: in the ordinary/free view the selected camera shows its aim-target cube, ray and live
+    // label; clearing selection, selecting another node or only marking the camera active hides it
+    // and leaves no draggable handle.
     let mut project = testkit::sample_project();
     let root = project.root().id();
+    let other = project
+        .query(&model::NodeQuery::any().with_kind(model::StructuralKind::Panel))
+        .into_iter()
+        .next()
+        .expect("the sample scene has a non-camera node");
     let placement = model::Placement::new(geom::DVec3::new(0.0, 0.0, 1_000.0), geom::DQuat::IDENTITY)
         .expect("a camera above the origin");
     let camera = project.add_camera(root, "Camera", placement, model::CameraProjection::DEFAULT).expect("a camera");
@@ -10285,7 +10291,18 @@ fn the_free_view_draws_the_aim_marker_for_the_selected_or_active_camera_only() {
     let session = engine::Session::with_directory(project, testkit::sample_catalog());
     let mut harness = Harness::with_session("frame-free-aim-marker", session);
     harness.settle();
-    assert_eq!(focus_label_count(&harness), 0, "no selected or active camera draws no marker");
+    assert_eq!(focus_label_count(&harness), 0, "no selected camera draws no free-view marker");
+    let cube = aim_cube_point(&harness, camera);
+    let before =
+        crate::scene_build::camera_by_id(harness.app.tabs.active().session.project(), camera).expect("the camera");
+    harness.press_at(cube, egui::PointerButton::Primary);
+    harness.run(vec![egui::Event::PointerMoved(cube + egui::vec2(24.0, 0.0))]);
+    harness.release_at(cube + egui::vec2(24.0, 0.0), egui::PointerButton::Primary);
+    harness.settle();
+    let after =
+        crate::scene_build::camera_by_id(harness.app.tabs.active().session.project(), camera).expect("the camera");
+    assert_eq!(after.forward(), before.forward(), "an unselected free-view marker takes no drag");
+    assert_eq!(after.focus(), before.focus(), "and writes no focus");
 
     harness.app.tabs.active_mut().editor.select_nodes(vec![camera]);
     harness.settle();
@@ -10293,19 +10310,93 @@ fn the_free_view_draws_the_aim_marker_for_the_selected_or_active_camera_only() {
     let cube = aim_cube_point(&harness, camera);
     assert!(harness.scene().contains(cube), "the selected camera marker is inside the viewport");
 
-    // Clearing the selection removes the marker when this camera is not the active one.
+    // Selecting another node or clearing the selection removes the marker and its hit target.
+    harness.app.tabs.active_mut().editor.select_nodes(vec![other]);
+    harness.settle();
+    assert_eq!(focus_label_count(&harness), 0, "selecting another node removes the free-view marker");
     harness.app.tabs.active_mut().editor.select_nodes(Vec::new());
     harness.settle();
     assert_eq!(focus_label_count(&harness), 0, "clearing the selection removes the free-view marker");
 
-    // Marking the camera active gives it the marker without selection; a selected other node
-    // still leaves the active render camera marked, while no camera active/selected marks nothing.
+    // Marking the camera active is not selection: it still shows no marker and no handle.
     let active_session = engine::Session::with_directory(active_project, testkit::sample_catalog());
     let mut active_harness = Harness::with_session("frame-active-aim-marker", active_session);
     active_harness.settle();
-    assert_eq!(focus_label_count(&active_harness), 1, "the active render camera draws its free-view aim marker");
+    assert_eq!(
+        focus_label_count(&active_harness),
+        0,
+        "the active render camera without selection draws no free-view aim marker"
+    );
     let active_cube = aim_cube_point(&active_harness, camera);
-    assert!(active_harness.scene().contains(active_cube), "and its marker is the same aim cube on screen");
+    let before_active =
+        crate::scene_build::camera_by_id(active_harness.app.tabs.active().session.project(), camera).expect("camera");
+    active_harness.press_at(active_cube, egui::PointerButton::Primary);
+    active_harness.run(vec![egui::Event::PointerMoved(active_cube + egui::vec2(24.0, 0.0))]);
+    active_harness.release_at(active_cube + egui::vec2(24.0, 0.0), egui::PointerButton::Primary);
+    active_harness.settle();
+    let after_active =
+        crate::scene_build::camera_by_id(active_harness.app.tabs.active().session.project(), camera).expect("camera");
+    assert_eq!(after_active.forward(), before_active.forward(), "an active but unselected camera takes no drag");
+    assert_eq!(after_active.focus(), before_active.focus(), "and writes no focus");
+}
+
+#[test]
+fn the_camera_view_draws_its_target_marker_only_while_that_camera_is_selected() {
+    // U242: a view looking through an authored camera shows the focus marker and takes its handles
+    // only while that camera is selected; clearing selection or selecting another node hides it and
+    // turning the view still leaves the U213 passepartout frame in place.
+    let (mut harness, camera) = still_life_camera_harness("frame-camera-marker-selected-only");
+    let rect = harness.scene();
+    let centre = rect.center();
+    assert_eq!(focus_label_count(&harness), 1, "the selected look-through camera draws one marker");
+    let camera_size = harness.app.tabs.active().session.project().camera(camera).expect("the camera").size();
+    assert!(
+        crate::scene_gizmo::camera_render_frame(rect, camera_size).is_some(),
+        "the U213 camera view keeps its dashed passepartout frame with the marker"
+    );
+
+    // Clear the selection: the marker vanishes and a drag on the old cube turns nothing.
+    harness.app.tabs.active_mut().editor.select_nodes(Vec::new());
+    harness.settle();
+    assert_eq!(focus_label_count(&harness), 0, "deselecting the camera removes the look-through marker");
+    let before =
+        crate::scene_build::camera_by_id(harness.app.tabs.active().session.project(), camera).expect("the camera");
+    let before_revision = harness.revision();
+    harness.press_at(centre, egui::PointerButton::Primary);
+    harness.run(vec![egui::Event::PointerMoved(centre + egui::vec2(24.0, 0.0))]);
+    harness.release_at(centre + egui::vec2(24.0, 0.0), egui::PointerButton::Primary);
+    harness.settle();
+    let after =
+        crate::scene_build::camera_by_id(harness.app.tabs.active().session.project(), camera).expect("the camera");
+    assert_eq!(after.forward(), before.forward(), "an unselected look-through marker takes no drag");
+    assert_eq!(harness.revision(), before_revision, "and writes nothing");
+    assert_eq!(
+        harness.app.tabs.active().layout.active_camera_mode(),
+        crate::view_layout::CameraMode::Authored(camera),
+        "the view still looks through the camera"
+    );
+    assert!(
+        crate::scene_gizmo::camera_render_frame(harness.scene(), camera_size).is_some(),
+        "and the passepartout frame stays"
+    );
+
+    // Selecting another node keeps the marker hidden; selecting the camera again brings it back.
+    let other = harness
+        .app
+        .tabs
+        .active()
+        .session
+        .project()
+        .query(&model::NodeQuery::any().with_kind(model::StructuralKind::Panel))
+        .into_iter()
+        .next()
+        .expect("the still life has a panel");
+    harness.app.tabs.active_mut().editor.select_nodes(vec![other]);
+    harness.settle();
+    assert_eq!(focus_label_count(&harness), 0, "selecting another node keeps the look-through marker hidden");
+    harness.app.tabs.active_mut().editor.select_nodes(vec![camera]);
+    harness.settle();
+    assert_eq!(focus_label_count(&harness), 1, "selecting the camera again restores its marker");
 }
 
 #[test]
