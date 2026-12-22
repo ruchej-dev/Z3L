@@ -489,20 +489,32 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    that in reality would cause a defect or make the furniture impossible to build. Existing
    session.inspect()/crates/engine/src/inspect.rs (BodyOverlap, CoplanarFaces, FastenFit,
    Connection* and others) and the U243 Findings panel must be extended and deepened, not
-   duplicated.
+   duplicated. Owner note: the program already has the tool for this — object contact/overlap
+   control — so the finder must reuse the existing contact port and geometric shapes instead of
+   building a second collision engine.
   Shape: SPEC-FIRST: first write and show the owner a specification in plan/notes/U248.md and
-   WAIT for approval before code. Define the complete set of checked solids (panels with
-   contour/thickness, primitives/meshes/imported bodies, hardware/instances, handles,
-   fasteners) and an exact volume-intersection test (not just AABB; triangles/meshes/BVH or
-   exact contours, touching vs penetration tolerances, penetration depth/volume/intersection
-   points). Define intended-construction semantics: subtract declared
-   milling/drilling/grooves/cutouts/contours from the panel body, allow fastener seating
-   (leg/screw/dowel in a hole/bore) by hardware type and geometry, but forbid the handle/plate
-   body intersecting the panel body without matching milling/cutout; check hardware-hardware,
-   fastener-fastener and body-body/panel-panel (a joint contact is legal, mutual penetration is
-   an error; area coplanarity is a warning or error). Include assembly/real-build checks
-   (out-of-envelope, inaccessible or blocked holes, impossible installation) — state the MVP
-   and what is deferred. New Finding codes carry severity Error/Warning, blamed nodes, readable
+   WAIT for approval before code. REUSE THE EXISTING CONTACT PORT AND SHAPES, not a second
+   engine: build on `geom::Contact` and `geom::overlap` (`crates/geom/src/contact.rs`),
+   `crates/model/src/project/contact_shape.rs`
+   (`ShapeProvider::panel_shape`/`constructive_shape`, `node_shape`, `body_shape`,
+   `box_between`, `shape_beyond_box`), `Project::parts_overlap_with`, `move_query::measured`
+   and `resting_conflict` in `crates/model/src/project/move_query.rs`, and contact
+   planes/attach in `contact_cmds.rs`; extend `ShapeProvider` and the measured shapes so a
+   panel body subtracts its declared milling/drilling/grooves/cutouts and hardware exposes its
+   installation geometry, while touching vs penetration uses the same tolerances, and the
+   findings in `inspect.rs` call this same port/function rather than their own AABB heuristic.
+   Define the complete set of checked solids (panels with contour/thickness,
+   primitives/meshes/imported bodies, hardware/instances, handles, fasteners) and the exact
+   volume-intersection test (not just AABB; triangles/meshes/BVH or exact contours, touching vs
+   penetration tolerances, penetration depth/volume/intersection points). Define
+   intended-construction semantics: subtract declared milling/drilling/grooves/cutouts/contours
+   from the panel body, allow fastener seating (leg/screw/dowel in a hole/bore) by hardware
+   type and geometry, but forbid the handle/plate body intersecting the panel body without
+   matching milling/cutout; check hardware-hardware, fastener-fastener and
+   body-body/panel-panel (a joint contact is legal, mutual penetration is an error; area
+   coplanarity is a warning or error). Include assembly/real-build checks (out-of-envelope,
+   inaccessible or blocked holes, impossible installation) — state the MVP and what is
+   deferred. New Finding codes carry severity Error/Warning, blamed nodes, readable
    description, penetration depth/coords, and suggested fixes (Plan/Build with confirmation, no
    document mutation). Determinism and performance (BVH/spatial acceleration), limits;
    hardware/installation geometry missing from the model goes into questions for the owner with
@@ -513,14 +525,15 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    hardware-hardware; tolerances/contact; 0 document mutations; EN/RU messages, both-theme
    ui-shots, docs/domain, ADR if needed, cargo xtask ci green.
   Done: The owner-approved U248 specification is recorded in plan/notes/U248.md before any
-   code; the implementation extends session.inspect()/Findings with exact solid collision and
-   buildability findings for panels, bodies and hardware using declared machining allowances
-   and fastener seating rules, depth/coords, severity and suggested fixes without mutating the
-   document; panel-panel joint contact and intended fixings pass while unintended handle/panel
-   or body intersections fail; tests cover all listed cases, deterministic performance limits
-   and 0 mutations; EN/RU messages, ui-shots, docs/domain, any ADR and cargo xtask ci are
-   green.
-  `files: crates/engine/src/inspect.rs,crates/engine/src/diagnostics.rs,crates/engine/src/session.rs,crates/model/src,crates/mesh/src,crates/kernel/src,app/src/chat.rs,crates/mcp/src/reads.rs,crates/text/src/messages.rs,app/src/ui_shots.rs,docs/domain,plan/notes`
+   code; the implementation extends session.inspect()/Findings on the existing contact port and
+   ShapeProvider measured shapes (no second collision engine or AABB heuristic) with exact
+   solid collision and buildability findings for panels, bodies and hardware using declared
+   machining allowances and fastener seating rules, depth/coords, severity and suggested fixes
+   without mutating the document; panel-panel joint contact and intended fixings pass while
+   unintended handle/panel or body intersections fail; tests cover all listed cases,
+   deterministic performance limits and 0 mutations; EN/RU messages, ui-shots, docs/domain, any
+   ADR and cargo xtask ci are green.
+  `files: crates/engine/src/inspect.rs,crates/engine/src/diagnostics.rs,crates/engine/src/session.rs,crates/model/src,crates/geom/src,crates/mesh/src,crates/kernel/src,app/src/chat.rs,crates/mcp/src/reads.rs,crates/text/src/messages.rs,app/src/ui_shots.rs,docs/domain,plan/notes`
 
 ## Bugs
 
