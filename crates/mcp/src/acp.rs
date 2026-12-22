@@ -208,6 +208,9 @@ enum Waiting {
 pub struct Acp {
     events: Sender<Event>,
     answers: Receiver<Result<Reply, BackendError>>,
+    /// The sender end of the same answer channel, so a request refused before reaching the process
+    /// (an image attachment this backend does not carry) is answered like any other failure (J38).
+    outbox: Sender<Result<Reply, BackendError>>,
     /// The answer taken out of the channel by a `waiting` question, kept for `take`.
     peeked: std::sync::Mutex<Option<Result<Reply, BackendError>>>,
     worker: Option<JoinHandle<()>>,
@@ -234,13 +237,14 @@ impl Acp {
     pub fn with_spawner(spawner: Box<dyn Spawner>) -> Self {
         let (events, inbox) = mpsc::channel();
         let (outbox, answers) = mpsc::channel();
+        let keep = outbox.clone();
         let server = mcp_server();
         let asks = events.clone();
         let worker = std::thread::Builder::new().name("z3l-acp".to_owned()).spawn(move || {
             let mut driver = Driver::new(spawner, asks, outbox, server);
             driver.run(inbox);
         });
-        Self { events, answers, peeked: std::sync::Mutex::new(None), worker: worker.ok() }
+        Self { events, answers, outbox: keep, peeked: std::sync::Mutex::new(None), worker: worker.ok() }
     }
 
     /// Sends one event to the worker, which is the only thing this side does to the process.
@@ -270,6 +274,15 @@ impl Acp {
 
 impl ChatBackend for Acp {
     fn ask(&mut self, transcript: &Conversation) {
+        // Image attachments are not carried by this wire: the process would receive only the text
+        // and silently miss the picture, so it is refused plainly instead (J38).
+        if !transcript.last_person_images().is_empty() {
+            let _ = self.outbox.send(Err(BackendError::new(
+                "this agent process backend does not accept image attachments: remove the images or use an \
+                 OpenAI-compatible endpoint whose model accepts images",
+            )));
+            return;
+        }
         // The agent is told the message, not the history: ACP's own conversation lives in the
         // process, which is the point of this backend (ADR 0230).
         let said = transcript
@@ -1115,6 +1128,26 @@ mod tests {
             "the words after the program are its arguments, and the spacing is the typist's"
         );
         assert_eq!(Program::parse("   "), None, "an empty line is no agent process at all");
+    }
+
+    #[test]
+    fn an_attached_image_is_refused_with_a_clear_sentence_before_the_process_is_asked() {
+        let (spawner, _seen) = process(|_peer| {});
+        let mut backend = Acp::with_spawner(Box::new(spawner));
+        let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+        bytes.extend_from_slice(&13u32.to_be_bytes());
+        bytes.extend_from_slice(b"IHDR");
+        bytes.extend_from_slice(&32u32.to_be_bytes());
+        bytes.extend_from_slice(&24u32.to_be_bytes());
+        bytes.extend_from_slice(&[8, 6, 0, 0, 0]);
+        let image = crate::ImageAttachment::from_bytes("shot.png", bytes).expect("a PNG");
+        let mut conversation = Conversation::new();
+        conversation.push_with_images(Speaker::Person, "look", &[image]).expect("one image");
+        backend.ask(&conversation);
+        let answer = backend.take().expect("the refusal is immediate");
+        let error = answer.expect_err("the process backend refuses images");
+        assert!(error.sentence().contains("image attachments"), "{}", error.sentence());
+        assert!(error.sentence().contains("OpenAI-compatible"), "and names the alternative: {}", error.sentence());
     }
 
     #[test]

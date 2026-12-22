@@ -3036,6 +3036,21 @@ messages! {
     AssistantUiAction = ["Assistant: {}", "Ассистент: {}"],
     AssistantPlaceholder = ["Ask for a change, or ask what is in the scene", "Попросите изменить изделие или спросите, что в сцене"],
     AssistantSend = ["Send", "Отправить"],
+    AssistantAttach = ["Attach image", "Прикрепить изображение"],
+    AssistantAttachHint = [
+        "Attach PNG, JPEG or WebP images to this message",
+        "Прикрепить изображения PNG, JPEG или WebP к сообщению"
+    ],
+    AssistantAttachmentFiles = ["PNG, JPEG and WebP images", "Изображения PNG, JPEG и WebP"],
+    AssistantAttachmentRemove = ["Remove image", "Убрать изображение"],
+    AssistantAttachmentLimit = [
+        "A message may carry at most {} images",
+        "К сообщению можно прикрепить не больше {} изображений"
+    ],
+    RefusalAssistantAttachUnsupported = [
+        "This backend does not accept images; remove them or switch to a vision model",
+        "Этот backend не принимает изображения; уберите их или выберите модель со зрением"
+    ],
     AssistantStop = ["Stop", "Остановить"],
     AssistantPlanMode = ["Plan", "План"],
     AssistantBuildMode = ["Build", "Сборка"],

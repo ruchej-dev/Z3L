@@ -146,7 +146,12 @@ The `scene.json` entry is the envelope:
 - selection, hover, open containers, viewport navigation, grid, shading, projection and the work
   plane;
 - window layout, panel sizes, the list of recently opened files;
-- credentials, endpoints, conversations and any assistant state.
+- credentials, endpoints, conversations and any assistant state. Chat image attachments live only
+  in the turn and its request: the prompt allows up to four PNG, JPEG or WebP files of at most 8 MiB
+  each and 4096 pixels a side, sent to an OpenAI-compatible endpoint as base64 `image_url` data URLs;
+  the agent-process (ACP) backend refuses attachments plainly, and a model or endpoint that cannot
+  read images answers with its own refusal. Nothing of an image enters the scene file, undo history,
+  repository or log (J38).
 
 ## 5. Loading
 

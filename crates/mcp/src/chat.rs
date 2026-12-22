@@ -32,6 +32,7 @@ use serde_json::{Value, json};
 use text::{Lang, Message};
 use thiserror::Error;
 
+use crate::attachment::{AttachmentError, ImageAttachment, MAX_ATTACHMENTS};
 use crate::tools::{Answer, TOOL_BATCH};
 
 /// The tool a model calls to make one batch of changes.
@@ -152,6 +153,9 @@ pub struct Conversation {
     /// It is an index and not a flag because a tool line may be drawn between two pieces of text:
     /// the piece after it starts a line of its own, and the one before it keeps the text it had.
     open: Option<usize>,
+    /// The images of the last person message, for a backend that speaks its own protocol and reads
+    /// only the latest message (J38). The wire messages carry their own copies.
+    last_person_images: Vec<ImageAttachment>,
 }
 
 impl Conversation {
@@ -166,6 +170,58 @@ impl Conversation {
         self.messages.push(message_of(speaker, &text));
         self.lines.push(Line { speaker, text });
         self.open = None;
+        if speaker == Speaker::Person {
+            self.last_person_images.clear();
+        }
+    }
+
+    /// Adds one person message with optional image attachments (J38).
+    ///
+    /// Text-only messages keep the string content of [`Self::push`]. A message with images becomes
+    /// one multimodal user message: a text part when there is text, then one `image_url` part per
+    /// attachment as a data URL, which is the OpenAI-compatible wire's own shape. The transcript
+    /// line names the attachments so the person sees what was sent, and the bytes never enter a
+    /// document, the history or a log.
+    pub fn push_with_images(
+        &mut self,
+        speaker: Speaker,
+        text: impl Into<String>,
+        images: &[ImageAttachment],
+    ) -> Result<(), AttachmentError> {
+        let text = text.into();
+        if images.is_empty() || speaker != Speaker::Person {
+            self.push(speaker, text);
+            return Ok(());
+        }
+        if images.len() > MAX_ATTACHMENTS {
+            return Err(AttachmentError::TooMany);
+        }
+        let mut parts = Vec::with_capacity(images.len().saturating_add(1));
+        if !text.trim().is_empty() {
+            parts.push(json!({ "type": "text", "text": text }));
+        }
+        for image in images {
+            parts.push(json!({
+                "type": "image_url",
+                "image_url": { "url": image.data_url() },
+            }));
+        }
+        self.messages.push(json!({ "role": "user", "content": parts }));
+        let names: Vec<&str> = images.iter().map(|image| image.name.as_str()).collect();
+        let line = if text.trim().is_empty() {
+            format!("[images: {}]", names.join(", "))
+        } else {
+            format!("{text}\n[images: {}]", names.join(", "))
+        };
+        self.lines.push(Line { speaker, text: line });
+        self.open = None;
+        self.last_person_images = images.to_vec();
+        Ok(())
+    }
+
+    /// The images attached to the latest person message, empty for a text-only message.
+    pub fn last_person_images(&self) -> &[ImageAttachment] {
+        &self.last_person_images
     }
 
     /// Adds one line the panel draws and the history does not carry.
@@ -262,6 +318,7 @@ impl Conversation {
         self.messages.clear();
         self.brief.clear();
         self.open = None;
+        self.last_person_images.clear();
     }
 
     /// Whether the conversation holds nothing yet.
@@ -1150,6 +1207,89 @@ pub(crate) mod tests {
             conversation.lines().last().map(|line| line.text.as_str()),
             Some(Message::AssistantStoppedLine.text(Lang::En))
         );
+    }
+
+    fn sample_image() -> ImageAttachment {
+        let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+        bytes.extend_from_slice(&13u32.to_be_bytes());
+        bytes.extend_from_slice(b"IHDR");
+        bytes.extend_from_slice(&320u32.to_be_bytes());
+        bytes.extend_from_slice(&240u32.to_be_bytes());
+        bytes.extend_from_slice(&[8, 6, 0, 0, 0]);
+        ImageAttachment::from_bytes("shot.png", bytes).expect("a PNG")
+    }
+
+    /// A scripted backend that keeps what it was asked, so a test sees the transcript the wire sees.
+    #[derive(Debug)]
+    struct Capturing {
+        seen: std::sync::Arc<std::sync::Mutex<Vec<Conversation>>>,
+    }
+
+    impl ChatBackend for Capturing {
+        fn ask(&mut self, transcript: &Conversation) {
+            if let Ok(mut seen) = self.seen.lock() {
+                seen.push(transcript.clone());
+            }
+        }
+
+        fn take(&mut self) -> Option<Result<Reply, BackendError>> {
+            Some(Ok(Reply::saying("I see it")))
+        }
+    }
+
+    #[test]
+    fn a_person_message_with_an_image_is_multimodal_and_keeps_its_transcript_chip() {
+        let mut conversation = Conversation::new();
+        conversation.push_with_images(Speaker::Person, "look", &[sample_image()]).expect("one image attaches");
+        let message = conversation.messages().first().expect("the user message");
+        assert_eq!(message["role"], "user");
+        let parts = message["content"].as_array().expect("content parts");
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0]["text"], "look");
+        assert_eq!(parts[1]["type"], "image_url");
+        assert!(
+            parts[1]["image_url"]["url"].as_str().is_some_and(|url| url.starts_with("data:image/png;base64,")),
+            "the wire carries a data URL"
+        );
+        assert!(conversation.lines()[0].text.contains("[images: shot.png]"), "{:?}", conversation.lines());
+        assert_eq!(conversation.last_person_images().len(), 1);
+
+        conversation.push(Speaker::Person, "plain text");
+        assert!(conversation.last_person_images().is_empty(), "a text-only message clears the last images");
+        assert!(conversation.messages().last().is_some_and(|m| m["content"].is_string()));
+    }
+
+    #[test]
+    fn a_scripted_backend_receives_the_attached_image_when_asked() {
+        let (mut session, _panel) = session();
+        let scope = session.edit_scope();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut backend = Capturing { seen: std::sync::Arc::clone(&seen) };
+        let mut conversation = Conversation::new();
+        conversation.push_with_images(Speaker::Person, "what is this?", &[sample_image()]).expect("one image attaches");
+        let mut turn = Turn::new();
+        drive(&mut turn, &mut backend, &mut conversation, &mut session, scope, 3);
+        assert!(turn.is_done());
+        let captured = seen.lock().expect("the backend saw the transcript").clone();
+        assert!(!captured.is_empty(), "the backend was asked");
+        let message = captured[0].messages().first().expect("the user message");
+        let parts = message["content"].as_array().expect("multimodal parts");
+        assert_eq!(parts[1]["type"], "image_url");
+        assert!(
+            parts[1]["image_url"]["url"].as_str().is_some_and(|url| url.contains("data:image/png;base64,")),
+            "the backend received the encoded image"
+        );
+        assert_eq!(conversation.lines().last().map(|line| line.text.as_str()), Some("I see it"));
+    }
+
+    #[test]
+    fn too_many_images_are_refused_with_a_readable_sentence() {
+        let images: Vec<ImageAttachment> = (0..=MAX_ATTACHMENTS).map(|_| sample_image()).collect();
+        let mut conversation = Conversation::new();
+        let error = conversation.push_with_images(Speaker::Person, "too many", &images).expect_err("refused");
+        assert_eq!(error, AttachmentError::TooMany);
+        assert!(error.to_string().contains("at most"), "{error}");
+        assert!(conversation.messages().is_empty(), "nothing reached the wire");
     }
 
     #[test]

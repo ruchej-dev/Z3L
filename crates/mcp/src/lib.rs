@@ -52,11 +52,14 @@ pub mod tools;
 
 use std::fmt;
 
+mod attachment;
+
 use model::Project;
 use rmcp::ServerHandler;
 use tokio::io::{AsyncRead, AsyncWrite};
 
 pub use acp::{Acp, PROTOCOL_VERSION, Program, Scripted as ScriptedProcess, Spawner, Started};
+pub use attachment::{AttachmentError, ImageAttachment, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENT_SIDE, MAX_ATTACHMENTS};
 pub use channel::{Answering, BridgeError, Call, Channel, ChannelError, Mailbox, Pending, Wake, bridge, queued};
 pub use chat::{
     BATCH_TOOL, BackendError, CHECKLIST_TOOL, ChatBackend, Conversation, Line, Reply, Scripted, Speaker, ToolCall,

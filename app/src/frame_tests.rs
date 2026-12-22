@@ -9539,6 +9539,94 @@ fn the_panel_draws_the_conversation_of_the_tab_in_front() {
     assert!(!harness.drew("the second scene's answer"));
 }
 
+/// Writes a minimal valid PNG header and returns its path inside a scratch folder (J38).
+fn chat_image_file(name: &str, width: u32, height: u32) -> std::path::PathBuf {
+    let folder = testkit::scratch_dir("frame-chat-attach-image");
+    let path = folder.join(name);
+    let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+    bytes.extend_from_slice(&13u32.to_be_bytes());
+    bytes.extend_from_slice(b"IHDR");
+    bytes.extend_from_slice(&width.to_be_bytes());
+    bytes.extend_from_slice(&height.to_be_bytes());
+    bytes.extend_from_slice(&[8, 6, 0, 0, 0]);
+    std::fs::write(&path, bytes).expect("the scratch PNG is written");
+    path
+}
+
+#[test]
+fn the_assistant_attaches_a_picked_image_removes_nothing_from_the_document_and_sends_it() {
+    // J38: the paperclip button asks the file manager, the answer becomes a removable chip above
+    // the field, and sending sends the multimodal message with no document revision or undo entry.
+    let (mut harness, panel) = chat_fixture("frame-chat-attach");
+    harness.app.assistant_open = true;
+    harness.app.chat_mut().backend = Some(Box::new(mcp::Scripted::new(vec![mcp::Reply::saying("I see it")])));
+    let before = harness.revision();
+    harness.settle();
+
+    let attach = harness.face(Message::AssistantAttach.text(Lang::En)).expect("the attach button is published");
+    harness.click(attach, egui::PointerButton::Primary);
+    assert_eq!(harness.app.picker.produced(), 1, "the paperclip asks the file manager once");
+    let path = chat_image_file("cabinet.png", 32, 24);
+    assert!(harness.app.picker.answer(Some(path.clone())));
+    harness.frame();
+    harness.settle();
+    assert_eq!(harness.app.chat().attachments().len(), 1, "the picked image is an attachment chip");
+    assert!(harness.drew("cabinet.png (32 x 24)"), "the chip names the file and its size: {:?}", harness.drawn);
+    let remove = harness.text_rect("×").center();
+    harness.click(remove, egui::PointerButton::Primary);
+    assert!(harness.app.chat().attachments().is_empty(), "the chip's cross removes the attachment");
+    harness.app.attach_chat_path(&path);
+    harness.settle();
+
+    // Sending with only the attachment is allowed and carries a multimodal content part.
+    harness.app.send_chat(String::new(), Lang::En);
+    drive_turn(&mut harness, 24);
+    assert!(harness.app.chat().attachments().is_empty(), "a sent attachment leaves the input");
+    let line = harness.app.chat().conversation.lines().first().expect("the person line");
+    assert!(line.text.contains("[images: cabinet.png]"), "the transcript names the attachment: {}", line.text);
+    let message = harness.app.chat().conversation.messages().first().expect("the wire message");
+    let parts = message["content"].as_array().expect("multimodal content");
+    assert_eq!(parts[0]["type"], "image_url");
+    assert!(
+        parts[0]["image_url"]["url"].as_str().is_some_and(|url| url.starts_with("data:image/png;base64,")),
+        "the wire carries the image as a data URL"
+    );
+    assert_eq!(harness.revision(), before, "attaching and sending a picture writes no document");
+    assert_eq!(panel_name(&harness, panel).as_deref(), Some("Side"), "the document is untouched");
+    harness.app.tabs.active_mut().session.undo().expect("the fixture creation is still the only entry");
+    assert!(panel_name(&harness, panel).is_none(), "sending an attachment left no undo entry");
+}
+
+#[test]
+fn a_bad_attachment_is_a_readable_refusal_and_a_full_list_refuses_the_next_one() {
+    // J38: malformed files and a fifth image are refused in sentences the panel shows, and nothing
+    // leaks into the document.
+    let (mut harness, _panel) = chat_fixture("frame-chat-attach-bad");
+    harness.app.assistant_open = true;
+    let folder = testkit::scratch_dir("frame-chat-attach-bad-file");
+    let bad = folder.join("notes.txt");
+    std::fs::write(&bad, b"not an image").expect("the scratch text is written");
+    harness.app.attach_chat_path(&bad);
+    harness.settle();
+    assert!(harness.app.chat().attachments().is_empty(), "an unknown file is not attached");
+    assert!(harness.drew("not a PNG, JPEG or WebP"), "the panel shows the format refusal: {:?}", harness.drawn);
+    for n in 0..mcp::MAX_ATTACHMENTS {
+        let path = chat_image_file(&format!("shot{n}.png"), 8, 8);
+        harness.app.attach_chat_path(&path);
+    }
+    harness.settle();
+    assert_eq!(harness.app.chat().attachments().len(), mcp::MAX_ATTACHMENTS);
+    let extra = chat_image_file("extra.png", 8, 8);
+    harness.app.attach_chat_path(&extra);
+    harness.settle();
+    assert_eq!(harness.app.chat().attachments().len(), mcp::MAX_ATTACHMENTS, "the fifth image is refused");
+    assert!(
+        harness.drew(&Message::AssistantAttachmentLimit.with(Lang::En, [mcp::MAX_ATTACHMENTS.to_string()])),
+        "the count limit is shown: {:?}",
+        harness.drawn
+    );
+}
+
 #[test]
 fn the_assistant_opens_the_materials_window_without_an_undo_entry() {
     // J36: the wire's `ui_open` reaches the shell through the chat door and opens the surface the
