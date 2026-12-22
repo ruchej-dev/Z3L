@@ -3294,6 +3294,10 @@ messages! {
         "Enter sends · Shift+Enter adds a line",
         "Enter отправляет · Shift+Enter переносит строку"
     ],
+    AssistantInputResize = [
+        "Resize message field — drag the top edge",
+        "Изменить высоту поля сообщения — потяните верхний край"
+    ],
     AssistantRetry = ["Retry", "Повторить"],
     AssistantRetryHint = ["Send the last message again", "Отправить последнее сообщение ещё раз"],
     AssistantRetryBusy = ["Stop the turn before retrying", "Остановите ответ перед повтором"],
