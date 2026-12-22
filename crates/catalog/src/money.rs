@@ -114,6 +114,125 @@ impl Currency {
     pub const fn minor_scale(&self) -> u32 {
         self.minor_scale
     }
+
+    /// How many decimal places one unit is written with, for a currency whose scale is a finite
+    /// decimal (every ISO 4217 currency: 100 -> two, 1 -> none).
+    pub fn decimals(&self) -> usize {
+        decimal_places(self.minor_scale).map_or(0, |places| places as usize)
+    }
+
+    /// The amount as a person reads it in whole units, using this currency's minor scale.
+    ///
+    /// `1234.50` for 123450 minor units of a scale-100 currency, `1234` for 1234 yen (scale 1).
+    /// The code stays outside: a field or a cell places it beside the number.
+    pub fn format_money(&self, amount: Money) -> String {
+        let Some(decimals) = decimal_places(self.minor_scale) else {
+            return amount.to_string();
+        };
+        let unit = 10u128.saturating_pow(decimals);
+        let scale = u128::from(self.minor_scale);
+        let Some(factor) = unit.checked_div(scale) else {
+            return amount.to_string();
+        };
+        let Some(scaled) = u128::from(amount.minor()).checked_mul(factor) else {
+            return amount.to_string();
+        };
+        let whole = scaled / unit;
+        let fraction = scaled % unit;
+        if decimals == 0 {
+            format!("{whole}")
+        } else {
+            format!("{whole}.{fraction:0width$}", width = decimals as usize)
+        }
+    }
+
+    /// Reads an amount in whole units as this currency's minor units, losslessly.
+    ///
+    /// More decimal places than the currency carries are refused rather than rounded, and a sign or
+    /// a non-number is a sentence. `1234.5` and `1234.50` both answer 123450 for a scale-100
+    /// currency; `1234` answers 1234 for a scale-1 currency.
+    pub fn parse_money(&self, text: &str) -> Result<Money, String> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err("a price needs a number".to_owned());
+        }
+        let (whole_text, fraction_text) = match text.split_once('.') {
+            Some((whole, fraction)) => {
+                if fraction.contains('.') {
+                    return Err(format!("`{text}` is not a price"));
+                }
+                (whole, fraction)
+            }
+            None => (text, ""),
+        };
+        let digits = |part: &str| part.bytes().all(|byte| byte.is_ascii_digit());
+        if !digits(whole_text) || !digits(fraction_text) || (whole_text.is_empty() && fraction_text.is_empty()) {
+            return Err(format!("`{text}` is not a price"));
+        }
+        if fraction_text.len() > 18 {
+            return Err(format!("`{text}` has more decimal places than {} allows", self.code));
+        }
+        let whole = if whole_text.is_empty() {
+            0u128
+        } else {
+            whole_text.parse::<u128>().map_err(|_| format!("`{text}` is too large for a price"))?
+        };
+        let scale = u128::from(self.minor_scale);
+        let denominator = 10u128
+            .checked_pow(fraction_text.len() as u32)
+            .ok_or_else(|| format!("`{text}` has too many decimal places"))?;
+        let fraction = if fraction_text.is_empty() {
+            0u128
+        } else {
+            fraction_text.parse::<u128>().map_err(|_| format!("`{text}` is not a price"))?
+        };
+        let scaled = fraction.checked_mul(scale).ok_or_else(|| format!("`{text}` is too large for a price"))?;
+        if scaled % denominator != 0 {
+            return Err(format!("`{text}` has more decimal places than {} allows", self.code));
+        }
+        let minor = whole
+            .checked_mul(scale)
+            .and_then(|amount| amount.checked_add(scaled / denominator))
+            .and_then(|amount| u64::try_from(amount).ok())
+            .ok_or_else(|| format!("`{text}` is too large for a price"))?;
+        Ok(Money::from_minor(minor))
+    }
+
+    /// The amount in whole units as a floating number for a scrubbing field, using the minor scale.
+    pub fn major(&self, amount: Money) -> f64 {
+        amount.minor() as f64 / f64::from(self.minor_scale)
+    }
+
+    /// The minor amount of a scrubbed whole-unit number, rounded to the smallest minor unit.
+    ///
+    /// Returns `None` for a negative, non-finite or out-of-range number, so a hostile typed value
+    /// is a refusal and never saturates to a price.
+    pub fn minor_from_major(&self, major: f64) -> Option<Money> {
+        if !major.is_finite() || major < 0.0 {
+            return None;
+        }
+        let scaled = (major * f64::from(self.minor_scale)).round();
+        if !scaled.is_finite() || scaled < 0.0 || scaled >= 18_446_744_073_709_551_616.0 {
+            return None;
+        }
+        Some(Money::from_minor(scaled as u64))
+    }
+}
+
+/// The decimal places a finite-decimal minor scale names, or `None` for a non-decimal scale.
+fn decimal_places(scale: u32) -> Option<u32> {
+    let mut rest = scale.max(1);
+    let mut twos = 0u32;
+    let mut fives = 0u32;
+    while rest.is_multiple_of(2) {
+        rest /= 2;
+        twos = twos.saturating_add(1);
+    }
+    while rest.is_multiple_of(5) {
+        rest /= 5;
+        fives = fives.saturating_add(1);
+    }
+    (rest == 1).then_some(twos.max(fives))
 }
 
 impl TryFrom<CurrencyWire> for Currency {
@@ -141,5 +260,35 @@ mod tests {
         );
         assert!(Currency::new("EURO", 100).is_err());
         assert!(Currency::new("EUR", 0).is_err());
+    }
+
+    #[test]
+    fn money_is_printed_and_parsed_in_the_currency_major_units_losslessly() {
+        let rub = Currency::new("RUB", 100).expect("a currency");
+        assert_eq!(rub.decimals(), 2);
+        assert_eq!(rub.format_money(Money::from_minor(123_450)), "1234.50");
+        assert_eq!(rub.format_money(Money::from_minor(1)), "0.01");
+        assert_eq!(rub.format_money(Money::ZERO), "0.00");
+        assert_eq!(rub.parse_money("1234.50").expect("a price"), Money::from_minor(123_450));
+        assert_eq!(rub.parse_money("1234.5").expect("a price"), Money::from_minor(123_450));
+        assert_eq!(rub.parse_money("1234").expect("a price"), Money::from_minor(123_400));
+        assert!(rub.parse_money("1234.505").is_err(), "more decimals than kopecks are refused, not rounded");
+        assert!(rub.parse_money("-1").is_err(), "a negative price is refused");
+        assert!(rub.parse_money("abc").is_err());
+
+        let yen = Currency::new("JPY", 1).expect("a currency");
+        assert_eq!(yen.decimals(), 0);
+        assert_eq!(yen.format_money(Money::from_minor(1234)), "1234");
+        assert_eq!(yen.parse_money("1234").expect("a price"), Money::from_minor(1234));
+        assert!(yen.parse_money("1234.5").is_err(), "a yen has no minor units to hold a half");
+
+        for minor in [0u64, 1, 99, 100, 123_450, 9_999_999_999] {
+            let amount = Money::from_minor(minor);
+            let text = rub.format_money(amount);
+            assert_eq!(rub.parse_money(&text).expect("round trip"), amount, "{text}");
+            assert_eq!(rub.minor_from_major(rub.major(amount)), Some(amount), "{text}");
+        }
+        assert!(rub.minor_from_major(-1.0).is_none());
+        assert!(rub.minor_from_major(f64::NAN).is_none());
     }
 }

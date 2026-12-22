@@ -1766,6 +1766,122 @@ fn the_catalogue_card_appearance_is_painted_offscreen_in_both_themes() {
     }
 }
 
+/// Draws the catalogue window with a human-unit price, where-to-buy quote and the read-only
+/// starter package in both themes (O47).
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/catalogue-o47-{price,readonly}-{dark,light}.png"]
+fn the_catalogue_o47_window_is_painted_offscreen_in_both_themes() {
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    let root = testkit::scratch_dir("ui-shots/catalogue-o47");
+    let package = root.join("packages").join("starter");
+    std::fs::create_dir_all(package.join("items")).expect("the package folder");
+    std::fs::write(root.join("directory.json"), r#"{"version":1,"packages":["starter"]}"#).expect("the list");
+    std::fs::write(package.join("manifest.json"), r#"{"version":2,"id":1,"name":"Starter"}"#).expect("the manifest");
+    std::fs::write(
+        package.join("registry.json"),
+        r#"{
+            "version": 2,
+            "kinds": [{"code": 1, "slug": "sheet-material", "label": "Sheet material",
+                       "accepts": [1, 2], "required": [1], "traits": ["sheet", "price-sheet"]}],
+            "properties": [
+                {"code": 1, "slug": "thickness", "label": "Thickness", "type": "length", "min_um": 1000, "max_um": 40000},
+                {"code": 2, "slug": "price", "label": "Price", "type": "money"}
+            ],
+            "systems": [{"id": "erp", "label": "ERP"}]
+        }"#,
+    )
+    .expect("the registry");
+    let price = catalog::Price::imported(
+        catalog::Money::from_minor(123_450),
+        catalog::Currency::new("RUB", 100).expect("a currency"),
+        catalog::ExternalSystemId::new("erp").expect("a system"),
+        catalog::Date::new(2026, 11, 20).expect("a date"),
+    );
+    std::fs::write(
+        package.join("items").join("sheet-material-1.json"),
+        serde_json::json!({
+            "id": "1-1", "kind": "sheet-material", "name": "Oak board", "slug": "oak-board",
+            "props": {
+                "thickness": {"type": "length", "value": 18000},
+                "price": serde_json::to_value(catalog::PropertyValue::Money(price)).expect("a price")
+            }
+        })
+        .to_string(),
+    )
+    .expect("the record");
+    let overlays = package.join("overlays");
+    std::fs::create_dir_all(&overlays).expect("the overlays folder");
+    std::fs::write(
+        overlays.join("erp-prices.json"),
+        serde_json::json!({
+            "version": 1, "kind": "price", "source": "erp", "currency": "RUB",
+            "date": { "year": 2026, "month": 11, "day": 20 },
+            "rows": [{ "id": "1-1", "price_minor": 999050 }]
+        })
+        .to_string(),
+    )
+    .expect("the quote");
+    let read_only_root = testkit::scratch_dir("ui-shots/catalogue-o47-readonly");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, WINDOW.y));
+    for (preference, name) in [(egui::ThemePreference::Dark, "dark"), (egui::ThemePreference::Light, "light")] {
+        let ctx = egui::Context::default();
+        ui::theme::install_with(&ctx, preference, ThemePreset::GraphiteCopper, None);
+        ui::set_language(&ctx, ui::Lang::En);
+        let mut editor = ui::CatalogueEditor::open(&root);
+        editor.select(model::ItemId::new(1, 1).expect("an id"));
+        let mut jobs = Vec::new();
+        for _ in 0..SETTLE_FRAMES {
+            jobs = paint_frame(&ctx, &render_state, screen, Vec::new(), |ui| {
+                ui.painter().rect_filled(ui.max_rect(), 0.0, ui::theme::surface(ui));
+                editor.show(ui);
+            });
+            while let Some(query) = editor.take_query() {
+                let Some(catalogue) = editor.catalogue_shared() else { break };
+                let answer = catalogue.query(&query);
+                editor.set_answer(query, answer);
+            }
+        }
+        let pixels_per_point = ctx.pixels_per_point();
+        let size = [
+            (screen.width() * pixels_per_point).round().max(1.0) as u32,
+            (screen.height() * pixels_per_point).round().max(1.0) as u32,
+        ];
+        let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the price window paints");
+        let path = directory.join(format!("catalogue-o47-price-{name}.png"));
+        testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+        let picture = Picture { width: size[0], height: size[1], rgba };
+        assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+        println!("the priced catalogue window is in {}", path.display());
+
+        let mut starter = ui::CatalogueEditor::open(&read_only_root);
+        let mut jobs = Vec::new();
+        for _ in 0..SETTLE_FRAMES {
+            jobs = paint_frame(&ctx, &render_state, screen, Vec::new(), |ui| {
+                ui.painter().rect_filled(ui.max_rect(), 0.0, ui::theme::surface(ui));
+                starter.show(ui);
+            });
+            while let Some(query) = starter.take_query() {
+                let Some(catalogue) = starter.catalogue_shared() else { break };
+                let answer = catalogue.query(&query);
+                starter.set_answer(query, answer);
+            }
+        }
+        let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the read-only window paints");
+        let path = directory.join(format!("catalogue-o47-readonly-{name}.png"));
+        testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+        let picture = Picture { width: size[0], height: size[1], rgba };
+        assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+        println!("the read-only catalogue window is in {}", path.display());
+    }
+}
+
 /// Draws the fastener section and its parameter card in both theme variants.
 ///
 /// The picture answers what rectangles cannot: the main card is one short row per line and the

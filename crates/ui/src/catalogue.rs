@@ -104,8 +104,8 @@ enum ValueDraft {
     /// imported price keeps the currency the import wrote it in; the source turns into `Typed` only
     /// when the amount itself changes (`§11`).
     Money {
-        /// The amount in whole minor units of the price's currency.
-        minor: f64,
+        /// The amount in whole minor units of the price's currency, kept exactly.
+        minor: u64,
         /// The record's price, or `None` while the package names no currency to write one in.
         price: Option<Price>,
     },
@@ -120,6 +120,7 @@ enum ValueDraft {
 }
 
 /// The record being edited: everything the card shows, before it is a record again.
+#[derive(Clone, Debug, PartialEq)]
 struct Draft {
     id: ItemId,
     kind: KindCode,
@@ -218,6 +219,19 @@ enum BulkConfirm {
     Values(Vec<(PropertyCode, PropertyValue)>),
 }
 
+/// An action an unsaved draft blocks until the person chooses Save, Discard or Cancel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Guarded {
+    /// Open another record.
+    Select(ItemId),
+    /// Create a new record.
+    NewItem,
+    /// Read the folder again.
+    Reload,
+    /// Close the window.
+    Close,
+}
+
 /// The catalogue application's state and its one screen.
 ///
 /// The state is view state: which item is open, what the filter says, on which half of the column the
@@ -233,6 +247,12 @@ pub struct CatalogueEditor {
     /// The item the card shows.
     selection: Option<ItemId>,
     draft: Option<Draft>,
+    /// The draft as it was loaded or saved, so an edit can be told from an untouched record.
+    baseline: Option<Draft>,
+    /// The action waiting for the person to save or discard the dirty draft.
+    guard: Option<Guarded>,
+    /// Whether the guard's Discard asked the shell to close the window.
+    close_requested: bool,
     /// The package a new record goes into, as an index into [`CatalogueEditor::packages`].
     new_package: usize,
     /// The tab the window shows.
@@ -281,6 +301,8 @@ pub struct CatalogueEditor {
     bulk_dirty: BTreeSet<PropertyCode>,
     /// The destructive bulk edit waiting for one confirmation, and how many records it touches.
     bulk_confirm: Option<(BulkConfirm, usize)>,
+    /// The folder waiting for one delete confirmation.
+    folder_delete: Option<FolderCode>,
     /// The preferred source the card lists first, read from the workspace settings (O24).
     preferred_source: Option<String>,
     /// Today, and the age past which a price is called stale, as the shell supplies them.
@@ -320,6 +342,9 @@ impl CatalogueEditor {
             refusal: None,
             selection: None,
             draft: None,
+            baseline: None,
+            guard: None,
+            close_requested: false,
             new_package: 0,
             tab: Tab::Library,
             filter: String::new(),
@@ -345,6 +370,7 @@ impl CatalogueEditor {
             bulk_drafts: BTreeMap::new(),
             bulk_dirty: BTreeSet::new(),
             bulk_confirm: None,
+            folder_delete: None,
             preferred_source: None,
             price_aging: PriceAging::default(),
         };
@@ -425,11 +451,49 @@ impl CatalogueEditor {
         self.draft.as_ref().map(|draft| draft.id)
     }
 
+    /// Whether the open record has edits that were not saved.
+    ///
+    /// A new record starts at its own baseline, so opening one and saving it untouched is not a
+    /// dirty draft; every typed field, folder, kind, archived switch or appearance differs from it.
+    pub fn is_dirty(&self) -> bool {
+        match (&self.draft, &self.baseline) {
+            (Some(draft), Some(baseline)) => draft != baseline,
+            (Some(_), None) => true,
+            _ => false,
+        }
+    }
+
+    /// Asks the window to close the record's screen whenever the shell intercepts a close: answers
+    /// whether the window must cancel the close and show the guard instead.
+    pub fn request_close(&mut self) -> bool {
+        if self.is_dirty() {
+            self.guard = Some(Guarded::Close);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Takes the Discard-and-close request the guard produced, once.
+    pub fn take_close_request(&mut self) -> bool {
+        std::mem::take(&mut self.close_requested)
+    }
+
     /// Reads the folder again, keeping the open record when it still resolves.
     ///
     /// This is what the *Reload* button and a supplier's copied folder both do; the editor's own
-    /// watcher does the same thing at a frame boundary (`app/src/catalogue_watch.rs`).
+    /// watcher does the same thing at a frame boundary (`app/src/catalogue_watch.rs`). A dirty
+    /// draft asks first and keeps its edits until the guard answers Save or Discard.
     pub fn reload(&mut self) {
+        if self.is_dirty() {
+            self.guard = Some(Guarded::Reload);
+            return;
+        }
+        self.reload_now();
+    }
+
+    /// Reads the folder again and reloads the open record from it, dropping any draft edits.
+    fn reload_now(&mut self) {
         self.packages.clear();
         self.catalogue = None;
         self.refusal = None;
@@ -485,11 +549,14 @@ impl CatalogueEditor {
         self.answer = None;
         self.pending = None;
         self.cursor = None;
+        self.guard = None;
+        self.folder_delete = None;
         if let Some(id) = self.selection
             && self.catalogue.as_ref().is_none_or(|catalogue| catalogue.item(id).is_none())
         {
             self.selection = None;
             self.draft = None;
+            self.baseline = None;
         }
         if let Some(catalogue) = self.catalogue.clone() {
             self.selected.retain(|id| catalogue.item(*id).is_some());
@@ -501,6 +568,29 @@ impl CatalogueEditor {
             && self.catalogue.as_ref().is_none_or(|catalogue| catalogue.rule(&draft.id).is_none())
         {
             self.rule = None;
+        }
+        if let Some(registry) = self.registry_edit.as_ref()
+            && !self.packages.iter().any(|package| package.folder == registry.package)
+        {
+            self.registry_edit = None;
+        }
+        // The open record is read from the fresh snapshot: the old draft must not outlive the
+        // folder's revision, and a Discard-and-reload gets the saved values back.
+        let refreshed = self.selection.and_then(|id| {
+            let catalogue = self.catalogue.as_deref()?;
+            let item = catalogue.item(id)?;
+            Some(Draft::of(catalogue, item, false))
+        });
+        match refreshed {
+            Some(draft) => {
+                self.baseline = Some(draft.clone());
+                self.draft = Some(draft);
+            }
+            None => {
+                self.selection = None;
+                self.draft = None;
+                self.baseline = None;
+            }
         }
     }
 
@@ -524,12 +614,24 @@ impl CatalogueEditor {
         self.rule.as_ref().map(|draft| draft.id.as_str())
     }
 
-    /// Opens one record in the card.
+    /// Opens one record in the card, guarding unsaved edits first.
     pub fn select(&mut self, id: ItemId) {
-        let Some(catalogue) = self.catalogue.as_ref() else { return };
+        if self.is_dirty() {
+            self.guard = Some(Guarded::Select(id));
+            return;
+        }
+        self.select_now(id);
+    }
+
+    /// Opens one record from the current snapshot and makes it the clean baseline.
+    fn select_now(&mut self, id: ItemId) {
+        let Some(catalogue) = self.catalogue.clone() else { return };
         let Some(item) = catalogue.item(id) else { return };
+        let draft = Draft::of(&catalogue, item, false);
         self.selection = Some(id);
-        self.draft = Some(Draft::of(catalogue, item, false));
+        self.baseline = Some(draft.clone());
+        self.draft = Some(draft);
+        self.guard = None;
         self.status = None;
     }
 
@@ -542,7 +644,16 @@ impl CatalogueEditor {
             let _ = self.refuse_read_only(lang);
             return;
         }
-        let Some(catalogue) = self.catalogue.as_ref() else { return };
+        if self.is_dirty() {
+            self.guard = Some(Guarded::NewItem);
+            return;
+        }
+        self.new_item_now();
+    }
+
+    /// Creates the blank record draft now, without the dirty guard.
+    fn new_item_now(&mut self) {
+        let Some(catalogue) = self.catalogue.clone() else { return };
         let Some(package) = self.packages.get(self.new_package).cloned() else { return };
         let serial = catalogue
             .items()
@@ -553,8 +664,11 @@ impl CatalogueEditor {
             .saturating_add(1);
         let Some(id) = ItemId::new(package.id, serial) else { return };
         let Some(kind) = catalogue.kinds().iter().next().map(|kind| kind.code()) else { return };
+        let draft = Draft::new(id, kind, &catalogue);
         self.selection = None;
-        self.draft = Some(Draft::new(id, kind, catalogue));
+        self.baseline = Some(draft.clone());
+        self.draft = Some(draft);
+        self.guard = None;
         self.status = None;
     }
 
@@ -605,13 +719,17 @@ impl CatalogueEditor {
                 return Err(sentence);
             }
         };
-        self.reload();
-        self.select(id);
+        let pending = self.guard.take();
+        self.reload_now();
+        self.select_now(id);
         if let Some(draft) = self.draft.as_mut() {
             draft.is_new = false;
             draft.slug_follows_name = false;
         }
         self.status = Some(Message::CatalogueSaved.text(lang).to_owned());
+        if let Some(action) = pending {
+            self.perform_action(action);
+        }
         Ok(id)
     }
 
@@ -622,9 +740,45 @@ impl CatalogueEditor {
     /// surprise for every press (`crates/ui/src/catalogue.rs`'s tabs, ADR 0257).
     pub fn save_active(&mut self, lang: Lang) -> Result<(), String> {
         if self.tab == Tab::Registries {
+            if self.registry_edit.is_some() {
+                return self.save_registry_edit(lang);
+            }
             return self.save_rule(lang).map(|_| ());
         }
         self.save(lang).map(|_| ())
+    }
+
+    /// Saves the dirty record behind the guard and then continues the action it was blocking.
+    fn guard_save(&mut self, lang: Lang) {
+        let _ = self.save(lang);
+    }
+
+    /// Drops the dirty draft and continues the action the guard was blocking.
+    fn discard_guard(&mut self) {
+        let Some(action) = self.guard.take() else { return };
+        match action {
+            Guarded::Reload => {
+                self.draft = None;
+                self.baseline = None;
+                self.perform_action(action);
+            }
+            Guarded::Close => {
+                self.draft = None;
+                self.baseline = None;
+                self.close_requested = true;
+            }
+            other => self.perform_action(other),
+        }
+    }
+
+    /// Continues the action the guard blocked, once the draft is clean or discarded.
+    fn perform_action(&mut self, action: Guarded) {
+        match action {
+            Guarded::Select(id) => self.select_now(id),
+            Guarded::NewItem => self.new_item_now(),
+            Guarded::Reload => self.reload_now(),
+            Guarded::Close => self.close_requested = true,
+        }
     }
 
     /// The sentence a write into the bundled starter package is refused with, in the status line.
@@ -651,6 +805,7 @@ impl CatalogueEditor {
         else {
             return;
         };
+        self.registry_edit = None;
         self.rule = Some(RuleDraft::new(package.clone()));
         self.status = None;
     }
@@ -727,7 +882,7 @@ impl CatalogueEditor {
         }
         writer.close();
         let id = table.id().to_string();
-        self.reload();
+        self.reload_now();
         self.select_rule(&id, lang);
         let sentence = Message::CatalogueRuleSaved.text(lang).to_owned();
         self.status = Some(sentence.clone());
@@ -828,8 +983,8 @@ impl CatalogueEditor {
             return Err(sentence);
         }
         writer.close();
-        self.reload();
-        self.select(id);
+        self.reload_now();
+        self.select_now(id);
         let sentence = Message::CatalogueModelAttached.text(lang).to_owned();
         self.status = Some(sentence);
         Ok(id)
@@ -881,7 +1036,7 @@ impl CatalogueEditor {
             return Err(sentence);
         }
         writer.close();
-        self.reload();
+        self.reload_now();
         let mut sentence = batch.sentence();
         if !refused.is_empty() {
             sentence.push_str(&format!(" — {}", refused.join("; ")));
@@ -906,6 +1061,9 @@ impl CatalogueEditor {
         }
         self.keys(ui);
         self.toolbar(ui, lang);
+        if self.guard.is_some() {
+            self.guard_bar(ui, lang);
+        }
         ui.separator();
         self.tabs(ui, lang);
         ui.separator();
@@ -967,6 +1125,8 @@ impl CatalogueEditor {
 
     /// The folder, the package a new record goes into, and the two actions.
     fn toolbar(&mut self, ui: &mut Ui, lang: Lang) {
+        let writable = !self.read_only;
+        let reason = Message::CatalogueStarterReadOnly.text(lang).to_owned();
         ui.horizontal(|ui| {
             ui.strong(Message::CatalogueTitle.text(lang));
             ui.separator();
@@ -988,20 +1148,43 @@ impl CatalogueEditor {
                         }
                     });
             }
-            if ui.button(Message::CatalogueNewItem.text(lang)).clicked() {
+            if action_button(ui, writable, Message::CatalogueNewItem.text(lang), &reason) {
                 self.new_item(lang);
             }
-            if ui.button(Message::CatalogueSave.text(lang)).clicked() {
+            if action_button(ui, writable, Message::CatalogueSave.text(lang), &reason) {
                 // The refusal is already the status line: the save writes its own sentence.
                 let _ = self.save_active(lang);
             }
-            if ui.button(Message::CatalogueImportPrices.text(lang)).clicked() {
+            if action_button(ui, writable, Message::CatalogueImportPrices.text(lang), &reason) {
                 // The shell owns the system file manager, so the press becomes a request it takes.
                 self.import_requested = true;
             }
-            if ui.button(Message::CatalogueImportSet.text(lang)).clicked() {
+            if action_button(ui, writable, Message::CatalogueImportSet.text(lang), &reason) {
                 // The shell walks the folder and converts its documents; the window only asks.
                 self.set_requested = true;
+            }
+        });
+        if self.read_only {
+            ui.small(reason);
+        }
+    }
+
+    /// The inline question an unsaved draft raises before the action that would drop it.
+    fn guard_bar(&mut self, ui: &mut Ui, lang: Lang) {
+        if self.guard.is_none() {
+            return;
+        }
+        ui.separator();
+        ui.horizontal_wrapped(|ui| {
+            ui.small(Message::CatalogueUnsavedGuard.text(lang));
+            if ui.button(Message::CatalogueSaveAndContinue.text(lang)).clicked() {
+                self.guard_save(lang);
+            }
+            if ui.button(Message::CatalogueDiscard.text(lang)).clicked() {
+                self.discard_guard();
+            }
+            if ui.button(Message::Cancel.text(lang)).clicked() {
+                self.guard = None;
             }
         });
     }
@@ -1177,20 +1360,34 @@ impl CatalogueEditor {
         if let FolderFilter::Filed(code) = self.folder
             && let Some(folder) = catalogue.folders().get(code)
         {
+            let folder_label = folder.label().to_owned();
+            let writable = !self.read_only;
+            let reason = Message::CatalogueStarterReadOnly.text(lang).to_owned();
             ui.separator();
-            ui.small(folder.label());
-            if self.read_only {
-                ui.small(Message::CatalogueStarterReadOnly.text(lang));
-            } else {
-                ui.horizontal_wrapped(|ui| {
-                    if ui.button(Message::CatalogueNewSubfolder.text(lang)).clicked() {
-                        self.open_new_subfolder(code);
-                    }
-                    if ui.button(Message::CatalogueEditFolder.text(lang)).clicked() {
-                        self.open_registry_row(RegistryRow::Folder(code.get()));
-                    }
-                    if ui.button(Message::CatalogueDeleteFolder.text(lang)).clicked() {
+            ui.small(&folder_label);
+            ui.horizontal_wrapped(|ui| {
+                if action_button(ui, writable, Message::CatalogueNewSubfolder.text(lang), &reason) {
+                    self.open_new_subfolder(code);
+                }
+                if action_button(ui, writable, Message::CatalogueEditFolder.text(lang), &reason) {
+                    self.open_registry_row(RegistryRow::Folder(code.get()));
+                }
+                if action_button(ui, writable, Message::CatalogueDeleteFolder.text(lang), &reason) {
+                    self.folder_delete = Some(code);
+                }
+            });
+            if !writable {
+                ui.small(reason);
+            }
+            if self.folder_delete == Some(code) && writable {
+                ui.small(Message::CatalogueConfirmDeleteFolder.with(lang, [folder_label.as_str()]));
+                ui.horizontal(|ui| {
+                    if ui.button(Message::CatalogueConfirm.text(lang)).clicked() {
+                        self.folder_delete = None;
                         let _ = self.delete_folder(code, lang);
+                    }
+                    if ui.button(Message::Cancel.text(lang)).clicked() {
+                        self.folder_delete = None;
                     }
                 });
             }
@@ -1235,8 +1432,8 @@ impl CatalogueEditor {
             return Err(sentence);
         }
         writer.close();
-        self.reload();
-        self.select(id);
+        self.reload_now();
+        self.select_now(id);
         let sentence = Message::CatalogueRecordFiled.text(lang).to_owned();
         self.status = Some(sentence);
         Ok(())
@@ -1296,7 +1493,7 @@ impl CatalogueEditor {
             return Err(sentence);
         }
         writer.close();
-        self.reload();
+        self.reload_now();
         if self.folder == FolderFilter::Filed(code) {
             self.folder = FolderFilter::Any;
         }
@@ -1505,7 +1702,7 @@ impl CatalogueEditor {
         if let Some((confirm, touched)) = self.bulk_confirm.clone() {
             let sentence = match &confirm {
                 BulkConfirm::Archive => Message::CatalogueConfirmArchive.with(lang, [touched]),
-                BulkConfirm::Values(_) => Message::CatalogueConfirmArchive.with(lang, [touched]),
+                BulkConfirm::Values(_) => Message::CatalogueConfirmValues.with(lang, [touched]),
             };
             ui.small(sentence);
             ui.horizontal(|ui| {
@@ -1672,7 +1869,7 @@ impl CatalogueEditor {
             }
         }
         writer.close();
-        self.reload();
+        self.reload_now();
         self.selected.clear();
         self.bulk_dirty.clear();
         self.bulk_confirm = None;
@@ -1765,7 +1962,7 @@ impl CatalogueEditor {
             return;
         };
         ui.small(format!("{}: {}", Message::CataloguePackage.text(lang), edit.package));
-        match &mut edit.fields {
+        ui.add_enabled_ui(!self.read_only, |ui| match &mut edit.fields {
             RegistryFields::Kind { code, slug, label, accepts, required, sets, traits } => {
                 ui.horizontal(|ui| {
                     ui.small(Message::CatalogueCode.text(lang));
@@ -1884,16 +2081,18 @@ impl CatalogueEditor {
                     ui.add(TextEdit::singleline(parent).desired_width(70.0));
                 });
             }
-        }
+        });
         ui.separator();
         let mut save = false;
+        let reason = Message::CatalogueStarterReadOnly.text(lang).to_owned();
         ui.horizontal(|ui| {
-            if self.read_only {
-                ui.small(Message::CatalogueStarterReadOnly.text(lang));
-            } else if ui.button(Message::CatalogueSaveRegistry.text(lang)).clicked() {
+            if action_button(ui, !self.read_only, Message::CatalogueSaveRegistry.text(lang), &reason) {
                 save = true;
             }
         });
+        if self.read_only {
+            ui.small(reason);
+        }
         self.registry_edit = Some(edit);
         if save {
             let _ = self.save_registry_edit(lang);
@@ -1912,7 +2111,7 @@ impl CatalogueEditor {
         let mut writer = FolderWriter::open(&self.root).map_err(|error| error.to_string())?;
         writer.save_registry(package, registry).map_err(|error| error.to_string())?;
         writer.close();
-        self.reload();
+        self.reload_now();
         if self.read_only {
             return Err(self.refuse_read_only(lang));
         }
@@ -1959,7 +2158,7 @@ impl CatalogueEditor {
             return Err(sentence);
         }
         writer.close();
-        self.reload();
+        self.reload_now();
         self.registry_edit = None;
         let sentence = Message::CatalogueRegistrySaved.text(lang).to_owned();
         self.status = Some(sentence);
@@ -1994,8 +2193,10 @@ impl CatalogueEditor {
 
     /// The directory: every row the connected packages declare, read-only but for a rule table.
     fn directory(&mut self, ui: &mut Ui, lang: Lang, catalogue: &Catalogue) {
-        if self.read_only {
-            ui.small(Message::CatalogueStarterReadOnly.text(lang));
+        let writable = !self.read_only;
+        let reason = Message::CatalogueStarterReadOnly.text(lang).to_owned();
+        if !writable {
+            ui.small(&reason);
             ui.separator();
         }
         registry_section(ui, Message::CatalogueKinds, lang, catalogue.kinds().len());
@@ -2022,7 +2223,7 @@ impl CatalogueEditor {
                 Message::CatalogueSets.text(lang)
             ));
         }
-        if ui.button(Message::CatalogueNewKind.text(lang)).clicked() {
+        if action_button(ui, writable, Message::CatalogueNewKind.text(lang), &reason) {
             self.new_registry_row(RegistryFields::kind(0));
         }
 
@@ -2040,7 +2241,7 @@ impl CatalogueEditor {
             }
             ui.small(format!("{} {}", set.entries().len(), Message::CatalogueProperties.text(lang)));
         }
-        if ui.button(Message::CatalogueNewSet.text(lang)).clicked() {
+        if action_button(ui, writable, Message::CatalogueNewSet.text(lang), &reason) {
             self.new_registry_row(RegistryFields::set(0));
         }
 
@@ -2061,7 +2262,7 @@ impl CatalogueEditor {
             }
             ui.small(type_name(row.ty(), lang, number_unit(catalogue, row.ty())));
         }
-        if ui.button(Message::CatalogueNewProperty.text(lang)).clicked() {
+        if action_button(ui, writable, Message::CatalogueNewProperty.text(lang), &reason) {
             self.new_registry_row(RegistryFields::property(0));
         }
 
@@ -2079,7 +2280,7 @@ impl CatalogueEditor {
             }
             ui.small(format!("×{}", unit.scale()));
         }
-        if ui.button(Message::CatalogueNewUnit.text(lang)).clicked() {
+        if action_button(ui, writable, Message::CatalogueNewUnit.text(lang), &reason) {
             self.new_registry_row(RegistryFields::unit(0));
         }
 
@@ -2098,7 +2299,7 @@ impl CatalogueEditor {
                 self.open_registry_row(RegistryRow::Folder(folder.code().get()));
             }
         }
-        if ui.button(Message::CatalogueNewFolder.text(lang)).clicked() {
+        if action_button(ui, writable, Message::CatalogueNewFolder.text(lang), &reason) {
             self.new_registry_row(RegistryFields::folder(0));
         }
 
@@ -2120,7 +2321,7 @@ impl CatalogueEditor {
                 table.fields().iter().map(|field| field.key().to_string()).collect::<Vec<_>>().join(", ")
             ));
         }
-        if ui.button(Message::CatalogueNewRule.text(lang)).clicked() {
+        if action_button(ui, writable, Message::CatalogueNewRule.text(lang), &reason) {
             self.new_rule(lang);
         }
     }
@@ -2131,23 +2332,27 @@ impl CatalogueEditor {
             ui.small(Message::CataloguePickRule.text(lang));
             return;
         };
-        draft.head(ui, lang);
-        ui.separator();
-        draft.axes_ui(ui, lang);
-        ui.separator();
-        draft.fields_ui(ui, lang);
-        ui.separator();
-        draft.answers_ui(ui, lang);
+        ui.add_enabled_ui(!self.read_only, |ui| {
+            draft.head(ui, lang);
+            ui.separator();
+            draft.axes_ui(ui, lang);
+            ui.separator();
+            draft.fields_ui(ui, lang);
+            ui.separator();
+            draft.answers_ui(ui, lang);
+        });
         ui.separator();
         self.rule = Some(draft);
         let mut save = false;
+        let reason = Message::CatalogueStarterReadOnly.text(lang).to_owned();
         ui.horizontal(|ui| {
-            if self.read_only {
-                ui.small(Message::CatalogueStarterReadOnly.text(lang));
-            } else if ui.button(Message::CatalogueSaveRule.text(lang)).clicked() {
+            if action_button(ui, !self.read_only, Message::CatalogueSaveRule.text(lang), &reason) {
                 save = true;
             }
         });
+        if self.read_only {
+            ui.small(reason);
+        }
         if save {
             // The refusal is the status line: `save_rule` writes its own sentence.
             let _ = self.save_rule(lang);
@@ -2156,10 +2361,12 @@ impl CatalogueEditor {
 
     /// The card: the open record, its kind's rows, and the one writing action.
     fn card(&mut self, ui: &mut Ui, lang: Lang) {
-        let Some(catalogue) = self.catalogue.as_ref() else {
+        let dirty = self.is_dirty();
+        let Some(catalogue) = self.catalogue.clone() else {
             ui.small(self.refusal.clone().unwrap_or_else(|| Message::CatalogueEmpty.text(lang).to_owned()));
             return;
         };
+        let catalogue = catalogue.as_ref();
         let Some(mut draft) = self.draft.take() else {
             ui.small(Message::CataloguePickItem.text(lang));
             if self.status.is_some() {
@@ -2168,166 +2375,178 @@ impl CatalogueEditor {
             }
             return;
         };
+        if dirty {
+            ui.small(Message::CatalogueUnsaved.text(lang));
+        }
+        ui.add_enabled_ui(!self.read_only, |ui| {
+            let kinds: Vec<(KindCode, String)> = catalogue
+                .kinds()
+                .iter()
+                .map(|kind| (kind.code(), kind_label(kind.slug().as_str(), kind.label(), lang)))
+                .collect();
+            ui.horizontal(|ui| {
+                ui.small(Message::CatalogueIdentifier.text(lang));
+                ui.monospace(format!("{}", draft.id));
+                if draft.is_new {
+                    ui.separator();
+                    ui.small(Message::CatalogueKind.text(lang));
+                    let selected = kinds
+                        .iter()
+                        .find(|(code, _)| *code == draft.kind)
+                        .map_or_else(String::new, |(_, label)| label.clone());
+                    // The combo writes a copy and the draft answers the new kind once, in one place:
+                    // writing `draft.kind` on its own left the old kind's rows in the draft, so the
+                    // rows the new kind accepts had no value and drew a dash nothing could be typed
+                    // into (O43).
+                    let mut chosen = draft.kind;
+                    egui::ComboBox::from_id_salt("catalogue-kind").selected_text(selected).show_ui(ui, |ui| {
+                        for (code, label) in &kinds {
+                            ui.selectable_value(&mut chosen, *code, label);
+                        }
+                    });
+                    if chosen != draft.kind {
+                        draft.change_kind(chosen, catalogue);
+                    }
+                } else if let Some(kind) = catalogue.kinds().get(draft.kind) {
+                    ui.separator();
+                    ui.small(Message::CatalogueKind.text(lang));
+                    ui.label(kind_label(kind.slug().as_str(), kind.label(), lang));
+                }
+            });
 
-        let kinds: Vec<(KindCode, String)> = catalogue
-            .kinds()
-            .iter()
-            .map(|kind| (kind.code(), kind_label(kind.slug().as_str(), kind.label(), lang)))
-            .collect();
-        ui.horizontal(|ui| {
-            ui.small(Message::CatalogueIdentifier.text(lang));
-            ui.monospace(format!("{}", draft.id));
-            if draft.is_new {
-                ui.separator();
-                ui.small(Message::CatalogueKind.text(lang));
-                let selected = kinds
-                    .iter()
-                    .find(|(code, _)| *code == draft.kind)
-                    .map_or_else(String::new, |(_, label)| label.clone());
-                // The combo writes a copy and the draft answers the new kind once, in one place:
-                // writing `draft.kind` on its own left the old kind's rows in the draft, so the
-                // rows the new kind accepts had no value and drew a dash nothing could be typed
-                // into (O43).
-                let mut chosen = draft.kind;
-                egui::ComboBox::from_id_salt("catalogue-kind").selected_text(selected).show_ui(ui, |ui| {
-                    for (code, label) in &kinds {
-                        ui.selectable_value(&mut chosen, *code, label);
+            ui.horizontal(|ui| {
+                ui.small(Message::CatalogueName.text(lang));
+                ui.add(TextEdit::singleline(&mut draft.name));
+            });
+            ui.horizontal(|ui| {
+                ui.small(Message::CatalogueSlug.text(lang));
+                if ui.add(TextEdit::singleline(&mut draft.slug)).changed() {
+                    draft.slug_follows_name = false;
+                }
+            });
+            ui.checkbox(&mut draft.archived, Message::CatalogueArchived.text(lang));
+            ui.horizontal(|ui| {
+                ui.small(Message::CatalogueFolders.text(lang));
+                let selected = draft.folder.and_then(|code| catalogue.folders().get(code)).map_or_else(
+                    || Message::CatalogueUnfiled.text(lang).to_owned(),
+                    |folder| folder.label().to_owned(),
+                );
+                egui::ComboBox::from_id_salt("catalogue-item-folder").selected_text(selected).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut draft.folder, None, Message::CatalogueUnfiled.text(lang));
+                    for folder in catalogue.folders().iter() {
+                        ui.selectable_value(&mut draft.folder, Some(folder.code()), folder.label());
                     }
                 });
-                if chosen != draft.kind {
-                    draft.change_kind(chosen, catalogue);
-                }
-            } else if let Some(kind) = catalogue.kinds().get(draft.kind) {
-                ui.separator();
-                ui.small(Message::CatalogueKind.text(lang));
-                ui.label(kind_label(kind.slug().as_str(), kind.label(), lang));
-            }
-        });
-
-        ui.horizontal(|ui| {
-            ui.small(Message::CatalogueName.text(lang));
-            ui.add(TextEdit::singleline(&mut draft.name));
-        });
-        ui.horizontal(|ui| {
-            ui.small(Message::CatalogueSlug.text(lang));
-            if ui.add(TextEdit::singleline(&mut draft.slug)).changed() {
-                draft.slug_follows_name = false;
-            }
-        });
-        ui.checkbox(&mut draft.archived, Message::CatalogueArchived.text(lang));
-        ui.horizontal(|ui| {
-            ui.small(Message::CatalogueFolders.text(lang));
-            let selected = draft
-                .folder
-                .and_then(|code| catalogue.folders().get(code))
-                .map_or_else(|| Message::CatalogueUnfiled.text(lang).to_owned(), |folder| folder.label().to_owned());
-            egui::ComboBox::from_id_salt("catalogue-item-folder").selected_text(selected).show_ui(ui, |ui| {
-                ui.selectable_value(&mut draft.folder, None, Message::CatalogueUnfiled.text(lang));
-                for folder in catalogue.folders().iter() {
-                    ui.selectable_value(&mut draft.folder, Some(folder.code()), folder.label());
-                }
             });
-        });
-        ui.separator();
-        ui.strong(Message::CatalogueAppearance.text(lang));
-        if let Some(changed) = crate::material_slot::appearance(ui, &self.materials, draft.render_material) {
-            draft.render_material = changed;
-        }
-        ui.separator();
-        ui.strong(Message::CatalogueModel.text(lang));
-        let existing = catalogue.item(draft.id);
-        match existing.and_then(|item| item.part()) {
-            Some(part) => {
-                ui.small(part.path().as_str());
-                let file = self
-                    .packages
-                    .iter()
-                    .find(|package| package.id == draft.id.package())
-                    .map(|package| self.root.join("packages").join(&package.folder).join(part.path().as_str()));
-                let state = match file.as_ref().map(std::fs::read) {
-                    Some(Ok(bytes)) => {
-                        if &catalog::ContentHash::of_bytes(&bytes) == part.hash() {
-                            Message::CatalogueModelLinked
-                        } else {
-                            Message::CatalogueModelChanged
-                        }
-                    }
-                    _ => Message::CatalogueModelGone,
-                };
-                ui.small(state.text(lang));
-            }
-            None => {
-                ui.small(Message::CatalogueNoModel.text(lang));
-            }
-        }
-        if ui.button(Message::CatalogueChooseModelFile.text(lang)).clicked() {
-            self.model_requested = true;
-        }
-        ui.separator();
-
-        let mut quotes: Vec<&catalog::Quote> = catalogue.quotes(draft.id).collect();
-        let mut stocks: Vec<&catalog::OnHand> = catalogue.stocks(draft.id).collect();
-        if !quotes.is_empty() || !stocks.is_empty() {
-            let preferred = self.preferred_source.as_deref();
-            let rank = |source: &str| if Some(source) == preferred { 0 } else { 1 };
-            quotes.sort_by_key(|quote| (rank(quote.source().as_str()), quote.source().as_str().to_owned()));
-            stocks.sort_by_key(|stock| (rank(stock.source().as_str()), stock.source().as_str().to_owned()));
-            ui.strong(Message::CatalogueWhereToBuy.text(lang));
-            if !quotes.is_empty() {
-                ui.small(Message::CatalogueQuotes.text(lang));
-                for quote in quotes {
-                    ui.small(format!(
-                        "{}: {} {} · {} · {}",
-                        quote.source().as_str(),
-                        quote.amount().minor(),
-                        quote.currency().code(),
-                        date_text(quote.date()),
-                        quote.overlay()
-                    ));
-                }
-            }
-            if !stocks.is_empty() {
-                ui.small(Message::CatalogueStockOnHand.text(lang));
-                for stock in stocks {
-                    ui.small(format!("{}: {} · {}", stock.source().as_str(), stock.count(), date_text(stock.date())));
-                }
+            ui.separator();
+            ui.strong(Message::CatalogueAppearance.text(lang));
+            if let Some(changed) = crate::material_slot::appearance(ui, &self.materials, draft.render_material) {
+                draft.render_material = changed;
             }
             ui.separator();
-        }
-
-        ui.strong(Message::CatalogueProperties.text(lang));
-        if let Some(kind) = catalogue.kinds().get(draft.kind) {
-            let rows: Vec<Property> =
-                kind.accepts().iter().filter_map(|code| catalogue.properties().get(*code).cloned()).collect();
-            egui::Grid::new("catalogue-props").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
-                for row in rows {
-                    let required = kind.required().contains(&row.code());
-                    let name = property_label(row.slug().as_str(), row.label(), lang);
-                    ui.label(if required { format!("{name} *") } else { name });
-                    let value = draft.values.get(&row.code()).cloned();
-                    // The number box draws its unit as a caption beside itself, which a grid cell
-                    // cannot hold: a row of its own gives the field the layout it expects.
-                    let mut written = None;
-                    let rules = match row.ty() {
-                        PropertyType::Rule { family } => catalogue.rules_for(*family, draft.id),
-                        _ => Vec::new(),
+            ui.strong(Message::CatalogueModel.text(lang));
+            let existing = catalogue.item(draft.id);
+            match existing.and_then(|item| item.part()) {
+                Some(part) => {
+                    ui.small(part.path().as_str());
+                    let file = self
+                        .packages
+                        .iter()
+                        .find(|package| package.id == draft.id.package())
+                        .map(|package| self.root.join("packages").join(&package.folder).join(part.path().as_str()));
+                    let state = match file.as_ref().map(std::fs::read) {
+                        Some(Ok(bytes)) => {
+                            if &catalog::ContentHash::of_bytes(&bytes) == part.hash() {
+                                Message::CatalogueModelLinked
+                            } else {
+                                Message::CatalogueModelChanged
+                            }
+                        }
+                        _ => Message::CatalogueModelGone,
                     };
-                    let context = FieldContext {
-                        aging: self.price_aging,
-                        lang,
-                        unit: number_unit(catalogue, row.ty()),
-                        rules: &rules,
-                        code: row.code(),
-                    };
-                    ui.horizontal(|ui| written = field(ui, row.ty(), value, &context));
-                    if let Some(value) = written {
-                        draft.values.insert(row.code(), value);
-                    }
-                    ui.end_row();
+                    ui.small(state.text(lang));
                 }
-            });
-        }
+                None => {
+                    ui.small(Message::CatalogueNoModel.text(lang));
+                }
+            }
+            if ui.button(Message::CatalogueChooseModelFile.text(lang)).clicked() {
+                self.model_requested = true;
+            }
+            ui.separator();
 
+            let mut quotes: Vec<&catalog::Quote> = catalogue.quotes(draft.id).collect();
+            let mut stocks: Vec<&catalog::OnHand> = catalogue.stocks(draft.id).collect();
+            if !quotes.is_empty() || !stocks.is_empty() {
+                let preferred = self.preferred_source.as_deref();
+                let rank = |source: &str| if Some(source) == preferred { 0 } else { 1 };
+                quotes.sort_by_key(|quote| (rank(quote.source().as_str()), quote.source().as_str().to_owned()));
+                stocks.sort_by_key(|stock| (rank(stock.source().as_str()), stock.source().as_str().to_owned()));
+                ui.strong(Message::CatalogueWhereToBuy.text(lang));
+                if !quotes.is_empty() {
+                    ui.small(Message::CatalogueQuotes.text(lang));
+                    for quote in quotes {
+                        ui.small(format!(
+                            "{}: {} {} · {} · {}",
+                            quote.source().as_str(),
+                            quote.currency().format_money(quote.amount()),
+                            quote.currency().code(),
+                            date_text(quote.date()),
+                            quote.overlay()
+                        ));
+                    }
+                }
+                if !stocks.is_empty() {
+                    ui.small(Message::CatalogueStockOnHand.text(lang));
+                    for stock in stocks {
+                        ui.small(format!(
+                            "{}: {} · {}",
+                            stock.source().as_str(),
+                            stock.count(),
+                            date_text(stock.date())
+                        ));
+                    }
+                }
+                ui.separator();
+            }
+
+            ui.strong(Message::CatalogueProperties.text(lang));
+            if let Some(kind) = catalogue.kinds().get(draft.kind) {
+                let rows: Vec<Property> =
+                    kind.accepts().iter().filter_map(|code| catalogue.properties().get(*code).cloned()).collect();
+                egui::Grid::new("catalogue-props").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
+                    for row in rows {
+                        let required = kind.required().contains(&row.code());
+                        let name = property_label(row.slug().as_str(), row.label(), lang);
+                        ui.label(if required { format!("{name} *") } else { name });
+                        let value = draft.values.get(&row.code()).cloned();
+                        // The number box draws its unit as a caption beside itself, which a grid cell
+                        // cannot hold: a row of its own gives the field the layout it expects.
+                        let mut written = None;
+                        let rules = match row.ty() {
+                            PropertyType::Rule { family } => catalogue.rules_for(*family, draft.id),
+                            _ => Vec::new(),
+                        };
+                        let context = FieldContext {
+                            aging: self.price_aging,
+                            lang,
+                            unit: number_unit(catalogue, row.ty()),
+                            rules: &rules,
+                            code: row.code(),
+                        };
+                        ui.horizontal(|ui| written = field(ui, row.ty(), value, &context));
+                        if let Some(value) = written {
+                            draft.values.insert(row.code(), value);
+                        }
+                        ui.end_row();
+                    }
+                });
+            }
+        });
+        if self.read_only {
+            ui.separator();
+            ui.small(Message::CatalogueStarterReadOnly.text(lang));
+        }
         if draft.slug_follows_name && !draft.name.is_empty() {
             draft.slug = slug_of(&draft.name);
         }
@@ -2349,6 +2568,12 @@ impl CatalogueEditor {
             ui.small(sentence);
         });
     }
+}
+
+/// A button that stays in place when disabled, with the reason on its hover.
+fn action_button(ui: &mut Ui, enabled: bool, label: &str, reason: &str) -> bool {
+    let response = ui.add_enabled(enabled, egui::Button::new(label));
+    if enabled { response.clicked() } else { response.on_disabled_hover_text(reason).clicked() }
 }
 
 /// A catalogue date in the shape a person reads it.
@@ -2505,7 +2730,7 @@ impl ValueDraft {
             PropertyType::Length { min, .. } => Self::Number(min.millimetres_f64()),
             PropertyType::Count { .. } => Self::Number(0.0),
             PropertyType::Money => {
-                Self::Money { minor: 0.0, price: currency.map(|currency| Price::typed(Money::ZERO, currency.clone())) }
+                Self::Money { minor: 0, price: currency.map(|currency| Price::typed(Money::ZERO, currency.clone())) }
             }
             PropertyType::Text { .. } => Self::Text(String::new()),
             PropertyType::Enum(options) => Self::Choice(options.iter().next().cloned().unwrap_or_default()),
@@ -2523,7 +2748,7 @@ impl ValueDraft {
             (PropertyType::Length { .. }, PropertyValue::Length(length)) => Self::Number(length.millimetres_f64()),
             (PropertyType::Count { .. }, PropertyValue::Count(count)) => Self::Number(*count as f64),
             (PropertyType::Money, PropertyValue::Money(price)) => {
-                Self::Money { minor: price.value().minor() as f64, price: Some(price.clone()) }
+                Self::Money { minor: price.value().minor(), price: Some(price.clone()) }
             }
             (PropertyType::Text { .. }, PropertyValue::Text(text)) => Self::Text(text.clone()),
             (PropertyType::Enum(_), PropertyValue::Enum(slug)) => Self::Choice(slug.clone()),
@@ -2554,11 +2779,7 @@ impl ValueDraft {
                 Ok(PropertyValue::Count(count as u64))
             }
             (PropertyType::Money, Self::Money { minor, price }) => {
-                let minor = minor.max(0.0).round();
-                if !minor.is_finite() || minor > u64::MAX as f64 {
-                    return Err("a price that is not a number of minor units".to_owned());
-                }
-                let amount = Money::from_minor(minor as u64);
+                let amount = Money::from_minor(*minor);
                 match price {
                     // An untouched row keeps the price it was read from, provenance and all, so a
                     // card that only renames a record never restamps a supplier's number.
@@ -2977,36 +3198,41 @@ fn field(ui: &mut Ui, ty: &PropertyType, value: Option<ValueDraft>, context: &Fi
                 }
             }
         }
-        (PropertyType::Money, Some(ValueDraft::Money { mut minor, price })) => {
-            ui.horizontal(|ui| {
-                let outcome = Scrub::new(&mut minor).decimals(0).policy(CommitPolicy::Live).show(ui);
-                match &price {
-                    Some(price) => {
-                        ui.small(format!("{} · {}", price.currency().code(), price.source()));
-                        if let Some(date) = price.date() {
-                            ui.small(date.iso());
-                        }
-                        // The age is said in the card's own words and only when the shell supplied
-                        // both halves of the rule, so a card never invents a shelf life.
-                        match aging.freshness(price) {
-                            Some(catalog::Freshness::Stale { days, limit_days }) => {
-                                ui.small(Message::PriceStale.with(lang, [days, limit_days]));
-                            }
-                            Some(catalog::Freshness::Fresh { days }) => {
-                                ui.small(Message::PriceFresh.with(lang, [days]));
-                            }
-                            Some(catalog::Freshness::Undated) => {
-                                ui.small(Message::PriceUndated.text(lang));
-                            }
-                            None => {}
-                        }
+        (PropertyType::Money, Some(ValueDraft::Money { minor, price })) => {
+            ui.horizontal(|ui| match &price {
+                Some(price) => {
+                    let currency = price.currency();
+                    let decimals = currency.decimals();
+                    let mut major = currency.major(Money::from_minor(minor));
+                    let max = u64::MAX as f64 / f64::from(currency.minor_scale());
+                    let outcome =
+                        Scrub::new(&mut major).decimals(decimals).range(0.0..=max).policy(CommitPolicy::Live).show(ui);
+                    ui.small(format!("{} · {}", currency.code(), price.source()));
+                    if let Some(date) = price.date() {
+                        ui.small(date.iso());
                     }
-                    None => {
-                        ui.small(Message::PriceNoCurrency.text(lang));
+                    // The age is said in the card's own words and only when the shell supplied
+                    // both halves of the rule, so a card never invents a shelf life.
+                    match aging.freshness(price) {
+                        Some(catalog::Freshness::Stale { days, limit_days }) => {
+                            ui.small(Message::PriceStale.with(lang, [days, limit_days]));
+                        }
+                        Some(catalog::Freshness::Fresh { days }) => {
+                            ui.small(Message::PriceFresh.with(lang, [days]));
+                        }
+                        Some(catalog::Freshness::Undated) => {
+                            ui.small(Message::PriceUndated.text(lang));
+                        }
+                        None => {}
+                    }
+                    if outcome.commit
+                        && let Some(amount) = currency.minor_from_major(major)
+                    {
+                        written = Some(ValueDraft::Money { minor: amount.minor(), price: Some(price.clone()) });
                     }
                 }
-                if outcome.commit {
-                    written = Some(ValueDraft::Money { minor, price });
+                None => {
+                    ui.small(Message::PriceNoCurrency.text(lang));
                 }
             });
         }
@@ -3060,7 +3286,9 @@ fn describe(value: &PropertyValue) -> String {
     match value {
         PropertyValue::Length(length) => format!("{} mm", length.millimetres_f64()),
         PropertyValue::Count(count) => format!("{count}"),
-        PropertyValue::Money(price) => format!("{price}"),
+        PropertyValue::Money(price) => {
+            format!("{} {}", price.currency().format_money(price.value()), price.currency().code())
+        }
         PropertyValue::Text(text) => text.clone(),
         PropertyValue::Enum(slug) => slug.clone(),
         PropertyValue::Rule(rule) => rule.clone(),
@@ -3101,7 +3329,7 @@ fn cell(catalogue: &Catalogue, item: &NomenclatureItem, column: CatalogueColumn,
             })
         }
         CatalogueColumn::Price => catalogue.price(item).map_or_else(String::new, |view| {
-            format!("{} {}", view.price.value().minor(), view.price.currency().code())
+            format!("{} {}", view.price.currency().format_money(view.price.value()), view.price.currency().code())
         }),
         CatalogueColumn::Folder => item
             .folder()
@@ -4962,11 +5190,25 @@ mod tests {
         editor: &mut CatalogueEditor,
         events: Vec<egui::Event>,
     ) -> Vec<(String, egui::Rect)> {
+        frame_size(context, editor, events, egui::vec2(900.0, 600.0))
+    }
+
+    /// A wider frame for toolbar and directory controls that sit past the narrow window's edge.
+    fn wide_frame(context: &egui::Context, editor: &mut CatalogueEditor) -> Vec<(String, egui::Rect)> {
+        frame_size(context, editor, Vec::new(), egui::vec2(1500.0, 1200.0))
+    }
+
+    fn frame_size(
+        context: &egui::Context,
+        editor: &mut CatalogueEditor,
+        events: Vec<egui::Event>,
+        size: egui::Vec2,
+    ) -> Vec<(String, egui::Rect)> {
         // What the worker handed over before this frame: the window draws it and asks for the next
         // one at the end of the frame, which is the order the shell runs in (ADR 0257).
         answer(editor);
         let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0))),
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
             events,
             ..Default::default()
         };
@@ -4974,6 +5216,28 @@ mod tests {
         let drawn = placed(&output.shapes);
         output.drop_without_applying_deltas();
         drawn
+    }
+
+    /// A pointer press and release on `word` in a wide frame, for toolbar controls.
+    fn wide_click(context: &egui::Context, editor: &mut CatalogueEditor, word: &str) {
+        let drawn = wide_frame(context, editor);
+        let at = drawn
+            .iter()
+            .find(|(text, _)| text == word)
+            .map(|(_, rect)| rect.center())
+            .unwrap_or_else(|| panic!("the wide frame painted no `{word}`"));
+        for pressed in [true, false] {
+            let events = vec![
+                egui::Event::PointerMoved(at),
+                egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ];
+            let _ = frame_size(context, editor, events, egui::vec2(1500.0, 1200.0));
+        }
     }
 
     /// The texts of one frame.
@@ -5952,5 +6216,392 @@ mod tests {
                 .and_then(|c| c.item(ItemId::new(1, 1).expect("an id")))
                 .is_some_and(NomenclatureItem::is_archived)
         );
+    }
+
+    /// A package with one priced record and one supplier quote.
+    fn priced_record_folder(
+        name: &str,
+        currency_code: &str,
+        scale: u32,
+        price_minor: u64,
+        quote_minor: u64,
+    ) -> PathBuf {
+        let root = testkit::scratch_dir(name);
+        let package = root.join("packages").join("starter");
+        std::fs::create_dir_all(package.join("items")).expect("the package folder");
+        std::fs::write(root.join("directory.json"), json!({ "version": 1, "packages": ["starter"] }).to_string())
+            .expect("the connected list");
+        let manifest = ManifestWire::new(1, "Starter");
+        std::fs::write(package.join("manifest.json"), serde_json::to_string(&manifest).expect("a manifest"))
+            .expect("the manifest");
+        let registry = RegistryWire {
+            version: REGISTRY_VERSION,
+            axes: Vec::new(),
+            kinds: vec![KindWire {
+                code: 1,
+                slug: "sheet-material".to_owned(),
+                label: "Sheet material".to_owned(),
+                accepts: vec![1, 2],
+                required: vec![1],
+                sets: Vec::new(),
+                axes: Vec::new(),
+                traits: vec![
+                    serde_json::from_str("\"sheet\"").expect("a trait"),
+                    serde_json::from_str("\"price-sheet\"").expect("a trait"),
+                ],
+            }],
+            properties: vec![
+                PropertyWire {
+                    code: 1,
+                    slug: "thickness".to_owned(),
+                    label: "Thickness".to_owned(),
+                    mode: catalog::PropertyMode::Single,
+                    ty: PropertyTypeWire::Length { min_um: 1_000, max_um: 40_000 },
+                },
+                PropertyWire {
+                    code: 2,
+                    slug: "price".to_owned(),
+                    label: "Price".to_owned(),
+                    mode: catalog::PropertyMode::Single,
+                    ty: PropertyTypeWire::Money,
+                },
+            ],
+            sets: Vec::new(),
+            units: Vec::new(),
+            folders: Vec::new(),
+            families: Vec::new(),
+            systems: Vec::new(),
+        };
+        let mut registry = serde_json::to_value(&registry).expect("a registry");
+        registry["systems"] = json!([{ "id": "erp", "label": "ERP" }]);
+        std::fs::write(package.join("registry.json"), registry.to_string()).expect("the registry");
+        let currency = Currency::new(currency_code, scale).expect("a currency");
+        let price = Price::imported(
+            Money::from_minor(price_minor),
+            currency.clone(),
+            catalog::ExternalSystemId::new("erp").expect("a system"),
+            catalog::Date::new(2026, 11, 20).expect("a date"),
+        );
+        let props = json!({
+            "thickness": { "type": "length", "value": 18000 },
+            "price": serde_json::to_value(PropertyValue::Money(price)).expect("a price value")
+        });
+        std::fs::write(
+            package.join("items").join("sheet-material-1.json"),
+            json!({
+                "id": "1-1", "kind": "sheet-material", "name": "Oak board", "slug": "oak-board",
+                "props": props
+            })
+            .to_string(),
+        )
+        .expect("the record");
+        let overlays = package.join("overlays");
+        std::fs::create_dir_all(&overlays).expect("the overlays folder");
+        std::fs::write(
+            overlays.join("erp-prices.json"),
+            json!({
+                "version": 1, "kind": "price", "source": "erp", "currency": currency_code,
+                "date": { "year": 2026, "month": 11, "day": 20 },
+                "rows": [{ "id": "1-1", "price_minor": quote_minor }]
+            })
+            .to_string(),
+        )
+        .expect("the quote");
+        root
+    }
+
+    #[test]
+    fn save_active_routes_an_open_registry_row_and_an_open_rule() {
+        // O47: Registries Save and Ctrl+S route to the row the person is editing, not always the rule.
+        let root = folder("catalogue-save-route");
+        let mut editor = CatalogueEditor::open(&root);
+        editor.new_registry_row(RegistryFields::folder(0));
+        let mut edit = editor.registry_edit.clone().expect("an open registry row");
+        edit.fields = RegistryFields::Folder {
+            code: "7".to_owned(),
+            slug: "edge".to_owned(),
+            label: "Edge".to_owned(),
+            parent: String::new(),
+        };
+        editor.registry_edit = Some(edit);
+        editor.tab = Tab::Registries;
+        editor.save_active(Lang::En).expect("the open registry row saves");
+        assert!(
+            editor.catalogue().and_then(|c| c.folders().by_slug("edge")).is_some(),
+            "the folder row reached the package"
+        );
+        assert!(editor.registry_edit.is_none(), "the saved row closes after the reload");
+
+        editor.new_rule(Lang::En);
+        editor.rule.as_mut().expect("a new rule").id = "shop-side-2".to_owned();
+        editor.tab = Tab::Registries;
+        editor.save_active(Lang::En).expect("the open rule saves");
+        assert!(
+            editor.catalogue().and_then(|c| c.rule("shop-side-2")).is_some(),
+            "a rule still saves through the same tab"
+        );
+    }
+
+    #[test]
+    fn a_bulk_values_confirmation_names_the_fields_and_the_count() {
+        // O47: the values confirmation is its own sentence, not the archive one.
+        let root = folder("catalogue-bulk-values-confirm");
+        let mut editor = CatalogueEditor::open(&root);
+        editor.new_item(Lang::En);
+        let draft = editor.draft.as_mut().expect("a new record");
+        draft.name = "Oak shelf".to_owned();
+        draft.slug = "oak-shelf".to_owned();
+        draft.values.insert(PropertyCode::new(1).expect("a code"), ValueDraft::Number(18.0));
+        draft.values.insert(PropertyCode::new(2).expect("a code"), ValueDraft::Text("oak".to_owned()));
+        let id = editor.save(Lang::En).expect("the record saves");
+        editor.select_records([id]);
+        editor.bulk_drafts.insert(PropertyCode::new(2).expect("a code"), ValueDraft::Text("white".to_owned()));
+        editor.bulk_dirty.insert(PropertyCode::new(2).expect("a code"));
+        editor.apply_bulk_drafts(Lang::En).expect("the confirmation waits");
+        let context = egui::Context::default();
+        crate::set_language(&context, Lang::En);
+        let drawn = words(&frame(&context, &mut editor, Vec::new()));
+        let expected = Message::CatalogueConfirmValues.with(Lang::En, [1]);
+        let archive = Message::CatalogueConfirmArchive.with(Lang::En, [1]);
+        assert!(drawn.iter().any(|text| text == &expected), "the values sentence is drawn: {drawn:?}");
+        assert!(!drawn.iter().any(|text| text == &archive), "the archive sentence is not reused: {drawn:?}");
+        editor.confirm_bulk(Lang::En).expect("the confirmed write runs");
+        let saved = editor.catalogue().and_then(|c| c.item(id)).expect("the record");
+        assert_eq!(saved.prop(PropertyCode::new(2).expect("a code")), Some(&PropertyValue::Text("white".to_owned())));
+    }
+
+    #[test]
+    fn prices_are_shown_in_human_units_and_untouched_provenance_survives_a_save() {
+        // O47: RUB 100 prints 1234.50 not 123450; the card scrubs major units and Where to buy quotes
+        // them; a rename preserves the imported price's source and date; JPY scale 1 stays whole.
+        let root = priced_record_folder("catalogue-price-human", "RUB", 100, 123_450, 999_050);
+        let mut editor = CatalogueEditor::open(&root);
+        assert!(editor.catalogue().is_some(), "{:?}", editor.refusal());
+        let id = ItemId::new(1, 1).expect("an id");
+        editor.select(id);
+        let catalogue = editor.catalogue().expect("read").clone();
+        let item = catalogue.item(id).expect("the record");
+        assert_eq!(cell(&catalogue, item, CatalogueColumn::Price, Lang::En), "1234.50 RUB");
+        let original = match item.prop(PropertyCode::new(2).expect("a code")) {
+            Some(PropertyValue::Money(price)) => price.clone(),
+            other => panic!("the record carries a price: {other:?}"),
+        };
+        let context = egui::Context::default();
+        crate::set_language(&context, Lang::En);
+        let drawn = words(&frame(&context, &mut editor, Vec::new()));
+        assert!(drawn.iter().any(|text| text == "1234.5"), "the card shows major units: {drawn:?}");
+        assert!(
+            drawn.iter().any(|text| text == "erp: 9990.50 RUB · 2026-11-20 · erp-prices"),
+            "the source quote is in human units: {drawn:?}"
+        );
+        assert!(!drawn.iter().any(|text| text == "123450" || text == "1234.50"), "no raw minor units");
+
+        editor.draft.as_mut().expect("the open record").name = "Oak board renamed".to_owned();
+        editor.save(Lang::En).expect("the rename saves");
+        let saved = editor.catalogue().and_then(|c| c.item(id)).expect("saved record");
+        let price = match saved.prop(PropertyCode::new(2).expect("a code")) {
+            Some(PropertyValue::Money(price)) => price.clone(),
+            other => panic!("the saved record carries its price: {other:?}"),
+        };
+        assert_eq!(price, original, "the untouched price keeps its amount, currency, source and date");
+
+        let jpy = priced_record_folder("catalogue-price-yen", "JPY", 1, 1234, 5000);
+        let mut yen = CatalogueEditor::open(&jpy);
+        let catalogue = yen.catalogue().expect("read").clone();
+        let item = catalogue.item(id).expect("the yen record");
+        assert_eq!(cell(&catalogue, item, CatalogueColumn::Price, Lang::En), "1234 JPY");
+        yen.select(id);
+    }
+
+    #[test]
+    fn a_price_draft_preserves_an_untouched_import_and_types_an_edited_one() {
+        let currency = Currency::new("RUB", 100).expect("a currency");
+        let imported = Price::imported(
+            Money::from_minor(123_450),
+            currency,
+            catalog::ExternalSystemId::new("erp").expect("a system"),
+            catalog::Date::new(2026, 11, 20).expect("a date"),
+        );
+        let ty = PropertyType::Money;
+        let draft = ValueDraft::of(&ty, &PropertyValue::Money(imported.clone()), None);
+        assert_eq!(
+            draft,
+            ValueDraft::Money { minor: 123_450, price: Some(imported.clone()) },
+            "the card reads the amount in whole minor units exactly"
+        );
+        assert_eq!(
+            draft.to_value(&ty, None).expect("the untouched value"),
+            PropertyValue::Money(imported.clone()),
+            "an untouched price keeps its source and date"
+        );
+        let edited = ValueDraft::Money { minor: 123_451, price: Some(imported) };
+        match edited.to_value(&ty, None).expect("the edited value") {
+            PropertyValue::Money(price) => {
+                assert_eq!(price.value().minor(), 123_451);
+                assert_eq!(price.source(), &catalog::PriceSource::Typed, "an edited amount is typed");
+                assert_eq!(price.date(), None);
+                assert_eq!(price.currency().code(), "RUB");
+            }
+            other => panic!("a price value: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_dirty_draft_is_shown_and_guards_a_switch_and_close() {
+        let root = folder("catalogue-dirty-guard");
+        let mut editor = CatalogueEditor::open(&root);
+        let mut saved = Vec::new();
+        for name in ["First", "Second"] {
+            editor.new_item(Lang::En);
+            let draft = editor.draft.as_mut().expect("a new record");
+            draft.name = name.to_owned();
+            draft.slug = slug_of(name);
+            draft.values.insert(PropertyCode::new(1).expect("a code"), ValueDraft::Number(18.0));
+            draft.values.insert(PropertyCode::new(2).expect("a code"), ValueDraft::Text("oak".to_owned()));
+            saved.push(editor.save(Lang::En).expect("the record saves"));
+        }
+        let [first, second] = saved.as_slice() else { panic!("two records") };
+        editor.select(*first);
+        editor.draft.as_mut().expect("the open record").name = "Edited".to_owned();
+        assert!(editor.is_dirty(), "an edited draft is dirty");
+        editor.select(*second);
+        assert_eq!(editor.open_item(), Some(*first), "a dirty switch waits for the guard");
+        let context = egui::Context::default();
+        crate::set_language(&context, Lang::En);
+        let drawn = frame(&context, &mut editor, Vec::new());
+        let painted = words(&drawn);
+        assert!(painted.iter().any(|text| text == "Unsaved changes"), "the card says it is dirty: {painted:?}");
+        assert!(painted.iter().any(|text| text == "Discard changes"), "the guard offers Discard: {painted:?}");
+        click(&context, &mut editor, &drawn, "Discard changes");
+        assert_eq!(editor.open_item(), Some(*second), "Discard continues to the other record");
+        assert!(!editor.is_dirty());
+
+        editor.draft.as_mut().expect("the open record").name = "Edited again".to_owned();
+        editor.select(*first);
+        assert_eq!(editor.open_item(), Some(*second), "the guard asks again");
+        let drawn = frame(&context, &mut editor, Vec::new());
+        click(&context, &mut editor, &drawn, "Save and continue");
+        assert_eq!(editor.open_item(), Some(*first), "Save continues after writing the draft");
+        assert_eq!(
+            editor.catalogue().and_then(|c| c.item(*second)).map(NomenclatureItem::name),
+            Some("Edited again"),
+            "the guard's Save wrote the edited record"
+        );
+        assert!(!editor.is_dirty());
+
+        editor.draft.as_mut().expect("the open record").name = "Before close".to_owned();
+        assert!(editor.request_close(), "a dirty close is intercepted");
+        let drawn = frame(&context, &mut editor, Vec::new());
+        assert!(words(&drawn).iter().any(|text| text == "Discard changes"), "{:?}", words(&drawn));
+        click(&context, &mut editor, &drawn, "Discard changes");
+        assert!(editor.take_close_request(), "Discard releases the close once");
+        assert!(!editor.take_close_request());
+    }
+
+    #[test]
+    fn a_dirty_draft_guards_new_item_and_reload() {
+        let root = folder("catalogue-dirty-reload");
+        let mut editor = CatalogueEditor::open(&root);
+        editor.new_item(Lang::En);
+        let draft = editor.draft.as_mut().expect("a new record");
+        draft.name = "First".to_owned();
+        draft.slug = "first".to_owned();
+        draft.values.insert(PropertyCode::new(1).expect("a code"), ValueDraft::Number(18.0));
+        draft.values.insert(PropertyCode::new(2).expect("a code"), ValueDraft::Text("oak".to_owned()));
+        let id = editor.save(Lang::En).expect("the record saves");
+        let context = egui::Context::default();
+        crate::set_language(&context, Lang::En);
+
+        editor.select(id);
+        editor.draft.as_mut().expect("open").name = "Changed".to_owned();
+        wide_click(&context, &mut editor, "New item");
+        assert_eq!(editor.open_item(), Some(id), "New item waits while the draft is dirty");
+        assert_eq!(editor.draft.as_ref().map(|d| d.name.as_str()), Some("Changed"), "the edit is kept");
+        let drawn = wide_frame(&context, &mut editor);
+        assert!(words(&drawn).iter().any(|text| text == "Discard changes"), "{:?}", words(&drawn));
+        click(&context, &mut editor, &drawn, "Discard changes");
+        assert!(editor.open_item().is_some_and(|new_id| new_id != id), "Discard opens the new record");
+        assert!(editor.draft.as_ref().is_some_and(|draft| draft.is_new));
+
+        editor.select(id);
+        editor.draft.as_mut().expect("open").name = "Changed again".to_owned();
+        wide_click(&context, &mut editor, "Reload");
+        assert_eq!(
+            editor.draft.as_ref().map(|d| d.name.as_str()),
+            Some("Changed again"),
+            "Reload waits while the draft is dirty"
+        );
+        let drawn = wide_frame(&context, &mut editor);
+        click(&context, &mut editor, &drawn, "Discard changes");
+        assert_eq!(editor.draft.as_ref().map(|d| d.name.as_str()), Some("First"), "Discard reloads the saved values");
+        assert!(!editor.is_dirty());
+    }
+
+    #[test]
+    fn deleting_a_folder_asks_confirmation_first() {
+        let root = folder("catalogue-delete-confirm");
+        let mut editor = CatalogueEditor::open(&root);
+        let package = editor.packages[0].clone();
+        let mut registry = package.registry.clone();
+        registry.folders.push(catalog::FolderWire {
+            code: 1,
+            slug: "sheets".to_owned(),
+            label: "Sheets".to_owned(),
+            parent: None,
+        });
+        editor.save_registry_from_wire("starter", &registry, Lang::En).expect("the folder lands");
+        editor.folder = FolderFilter::Filed(FolderCode::new(1).expect("a code"));
+        let context = egui::Context::default();
+        crate::set_language(&context, Lang::En);
+        let drawn = frame(&context, &mut editor, Vec::new());
+        click(&context, &mut editor, &drawn, "Delete folder");
+        assert_eq!(editor.folder_delete, Some(FolderCode::new(1).expect("a code")));
+        assert!(
+            editor.catalogue().and_then(|c| c.folders().by_slug("sheets")).is_some(),
+            "the press alone deletes nothing"
+        );
+        let drawn = frame(&context, &mut editor, Vec::new());
+        assert!(
+            words(&drawn).iter().any(|text| text == "Delete folder `Sheets`?"),
+            "the question names the folder: {:?}",
+            words(&drawn)
+        );
+        click(&context, &mut editor, &drawn, "Cancel");
+        assert!(editor.folder_delete.is_none());
+        assert!(editor.catalogue().and_then(|c| c.folders().by_slug("sheets")).is_some());
+        let drawn = frame(&context, &mut editor, Vec::new());
+        click(&context, &mut editor, &drawn, "Delete folder");
+        let drawn = frame(&context, &mut editor, Vec::new());
+        click(&context, &mut editor, &drawn, "Confirm");
+        assert!(
+            editor.catalogue().and_then(|c| c.folders().by_slug("sheets")).is_none(),
+            "the confirmed delete removes the folder"
+        );
+    }
+
+    #[test]
+    fn the_read_only_starter_disables_creation_and_editing_with_a_visible_reason() {
+        let root = testkit::scratch_dir("catalogue-o47-read-only");
+        let mut editor = CatalogueEditor::open(&root);
+        assert!(editor.read_only());
+        let context = egui::Context::default();
+        crate::set_language(&context, Lang::En);
+        let drawn = wide_frame(&context, &mut editor);
+        let texts = words(&drawn);
+        let reason = Message::CatalogueStarterReadOnly.text(Lang::En);
+        assert!(texts.iter().any(|text| text == reason), "the reason is visible: {texts:?}");
+        click(&context, &mut editor, &drawn, "New item");
+        assert!(editor.open_item().is_none(), "the disabled New item creates nothing");
+        assert_eq!(editor.status(), None, "and does not wait for a late click refusal");
+        click(&context, &mut editor, &drawn, "Save");
+        assert_eq!(editor.status(), None, "the disabled Save does nothing");
+
+        click(&context, &mut editor, &drawn, "Registries");
+        let registries = wide_frame(&context, &mut editor);
+        let texts = words(&registries);
+        assert!(texts.iter().any(|text| text == reason), "the registries tab says why: {texts:?}");
+        click(&context, &mut editor, &registries, "New kind");
+        assert!(editor.registry_edit.is_none(), "the disabled New kind opens no editor");
+        assert_eq!(editor.status(), None);
     }
 }
