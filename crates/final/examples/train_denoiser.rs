@@ -338,6 +338,8 @@ fn trace(
                 bounces: 24,
                 sample_clamp: 1.0e6,
                 gpu_load_limit: 100,
+                batch_target: r#final::DEFAULT_BATCH_TARGET,
+                batch_tile: None,
                 photon_map: false,
                 photon_count: r#final::DEFAULT_PHOTON_COUNT,
                 photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,

@@ -2454,6 +2454,135 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs a GPU adapter and Z3L_SCENE pointing at the heavy kitchen scene; prints Y65 batch timings"]
+    fn the_adaptive_batch_scheduler_measures_p50_p95_p99_and_throughput_for_4_8_16_32_ms() {
+        // Y65 acceptance probe: one heavy saved scene through its own camera at the scene's print
+        // resolution, six samples, no denoise; prints the batch timing percentiles and throughput
+        // for the 4 / 8 / 16 / 32 ms targets. Running with Z3L_SCENE names the same 13 MB kitchen
+        // the Y64 note measured.
+        let Ok(scene) = std::env::var("Z3L_SCENE") else {
+            println!("Z3L_SCENE names no saved scene");
+            return;
+        };
+        let (width, height) = (1568u32, 863u32);
+        let samples = std::env::var("Z3L_Y65_SAMPLES").ok().and_then(|value| value.parse().ok()).unwrap_or(6u32);
+        let targets: Vec<u64> = std::env::var("Z3L_Y65_TARGETS")
+            .ok()
+            .and_then(|value| value.split(',').map(|part| part.trim().parse().ok()).collect())
+            .unwrap_or_else(|| vec![4, 8, 16, 32]);
+        let tile: Option<u32> = std::env::var("Z3L_Y65_TILE").ok().and_then(|value| value.trim().parse().ok());
+        let args = RenderArgs {
+            scene: PathBuf::from(scene),
+            out: PathBuf::from("unused"),
+            width,
+            height,
+            samples,
+            exposure: 1.0,
+            studio: 30.0,
+            global_light: true,
+            camera: CameraChoice::Scene,
+            no_denoise: true,
+            no_retire: false,
+            denoise_strength: 100.0,
+            denoise_levels: 0,
+            aovs: Vec::new(),
+            neural_denoise: false,
+            time_budget: 0.0,
+            bounces: 24,
+            clamp: 0.0,
+            photon_map: false,
+            photon_count: r#final::DEFAULT_PHOTON_COUNT,
+            photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
+            reservoir: false,
+            reservoir_lights: r#final::DEFAULT_RESERVOIR_LIGHTS,
+            look: r#final::Look::new(),
+            spectral: false,
+            format: Format::Png8,
+            only: None,
+            hide: Vec::new(),
+            crop: None,
+            region: None,
+        };
+        let prepared = prepare(&args, None).expect("the kitchen scene evaluates");
+        let camera = camera_of(&prepared, &args);
+        let mut lighting = prepared.evaluated.frame.lighting.clone();
+        lighting.environment = [0.3; 3];
+        let (device, queue) = device().expect("a GPU adapter");
+        let mut tracer = Tracer::new(&device).expect("the tracer compiles");
+        tracer.prepare(&device, &prepared.evaluated.frame, prepared.revision).expect("the frame uploads");
+        let request = Request::new(width, height, samples).expect("the kitchen request");
+        let mut baseline = None;
+        for target_ms in targets {
+            let progress = Progress::new(samples);
+            let snapshots = Snapshots::new();
+            let mut watch = r#final::Watch::new(&progress, &snapshots);
+            watch.batch_target = std::time::Duration::from_millis(target_ms);
+            watch.batch_tile = tile;
+            watch.denoise_levels = 0;
+            let started = std::time::Instant::now();
+            let accumulation =
+                tracer.render(&device, &queue, camera, &lighting, request, watch).expect("the kitchen renders");
+            let elapsed = started.elapsed();
+            let report = tracer.last_batch_report();
+            let _ = accumulation.raw_image().expect("the raw sums average");
+            let pixels = u64::from(width) * u64::from(height) * u64::from(samples);
+            let throughput = pixels as f64 / elapsed.as_secs_f64() / 1_000_000.0;
+            if target_ms == 8 {
+                baseline = Some(elapsed);
+            }
+            let loss = baseline.map_or(0.0, |base| (elapsed.as_secs_f64() / base.as_secs_f64() - 1.0) * 100.0);
+            println!(
+                "Y65 batch target {target_ms} ms: batches {}, p50 {:.2} p95 {:.2} p99 {:.2} max {:.2} ms, wall {:.2} s, throughput {throughput:.2} Msample-px/s, vs 8 ms {loss:+.1}%",
+                report.batches(),
+                report.p50_ms(),
+                report.p95_ms(),
+                report.p99_ms(),
+                report.max_ms(),
+                elapsed.as_secs_f64(),
+            );
+            assert!(report.batches() >= u64::from(samples), "every sample took at least one batch");
+            if target_ms == 8 && tile.is_none() {
+                assert!(report.p95_ms() <= 16.0, "balanced batch p95 is at most 16 ms: {:.2}", report.p95_ms());
+            }
+        }
+        // Cancel latency on the same heavy scene, during a run at the default 8 ms target.
+        let progress = std::sync::Arc::new(Progress::new(samples));
+        let snapshots = std::sync::Arc::new(Snapshots::new());
+        let progress_worker = std::sync::Arc::clone(&progress);
+        let snapshots_worker = std::sync::Arc::clone(&snapshots);
+        let (device_worker, queue_worker) = (device.clone(), queue.clone());
+        let frame = &prepared.evaluated.frame;
+        let revision = prepared.revision;
+        let lighting_worker = lighting.clone();
+        let (error, latency, done) = std::thread::scope(|scope| {
+            let worker = scope.spawn(move || {
+                let mut tracer = Tracer::new(&device_worker).expect("the tracer compiles");
+                tracer.prepare(&device_worker, frame, revision).expect("the frame uploads");
+                let mut watch = r#final::Watch::new(&progress_worker, &snapshots_worker);
+                watch.denoise_levels = 0;
+                tracer.render(&device_worker, &queue_worker, camera, &lighting_worker, request, watch)
+            });
+            let waited = std::time::Instant::now();
+            while progress.done() < 1 && !worker.is_finished() {
+                assert!(waited.elapsed() < std::time::Duration::from_secs(60), "the heavy render started");
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            let cancel_at = std::time::Instant::now();
+            progress.cancel();
+            let outcome = worker.join().expect("the cancel worker ends");
+            let error = outcome.expect_err("a cancelled run stops");
+            (error, cancel_at.elapsed(), progress.done())
+        });
+        assert!(error.is_cancelled(), "{error}");
+        assert!(done >= 1 && done < samples, "the cancelled run stops between whole samples: {done}");
+        println!(
+            "Y65 cancel during balanced heavy render: {:.2} ms after {done} whole sample(s)",
+            latency.as_secs_f64() * 1000.0
+        );
+        assert!(latency <= std::time::Duration::from_millis(50), "the heavy cancel is within 50 ms: {latency:?}");
+    }
+
+    #[test]
     #[ignore = "needs a GPU adapter and the owner's kitchen-photo scene; writes target/denoise-training/kitchen-photo.bin"]
     fn write_kitchen_denoise_training_examples() {
         // Y20 training-data producer: renders the owner's kitchen-photo scene through its own camera at
@@ -2528,6 +2657,8 @@ mod tests {
                         bounces: 24,
                         sample_clamp: 1.0e6,
                         gpu_load_limit: 100,
+                        batch_target: r#final::DEFAULT_BATCH_TARGET,
+                        batch_tile: None,
                         photon_map: false,
                         photon_count: r#final::DEFAULT_PHOTON_COUNT,
                         photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
@@ -2974,6 +3105,8 @@ mod tests {
                         bounces: 24,
                         sample_clamp: 1.0e6,
                         gpu_load_limit: 100,
+                        batch_target: r#final::DEFAULT_BATCH_TARGET,
+                        batch_tile: None,
                         photon_map: false,
                         photon_count: r#final::DEFAULT_PHOTON_COUNT,
                         photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
@@ -3088,6 +3221,8 @@ mod tests {
                         bounces: 24,
                         sample_clamp: 1.0e6,
                         gpu_load_limit: 100,
+                        batch_target: r#final::DEFAULT_BATCH_TARGET,
+                        batch_tile: None,
                         photon_map: false,
                         photon_count: r#final::DEFAULT_PHOTON_COUNT,
                         photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
@@ -3307,6 +3442,8 @@ mod tests {
                         bounces,
                         sample_clamp: 1.0e6,
                         gpu_load_limit: 100,
+                        batch_target: r#final::DEFAULT_BATCH_TARGET,
+                        batch_tile: None,
                         photon_map: false,
                         photon_count: r#final::DEFAULT_PHOTON_COUNT,
                         photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,

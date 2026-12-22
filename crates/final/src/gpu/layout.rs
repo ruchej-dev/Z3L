@@ -345,6 +345,10 @@ pub(crate) struct Uniform {
     /// (`gpu::MAX_STRIP_PIXELS`), and a strip is traced wider than the rows it owns so the filter's
     /// widest tap has a neighbour.
     pub(crate) strip: [u32; 4],
+    /// `xy` the tile's first column and band-local row, `zw` its width and height inside the band
+    /// (Y65). A tile is one bounded GPU submission of a sample; the seed, guide and accumulator
+    /// index stay in the band's and the full frame's coordinates.
+    pub(crate) tile: [u32; 4],
     /// `x` the fewest samples a pixel takes before it may retire, `y` the relative error a finished
     /// image is held to, `z` the dimmest light a relative error is measured against, `w` the wider
     /// standard-error bar the retirement test compares against. All four come from `crate::denoise`,
@@ -1101,6 +1105,9 @@ pub(crate) struct Quality {
     /// The word offset in `tables` where the instance records start, and how many there are (Y48).
     pub(crate) instance_base: u32,
     pub(crate) instance_count: u32,
+    /// `xy` the tile's first column and band-local row, `zw` its width and height (Y65); zero
+    /// falls back to the whole band when no scheduler drives the uniform.
+    pub(crate) tile: [u32; 4],
 }
 
 impl Default for Quality {
@@ -1120,6 +1127,7 @@ impl Default for Quality {
             instanced: false,
             instance_base: 0,
             instance_count: 0,
+            tile: [0; 4],
         }
     }
 }
@@ -1644,6 +1652,7 @@ pub(crate) fn uniform_quality(
         view: [half_height as f32, aspect as f32, request.width() as f32, request.height() as f32],
         counts: [face_count, node_count, sample, light_count],
         strip: [strip.0, strip.1, u32::from(quality.retire), u32::from(quality.instanced)],
+        tile: if quality.tile[2] > 0 && quality.tile[3] > 0 { quality.tile } else { [0, 0, request.width(), strip.1] },
         denoise: [
             quality.min_samples.max(1) as f32,
             crate::denoise::TARGET_RELATIVE_ERROR,

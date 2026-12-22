@@ -718,3 +718,68 @@ part of this list.
   <w>x<h> --samples <n>` with the seed fixed, and a change is judged on the same target size.
 - A `Vec` that is rebuilt every frame is visible as a rebuild whose cost tracks the node count while
   an unchanged rebuild tracks nothing: compare "an edit" with "a rebuild that changes nothing".
+
+### 1.13 Adaptive GPU batch scheduler (Y65)
+
+Y65 splits one sample into bounded rectangular tiles, each its own compute submit with in-flight one
+(`crates/final/src/gpu/mod.rs::BatchScheduler`, `Tracer::trace_batches`). A row strip samples the
+scheduler's current tile side, lays its columns out with that side, and the next strip reads the side
+the completed strips adapted to, so the tiles cover every band pixel once. One tile is one command
+encoder, one submit and one wait for that submission's own index
+(`PollType::Wait { submission_index: Some(index), timeout: None }`); there is no artificial sleep, no
+readback inside the tile loop and no partial-sample publication — progress advances and checkpoints
+publish only after all tiles of a sample finish, and cancellation is checked after every batch.
+
+`Uniform` carries `tile: [column, band-row, width, height]` in the band's coordinates; the shader
+uses `col = tile.x + id.x` and `band_row = tile.y + id.y` while seeds, full-frame row/column, guide
+and reservoir indices stay in the band's and full frame's own coordinates. The tile side starts at
+64 × 64 px, is clamped to 48 px (36 workgroups, one wave on this GPU) .. 8192 px (a whole band),
+quantised to the 8 px workgroup and adapted from each row strip's mean/max wall time: the default
+target is 8 ms, the hard shrink threshold is 22 ms, growth smoothing is 0.15 and shrink smoothing 0.5
+(area factor, then square root for the side). A reduced strip that does not get at least 10 % faster
+restores the previous side and makes it the floor, so a target below the one-workgroup latency stops
+at a usable tile instead of multiplying submissions. `Watch::batch_target` selects the target and
+`Watch::batch_tile` overrides the starting side for experiments; the legacy `gpu_load_limit` still
+has no effect (Y64).
+
+Probe (`app::cli::render::tests::the_adaptive_batch_scheduler_measures_p50_p95_p99_and_throughput_for_4_8_16_32_ms`,
+`#[ignore]`, needs `Z3L_SCENE`; dev profile, RTX 5060 Ti, 2026-12-22). The owner's 13 MB kitchen
+file refuses to load in this build (schema 51 vs supported 62), so the same-schema heavy
+`etalon-scene.z3l` (2.2 MB) was measured through its own camera at 1568 × 863, 6 samples, 24
+bounces, denoise off. The single-tile-per-band baseline is the same scene with `batch_tile = 8192`
+(3 submits per sample, wall 5.12 s, 1.58 Msample-px/s, batch p50/p95 275/310 ms):
+
+| Target | Batches | p50 ms | p95 ms | p99 ms | max ms | Wall s | Msample-px/s | Loss vs baseline |
+|---|---|---|---|---|---|---|---|---|
+| 4 ms | 3708 | 7.88 | 9.66 | 10.44 | 12.55 | 26.92 | 0.30 | 81 % |
+| **8 ms (default)** | **1388** | **8.68** | **10.38** | **11.08** | **12.60** | **11.35** | **0.72** | **54 %** |
+| 16 ms | 702 | 10.33 | 19.68 | 21.14 | 28.23 | 8.26 | 0.98 | 38 % |
+| 32 ms | 464 | 12.08 | 31.77 | 34.63 | 48.28 | 7.11 | 1.14 | 28 % |
+
+The 4 ms target sits below the one-workgroup latency of this scene (~6.5 ms), so the scheduler rests
+at its 48 px floor: its batch p95 is still within 16 ms but throughput is the worst. At the default
+8 ms target the batch p95 is 10.38 ms and a cancel on this heavy scene (probe, default target) landed
+in **11.98 ms** after 1 whole sample; the fixture cancel test
+`final::device_tests::a_cancel_between_batches_stops_promptly_and_never_publishes_a_partial_sample`
+measured **18.46 ms** (asserted ≤ 50 ms). Repeat runs of the default target varied through
+0.61–0.72 Msample-px/s with machine load; the relative losses are the same within noise.
+
+**Throughput tradeoff, not met ≤ 5–10 %.** Splitting a sample into ≤ 16 ms dispatches lowers GPU
+occupancy: a 64–80 px tile is 4–13 thousand pixels, i.e. 130–200 warps of the ~1700 warps a full
+occupancy needs on this 36-SM GPU, so pixels/s fall by roughly 2× at the 8 ms target. On this scene
+saturating the GPU takes a ~270 × 270 px tile (~49 ms at full throughput), which conflicts with the
+≤ 16 ms batch p95 and in-flight-one requirement. The 32 ms maximum-performance target still loses
+28 %. Closing that gap needs a different scheduling mechanism (Y66 persistent worker with overlapping
+work, or a lower per-pixel cost before occupancy widens), not a smaller pause or a smaller tile.
+Re-run the probe on the owner's updated kitchen scene when it loads to confirm the absolute numbers.
+
+Fast tests added in `crates/final`: `a_tiled_sample_matches_a_single_tile_without_seams_or_drift`
+(131 × 97 × 8, 32 px tiled vs one tile: raw sums, filtered picture and sample counts identical),
+`a_cancel_between_batches_stops_promptly_and_never_publishes_a_partial_sample` (cancel between
+batches, ≤ 50 ms, snapshots never name more than completed samples),
+`gpu::tests::the_batch_scheduler_starts_at_64_and_adapts_with_bounds_and_smoothing`,
+`a_batch_report_keeps_its_percentiles_and_exact_maximum` and
+`the_sample_loop_is_tiled_with_in_flight_one_and_no_pause` (source check: per-submission wait, no
+sleep, no readback in the loop, cancellation between batches). Y64's continuous full-speed path,
+idle-repaint timers and live-pane draft tests remain (the old one-submit-per-sample source test was
+updated to the Y65 tiled shape).

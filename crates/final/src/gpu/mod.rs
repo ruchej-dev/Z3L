@@ -117,6 +117,199 @@ impl SnapshotShape {
     }
 }
 
+/// The default target duration of one GPU batch (Y65): balanced/background uses 8–16 ms, the
+/// interactive mode starts at the bottom of its 4–8 ms band.
+pub const DEFAULT_BATCH_TARGET: Duration = Duration::from_millis(8);
+
+/// The side of the first tile a sample is split into (Y65): 64 × 64 px is small enough that its
+/// first batch is a few milliseconds on a heavy scene, and the scheduler grows or shrinks it from
+/// the measured completion time.
+const INITIAL_TILE_SIDE: u32 = 64;
+
+/// The smallest tile is 48 × 48 px: 36 workgroups, one wave on a typical GPU. Shrinking below one
+/// workgroup-latency wave does not shorten a batch on a heavy scene; it only multiplies submits, so
+/// 48 is the practical lower bound of the adaptive scheduler.
+const MIN_TILE_SIDE: u32 = 48;
+
+/// The largest tile keeps a batch bounded even on a tiny frame or an idle load; it also lets a
+/// probe request one whole band as a single-tile baseline (Y65).
+const MAX_TILE_SIDE: u32 = 8192;
+
+/// A batch slower than this is shrunk at once instead of smoothed (Y65: 20–25 ms threshold).
+const BATCH_SHRINK_THRESHOLD_MS: f32 = 22.0;
+
+/// Exponential smoothing of the tile area when a batch is faster than the target or between the
+/// target and the hard shrink threshold; shrinking below the target is faster than growing.
+const BATCH_GROW_SMOOTHING: f32 = 0.15;
+const BATCH_SHRINK_SMOOTHING: f32 = 0.5;
+
+/// How many recent batch timings one report keeps; the count, total and maximum cover every batch.
+const MAX_RECORDED_BATCHES: usize = 16_384;
+
+/// Adapts the tile side from the measured wall time of completed GPU submissions (Y65).
+///
+/// One batch is one submit and one per-submission wait, so the measurement is the GPU work plus
+/// the submission round trip; no readback and no artificial pause sit in the loop. The side is
+/// smoothed, clamped and quantised to the 8 px workgroup so a tile edge never falls inside a
+/// workgroup; the lower bound is [`MIN_TILE_SIDE`].
+#[derive(Clone, Copy, Debug)]
+struct BatchScheduler {
+    /// The target batch duration in milliseconds.
+    target_ms: f32,
+    /// The continuously adapted tile side before quantisation.
+    tile_side: f32,
+    /// The smallest side a shrink may reach after a shrink that did not improve the time: one
+    /// workgroup's latency is a floor on a heavy scene, and chasing below it only multiplies batches.
+    floor_side: f32,
+    /// The previous row strip's side and mean/max milliseconds, for the plateau test.
+    previous: Option<(f32, f32, f32)>,
+}
+
+impl BatchScheduler {
+    /// A scheduler for `target` milliseconds whose first tile is [`INITIAL_TILE_SIDE`].
+    fn new(target: Duration, override_side: Option<u32>) -> Self {
+        let ms = target.as_secs_f64() * 1000.0;
+        let target_ms =
+            if ms.is_finite() && ms > 0.0 { ms as f32 } else { DEFAULT_BATCH_TARGET.as_secs_f64() as f32 * 1000.0 };
+        let start = override_side.map_or(INITIAL_TILE_SIDE, |side| side.clamp(MIN_TILE_SIDE, MAX_TILE_SIDE));
+        Self { target_ms, tile_side: start as f32, floor_side: MIN_TILE_SIDE as f32, previous: None }
+    }
+
+    /// The current tile side in pixels, a multiple of the 8 px workgroup.
+    fn side(&self) -> u32 {
+        quantize_side(self.tile_side)
+    }
+
+    /// Adapts the tile side after one row strip of `side` measured `mean` and `max` milliseconds.
+    ///
+    /// One row strip is the unit where the side actually changes, so observing it avoids reacting
+    /// many times to the same fixed tile size. When a shrunk strip did not get at least 10 % faster
+    /// than the previous strip, the previous size is restored and becomes the floor: below that the
+    /// GPU is dominated by one workgroup's latency and smaller tiles only add submissions.
+    fn observe_row(&mut self, side: f32, mean: Duration, max: Duration) {
+        let mean_ms = (mean.as_secs_f64() * 1000.0) as f32;
+        let max_ms = (max.as_secs_f64() * 1000.0) as f32;
+        if !mean_ms.is_finite() || mean_ms <= 0.0 || !max_ms.is_finite() || max_ms <= 0.0 {
+            return;
+        }
+        if let Some((previous_side, previous_mean, previous_max)) = self.previous
+            && side < previous_side
+            && mean_ms >= previous_mean * 0.9
+            && max_ms >= previous_max * 0.9
+        {
+            self.floor_side = self.floor_side.max(previous_side);
+            self.tile_side = self.tile_side.max(previous_side);
+            self.previous = Some((previous_side, previous_mean.min(mean_ms), previous_max.min(max_ms)));
+            return;
+        }
+        self.previous = Some((side, mean_ms, max_ms));
+        let driving_ms = if max_ms >= BATCH_SHRINK_THRESHOLD_MS { max_ms } else { mean_ms };
+        let ratio = (self.target_ms / driving_ms.max(0.05)).clamp(0.25, 2.0);
+        // Over the hard threshold the shrink is immediate so a pathological batch cannot repeat;
+        // otherwise the area change is smoothed differently up and down.
+        let factor = if driving_ms >= BATCH_SHRINK_THRESHOLD_MS {
+            (self.target_ms / driving_ms).clamp(0.25, 1.0)
+        } else if ratio < 1.0 {
+            1.0 + BATCH_SHRINK_SMOOTHING * (ratio - 1.0)
+        } else {
+            1.0 + BATCH_GROW_SMOOTHING * (ratio - 1.0)
+        };
+        let linear = factor.sqrt();
+        let next = (self.tile_side * linear).clamp(self.floor_side.max(MIN_TILE_SIDE as f32), MAX_TILE_SIDE as f32);
+        self.tile_side = next;
+    }
+}
+
+/// Rounds a side to a workgroup multiple inside the scheduler's bounds.
+fn quantize_side(side: f32) -> u32 {
+    let rounded = side.round().clamp(MIN_TILE_SIDE as f32, MAX_TILE_SIDE as f32) as u32;
+    rounded.div_ceil(8).saturating_mul(8).clamp(MIN_TILE_SIDE, MAX_TILE_SIDE)
+}
+
+/// The timing record of one render's GPU batches (Y65): a bounded sample of recent durations
+/// beside the exact count, total and maximum, which the performance note and tests read.
+#[derive(Clone, Debug, Default)]
+pub struct BatchReport {
+    count: u64,
+    total: Duration,
+    max: Duration,
+    recorded: Vec<Duration>,
+    next: usize,
+}
+
+impl BatchReport {
+    /// Adds one completed batch's wall time.
+    fn record(&mut self, elapsed: Duration) {
+        self.count = self.count.saturating_add(1);
+        self.total = self.total.saturating_add(elapsed);
+        if elapsed > self.max {
+            self.max = elapsed;
+        }
+        if self.recorded.len() < MAX_RECORDED_BATCHES {
+            self.recorded.push(elapsed);
+        } else if let Some(slot) = self.recorded.get_mut(self.next) {
+            *slot = elapsed;
+            self.next = self.next.saturating_add(1) % MAX_RECORDED_BATCHES;
+        }
+    }
+
+    /// How many GPU batches ran.
+    pub fn batches(&self) -> u64 {
+        self.count
+    }
+
+    /// The total time spent waiting for the batches.
+    pub fn total(&self) -> Duration {
+        self.total
+    }
+
+    /// The slowest batch in the run.
+    pub fn max(&self) -> Duration {
+        self.max
+    }
+
+    /// The mean batch time in milliseconds.
+    pub fn mean_ms(&self) -> f64 {
+        if self.count == 0 {
+            return 0.0;
+        }
+        self.total.as_secs_f64() * 1000.0 / self.count as f64
+    }
+
+    /// The nearest-rank percentile of the recorded batch times in milliseconds.
+    pub fn percentile_ms(&self, percentile: f64) -> f64 {
+        if self.recorded.is_empty() {
+            return 0.0;
+        }
+        let mut sorted = self.recorded.clone();
+        sorted.sort();
+        let fraction = percentile.clamp(0.0, 1.0);
+        let rank = ((fraction * sorted.len() as f64).ceil() as usize).saturating_sub(1);
+        let index = rank.min(sorted.len().saturating_sub(1));
+        sorted.get(index).map_or(0.0, |duration| duration.as_secs_f64() * 1000.0)
+    }
+
+    /// The median batch time in milliseconds.
+    pub fn p50_ms(&self) -> f64 {
+        self.percentile_ms(0.50)
+    }
+
+    /// The 95th percentile batch time in milliseconds.
+    pub fn p95_ms(&self) -> f64 {
+        self.percentile_ms(0.95)
+    }
+
+    /// The 99th percentile batch time in milliseconds.
+    pub fn p99_ms(&self) -> f64 {
+        self.percentile_ms(0.99)
+    }
+
+    /// The slowest batch in milliseconds.
+    pub fn max_ms(&self) -> f64 {
+        self.max.as_secs_f64() * 1000.0
+    }
+}
+
 /// The image rows one band of the accumulator owns, with the buffers and bind groups behind them.
 struct Band {
     /// The first image row of the band.
@@ -160,6 +353,8 @@ pub struct Tracer {
     reduce_output_layout: wgpu::BindGroupLayout,
     uploaded: Option<Uploaded>,
     builds: usize,
+    /// The batches of the last run, for probes and tests (Y65).
+    last_batches: Mutex<BatchReport>,
 }
 
 /// The frame as it lives on the device, with the revision it belongs to.
@@ -379,6 +574,7 @@ impl Tracer {
             reduce_output_layout,
             uploaded: None,
             builds: 0,
+            last_batches: Mutex::new(BatchReport::default()),
         })
     }
 
@@ -390,6 +586,11 @@ impl Tracer {
     /// The revision the uploaded frame belongs to, or `None` before the first upload.
     pub fn revision(&self) -> Option<u64> {
         self.uploaded.as_ref().map(|uploaded| uploaded.revision)
+    }
+
+    /// The GPU batch timings of the last run (Y65), empty before the first render.
+    pub fn last_batch_report(&self) -> BatchReport {
+        self.last_batches.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
     }
 
     /// Uploads `frame` for `revision`, or keeps the tree when that revision is already there.
@@ -929,8 +1130,10 @@ impl Tracer {
 
     /// One sample over every band, until the request is satisfied or the person cancels.
     ///
-    /// A cancel is honoured at a band boundary, so a stopped run has already published the picture of
-    /// the samples it did take and leaves the destination untouched: nothing here writes a file.
+    /// A sample is split into bounded tiles, each its own submit with in-flight one; the tile side
+    /// adapts to the measured completion time (`BatchScheduler`) and cancellation is checked after
+    /// every batch. The completed samples are the only ones progress announces, so a cancelled
+    /// partial sample is never published as a whole one (Y65).
     #[allow(clippy::too_many_arguments)]
     fn trace(
         &self,
@@ -946,6 +1149,44 @@ impl Tracer {
         photons: &layout::PhotonSetup,
         mix: layout::MixLayout,
         reservoir: layout::ReservoirSetup,
+    ) -> Result<(), FinalError> {
+        let mut report = BatchReport::default();
+        let result = self.trace_batches(
+            device,
+            queue,
+            uploaded,
+            accumulators,
+            camera,
+            lighting,
+            tables,
+            request,
+            watch,
+            photons,
+            mix,
+            reservoir,
+            &mut report,
+        );
+        *self.last_batches.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = report;
+        result
+    }
+
+    /// The batch loop behind [`Self::trace`]; one tile is one submit and one per-submission wait.
+    #[allow(clippy::too_many_arguments)]
+    fn trace_batches(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        uploaded: &Uploaded,
+        accumulators: &Accumulators,
+        camera: Camera,
+        lighting: &Lighting,
+        tables: layout::TableFields,
+        request: Request,
+        watch: Watch<'_>,
+        photons: &layout::PhotonSetup,
+        mix: layout::MixLayout,
+        reservoir: layout::ReservoirSetup,
+        report: &mut BatchReport,
     ) -> Result<(), FinalError> {
         let counts = (uploaded.face_count, uploaded.node_count);
         let quality = layout::Quality {
@@ -963,6 +1204,7 @@ impl Tracer {
             instanced: uploaded.instanced,
             instance_base: uploaded.instance_base,
             instance_count: uploaded.instance_count,
+            tile: [0; 4],
         };
         if photons.cells[3] == 1
             && let Some(first) = accumulators.bands.first()
@@ -992,53 +1234,93 @@ impl Tracer {
                 pass.set_bind_group(0, &first.frame, &[]);
                 pass.dispatch_workgroups(photons.count.div_ceil(64).max(1), 1, 1);
             }
-            queue.submit([encoder.finish()]);
-            device.poll(wgpu::PollType::wait_indefinitely()).map_err(|error| FinalError::Device {
-                reason: format!("the device did not finish the photon pass: {error}"),
-            })?;
+            let submission = queue.submit([encoder.finish()]);
+            device.poll(wgpu::PollType::Wait { submission_index: Some(submission), timeout: None }).map_err(
+                |error| FinalError::Device { reason: format!("the device did not finish the photon pass: {error}") },
+            )?;
         }
+        let mut scheduler = BatchScheduler::new(watch.batch_target, watch.batch_tile);
         let mut checkpoints = Checkpoints::new(request.samples());
         let started = Instant::now();
         for sample in 0..request.samples() {
             if watch.progress.cancelled() {
                 return Err(watch.progress.refusal());
             }
-            // Every band owns its uniform, so one dispatch pass covers the whole image and one submit
-            // and one fence carry a sample: the driver no longer drains the pipe between bands, which
-            // on an A4 plate was nine sync waits per sample (U165).
             for band in &accumulators.bands {
                 let mut band_quality = quality;
                 band_quality.reservoir_base = layout::reservoir_base(band.rows, request.width(), mix.channels);
-                let uniform = layout::uniform_quality(
-                    camera,
-                    lighting,
-                    request,
-                    counts,
-                    (band.first_row, band.rows),
-                    sample,
-                    band_quality,
-                )?;
-                queue.write_buffer(&band.uniform, 0, bytemuck::bytes_of(&uniform));
-            }
-            let mut encoder = device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("Z3L final render sample") });
-            {
-                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some("Z3L final render sample"),
-                    timestamp_writes: None,
-                });
-                pass.set_pipeline(&self.pipeline);
-                let workgroups = |extent: u32| extent.div_ceil(8).max(1);
-                for band in &accumulators.bands {
-                    pass.set_bind_group(0, &band.frame, &[]);
-                    pass.set_bind_group(1, &band.tracing, &[]);
-                    pass.dispatch_workgroups(workgroups(request.width()), workgroups(band.rows), 1);
+                // A row strip fixes its tile side before its columns are laid out, so every tile of
+                // the strip has one height and the strips tile the band exactly once. The next
+                // strip reads the side the completed batches adapted to.
+                let width = request.width();
+                let mut row = 0u32;
+                while row < band.rows {
+                    if watch.progress.cancelled() {
+                        return Err(watch.progress.refusal());
+                    }
+                    let side = scheduler.side();
+                    let tile_height = side.min(band.rows - row).max(1);
+                    let mut column = 0u32;
+                    let mut row_total = Duration::ZERO;
+                    let mut row_count = 0u32;
+                    let mut row_max = Duration::ZERO;
+                    while column < width {
+                        if watch.progress.cancelled() {
+                            return Err(watch.progress.refusal());
+                        }
+                        let tile_width = side.min(width - column).max(1);
+                        band_quality.tile = [column, row, tile_width, tile_height];
+                        let uniform = layout::uniform_quality(
+                            camera,
+                            lighting,
+                            request,
+                            counts,
+                            (band.first_row, band.rows),
+                            sample,
+                            band_quality,
+                        )?;
+                        // One band uniform is written per tile only after the previous submission
+                        // completed (in-flight one), so no uniform write can race a live batch.
+                        queue.write_buffer(&band.uniform, 0, bytemuck::bytes_of(&uniform));
+                        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                            label: Some("Z3L final render sample tile"),
+                        });
+                        {
+                            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                                label: Some("Z3L final render sample tile"),
+                                timestamp_writes: None,
+                            });
+                            pass.set_pipeline(&self.pipeline);
+                            pass.set_bind_group(0, &band.frame, &[]);
+                            pass.set_bind_group(1, &band.tracing, &[]);
+                            let workgroups = |extent: u32| extent.div_ceil(8).max(1);
+                            pass.dispatch_workgroups(workgroups(tile_width), workgroups(tile_height), 1);
+                        }
+                        let batch_started = Instant::now();
+                        let submission = queue.submit([encoder.finish()]);
+                        device
+                            .poll(wgpu::PollType::Wait { submission_index: Some(submission), timeout: None })
+                            .map_err(|error| FinalError::Device {
+                                reason: format!("the device did not finish a sample tile: {error}"),
+                            })?;
+                        let elapsed = batch_started.elapsed();
+                        report.record(elapsed);
+                        row_total = row_total.saturating_add(elapsed);
+                        row_count = row_count.saturating_add(1);
+                        row_max = row_max.max(elapsed);
+                        // A cancel is honoured after every batch, not at a sample boundary (Y65).
+                        if watch.progress.cancelled() {
+                            return Err(watch.progress.refusal());
+                        }
+                        column = column.saturating_add(tile_width);
+                    }
+                    if row_count > 0 {
+                        let row_mean = row_total / row_count;
+                        scheduler.observe_row(side as f32, row_mean, row_max);
+                    }
+                    row = row.saturating_add(tile_height);
                 }
             }
-            queue.submit([encoder.finish()]);
-            device.poll(wgpu::PollType::wait_indefinitely()).map_err(|error| FinalError::Device {
-                reason: format!("the device did not finish a sample: {error}"),
-            })?;
             watch.progress.advance();
             // A cancel that arrived during the sample stops here, before the checkpoint's reduce and
             // read-back pay for a picture nobody will use (Y43).
@@ -1181,6 +1463,12 @@ pub struct Watch<'a> {
     /// The recorded GPU load limit in percent (Y63); accepted for metadata/workspace
     /// compatibility, and the tracer runs continuously at full speed without any pause (Y64).
     pub gpu_load_limit: u32,
+    /// The target wall time of one bounded GPU batch (Y65); [`DEFAULT_BATCH_TARGET`] is 8 ms and
+    /// the scheduler adapts the tile side to it, with no pause between batches.
+    pub batch_target: Duration,
+    /// An experiment or test override of the first tile side in pixels; `None` starts at 64 and
+    /// adapts. The scheduler still clamps it to [`MIN_TILE_SIDE`]..=[`MAX_TILE_SIDE`].
+    pub batch_tile: Option<u32>,
     /// Whether the photon pass runs and the diffuse gather replaces the diffuse continuation (Y26).
     pub photon_map: bool,
     /// How many photons the pass emits when the map is on.
@@ -1220,6 +1508,8 @@ impl<'a> Watch<'a> {
             bounces: crate::DEFAULT_BOUNCES,
             sample_clamp: crate::MAX_SAMPLE_CLAMP,
             gpu_load_limit: crate::MAX_GPU_LOAD_PERCENT,
+            batch_target: DEFAULT_BATCH_TARGET,
+            batch_tile: None,
             photon_map: false,
             photon_count: crate::DEFAULT_PHOTON_COUNT,
             photon_resolution: crate::DEFAULT_PHOTON_RESOLUTION,
@@ -1846,18 +2136,113 @@ mod tests {
     }
 
     #[test]
-    fn the_sample_loop_has_no_pause_and_runs_every_sample_back_to_back() {
-        // Y64: the Y63 duty-cycle pause and the Y64 row-batch pause were removed completely; the
-        // tracer must stay a continuous full-speed loop with one submit per sample and no sleep.
+    fn the_batch_scheduler_starts_at_64_and_adapts_with_bounds_and_smoothing() {
+        // Y65: 64 px is the initial tile, the target is a field the 4/8/16/32 ms experiments set,
+        // a slow batch shrinks at once at the 20–25 ms threshold and a fast one grows smoothly,
+        // all inside the 8 px workgroup minimum and the 1024 px maximum.
+        let scheduler = BatchScheduler::new(DEFAULT_BATCH_TARGET, None);
+        assert_eq!(scheduler.side(), INITIAL_TILE_SIDE);
+        assert_eq!(scheduler.target_ms, 8.0, "the default balanced target is 8 ms");
+        assert_eq!(quantize_side(60.0), 64, "a tile side quantises to the 8 px workgroup");
+        assert_eq!(quantize_side(1.0), MIN_TILE_SIDE);
+        assert_eq!(MIN_TILE_SIDE, 48, "the practical floor is one 36-workgroup wave");
+        assert_eq!(quantize_side(5000.0), 5000);
+        assert_eq!(quantize_side(9000.0), MAX_TILE_SIDE);
+
+        // A strip over the hard shrink threshold shrinks immediately instead of waiting for smoothing.
+        let mut slow = BatchScheduler::new(Duration::from_millis(8), None);
+        slow.observe_row(64.0, Duration::from_millis(25), Duration::from_millis(25));
+        assert!(slow.side() < INITIAL_TILE_SIDE, "a 25 ms strip shrinks the tile at once: {}", slow.side());
+
+        // A strip well under target grows by one smoothed step, not by the full ratio.
+        let mut fast = BatchScheduler::new(Duration::from_millis(8), None);
+        fast.observe_row(64.0, Duration::from_millis(1), Duration::from_millis(1));
+        assert!(fast.side() > INITIAL_TILE_SIDE, "a 1 ms strip grows the tile: {}", fast.side());
+        assert!(fast.side() < 80, "growth is smoothed, not a jump to the clamp: {}", fast.side());
+
+        // Even a tiny strip at a huge target never leaves the bounds.
+        let mut tiny = BatchScheduler::new(Duration::from_millis(8), Some(8));
+        for _ in 0..100 {
+            let side = tiny.side() as f32;
+            tiny.observe_row(side, Duration::from_micros(10), Duration::from_micros(10));
+        }
+        assert!(tiny.side() <= MAX_TILE_SIDE, "the side stops at the maximum: {}", tiny.side());
+        let mut pinned = BatchScheduler::new(Duration::from_millis(4), None);
+        for _ in 0..100 {
+            let side = pinned.side();
+            let took = Duration::from_millis(u64::from(side));
+            pinned.observe_row(side as f32, took, took);
+        }
+        assert_eq!(pinned.side(), MIN_TILE_SIDE, "a strip that keeps improving stops at the practical floor");
+
+        // A shrink that does not improve the time finds the one-wave latency floor and restores the
+        // previous side instead of shrinking all the way down (target 4 ms on a heavy scene).
+        let mut plateau = BatchScheduler::new(Duration::from_millis(4), Some(64));
+        plateau.observe_row(64.0, Duration::from_millis(8), Duration::from_millis(8));
+        let shrunk = plateau.side();
+        assert!(shrunk < 64, "the first slow strip shrinks: {shrunk}");
+        let before = plateau.side();
+        plateau.observe_row(before as f32, Duration::from_millis(8), Duration::from_millis(8));
+        assert!(plateau.side() >= before, "a plateau stops the shrink and restores a usable side: {}", plateau.side());
+        assert_eq!(BatchScheduler::new(Duration::from_millis(4), None).target_ms, 4.0);
+        assert_eq!(BatchScheduler::new(Duration::from_millis(16), None).target_ms, 16.0);
+        assert_eq!(BatchScheduler::new(Duration::from_millis(32), None).target_ms, 32.0);
+    }
+
+    #[test]
+    fn a_batch_report_keeps_its_percentiles_and_exact_maximum() {
+        let mut report = BatchReport::default();
+        for ms in 1..=100u64 {
+            report.record(Duration::from_millis(ms));
+        }
+        assert_eq!(report.batches(), 100);
+        assert_eq!(report.max(), Duration::from_millis(100));
+        assert_eq!(report.max_ms(), 100.0);
+        assert!((report.p50_ms() - 50.0).abs() < 1e-9, "p50 {}", report.p50_ms());
+        assert!((report.p95_ms() - 95.0).abs() < 1e-9, "p95 {}", report.p95_ms());
+        assert!((report.p99_ms() - 99.0).abs() < 1e-9, "p99 {}", report.p99_ms());
+        assert!((report.mean_ms() - 50.5).abs() < 1e-9, "mean {}", report.mean_ms());
+        assert_eq!(BatchReport::default().p95_ms(), 0.0);
+    }
+
+    #[test]
+    fn the_sample_loop_is_tiled_with_in_flight_one_and_no_pause() {
+        // Y65 supersedes Y64's one submit per sample: the sample is split into bounded tiles with
+        // one submit and a per-submission wait each, no sleep/pause anywhere, cancellation checked
+        // after every batch and no readback inside the loop. Y64's continuous full-speed path stays.
         let source = include_str!("mod.rs");
-        let trace = &source[source.find("fn trace(").expect("trace exists")..];
+        let trace = &source[source.find("fn trace_batches(").expect("trace_batches exists")..];
         let loop_start = trace.find("for sample in 0..request.samples()").expect("the sample loop");
         let loop_end = trace[loop_start..].find("Ok(())").expect("the loop end") + loop_start;
         let loop_body = &trace[loop_start..loop_end];
-        for forbidden in ["duty_pause", "sleep_unless_cancelled", "std::thread::sleep", "batch_rows_after"] {
+        for forbidden in [
+            "duty_pause",
+            "sleep_unless_cancelled",
+            "std::thread::sleep",
+            "batch_rows_after",
+            "read_back(",
+            "map_back(",
+        ] {
             assert!(!loop_body.contains(forbidden), "the sample loop must not contain `{forbidden}`");
         }
-        assert!(loop_body.contains("queue.submit([encoder.finish()])"), "one sample submit");
+        assert!(loop_body.contains("let side = scheduler.side();"), "the row strip adapts the tile side");
+        assert!(loop_body.contains("queue.submit([encoder.finish()])"), "one tile is one submit");
+        assert!(
+            loop_body.contains("PollType::Wait { submission_index: Some(submission), timeout: None }"),
+            "each batch waits for its own submission"
+        );
+        assert!(loop_body.contains("scheduler.observe_row("), "the row strip timing feeds the adaptation");
+        assert!(loop_body.contains("watch.progress.cancelled()"), "cancellation is checked between batches");
+        assert!(loop_body.contains("watch.progress.advance()"), "progress advances only after the sample");
+        let shader = include_str!("shader.wgsl");
+        assert!(shader.contains("let col = camera.tile.x + id.x;"), "the shader reads the tile column");
+        assert!(shader.contains("let band_row = camera.tile.y + id.y;"), "the shader reads the tile row");
+        assert!(
+            shader.contains(
+                "let full_row = u32(clamp(\n        floor(camera.window.y + (f32(camera.strip.x + band_row) + 0.5)"
+            ),
+            "the full-frame seed row includes the band and tile offsets"
+        );
     }
 
     #[test]
