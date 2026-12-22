@@ -1,18 +1,19 @@
-//! The camera focus overlay and target gizmos (U227, U232, U235).
+//! The camera focus overlay and target gizmos (U227, U232, U235, U236).
 //!
 //! Focus is a camera lens property, so it is read from the document and written through
-//! `camera.lens.set` like every other lens field. The viewport draws the focus target only while a
-//! view looks through an authored camera: a reticle and the aim-target cube at the point the lens
-//! focuses on, a visual ray from the eye, and the distance printed beside it; free view draws none.
-//! Dragging the cube pans/tilts that camera around its eye through `camera.aim.set`, and the drag
-//! catches focus on the nearest solid surface along the new aim ray through the same one edit
-//! scope and one undo entry per drag.
+//! `camera.lens.set` like every other lens field. A view looking through an authored camera draws
+//! the focus target for that camera: a reticle and the aim-target cube at the point the lens focuses
+//! on, a visual ray from the eye, and the distance printed beside it. A free/ordinary view draws the
+//! same aim-target cube and ray for the selected camera (or the active render camera when none is
+//! selected), projected into the view's own camera. Dragging the cube pans/tilts that camera around
+//! its eye through `camera.aim.set`, and the drag catches focus on the nearest solid surface along
+//! the new aim ray through the same one edit scope and one undo entry per drag.
 //!
-//! When that camera is selected, a separate aim-target ring is shown around the centre handle. It
-//! is dragged across the camera frame and focuses on the solid surface under the pointer without
-//! rotating the camera, through the same `camera.lens.set` scope. Auto-focus and the viewport pick
-//! resolve a surface hit with the shared frame ray cast and clamp the derived depth to the camera
-//! lens range before the shell dispatches the lens command.
+//! In the camera view, a separate aim-target ring is shown around the centre handle when that
+//! camera is selected. It is dragged across the camera frame and focuses on the solid surface under
+//! the pointer without rotating the camera, through the same `camera.lens.set` scope. Auto-focus and
+//! the viewport pick resolve a surface hit with the shared frame ray cast and clamp the derived
+//! depth to the camera lens range before the shell dispatches the lens command.
 
 use eframe::egui::{self, FontId, Pos2, Rect, Response, Stroke, Ui, Vec2};
 use egui::StrokeKind;
@@ -54,6 +55,15 @@ const MAX_AIM_PITCH: f64 = std::f64::consts::FRAC_PI_2 - 0.02;
 const MIN_FOCUS_MM: f64 = 1.0;
 /// Largest focus distance the model accepts, in millimetres.
 const MAX_FOCUS_MM: f64 = 1_000_000.0;
+
+/// The authored camera a view offers its aim marker for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FocusTarget {
+    /// The camera whose aim and focus the marker edits.
+    pub(crate) camera: Id,
+    /// Whether the view looks through this camera (its U235 camera view), or is a free view.
+    pub(crate) look_through: bool,
+}
 
 /// The screen geometry of the camera focus overlay.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -195,23 +205,20 @@ impl FocusGizmo {
     /// project still holds; free view answers [`FocusUpdate::Idle`] and draws nothing. The target
     /// ring is offered only while that camera is selected.
     pub(crate) fn update(&mut self, input: FocusInput<'_>) -> FocusUpdate {
-        let FocusInput {
-            ui,
-            response,
-            viewport,
-            camera,
-            project,
-            look_through,
-            pointer_over_widget,
-            frame,
-            camera_selected,
-        } = input;
+        let FocusInput { ui, response, viewport, camera, project, target, pointer_over_widget, frame, camera_selected } =
+            input;
         self.consumed_click = false;
         self.hover = false;
         self.target_hover = false;
         if let Some(mut drag) = self.drag.take() {
             self.consumed_click = true;
-            if look_through != Some(drag.camera) || project.camera(drag.camera).is_none() {
+            let Some(view_target) = target else {
+                return FocusUpdate::Release;
+            };
+            let Some(aim_camera) = aim_camera(project, view_target, camera) else {
+                return FocusUpdate::Release;
+            };
+            if view_target.camera != drag.camera {
                 return FocusUpdate::Release;
             }
             let down = ui.input(|input| input.pointer.primary_down());
@@ -230,7 +237,7 @@ impl FocusGizmo {
                         return FocusUpdate::Idle;
                     }
                     *last = pointer;
-                    let Some(edit) = aim_edit(camera, delta.x, delta.y, frame) else {
+                    let Some(edit) = aim_edit(aim_camera, delta.x, delta.y, frame) else {
                         self.drag = Some(drag);
                         return FocusUpdate::Idle;
                     };
@@ -244,7 +251,7 @@ impl FocusGizmo {
                 }
                 DragKind::Target { pointer: marker, last } => {
                     *marker = pointer;
-                    let Some(focus) = target_focus_from_pointer(camera, viewport, pointer, frame) else {
+                    let Some(focus) = target_focus_from_pointer(aim_camera, viewport, pointer, frame) else {
                         self.drag = Some(drag);
                         return FocusUpdate::Idle;
                     };
@@ -263,7 +270,10 @@ impl FocusGizmo {
         if pointer_over_widget {
             return FocusUpdate::Idle;
         }
-        let Some(overlay) = overlay(project, look_through, camera, viewport) else {
+        let Some(overlay) = overlay(project, target, camera, viewport) else {
+            return FocusUpdate::Idle;
+        };
+        let Some(view_target) = target else {
             return FocusUpdate::Idle;
         };
         let Some(pointer) = response.hover_pos().or_else(|| response.interact_pointer_pos()) else {
@@ -278,7 +288,7 @@ impl FocusGizmo {
             self.consumed_click = true;
             return FocusUpdate::Press { camera: overlay.camera, pointer };
         }
-        if camera_selected && distance <= TARGET_HIT_RADIUS {
+        if view_target.look_through && camera_selected && distance <= TARGET_HIT_RADIUS {
             self.target_hover = true;
             if !ui.input(|input| input.pointer.primary_pressed()) {
                 return FocusUpdate::Idle;
@@ -306,8 +316,8 @@ pub(crate) struct FocusInput<'a> {
     pub(crate) camera: Camera,
     /// The document's cameras and placements.
     pub(crate) project: &'a Project,
-    /// The authored camera this view looks through, if any.
-    pub(crate) look_through: Option<Id>,
+    /// The authored camera this view offers its aim marker for, if any.
+    pub(crate) target: Option<FocusTarget>,
     /// Whether the orientation widget or another chrome surface owns the pointer.
     pub(crate) pointer_over_widget: bool,
     /// The drawn scene, for the surface catch and the aim-target pick.
@@ -316,23 +326,29 @@ pub(crate) struct FocusInput<'a> {
     pub(crate) camera_selected: bool,
 }
 
-/// The focus overlay of a view, or `None` in free view, for a missing camera or without a projection.
+/// The authored camera a target names, using the view camera in its own look-through view.
+fn aim_camera(project: &Project, target: FocusTarget, view_camera: Camera) -> Option<Camera> {
+    project.camera(target.camera)?;
+    if target.look_through { Some(view_camera) } else { crate::scene_build::camera_by_id(project, target.camera) }
+}
+
+/// The focus overlay of a view, or `None` without a target, for a missing camera or projection.
 pub(crate) fn overlay(
     project: &Project,
-    look_through: Option<Id>,
+    target: Option<FocusTarget>,
     camera: Camera,
     viewport: Rect,
 ) -> Option<FocusOverlay> {
     if !viewport.is_positive() {
         return None;
     }
-    let id = look_through?;
-    project.camera(id)?;
-    let distance = focus_from_depth(camera.focus())?;
-    let target = camera.eye() + camera.forward() * distance.millimetres_f64();
-    let target_screen = screen_point(camera, viewport, target)?;
+    let target = target?;
+    let aim = aim_camera(project, target, camera)?;
+    let distance = focus_from_depth(aim.focus())?;
+    let target_point = aim.eye() + aim.forward() * distance.millimetres_f64();
+    let target_screen = screen_point(camera, viewport, target_point)?;
     let handle = Rect::from_center_size(target_screen, Vec2::splat(HANDLE_HALF * 2.0));
-    Some(FocusOverlay { camera: id, target, target_screen, distance, handle, eye: camera.eye() })
+    Some(FocusOverlay { camera: target.camera, target: target_point, target_screen, distance, handle, eye: aim.eye() })
 }
 
 /// Paints the focus marker, the optional aim-target ring and its readable distance.
@@ -343,7 +359,7 @@ pub(crate) fn overlay(
 pub(crate) fn paint(
     ui: &Ui,
     project: &Project,
-    look_through: Option<Id>,
+    target: Option<FocusTarget>,
     camera: Camera,
     viewport: Rect,
     hovered: bool,
@@ -351,7 +367,8 @@ pub(crate) fn paint(
     target_hovered: bool,
     target_pointer: Option<Pos2>,
 ) -> Option<FocusOverlay> {
-    let overlay = overlay(project, look_through, camera, viewport)?;
+    let target = target?;
+    let overlay = overlay(project, Some(target), camera, viewport)?;
     let painter = ui.painter().with_clip_rect(viewport);
     let accent = theme::accent(ui);
     let stroke = Stroke::new(if hovered { 2.0 } else { 1.5 }, accent);
@@ -361,18 +378,24 @@ pub(crate) fn paint(
     // dashed guide from the camera badge at the top of the view down to the cube, and use the
     // projected eye origin whenever another view ever paints the overlay.
     let ray_ink = Stroke::new(1.0, theme::at_opacity(accent, 120));
-    if let Some(eye) = crate::gizmo_math::screen_point(camera, viewport, overlay.eye)
+    if target.look_through {
+        if let Some(eye) = crate::gizmo_math::screen_point(camera, viewport, overlay.eye)
+            && (eye - at).length() > 1.0
+        {
+            for (start, end) in crate::scene_gizmo::dashed(eye, at) {
+                painter.line_segment([start, end], ray_ink);
+            }
+        } else if at.y > viewport.top() + CAMERA_BADGE_BOTTOM + 4.0 {
+            let start = egui::pos2(at.x, viewport.top() + CAMERA_BADGE_BOTTOM + 2.0);
+            let end = egui::pos2(at.x, at.y - HANDLE_HALF - 3.0);
+            for (dash_start, dash_end) in crate::scene_gizmo::dashed(start, end) {
+                painter.line_segment([dash_start, dash_end], ray_ink);
+            }
+        }
+    } else if let Some(eye) = crate::gizmo_math::screen_point(camera, viewport, overlay.eye)
         && (eye - at).length() > 1.0
     {
-        for (start, end) in crate::scene_gizmo::dashed(eye, at) {
-            painter.line_segment([start, end], ray_ink);
-        }
-    } else if at.y > viewport.top() + CAMERA_BADGE_BOTTOM + 4.0 {
-        let start = egui::pos2(at.x, viewport.top() + CAMERA_BADGE_BOTTOM + 2.0);
-        let end = egui::pos2(at.x, at.y - HANDLE_HALF - 3.0);
-        for (dash_start, dash_end) in crate::scene_gizmo::dashed(start, end) {
-            painter.line_segment([dash_start, dash_end], ray_ink);
-        }
+        painter.line_segment([eye, at], Stroke::new(1.5, theme::at_opacity(accent, 160)));
     }
     painter.line_segment([egui::pos2(at.x - RETICLE_HALF, at.y), egui::pos2(at.x - HANDLE_HALF - 2.0, at.y)], stroke);
     painter.line_segment([egui::pos2(at.x + HANDLE_HALF + 2.0, at.y), egui::pos2(at.x + RETICLE_HALF, at.y)], stroke);
@@ -381,7 +404,7 @@ pub(crate) fn paint(
     let fill = theme::at_opacity(accent, if hovered { 60 } else { 32 });
     painter.rect_filled(overlay.handle, 2.0, fill);
     painter.rect_stroke(overlay.handle, 2.0, Stroke::new(2.0, accent), StrokeKind::Inside);
-    if selected_camera {
+    if target.look_through && selected_camera {
         let marker = target_pointer.unwrap_or(at);
         let ring_stroke = Stroke::new(if target_hovered || target_pointer.is_some() { 2.5 } else { 2.0 }, accent);
         painter.circle_stroke(marker, TARGET_RING_RADIUS, ring_stroke);
@@ -562,10 +585,11 @@ mod tests {
     }
 
     #[test]
-    fn the_overlay_is_drawn_only_looking_through_an_authored_camera() {
+    fn the_overlay_is_drawn_for_a_target_camera_and_absent_without_one() {
         let (project, camera_id, camera) = camera_project();
-        assert!(overlay(&project, None, camera, viewport()).is_none(), "free view draws no focus overlay");
-        let shown = overlay(&project, Some(camera_id), camera, viewport()).expect("camera view draws the focus");
+        let look_through = FocusTarget { camera: camera_id, look_through: true };
+        assert!(overlay(&project, None, camera, viewport()).is_none(), "no target draws no focus overlay");
+        let shown = overlay(&project, Some(look_through), camera, viewport()).expect("camera view draws the focus");
         assert_eq!(shown.camera, camera_id);
         assert_eq!(shown.distance, Length::from_millimetres(2_000).expect("the stored focus"));
         let centre = viewport().center();
@@ -576,24 +600,65 @@ mod tests {
         );
         assert_eq!(shown.target, DVec3::new(0.0, 0.0, -1_000.0), "2 m along -Z from the eye at z=1 m");
 
-        // The painted frame draws the distance text in camera view and nothing in free view.
+        // The painted frame draws the distance text for a target and nothing without one.
         let ctx = egui::Context::default();
         crate::theme::install(&ctx);
         ui::set_language(&ctx, text::Lang::En);
-        let draw = |look_through| {
+        let draw = |target| {
             let mut output = ctx.run_ui(RawInput { screen_rect: Some(viewport()), ..Default::default() }, |ui| {
-                let _ = paint(ui, &project, look_through, camera, viewport(), false, false, false, None);
+                let _ = paint(ui, &project, target, camera, viewport(), false, false, false, None);
             });
             let words = crate::test_support::drawn_text(&output.shapes);
             output.textures_delta.clear();
             words
         };
-        assert!(draw(None).is_empty(), "free view paints no label");
-        let words = draw(Some(camera_id));
+        assert!(draw(None).is_empty(), "no target paints no label");
+        let words = draw(Some(look_through));
         assert!(
             words.iter().any(|word| word == &Message::FocusDistance.with(text::Lang::En, ["2000 mm"])),
             "camera view paints the readable distance: {words:?}"
         );
+    }
+
+    #[test]
+    fn a_free_view_target_projects_the_authored_cameras_aim_cube_and_ray() {
+        let (project, camera_id, _) = camera_project();
+        let target = FocusTarget { camera: camera_id, look_through: false };
+        let view_camera = free_view_camera();
+        let shown =
+            overlay(&project, Some(target), view_camera, viewport()).expect("free view draws the selected camera");
+        assert_eq!(shown.camera, camera_id);
+        assert_eq!(shown.eye, DVec3::new(0.0, 0.0, 1_000.0), "the ray starts at the camera apex");
+        assert_eq!(shown.target, DVec3::new(0.0, 0.0, -1_000.0), "2 m down its own axis");
+        assert_eq!(shown.distance, Length::from_millimetres(2_000).expect("the stored focus"));
+        assert!(
+            shown.target_screen.distance(viewport().center()) > 1.0,
+            "the marker is projected through the free view camera, not the authored one"
+        );
+
+        // The free-view paint draws the readable label and never the selected-camera ring.
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        ui::set_language(&ctx, text::Lang::En);
+        let mut painted = None;
+        let mut output = ctx.run_ui(RawInput { screen_rect: Some(viewport()), ..Default::default() }, |ui| {
+            painted = paint(ui, &project, Some(target), view_camera, viewport(), false, true, false, None);
+        });
+        let words = crate::test_support::drawn_text(&output.shapes);
+        output.textures_delta.clear();
+        assert!(painted.is_some());
+        assert!(
+            words.iter().any(|word| word == &Message::FocusDistance.with(text::Lang::En, ["2000 mm"])),
+            "free view paints the readable distance: {words:?}"
+        );
+    }
+
+    fn free_view_camera() -> Camera {
+        let eye = DVec3::new(2_200.0, -2_600.0, 1_400.0);
+        let forward = (DVec3::ZERO - eye).try_normalize().expect("a forward axis");
+        let right = forward.cross(DVec3::Z).try_normalize().expect("a right axis");
+        let up = right.cross(forward).try_normalize().expect("an up axis");
+        Camera::new(DVec3::ZERO, 4_000.0).expect("a free view camera").looked_from(eye, right, up, forward)
     }
 
     #[test]
@@ -726,7 +791,7 @@ mod tests {
                     viewport: view,
                     camera: current,
                     project: session.project(),
-                    look_through: Some(camera_id),
+                    target: Some(FocusTarget { camera: camera_id, look_through: true }),
                     pointer_over_widget: false,
                     frame: &frame,
                     camera_selected: false,
@@ -794,6 +859,94 @@ mod tests {
     }
 
     #[test]
+    fn a_free_view_drag_on_the_aim_cube_turns_the_camera_and_catches_focus_in_one_scope() {
+        use engine::Session;
+        use engine::scene_cmds::{CAMERA_AIM_SET_ID, CAMERA_LENS_SET_ID};
+
+        let (project, camera_id, frame) = aim_scene();
+        let view_camera = free_view_camera();
+        let view = viewport();
+        let authored = crate::scene_build::camera_by_id(&project, camera_id).expect("camera");
+        let target_point = authored.eye() + authored.forward() * authored.focus();
+        let cube = screen_point(view_camera, view, target_point).expect("the aim cube projects in the free view");
+        let mut session = Session::with_directory(project, testkit::sample_catalog());
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let mut gizmo = FocusGizmo::default();
+        let frame_of = |events: Vec<egui::Event>, gizmo: &mut FocusGizmo, session: &Session| {
+            let mut update = FocusUpdate::Idle;
+            let mut output = ctx.run_ui(RawInput { screen_rect: Some(view), events, ..Default::default() }, |ui| {
+                let (_, response) = ui.allocate_exact_size(view.size(), egui::Sense::click_and_drag());
+                update = gizmo.update(FocusInput {
+                    ui,
+                    response: &response,
+                    viewport: view,
+                    camera: view_camera,
+                    project: session.project(),
+                    target: Some(FocusTarget { camera: camera_id, look_through: false }),
+                    pointer_over_widget: false,
+                    frame: &frame,
+                    camera_selected: true,
+                });
+            });
+            output.textures_delta.clear();
+            update
+        };
+        let press = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let before = crate::scene_build::camera_by_id(session.project(), camera_id).expect("camera");
+        assert_eq!(frame_of(Vec::new(), &mut gizmo, &session), FocusUpdate::Idle);
+        assert_eq!(
+            frame_of(vec![egui::Event::PointerMoved(cube + Vec2::new(0.0, TARGET_RING_RADIUS))], &mut gizmo, &session),
+            FocusUpdate::Idle,
+            "the selected-camera focus ring is not offered in the free view"
+        );
+        assert!(!gizmo.target_hovered());
+        let started = frame_of(vec![egui::Event::PointerMoved(cube), press(cube, true)], &mut gizmo, &session);
+        let FocusUpdate::Press { camera: pressed_camera, pointer } = started else {
+            panic!("a press on the free-view aim cube must start a drag: {started:?}");
+        };
+        assert_eq!(pressed_camera, camera_id);
+        let scope = session.edit_scope();
+        gizmo.begin_aim(camera_id, scope, pointer);
+
+        let moved = cube + Vec2::new(4.0, 0.0);
+        let update = frame_of(vec![egui::Event::PointerMoved(moved)], &mut gizmo, &session);
+        let FocusUpdate::Edit { camera: edited, aim, focus, scope: edited_scope } = update else {
+            panic!("a live free-view aim drag must ask for aim and focus: {update:?}");
+        };
+        assert_eq!((edited, edited_scope), (camera_id, scope));
+        let target = aim.expect("the cube drag turns the selected camera");
+        let focus = focus.expect("the new aim ray catches the cube face");
+        assert!(
+            (focus.millimetres_f64() - 950.0).abs() < 2.0,
+            "the cube face is about 950 mm along the turned aim ray: {focus:?}"
+        );
+        let aim_params = serde_json::to_value(engine::CameraAimSet { camera: camera_id, target }).expect("params");
+        session.dispatch_in(scope, CAMERA_AIM_SET_ID, &aim_params).expect("the aim writes");
+        let lens = lens_with_focus(camera_lens(), focus).expect("a valid lens");
+        let lens_params = serde_json::to_value(engine::CameraLensSet { camera: camera_id, lens }).expect("params");
+        session.dispatch_in(scope, CAMERA_LENS_SET_ID, &lens_params).expect("the focus writes");
+        let turned = crate::scene_build::camera_by_id(session.project(), camera_id).expect("camera");
+        assert_eq!(turned.eye(), before.eye(), "pan/tilt keeps the authored camera eye fixed");
+        assert!(turned.forward().x > before.forward().x + 0.01, "dragging right turned the camera right");
+        let release = frame_of(vec![press(moved, false)], &mut gizmo, &session);
+        assert_eq!(release, FocusUpdate::Release);
+        session.end_edit();
+        session.undo().expect("one undo returns the whole free-view aim drag");
+        let restored = crate::scene_build::camera_by_id(session.project(), camera_id).expect("camera");
+        assert!((restored.forward() - before.forward()).length() < 1.0e-6, "undo restores the aim");
+        assert_eq!(
+            session.project().camera(camera_id).expect("camera").lens().focus(),
+            Length::from_millimetres(1_200).expect("the original focus is back")
+        );
+    }
+
+    #[test]
     fn the_aim_target_ring_exists_only_for_a_selected_camera_and_focuses_under_the_pointer() {
         use engine::scene_cmds::CAMERA_LENS_SET_ID;
 
@@ -815,7 +968,7 @@ mod tests {
                     viewport: view,
                     camera,
                     project: &project,
-                    look_through: Some(camera_id),
+                    target: Some(FocusTarget { camera: camera_id, look_through: true }),
                     pointer_over_widget: false,
                     frame: &frame,
                     camera_selected: selected,

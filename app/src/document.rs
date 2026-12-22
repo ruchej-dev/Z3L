@@ -3030,6 +3030,22 @@ impl Document {
         crate::scene_build::camera_at(self.session.project(), id, *placement).unwrap_or(base)
     }
 
+    /// The camera whose aim marker a view offers (U236).
+    ///
+    /// A view looking through an authored camera offers that camera's U235 overlay. A free view
+    /// offers the selected visible camera, else the document's active visible camera; hidden
+    /// cameras, other unselected cameras and lights get no marker.
+    fn focus_target(&self, look_through: Option<Id>) -> Option<focus_gizmo::FocusTarget> {
+        let project = self.session.project();
+        if let Some(id) = look_through.filter(|id| project.camera(*id).is_some()) {
+            return Some(focus_gizmo::FocusTarget { camera: id, look_through: true });
+        }
+        let visible = |id: Id| project.camera(id).is_some() && !self.editor.flags().hides(project, id);
+        let selected = self.editor.selected_nodes().iter().copied().find(|id| visible(*id));
+        let camera = selected.or_else(|| project.active_camera().filter(|id| visible(*id)))?;
+        Some(focus_gizmo::FocusTarget { camera, look_through: false })
+    }
+
     /// Whether navigation may move `leaf`: a pinned view ignores it (U184).
     fn navigation_allowed(&self, leaf: LeafId) -> bool {
         self.layout.leaf(leaf).is_some_and(|leaf| !leaf.camera_mode().is_pinned())
@@ -6857,8 +6873,9 @@ impl Document {
         // the authored camera view.
         let focus_editable =
             interactive && !focus_picking && !material_picking && !tool_owns_pointer && mesh_object.is_none();
-        let focus_camera = look_through_camera.filter(|id| self.session.project().camera(*id).is_some());
-        let camera_selected = focus_camera.is_some_and(|id| self.editor.selected_nodes().contains(&id));
+        let focus_target = self.focus_target(look_through_camera);
+        let camera_selected = focus_target
+            .is_some_and(|target| target.look_through && self.editor.selected_nodes().contains(&target.camera));
         let focus_update = if focus_editable || self.focus_gizmo.is_dragging() {
             self.focus_gizmo.update(focus_gizmo::FocusInput {
                 ui,
@@ -6866,7 +6883,7 @@ impl Document {
                 viewport: rect,
                 camera: target_camera,
                 project: self.session.project(),
-                look_through: focus_camera,
+                target: focus_target,
                 pointer_over_widget,
                 frame: &self.scene,
                 camera_selected,
@@ -7856,11 +7873,13 @@ impl Document {
                 self.editor.flags(),
                 scene_gizmo::GizmoView { viewport: *view_rect, camera, look_through },
             );
-            let selected_camera = look_through.is_some_and(|id| self.editor.selected_nodes().contains(&id));
+            let focus_target = self.focus_target(look_through);
+            let selected_camera = focus_target
+                .is_some_and(|target| target.look_through && self.editor.selected_nodes().contains(&target.camera));
             let _ = focus_gizmo::paint(
                 ui,
                 self.session.project(),
-                look_through,
+                focus_target,
                 camera,
                 *view_rect,
                 active && self.focus_gizmo.hovered(),

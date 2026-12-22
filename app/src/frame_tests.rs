@@ -9842,6 +9842,140 @@ fn escape_rolls_back_a_live_aim_drag_and_keeps_the_camera_view() {
     assert_eq!(harness.selected(), vec![camera], "the camera stays selected");
 }
 
+/// The number of live focus-distance overlay labels drawn in one frame.
+fn focus_label_count(harness: &Harness) -> usize {
+    harness.drawn.iter().filter(|line| line.starts_with("Focus ") && line.contains(" mm")).count()
+}
+
+/// The screen point of an authored camera's aim cube as seen through the active view.
+fn aim_cube_point(harness: &Harness, camera: Id) -> egui::Pos2 {
+    let document = harness.app.tabs.active();
+    let project = document.session.project();
+    let authored = crate::scene_build::camera_by_id(project, camera).expect("the camera");
+    let target = authored.eye() + authored.forward() * authored.focus();
+    let view = document.camera();
+    let rect = harness.scene();
+    let point = crate::gizmo_math::screen_point(view, rect, target).expect("the aim cube projects");
+    assert!(rect.contains(point), "the aim cube is inside the viewport: {point:?} in {rect:?}");
+    point
+}
+
+#[test]
+fn the_free_view_draws_the_aim_marker_for_the_selected_or_active_camera_only() {
+    // U236: in the ordinary/free view the selected camera shows its aim-target cube, ray and live
+    // label; clearing selection hides it unless that camera is the document's active render camera.
+    let mut project = testkit::sample_project();
+    let root = project.root().id();
+    let placement = model::Placement::new(geom::DVec3::new(0.0, 0.0, 1_000.0), geom::DQuat::IDENTITY)
+        .expect("a camera above the origin");
+    let camera = project.add_camera(root, "Camera", placement, model::CameraProjection::DEFAULT).expect("a camera");
+    project
+        .set_camera_lens(
+            camera,
+            model::CameraLens::new(testkit::millimetres(45), testkit::millimetres(1_200)).expect("a lens"),
+        )
+        .expect("the lens is set");
+    assert_eq!(project.active_camera(), None, "the camera starts unselected and inactive");
+    let active_project = {
+        let mut active_project = project.clone();
+        active_project.set_active_camera(Some(camera)).expect("the camera is active");
+        active_project
+    };
+    let session = engine::Session::with_directory(project, testkit::sample_catalog());
+    let mut harness = Harness::with_session("frame-free-aim-marker", session);
+    harness.settle();
+    assert_eq!(focus_label_count(&harness), 0, "no selected or active camera draws no marker");
+
+    harness.app.tabs.active_mut().editor.select_nodes(vec![camera]);
+    harness.settle();
+    assert_eq!(focus_label_count(&harness), 1, "the selected camera draws its free-view aim marker");
+    let cube = aim_cube_point(&harness, camera);
+    assert!(harness.scene().contains(cube), "the selected camera marker is inside the viewport");
+
+    // Clearing the selection removes the marker when this camera is not the active one.
+    harness.app.tabs.active_mut().editor.select_nodes(Vec::new());
+    harness.settle();
+    assert_eq!(focus_label_count(&harness), 0, "clearing the selection removes the free-view marker");
+
+    // Marking the camera active gives it the marker without selection; a selected other node
+    // still leaves the active render camera marked, while no camera active/selected marks nothing.
+    let active_session = engine::Session::with_directory(active_project, testkit::sample_catalog());
+    let mut active_harness = Harness::with_session("frame-active-aim-marker", active_session);
+    active_harness.settle();
+    assert_eq!(focus_label_count(&active_harness), 1, "the active render camera draws its free-view aim marker");
+    let active_cube = aim_cube_point(&active_harness, camera);
+    assert!(active_harness.scene().contains(active_cube), "and its marker is the same aim cube on screen");
+}
+
+#[test]
+fn the_camera_view_does_not_draw_a_second_aim_marker_beside_the_u235_overlay() {
+    // U236: the look-through view keeps the single U235 cube/ray/label; the free-view marker is not
+    // drawn on top of it.
+    let (mut harness, _camera) = still_life_camera_harness("frame-camera-view-single-marker");
+    assert_eq!(focus_label_count(&harness), 1, "the camera view draws one focus overlay");
+    harness.app.tabs.active_mut().apply_view_camera_request(ui::ViewCameraRequest::Free);
+    harness.settle();
+    assert_eq!(focus_label_count(&harness), 1, "the free view draws one aim marker for the selected camera");
+}
+
+#[test]
+fn dragging_the_aim_cube_in_the_free_view_turns_the_camera_and_catches_focus_in_one_undo() {
+    // U236: the free-view marker is a live handle. Dragging its cube pans/tilts the selected camera
+    // around its eye and catches focus on the aimed surface in one edit scope; Escape rolls back,
+    // and one undo restores both aim and focus.
+    let (mut harness, camera) = still_life_camera_harness("frame-free-aim-drag");
+    harness.app.tabs.active_mut().apply_view_camera_request(ui::ViewCameraRequest::Free);
+    harness.settle();
+    assert_eq!(
+        harness.app.tabs.active().layout.active_camera_mode(),
+        crate::view_layout::CameraMode::Free,
+        "the free view is active"
+    );
+    let cube = aim_cube_point(&harness, camera);
+    let before =
+        crate::scene_build::camera_by_id(harness.app.tabs.active().session.project(), camera).expect("the camera");
+    let before_focus = before.focus();
+    assert!(!harness.app.tabs.active().session.can_undo(), "the scene starts with no edit history");
+
+    // Escape during a live free-view drag rolls back and leaves no undo entry.
+    harness.press_at(cube, egui::PointerButton::Primary);
+    harness.run(vec![egui::Event::PointerMoved(cube + egui::vec2(18.0, 0.0))]);
+    assert!(harness.revision().get() > 0, "the live drag wrote inside its scope");
+    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+    harness.release_at(cube + egui::vec2(18.0, 0.0), egui::PointerButton::Primary);
+    harness.settle();
+    assert!(!harness.app.tabs.active().session.can_undo(), "Escape leaves no undo entry");
+    let restored =
+        crate::scene_build::camera_by_id(harness.app.tabs.active().session.project(), camera).expect("the camera");
+    assert!((restored.forward() - before.forward()).length() < 1.0e-6, "Escape restores the aim");
+    assert_eq!(restored.focus(), before_focus, "Escape restores the focus");
+
+    // A completed free-view drag keeps the selected camera and free view, turns the camera and
+    // catches the surface under the new aim ray.
+    let cube = aim_cube_point(&harness, camera);
+    harness.press_at(cube, egui::PointerButton::Primary);
+    harness.run(vec![egui::Event::PointerMoved(cube + egui::vec2(24.0, 0.0))]);
+    harness.release_at(cube + egui::vec2(24.0, 0.0), egui::PointerButton::Primary);
+    harness.settle();
+    let document = harness.app.tabs.active();
+    assert_eq!(
+        document.layout.active_camera_mode(),
+        crate::view_layout::CameraMode::Free,
+        "dragging the free-view marker does not enter the camera view"
+    );
+    assert_eq!(harness.selected(), vec![camera], "the selected camera stays selected");
+    let after = crate::scene_build::camera_by_id(document.session.project(), camera).expect("the camera");
+    assert_eq!(after.eye(), before.eye(), "the camera turned around its own eye");
+    assert!(after.forward().dot(before.forward()) < 0.999, "dragging the marker turned the aim");
+    assert_ne!(after.focus(), before_focus, "the drag caught focus on the aimed surface");
+
+    harness.app.tabs.active_mut().session.undo().expect("one undo returns the aim drag");
+    let undone =
+        crate::scene_build::camera_by_id(harness.app.tabs.active().session.project(), camera).expect("the camera");
+    assert!((undone.forward() - before.forward()).length() < 1.0e-6, "undo restores the camera aim");
+    assert_eq!(undone.focus(), before_focus, "undo restores the focus distance");
+}
+
 #[test]
 fn the_workspace_settings_reach_every_open_tab() {
     // The backend is the tab's, so a settings change is applied to every tab and not only to the one

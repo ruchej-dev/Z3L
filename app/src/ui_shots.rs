@@ -4585,6 +4585,131 @@ fn the_camera_aim_drag_and_post_release_camera_are_painted_in_both_themes() {
     }
 }
 
+/// Draws the free-view selected-camera aim marker, a live free-view cube drag and the camera
+/// look-through view with its single U235 overlay in both themes (U236).
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/camera-free-aim-{marker,drag,camera}-{dark,light}.png"]
+fn the_free_view_camera_aim_marker_and_drag_are_painted_in_both_themes() {
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    use geom::{DQuat, DVec3};
+    use model::{CameraProjection, Placement};
+
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    for variant in VARIANTS {
+        let name = if variant == ThemeChoice::Dark { "dark" } else { "light" };
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let workspace = testkit::scratch_dir("ui-shots").join(format!("camera-free-aim-workspace-{name}.json"));
+        let mut session = engine::Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
+        let root = session.project().root().id();
+        let target = [testkit::millimetres(450), testkit::millimetres(100), testkit::millimetres(400)];
+        let create = serde_json::to_value(engine::CameraCreate {
+            parent: root,
+            name: "Camera".to_owned(),
+            placement: Placement::new(DVec3::new(450.0, 900.0, 1_000.0), DQuat::IDENTITY).expect("placement"),
+            projection: CameraProjection::DEFAULT,
+            look_at: Some(target),
+        })
+        .expect("camera parameters");
+        let camera = session
+            .dispatch(engine::scene_cmds::CAMERA_CREATE_ID, &create)
+            .expect("the camera is created")
+            .created_id()
+            .expect("a camera id");
+        let lens = model::CameraLens::with_sensor_height(
+            testkit::millimetres(45),
+            testkit::millimetres(1_000),
+            testkit::millimetres(24),
+        )
+        .expect("a lens");
+        session
+            .dispatch(
+                engine::scene_cmds::CAMERA_LENS_SET_ID,
+                &serde_json::to_value(engine::CameraLensSet { camera, lens }).expect("lens parameters"),
+            )
+            .expect("the lens is set");
+        let mut settings = Settings::default();
+        settings.appearance.theme = variant;
+        settings.appearance.panel_opacity = 0;
+        let mut app =
+            App::test_app(&ctx, Some(render_state.clone()), workspace, settings, session).expect("the app builds");
+        app.tabs.active_mut().editor.select_nodes(vec![camera]);
+        app.tabs.active_mut().apply_view_camera_request(ui::ViewCameraRequest::Free);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+        let cube = {
+            let document = app.tabs.active();
+            let project = document.session.project();
+            let authored = crate::scene_build::camera_by_id(project, camera).expect("the camera");
+            let aim = authored.eye() + authored.forward() * authored.focus();
+            let rect = document.scene_rect().expect("a scene rectangle");
+            crate::gizmo_math::screen_point(document.camera(), rect, aim).expect("the aim cube projects")
+        };
+        let press = |pos: egui::Pos2, pressed: bool| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let pixels_per_point = ctx.pixels_per_point();
+        let size = [
+            (WINDOW.x * pixels_per_point).round().max(1.0) as u32,
+            (WINDOW.y * pixels_per_point).round().max(1.0) as u32,
+        ];
+        let shot = |jobs: &[egui::ClippedPrimitive], kind: &str| {
+            let rgba = paint(&render_state, jobs, size, pixels_per_point).expect("the free aim paints");
+            let path = directory.join(format!("camera-free-aim-{kind}-{name}.png"));
+            testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+            let picture = Picture { width: size[0], height: size[1], rgba };
+            assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+            println!("the free-view camera aim shot is in {}", path.display());
+        };
+        let jobs = settle(&mut app, &ctx, &render_state, screen);
+        shot(&jobs, "marker");
+        // Drag the free-view aim cube to turn the selected camera and catch the aimed surface.
+        let moved = cube + egui::vec2(24.0, 0.0);
+        let before_forward = crate::scene_build::camera_by_id(app.tabs.active().session.project(), camera)
+            .expect("the camera")
+            .forward();
+        let _ = run_frame(&mut app, &ctx, &render_state, screen, vec![egui::Event::PointerMoved(cube)]);
+        let _ = run_frame(&mut app, &ctx, &render_state, screen, vec![press(cube, true)]);
+        let _ = run_frame(&mut app, &ctx, &render_state, screen, vec![egui::Event::PointerMoved(moved)]);
+        let _ = run_frame(&mut app, &ctx, &render_state, screen, vec![press(moved, false)]);
+        let jobs = settle(&mut app, &ctx, &render_state, screen);
+        let after_forward = crate::scene_build::camera_by_id(app.tabs.active().session.project(), camera)
+            .expect("the camera")
+            .forward();
+        assert!(
+            after_forward.dot(before_forward) < 0.999,
+            "dragging the free-view aim cube turned the selected camera"
+        );
+        assert_eq!(
+            app.tabs.active().layout.active_camera_mode(),
+            crate::view_layout::CameraMode::Free,
+            "the free-view drag does not enter the camera view"
+        );
+        assert_eq!(app.tabs.active().editor.selected_nodes(), &[camera]);
+        shot(&jobs, "drag");
+        // Look through the same camera: its existing U235 overlay is drawn once, without the free marker.
+        let active = app.tabs.active_mut().layout.active();
+        app.tabs
+            .active_mut()
+            .layout
+            .leaf_mut(active)
+            .expect("the active leaf exists")
+            .set_camera_mode(crate::view_layout::CameraMode::Authored(camera));
+        let jobs = settle(&mut app, &ctx, &render_state, screen);
+        shot(&jobs, "camera");
+        app.tabs.active_mut().release_target();
+    }
+}
+
 /// Draws an object carry over a host face with the contact attachment previewed: the host face is
 /// highlighted live, the ghost shows the landing, the step sentence names the drop, and the ribbon
 /// shows the Furniture tab's contact cells (U214, ADR 0378).
