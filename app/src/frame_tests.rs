@@ -9285,6 +9285,8 @@ fn the_panel_says_how_long_the_agent_has_worked_and_what_it_is_doing() {
     // The answer arrives in pieces and is drawn as one line that grows.
     harness.frame();
     harness.frame();
+    // One more frame lets the taller dialogue block scroll its newest line into view.
+    harness.frame();
     assert!(harness.drew("Renaming"), "the words appear as they arrive: {:?}", harness.drawn);
     harness.frame();
     harness.frame();
@@ -9551,6 +9553,48 @@ fn chat_image_file(name: &str, width: u32, height: u32) -> std::path::PathBuf {
     bytes.extend_from_slice(&[8, 6, 0, 0, 0]);
     std::fs::write(&path, bytes).expect("the scratch PNG is written");
     path
+}
+
+#[test]
+fn the_chat_input_is_multiline_grows_bounded_and_sends_on_enter_but_not_shift_enter() {
+    // J41: Shift+Enter adds a line, plain Enter sends, the draft survives a running turn, and the
+    // auto-growing field stops at its row cap instead of pushing the panel off screen.
+    let (mut harness, _panel) = chat_fixture("frame-chat-multiline");
+    harness.app.chat_mut().backend =
+        Some(Box::new(mcp::Scripted::new(vec![mcp::Reply::saying("ok"), mcp::Reply::saying("still ok")])));
+    harness.press(egui::Key::J, egui::Modifiers::CTRL);
+    assert!(harness.app.assistant_open && harness.ctx.text_edit_focused());
+    assert!(harness.drew(Message::AssistantInputHint.text(Lang::En)), "the keyboard hint is visible");
+
+    harness.run(vec![egui::Event::Text("first".to_owned())]);
+    harness.press(egui::Key::Enter, egui::Modifiers::SHIFT);
+    harness.run(vec![egui::Event::Text("second".to_owned())]);
+    assert_eq!(harness.app.chat().input, "first\nsecond", "Shift+Enter adds a line without sending");
+    assert!(!harness.app.chat().is_busy());
+
+    harness.press(egui::Key::Enter, egui::Modifiers::NONE);
+    drive_turn(&mut harness, 24);
+    assert_eq!(
+        harness.app.chat().conversation.lines().first().map(|line| line.text.as_str()),
+        Some("first\nsecond"),
+        "plain Enter sent the multi-line message and kept its line break"
+    );
+
+    let many = (0..12).map(|n| format!("line {n}")).collect::<Vec<_>>().join("\n");
+    harness.app.chat_mut().input = many;
+    harness.settle();
+    let field = harness.app.chat().last_field_rect().expect("the multiline field has a rectangle");
+    assert!(field.height() > 30.0, "the field grew for several lines: {field:?}");
+    assert!(field.height() < 260.0, "the field is capped and scrolls inside: {field:?}");
+    assert!(harness.drew("line 0"), "the draft is drawn: {:?}", harness.drawn);
+
+    // While a turn runs the draft stays in the field.
+    harness.app.chat_mut().backend = Some(Box::new(Silent));
+    harness.app.chat_mut().input = "next draft".to_owned();
+    harness.press(egui::Key::Enter, egui::Modifiers::NONE);
+    assert!(harness.app.chat().is_busy());
+    harness.run(vec![egui::Event::Text(" in progress".to_owned())]);
+    assert_eq!(harness.app.chat().input, " in progress", "the field stays typable while the turn runs");
 }
 
 #[test]
@@ -10432,6 +10476,8 @@ fn a_stopped_turn_leaves_the_document_as_its_last_answer_did() {
     assert_eq!(panel_name(&harness, panel).as_deref(), Some("Left"), "the first answer landed");
     harness.app.chat_mut().stop();
     drive_turn(&mut harness, 12);
+    // The transcript block scrolls the newest line into view on the following frame.
+    harness.frame();
 
     assert_eq!(panel_name(&harness, panel).as_deref(), Some("Left"), "the stopped answer never ran");
     assert!(

@@ -4812,3 +4812,57 @@ fn the_contact_mate_candidates_are_depth_tested_in_both_themes() {
         println!("the explicit mate shot is in {}", path.display());
     }
 }
+
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/chat-{dark,light}.png"]
+fn the_chat_dialogue_blocks_are_painted_offscreen_in_both_themes() {
+    // J41: person, agent, tool/note and reasoning blocks are distinct in both themes and the
+    // multi-line input, chips and hint stay inside the panel.
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    let catalogue = catalog::default_catalogue().expect("the starter catalogue");
+    for variant in VARIANTS {
+        let name = if variant == ThemeChoice::Dark { "dark" } else { "light" };
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let workspace = testkit::scratch_dir("ui-shots").join(format!("chat-workspace-{name}.json"));
+        let session = engine::Session::with_directory(testkit::sample_project(), catalogue.clone());
+        let mut settings = Settings::default();
+        settings.appearance.theme = variant;
+        let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, settings, session)
+            .expect("the application builds");
+        app.assistant_open = true;
+        {
+            let chat = app.chat_mut();
+            chat.conversation.push(mcp::Speaker::Person, "Собери шкаф 800 × 400 × 1800");
+            chat.conversation.push(mcp::Speaker::Reasoning, "Проверяю размеры и зазор двери.");
+            chat.conversation.push(
+                mcp::Speaker::Agent,
+                "Собрал корпус: боковины, полки и цоколь готовы.\nПроверьте полку по центру.",
+            );
+            chat.conversation.push(mcp::Speaker::Tool, "· command_batch · panel.create");
+            chat.conversation.push(mcp::Speaker::Note, "одна запись истории");
+            chat.input = "Добавь ещё одну полку\nна высоте 900".to_owned();
+        }
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+        let jobs = settle(&mut app, &ctx, &render_state, screen);
+        let pixels_per_point = ctx.pixels_per_point();
+        let size = [
+            (WINDOW.x * pixels_per_point).round().max(1.0) as u32,
+            (WINDOW.y * pixels_per_point).round().max(1.0) as u32,
+        ];
+        let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the chat paints");
+        let path = directory.join(format!("chat-{name}.png"));
+        testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+        app.tabs.active_mut().release_target();
+        let picture = Picture { width: size[0], height: size[1], rgba };
+        assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+    }
+}

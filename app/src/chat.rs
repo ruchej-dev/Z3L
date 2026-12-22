@@ -51,6 +51,9 @@ const HEIGHT: f32 = 520.0;
 /// glance; the tool answer carries the whole list for the model.
 const FINDINGS_SHOWN: usize = 6;
 
+/// The most rows the chat input grows to before it scrolls inside (J41).
+const INPUT_MAX_ROWS: usize = 6;
+
 /// The field's own id, so the caret the shell asks for on the frame the panel opens lands in the
 /// message and in no other text edit on the screen (X122).
 const FIELD_ID: &str = "assistant_field";
@@ -165,6 +168,9 @@ pub(crate) struct Chat {
     key_folder: Option<std::path::PathBuf>,
     /// Which reasoning blocks the person has expanded, keyed by the reasoning line's index (J40).
     reasoning_open: std::collections::HashSet<usize>,
+    /// A fingerprint of the transcript last scrolled into view, so a new line or a growing stream
+    /// follows to the bottom without fighting the person's own scroll (J41).
+    scroll_mark: usize,
 }
 
 impl Default for Chat {
@@ -207,6 +213,7 @@ impl Chat {
             last_elapsed: None,
             key_folder: None,
             reasoning_open: std::collections::HashSet::new(),
+            scroll_mark: 0,
         }
     }
 
@@ -405,6 +412,7 @@ impl Chat {
         self.last_turn_calls = 0;
         self.last_elapsed = None;
         self.reasoning_open.clear();
+        self.scroll_mark = 0;
         self.session = new_session_id();
         if let Some(endpoint) = self.model.clone() {
             self.backend =
@@ -659,10 +667,22 @@ impl Chat {
             .frame(egui::Frame::NONE)
             .show_separator_line(false)
             .show(ui, |ui| self.footer(ui, lang, held, &mut action));
-        egui::ScrollArea::vertical()
-            .stick_to_bottom(true)
-            .auto_shrink([false, false])
-            .show(ui, |ui| self.transcript(ui, lang));
+        let mark = self
+            .conversation
+            .lines()
+            .iter()
+            .fold(self.conversation.lines().len(), |acc, line| acc.saturating_add(line.text.len()));
+        let follow = mark != self.scroll_mark;
+        egui::ScrollArea::vertical().stick_to_bottom(true).animated(false).auto_shrink([false, false]).show(ui, |ui| {
+            self.transcript(ui, lang);
+            if follow {
+                let content = ui.min_rect();
+                ui.scroll_to_rect(content, Some(egui::Align::BOTTOM));
+            }
+        });
+        if follow {
+            self.scroll_mark = mark;
+        }
         action
     }
 
@@ -889,37 +909,68 @@ impl Chat {
         let mut toggle = None;
         for (index, line) in self.conversation.lines().iter().enumerate() {
             match line.speaker {
-                Speaker::Person => {
-                    let words = format!("{}: {}", Message::AssistantYou.text(lang), line.text);
-                    ui.label(RichText::new(words).strong());
-                }
-                Speaker::Agent => {
-                    ui.label(line.text.as_str());
-                }
+                Speaker::Person => dialogue_block(
+                    ui,
+                    lang,
+                    Message::AssistantYou,
+                    &line.text,
+                    theme::chat_person_fill(ui),
+                    theme::chat_person_edge(ui),
+                    true,
+                ),
+                Speaker::Agent => dialogue_block(
+                    ui,
+                    lang,
+                    Message::AssistantAgent,
+                    &line.text,
+                    theme::chat_agent_fill(ui),
+                    theme::chat_agent_edge(ui),
+                    false,
+                ),
                 Speaker::Reasoning => {
                     let open = self.reasoning_open.contains(&index);
                     let word = format!("{} {}", if open { "▾" } else { "▸" }, Message::AssistantReasoning.text(lang));
-                    if ui
-                        .add(egui::Button::new(RichText::new(word).italics()).frame(false))
-                        .on_hover_text(Message::AssistantReasoningHint.text(lang))
-                        .clicked()
-                    {
-                        toggle = Some(index);
-                    }
-                    if open {
-                        ui.indent(("reasoning", index), |ui| {
-                            ui.label(RichText::new(line.text.as_str()).italics().color(theme::text_dim(ui)));
+                    egui::Frame::new()
+                        .fill(theme::chat_reasoning_fill(ui))
+                        .corner_radius(egui::CornerRadius::same(theme::RADIUS))
+                        .inner_margin(egui::Margin::symmetric(8, 4))
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            if ui
+                                .add(egui::Button::new(RichText::new(word).italics()).frame(false))
+                                .on_hover_text(Message::AssistantReasoningHint.text(lang))
+                                .clicked()
+                            {
+                                toggle = Some(index);
+                            }
+                            if open {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(line.text.as_str()).italics().color(theme::text_dim(ui)),
+                                    )
+                                    .wrap(),
+                                );
+                            }
                         });
-                    }
                 }
-                Speaker::Tool => {
-                    // Work, not speech: the marker says the agent did something, and the dim ink
-                    // keeps it out of the conversation's own rhythm (ADR 0230).
-                    ui.label(RichText::new(format!("· {}", line.text)).color(theme::text_dim(ui)));
-                }
-                Speaker::Note => {
-                    ui.label(RichText::new(line.text.as_str()).italics().color(theme::text_dim(ui)));
-                }
+                Speaker::Tool => dialogue_block(
+                    ui,
+                    lang,
+                    Message::AssistantTool,
+                    &format!("· {}", line.text),
+                    theme::chat_work_fill(ui),
+                    theme::line(ui),
+                    false,
+                ),
+                Speaker::Note => dialogue_block(
+                    ui,
+                    lang,
+                    Message::AssistantNote,
+                    &line.text,
+                    theme::chat_work_fill(ui),
+                    theme::line(ui),
+                    false,
+                ),
             }
             ui.add_space(theme::STEP);
         }
@@ -970,96 +1021,128 @@ impl Chat {
         let working = self.is_busy();
         let enabled = self.backend.is_some() && !held;
         let ready = enabled && !working && (!self.input.trim().is_empty() || !self.attachments.is_empty());
-        // The caret is spent here, and only a field that takes keys takes it: a disabled field would
-        // hold the keyboard while nothing could be typed into it, and the shell stops reading its own
-        // shortcuts for a frame a focused text edit owns (X122).
         let caret = std::mem::take(&mut self.field_focus) && enabled;
+        let rows = self.input.lines().count().clamp(1, INPUT_MAX_ROWS);
+        let line_height = ui.text_style_height(&egui::TextStyle::Body);
+        let max_height = line_height * INPUT_MAX_ROWS as f32 + 16.0;
         let mut field_rect = None;
-        let (entered, asked) = ui
-            .allocate_ui_with_layout(
-                egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
-                egui::Layout::right_to_left(egui::Align::Center),
-                |ui| {
-                    let asked = if working {
-                        // The button that was Send is Stop while the agent works: one place, one meaning.
-                        ui.add(egui::Button::new(Message::AssistantStop.text(lang)))
-                            .clicked()
-                            .then_some(ChatAction::Stop)
-                    } else {
-                        let send = ui.add_enabled(ready, egui::Button::new(Message::AssistantSend.text(lang)));
-                        let send = if ready {
-                            send
-                        } else {
-                            send.on_disabled_hover_text(Message::RefusalAssistantEmpty.text(lang))
-                        };
-                        send.clicked().then_some(ChatAction::Send)
-                    };
-                    // The copy sits beside Send, not on a row of its own: a second row would be
-                    // height the transcript cannot have, and a short label leaves the field wide in
-                    // both languages.
-                    let has_copy = !self.conversation.is_empty();
-                    let copy = ui.add_enabled(has_copy, egui::Button::new(Message::AssistantCopy.text(lang)));
-                    let copy = if has_copy {
-                        copy
-                    } else {
-                        copy.on_disabled_hover_text(Message::RefusalAssistantNoCopy.text(lang))
-                    };
-                    if copy.clicked() {
-                        let text = self.transcript_text(lang);
-                        ui.ctx().copy_text(text);
-                    }
-                    // The attach control sits beside the field as a quiet glyph; a full list keeps
-                    // it visible but disabled with the count's own sentence (J38).
-                    let attach_enabled = enabled && self.attachments.len() < mcp::MAX_ATTACHMENTS;
-                    let attach = ui.add_enabled_ui(attach_enabled, |ui| {
-                        ui::icons::flat_icon_button(
-                            ui,
-                            ui::icons::actions::ATTACH,
-                            20.0,
-                            ui::icons::ICON_POINT_SIZE,
-                            Message::AssistantAttach.text(lang),
-                            attach_enabled,
-                        )
+        let mut entered = false;
+        egui::ScrollArea::vertical()
+            .id_salt("assistant_input_scroll")
+            .max_height(max_height)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                let response = ui.add_enabled(
+                    enabled,
+                    egui::TextEdit::multiline(&mut self.input)
+                        .id(Id::unique(FIELD_ID))
+                        .hint_text(Message::AssistantPlaceholder.text(lang))
+                        .desired_rows(rows)
+                        .desired_width(ui.available_width())
+                        .return_key(egui::KeyboardShortcut::new(egui::Modifiers::SHIFT, egui::Key::Enter)),
+                );
+                if caret {
+                    response.request_focus();
+                }
+                field_rect = Some(response.rect);
+                entered = response.has_focus()
+                    && ui.input(|input| {
+                        input.events.iter().any(|event| {
+                            matches!(
+                                event,
+                                egui::Event::Key {
+                                    key: egui::Key::Enter,
+                                    pressed: true,
+                                    modifiers,
+                                    ..
+                                } if !modifiers.shift
+                            )
+                        })
                     });
-                    let attach = attach.inner;
-                    let attach = if self.attachments.len() >= mcp::MAX_ATTACHMENTS {
-                        attach.on_disabled_hover_text(
-                            Message::AssistantAttachmentLimit.with(lang, [mcp::MAX_ATTACHMENTS.to_string()]),
-                        )
-                    } else {
-                        attach.on_hover_text(Message::AssistantAttachHint.text(lang))
-                    };
-                    if attach.clicked() {
-                        *action = ChatAction::AttachImage;
-                    }
-                    let response = ui.add_enabled(
-                        enabled,
-                        egui::TextEdit::singleline(&mut self.input)
-                            .id(Id::unique(FIELD_ID))
-                            .hint_text(Message::AssistantPlaceholder.text(lang))
-                            .desired_width(ui.available_width()),
-                    );
-                    if caret {
-                        response.request_focus();
-                    }
-                    field_rect = Some(response.rect);
-                    let entered = response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-                    (entered, asked)
-                },
-            )
-            .inner;
+            });
         self.last_field_rect = field_rect;
-        if let Some(asked) = asked {
-            *action = asked;
-        }
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let asked = if working {
+                    ui.add(egui::Button::new(Message::AssistantStop.text(lang))).clicked().then_some(ChatAction::Stop)
+                } else {
+                    let send = ui.add_enabled(ready, egui::Button::new(Message::AssistantSend.text(lang)));
+                    let send = if ready {
+                        send
+                    } else {
+                        send.on_disabled_hover_text(Message::RefusalAssistantEmpty.text(lang))
+                    };
+                    send.clicked().then_some(ChatAction::Send)
+                };
+                if let Some(asked) = asked {
+                    *action = asked;
+                }
+                let has_copy = !self.conversation.is_empty();
+                let copy = ui.add_enabled(has_copy, egui::Button::new(Message::AssistantCopy.text(lang)));
+                let copy = if has_copy {
+                    copy
+                } else {
+                    copy.on_disabled_hover_text(Message::RefusalAssistantNoCopy.text(lang))
+                };
+                if copy.clicked() {
+                    let text = self.transcript_text(lang);
+                    ui.ctx().copy_text(text);
+                }
+                let attach_enabled = enabled && self.attachments.len() < mcp::MAX_ATTACHMENTS;
+                let attach = ui.add_enabled_ui(attach_enabled, |ui| {
+                    ui::icons::flat_icon_button(
+                        ui,
+                        ui::icons::actions::ATTACH,
+                        20.0,
+                        ui::icons::ICON_POINT_SIZE,
+                        Message::AssistantAttach.text(lang),
+                        attach_enabled,
+                    )
+                });
+                let attach = attach.inner;
+                let attach = if self.attachments.len() >= mcp::MAX_ATTACHMENTS {
+                    attach.on_disabled_hover_text(
+                        Message::AssistantAttachmentLimit.with(lang, [mcp::MAX_ATTACHMENTS.to_string()]),
+                    )
+                } else {
+                    attach.on_hover_text(Message::AssistantAttachHint.text(lang))
+                };
+                if attach.clicked() {
+                    *action = ChatAction::AttachImage;
+                }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.label(RichText::new(Message::AssistantInputHint.text(lang)).small().color(theme::text_dim(ui)));
+                });
+            });
+        });
         if entered && ready {
-            // The person sent with Enter, and the field asks for the caret back: the next message is
-            // typed where the last one was written instead of the person clicking the field again
-            // (X122, the same act the panel's opening is).
             self.field_focus = true;
             *action = ChatAction::Send;
         }
     }
+}
+
+/// Draws one chat dialogue as a framed block with a quiet role caption and wrapped body text (J41).
+fn dialogue_block(
+    ui: &mut Ui,
+    lang: Lang,
+    role: Message,
+    text: &str,
+    fill: egui::Color32,
+    edge: egui::Color32,
+    strong: bool,
+) {
+    egui::Frame::new()
+        .fill(fill)
+        .stroke(egui::Stroke::new(1.0, edge))
+        .corner_radius(egui::CornerRadius::same(theme::RADIUS))
+        .inner_margin(egui::Margin::symmetric(8, 5))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.label(RichText::new(role.text(lang)).small().color(theme::text_dim(ui)));
+            let body = if strong { RichText::new(text).strong() } else { RichText::new(text) };
+            ui.add(egui::Label::new(body).wrap());
+        });
 }
 
 /// Four usage numbers as strings, with a dash for every field the backend did not report (J39).

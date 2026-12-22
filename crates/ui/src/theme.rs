@@ -675,6 +675,36 @@ pub fn accent_fill(ui: &egui::Ui) -> Color32 {
     ui.visuals().selection.bg_fill
 }
 
+/// The fill of a person's chat message block (J41).
+pub fn chat_person_fill(ui: &egui::Ui) -> Color32 {
+    mix(accent(ui), panel(ui), 18)
+}
+
+/// The edge of a person's chat message block (J41).
+pub fn chat_person_edge(ui: &egui::Ui) -> Color32 {
+    accent(ui)
+}
+
+/// The fill of the assistant's answer block (J41).
+pub fn chat_agent_fill(ui: &egui::Ui) -> Color32 {
+    surface(ui)
+}
+
+/// The edge of the assistant's answer block (J41).
+pub fn chat_agent_edge(ui: &egui::Ui) -> Color32 {
+    line(ui)
+}
+
+/// The quiet fill of a work/tool/note chat block (J41).
+pub fn chat_work_fill(ui: &egui::Ui) -> Color32 {
+    at_opacity(control(ui), 55)
+}
+
+/// The fill of the reasoning block inside a chat turn (J41).
+pub fn chat_reasoning_fill(ui: &egui::Ui) -> Color32 {
+    at_opacity(control(ui), 35)
+}
+
 /// A destructive action's text.
 pub fn danger(ui: &egui::Ui) -> Color32 {
     ui.visuals().error_fg_color
