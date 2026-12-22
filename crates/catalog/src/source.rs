@@ -297,6 +297,18 @@ impl CatalogueWire {
     }
 }
 
+/// A package folder present under `packages/`, read from its manifest without connecting it.
+///
+/// Discovery is read-only: a folder with a valid manifest is offered to Connect, and Connect is what
+/// validates the whole directory through [`crate::FolderWriter::connect`] before the list changes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AvailablePackage {
+    /// The folder name under `packages/`, which is the name a package connects by.
+    pub folder: String,
+    /// The manifest the folder declares, read through the same gate as a connected package.
+    pub manifest: ManifestWire,
+}
+
 /// A directory read from a folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FolderSource {
@@ -344,6 +356,41 @@ impl FolderSource {
     /// The packages the directory's own list marks read-only.
     pub fn read_only_packages(&self) -> Result<Vec<String>, LoadError> {
         Ok(read_listing(&self.root)?.read_only)
+    }
+
+    /// The package folders under `packages/` whose manifest reads, whether connected or not.
+    ///
+    /// A folder without a readable manifest of this build's schema is skipped: it is not a package
+    /// this build could connect, and one broken folder must not hide every other one from the list.
+    /// The order is the folder-name order, so two reads offer the same list.
+    pub fn available_packages(&self) -> Result<Vec<AvailablePackage>, LoadError> {
+        let dir = self.root.join(PACKAGES_DIR);
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(LoadError::Read { path: dir, reason: error.to_string() }),
+        };
+        let mut names = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(|error| LoadError::Read { path: dir.clone(), reason: error.to_string() })?;
+            let Ok(kind) = entry.file_type() else { continue };
+            if !kind.is_dir() {
+                continue;
+            }
+            let Ok(name) = entry.file_name().into_string() else { continue };
+            if name.starts_with('.') {
+                continue;
+            }
+            names.push(name);
+        }
+        names.sort();
+        let mut available = Vec::new();
+        for name in names {
+            if let Ok(manifest) = self.manifest(&name) {
+                available.push(AvailablePackage { folder: name, manifest });
+            }
+        }
+        Ok(available)
     }
 
     /// The registry rows one connected package declares, as the file holds them.
@@ -1011,6 +1058,29 @@ mod tests {
         )
         .expect("write the band");
         package
+    }
+
+    #[test]
+    fn available_packages_lists_every_folder_with_a_readable_manifest() {
+        let temp = TempDir::new("available");
+        starter_folder(&temp.0);
+        let supplier = temp.0.join(PACKAGES_DIR).join("supplier");
+        fs::create_dir_all(&supplier).expect("the supplier folder");
+        fs::write(
+            supplier.join(MANIFEST_FILE),
+            serde_json::json!({ "version": MANIFEST_VERSION, "id": 2, "name": "Supplier", "package_version": 3 })
+                .to_string(),
+        )
+        .expect("the supplier manifest");
+        let broken = temp.0.join(PACKAGES_DIR).join("broken");
+        fs::create_dir_all(&broken).expect("the broken folder");
+        fs::write(broken.join(MANIFEST_FILE), "not json").expect("the broken manifest");
+        let available = FolderSource::at(&temp.0).available_packages().expect("the listing reads");
+        let names: Vec<&str> = available.iter().map(|entry| entry.folder.as_str()).collect();
+        assert_eq!(names, ["starter", "supplier"], "the manifest of each valid folder is offered, broken ones skipped");
+        let supplier = available.iter().find(|entry| entry.folder == "supplier").expect("the supplier entry");
+        assert_eq!(supplier.manifest.name, "Supplier");
+        assert_eq!(supplier.manifest.package_version, 3);
     }
 
     #[test]

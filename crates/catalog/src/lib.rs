@@ -97,7 +97,7 @@ pub use set_import::{
     read_base,
 };
 pub use slug::{MAX_SLUG_CHARS, Slug};
-pub use source::{AssetState, CatalogueSource, FolderSource, LoadError, ResolvedAsset, Revision};
+pub use source::{AssetState, AvailablePackage, CatalogueSource, FolderSource, LoadError, ResolvedAsset, Revision};
 pub use starter::{GROUP_SLUG, MATERIAL_SLUG, PRICE_SLUG, Starter, default_catalogue};
 pub use unit::{MAX_DECIMALS, Quantity, Unit, UnitCode, UnitRegistry};
 pub use view::{

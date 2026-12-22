@@ -43,9 +43,11 @@ use crate::scrub::{CommitPolicy, Scrub};
 /// The width of the navigator's column.
 const NAVIGATOR_WIDTH: f32 = 210.0;
 /// The room the status line keeps at the bottom.
-const STATUS_HEIGHT: f32 = 26.0;
+const STATUS_HEIGHT: f32 = 36.0;
 /// The narrowest the body may get before the columns give way.
 const MIN_BODY: f32 = 240.0;
+/// The filter bar and its separator above the Library body.
+const FILTER_HEIGHT: f32 = 36.0;
 /// How much of the window the card takes, and the narrowest and widest it may get.
 const CARD_SHARE: f32 = 0.3;
 const CARD_WIDTH: (f32, f32) = (280.0, 420.0);
@@ -82,8 +84,12 @@ struct PackageInfo {
     folder: String,
     id: u32,
     label: String,
+    /// The workshop's content version the manifest declares.
+    package_version: u32,
     /// The rule tables the package's manifest declares, so the window knows where one is written.
     rules: Vec<String>,
+    /// How many records the connected directory holds for this package.
+    records: usize,
     /// Whether the directory's own list marks the package read-only (ADR 0255).
     read_only: bool,
     /// The registry rows the package declares, as its file holds them.
@@ -255,6 +261,20 @@ pub struct CatalogueEditor {
     close_requested: bool,
     /// The package a new record goes into, as an index into [`CatalogueEditor::packages`].
     new_package: usize,
+    /// Package folders under `packages/` whose manifest reads, connected or not.
+    available: Vec<catalog::AvailablePackage>,
+    /// The directory-wide revision the last read reported.
+    revision: Option<u64>,
+    /// The text the Registries tab narrows its directory rows by.
+    registry_filter: String,
+    /// Whether the next frame gives the active tab's search field the keyboard (Ctrl+F).
+    focus_search: bool,
+    /// The package waiting for the person to confirm its disconnect, by folder name.
+    package_disconnect: Option<String>,
+    /// Whether the person asked to import a hardware set and the window asks first.
+    set_confirm: bool,
+    /// The folder the person asked the shell to open in the system file manager.
+    open_folder_requested: Option<PathBuf>,
     /// The tab the window shows.
     tab: Tab,
     /// What the filter bar says.
@@ -346,6 +366,13 @@ impl CatalogueEditor {
             guard: None,
             close_requested: false,
             new_package: 0,
+            available: Vec::new(),
+            revision: None,
+            registry_filter: String::new(),
+            focus_search: false,
+            package_disconnect: None,
+            set_confirm: false,
+            open_folder_requested: None,
             tab: Tab::Library,
             filter: String::new(),
             kind: None,
@@ -495,9 +522,12 @@ impl CatalogueEditor {
     /// Reads the folder again and reloads the open record from it, dropping any draft edits.
     fn reload_now(&mut self) {
         self.packages.clear();
+        self.available.clear();
         self.catalogue = None;
         self.refusal = None;
         self.read_only = false;
+        self.revision = None;
+        self.package_disconnect = None;
         let read_only = match self.source.read_only_packages() {
             Ok(names) => names,
             Err(error) => {
@@ -515,7 +545,9 @@ impl CatalogueEditor {
                                 folder,
                                 id: manifest.id,
                                 label: manifest.name,
+                                package_version: manifest.package_version,
                                 rules: manifest.rules,
+                                records: 0,
                                 registry,
                             }),
                             Err(error) => {
@@ -539,6 +571,14 @@ impl CatalogueEditor {
             Ok(catalogue) => self.catalogue = Some(Arc::new(catalogue)),
             Err(error) => self.refusal = Some(error.to_string()),
         }
+        self.revision = self.source.revision().ok().map(catalog::Revision::get);
+        if let Some(catalogue) = self.catalogue.as_deref() {
+            for package in &mut self.packages {
+                package.records = catalogue.items().filter(|item| item.id().package() == package.id).count();
+            }
+        }
+        self.available = self.source.available_packages().unwrap_or_default();
+        self.new_package = self.new_package.min(self.packages.len().saturating_sub(1));
         // A folder that lists no package is the starter package (`docs/domain/nomenclature.md` §13):
         // the window needs rows to offer, and the bundled one is read-only (ADR 0148).
         if self.refusal.is_none() && self.packages.is_empty() {
@@ -916,9 +956,59 @@ impl CatalogueEditor {
         std::mem::take(&mut self.model_requested)
     }
 
-    /// Whether the person pressed *Import hardware set*, as a request the shell performs.
+    /// Whether the person confirmed *Import hardware set*, as a request the shell performs.
     pub fn take_set_request(&mut self) -> bool {
         std::mem::take(&mut self.set_requested)
+    }
+
+    /// Whether the person asked the shell to show a package folder in the system file manager.
+    pub fn take_open_folder_request(&mut self) -> Option<PathBuf> {
+        self.open_folder_requested.take()
+    }
+
+    /// Connects `folder` under `packages/` after the writer validates the whole directory.
+    pub fn connect_package(&mut self, folder: &str, lang: Lang) -> Result<(), String> {
+        let mut writer = match FolderWriter::open(&self.root) {
+            Ok(writer) => writer,
+            Err(error) => {
+                let sentence = error.to_string();
+                self.status = Some(sentence.clone());
+                return Err(sentence);
+            }
+        };
+        if let Err(refusal) = writer.connect(folder) {
+            let sentence = refusal.to_string();
+            self.status = Some(sentence.clone());
+            return Err(sentence);
+        }
+        writer.close();
+        self.reload_now();
+        let sentence = Message::CataloguePackageConnected.with(lang, [folder]);
+        self.status = Some(sentence);
+        Ok(())
+    }
+
+    /// Disconnects `folder` from the directory; its folder stays where it is, and the writer refuses
+    /// when another package requires it, naming both.
+    pub fn disconnect_package(&mut self, folder: &str, lang: Lang) -> Result<(), String> {
+        let mut writer = match FolderWriter::open(&self.root) {
+            Ok(writer) => writer,
+            Err(error) => {
+                let sentence = error.to_string();
+                self.status = Some(sentence.clone());
+                return Err(sentence);
+            }
+        };
+        if let Err(refusal) = writer.disconnect(folder) {
+            let sentence = refusal.to_string();
+            self.status = Some(sentence.clone());
+            return Err(sentence);
+        }
+        writer.close();
+        self.reload_now();
+        let sentence = Message::CataloguePackageDisconnected.with(lang, [folder]);
+        self.status = Some(sentence);
+        Ok(())
     }
 
     /// Records the card's request for a model file; the card itself opens no dialog (ADR 0182).
@@ -1052,12 +1142,31 @@ impl CatalogueEditor {
     /// ui-rules`).
     pub fn show(&mut self, ui: &mut Ui) {
         let lang = crate::language(ui.ctx());
-        if (!self.filter.trim().is_empty() || self.kind.is_some() || self.archived)
-            && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        if matches!(self.tab, Tab::Library | Tab::Registries)
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::F))
         {
-            self.filter.clear();
-            self.kind = None;
-            self.archived = false;
+            self.focus_search = true;
+        }
+        let text_focused = ui.ctx().memory(|memory| memory.focused().is_some());
+        if !text_focused && ui.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::N)) {
+            self.new_item(lang);
+        }
+        if ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            if let Some(id) = ui.ctx().memory(|memory| memory.focused()) {
+                ui.ctx().memory_mut(|memory| memory.surrender_focus(id));
+            } else if self.set_confirm {
+                self.set_confirm = false;
+            } else if self.package_disconnect.is_some() {
+                self.package_disconnect = None;
+            } else if self.tab == Tab::Registries && !self.registry_filter.trim().is_empty() {
+                self.registry_filter.clear();
+            } else if self.tab == Tab::Library
+                && (!self.filter.trim().is_empty() || self.kind.is_some() || self.archived)
+            {
+                self.filter.clear();
+                self.kind = None;
+                self.archived = false;
+            }
         }
         self.keys(ui);
         self.toolbar(ui, lang);
@@ -1067,7 +1176,8 @@ impl CatalogueEditor {
         ui.separator();
         self.tabs(ui, lang);
         ui.separator();
-        let body = (ui.available_height() - STATUS_HEIGHT).max(MIN_BODY);
+        let chrome = if self.tab == Tab::Library { FILTER_HEIGHT } else { 0.0 };
+        let body = (ui.available_height() - STATUS_HEIGHT - chrome).max(MIN_BODY);
         match self.tab {
             Tab::Library => self.library(ui, lang, body),
             Tab::Registries => self.registries(ui, lang, body),
@@ -1123,7 +1233,7 @@ impl CatalogueEditor {
         }
     }
 
-    /// The folder, the package a new record goes into, and the two actions.
+    /// The document row, the action row, and the inline confirmations the window asks for.
     fn toolbar(&mut self, ui: &mut Ui, lang: Lang) {
         let writable = !self.read_only;
         let reason = Message::CatalogueStarterReadOnly.text(lang).to_owned();
@@ -1131,12 +1241,22 @@ impl CatalogueEditor {
             ui.strong(Message::CatalogueTitle.text(lang));
             ui.separator();
             ui.small(Message::CatalogueFolder.text(lang));
-            ui.monospace(self.root.to_string_lossy().to_string());
+            let path = self.root.to_string_lossy().into_owned();
+            let reserved = 300.0;
+            let width = (ui.available_width() - reserved).max(60.0);
+            ui.add_sized([width, 18.0], egui::Label::new(egui::RichText::new(&path).monospace()).truncate())
+                .on_hover_text(&path);
             if ui.button(Message::CatalogueReload.text(lang)).clicked() {
                 self.reload();
             }
-            ui.separator();
+            if self.is_dirty() {
+                ui.separator();
+                ui.strong(Message::CatalogueDirty.text(lang));
+            }
+        });
+        ui.horizontal(|ui| {
             if !self.packages.is_empty() {
+                ui.small(Message::CataloguePackage.text(lang));
                 egui::ComboBox::from_id_salt("catalogue-package")
                     .selected_text(
                         self.packages.get(self.new_package).map_or_else(String::new, |package| package.label.clone()),
@@ -1147,6 +1267,7 @@ impl CatalogueEditor {
                             ui.selectable_value(&mut self.new_package, index, label);
                         }
                     });
+                ui.separator();
             }
             if action_button(ui, writable, Message::CatalogueNewItem.text(lang), &reason) {
                 self.new_item(lang);
@@ -1155,17 +1276,44 @@ impl CatalogueEditor {
                 // The refusal is already the status line: the save writes its own sentence.
                 let _ = self.save_active(lang);
             }
-            if action_button(ui, writable, Message::CatalogueImportPrices.text(lang), &reason) {
+            let mut import_prices = false;
+            let mut ask_set = false;
+            ui.add_enabled_ui(writable, |ui| {
+                egui::containers::menu::MenuButton::from_button(egui::Button::new("…")).ui(ui, |ui| {
+                    if action_button(ui, writable, Message::CatalogueImportPrices.text(lang), &reason) {
+                        import_prices = true;
+                    }
+                    if action_button(ui, writable, Message::CatalogueImportSet.text(lang), &reason) {
+                        ask_set = true;
+                    }
+                });
+            })
+            .response
+            .on_disabled_hover_text(&reason);
+            if import_prices {
                 // The shell owns the system file manager, so the press becomes a request it takes.
                 self.import_requested = true;
             }
-            if action_button(ui, writable, Message::CatalogueImportSet.text(lang), &reason) {
-                // The shell walks the folder and converts its documents; the window only asks.
-                self.set_requested = true;
+            if ask_set {
+                self.set_confirm = true;
             }
         });
         if self.read_only {
-            ui.small(reason);
+            ui.small(&reason);
+        }
+        if self.set_confirm {
+            ui.separator();
+            ui.horizontal_wrapped(|ui| {
+                ui.small(Message::CatalogueImportSetConfirm.text(lang));
+                if ui.button(Message::CatalogueConfirm.text(lang)).clicked() {
+                    self.set_confirm = false;
+                    // The shell walks the folder and converts its documents; the window only asks.
+                    self.set_requested = true;
+                }
+                if ui.button(Message::Cancel.text(lang)).clicked() {
+                    self.set_confirm = false;
+                }
+            });
         }
     }
 
@@ -1207,58 +1355,53 @@ impl CatalogueEditor {
         self.filter_bar(ui, lang, held);
         ui.separator();
         let free = ui.available_width();
-        let card = (free * CARD_SHARE).clamp(CARD_WIDTH.0, CARD_WIDTH.1);
-        let table = (free - NAVIGATOR_WIDTH - card - 24.0).max(200.0);
-        ui.horizontal_top(|ui| {
-            ui.allocate_ui_with_layout(vec2(NAVIGATOR_WIDTH, body), Layout::top_down(Align::Min), |ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt("catalogue-navigator")
-                    .show(ui, |ui| self.navigator(ui, lang, held));
-            });
-            ui.separator();
-            ui.allocate_ui_with_layout(vec2(table, body), Layout::top_down(Align::Min), |ui| {
-                self.table(ui, lang, held);
-            });
-            ui.separator();
-            ui.allocate_ui_with_layout(vec2(card, body), Layout::top_down(Align::Min), |ui| {
-                egui::ScrollArea::vertical().id_salt("catalogue-card").show(ui, |ui| {
-                    self.bulk_bar(ui, lang);
-                    self.card(ui, lang);
-                });
+        let narrow = free < 860.0;
+        let navigator = if narrow { 160.0 } else { NAVIGATOR_WIDTH };
+        let card = if narrow { CARD_WIDTH.0 } else { (free * CARD_SHARE).clamp(CARD_WIDTH.0, CARD_WIDTH.1) };
+        let table = (free - navigator - card - 44.0).max(160.0);
+        let row_rect = egui::Rect::from_min_size(ui.cursor().min, vec2(free, body));
+        let mut row = ui.new_child(egui::UiBuilder::new().max_rect(row_rect).layout(Layout::left_to_right(Align::Min)));
+        row.set_clip_rect(row_rect.intersect(ui.clip_rect()));
+        row.allocate_ui_with_layout(vec2(navigator, body), Layout::top_down(Align::Min), |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("catalogue-navigator")
+                .max_height(body)
+                .show(ui, |ui| self.navigator(ui, lang, held));
+        });
+        row.separator();
+        row.allocate_ui_with_layout(vec2(table, body), Layout::top_down(Align::Min), |ui| {
+            self.table(ui, lang, held);
+        });
+        row.separator();
+        row.allocate_ui_with_layout(vec2(card, body), Layout::top_down(Align::Min), |ui| {
+            egui::ScrollArea::vertical().id_salt("catalogue-card").max_height(body).show(ui, |ui| {
+                self.bulk_bar(ui, lang);
+                self.card(ui, lang);
             });
         });
+        ui.allocate_rect(row_rect, egui::Sense::hover());
         self.answer = answer;
     }
 
-    /// The text, the kind, the retired rows, and the count of what matched.
+    /// The text, the retired rows, and the count of matched records out of the total.
     fn filter_bar(&mut self, ui: &mut Ui, lang: Lang, answer: Option<&Answer>) {
         ui.horizontal(|ui| {
-            ui.add(
+            let response = ui.add(
                 TextEdit::singleline(&mut self.filter)
+                    .id(egui::Id::unique("catalogue-filter"))
                     .hint_text(Message::CatalogueFilter.text(lang))
                     .desired_width(180.0),
             );
-            let kinds: Vec<(KindCode, String)> = self.catalogue.as_ref().map_or_else(Vec::new, |catalogue| {
-                catalogue
-                    .kinds()
-                    .iter()
-                    .map(|kind| (kind.code(), kind_label(kind.slug().as_str(), kind.label(), lang)))
-                    .collect()
-            });
-            let selected = self
-                .kind
-                .and_then(|wanted| kinds.iter().find(|(code, _)| *code == wanted).map(|(_, label)| label.clone()))
-                .unwrap_or_else(|| Message::CatalogueAnyKind.text(lang).to_owned());
-            egui::ComboBox::from_id_salt("catalogue-filter-kind").selected_text(selected).show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.kind, None, Message::CatalogueAnyKind.text(lang));
-                for (code, label) in &kinds {
-                    ui.selectable_value(&mut self.kind, Some(*code), label);
-                }
-            });
+            if self.focus_search {
+                response.request_focus();
+                self.focus_search = false;
+            }
             ui.checkbox(&mut self.archived, Message::CatalogueArchived.text(lang));
             if let Some(answer) = answer {
                 ui.separator();
-                ui.small(Message::CatalogueMatched.text(lang).replace("{}", &answer.len().to_string()));
+                let matched = answer.len().to_string();
+                let total = answer.total().to_string();
+                ui.small(Message::CatalogueMatchedOf.with(lang, [matched.as_str(), total.as_str()]));
             }
         });
     }
@@ -1551,25 +1694,48 @@ impl CatalogueEditor {
         let mut sort = self.sort;
         let mut opened = None;
         let modifiers = ui.input(|input| input.modifiers);
-        TableBuilder::new(ui)
+        let width = ui.available_width().max(160.0);
+        let scaled = |share: f32, least: f32, most: f32| (width * share).clamp(least, most);
+        let narrow = width < 380.0;
+        let headers: Vec<CatalogueColumn> = if narrow {
+            vec![CatalogueColumn::Name, CatalogueColumn::Kind, CatalogueColumn::Thickness, CatalogueColumn::Price]
+        } else {
+            HEADERS.to_vec()
+        };
+        let mut builder = TableBuilder::new(ui)
             .id_salt("catalogue-table")
             .striped(true)
             .sense(egui::Sense::click_and_drag())
-            .column(TableColumn::remainder().at_least(120.0).clip(true))
-            .column(TableColumn::initial(110.0).at_least(60.0).clip(true))
-            .column(TableColumn::initial(80.0).at_least(50.0).clip(true))
-            .column(TableColumn::initial(80.0).at_least(50.0).clip(true))
-            .column(TableColumn::initial(90.0).at_least(60.0).clip(true))
-            .column(TableColumn::initial(110.0).at_least(60.0).clip(true))
-            .column(TableColumn::initial(70.0).at_least(40.0).clip(true))
+            .column(TableColumn::remainder().at_least(50.0).clip(true));
+        if narrow {
+            builder = builder
+                .column(TableColumn::initial(scaled(0.27, 36.0, 90.0)).at_least(34.0).clip(true))
+                .column(TableColumn::initial(scaled(0.22, 34.0, 80.0)).at_least(32.0).clip(true))
+                .column(TableColumn::initial(scaled(0.24, 36.0, 90.0)).at_least(34.0).clip(true));
+        } else {
+            builder = builder
+                .column(TableColumn::initial(scaled(0.16, 32.0, 110.0)).at_least(30.0).clip(true))
+                .column(TableColumn::initial(scaled(0.12, 26.0, 80.0)).at_least(24.0).clip(true))
+                .column(TableColumn::initial(scaled(0.12, 30.0, 80.0)).at_least(28.0).clip(true))
+                .column(TableColumn::initial(scaled(0.13, 34.0, 90.0)).at_least(32.0).clip(true))
+                .column(TableColumn::initial(scaled(0.15, 26.0, 110.0)).at_least(24.0).clip(true))
+                .column(TableColumn::initial(scaled(0.09, 20.0, 70.0)).at_least(18.0).clip(true));
+        }
+        builder
             .header(24.0, |mut header| {
-                for column in HEADERS {
+                for column in &headers {
+                    let column = *column;
                     header.col(|ui| {
                         let active = match self.sort {
                             Sort::Column { column: sorted, descending } if sorted == column => Some(descending),
                             _ => None,
                         };
-                        if ui.selectable_label(active.is_some(), column_label(column, lang)).clicked() {
+                        let label = match active {
+                            Some(true) => format!("{} ▼", column_label(column, lang)),
+                            Some(false) => format!("{} ▲", column_label(column, lang)),
+                            None => column_label(column, lang),
+                        };
+                        if ui.selectable_label(active.is_some(), label).clicked() {
                             sort = Sort::Column { column, descending: active == Some(false) };
                         }
                     });
@@ -1584,7 +1750,8 @@ impl CatalogueEditor {
                         || self.selected.contains(&id)
                         || self.draft.as_ref().is_some_and(|draft| draft.id == id);
                     row.set_selected(selected);
-                    for column in HEADERS {
+                    for column in &headers {
+                        let column = *column;
                         row.col(|ui| {
                             let cell_response = ui.add(
                                 egui::Label::new(cell(&catalogue, item, column, lang))
@@ -1879,25 +2046,106 @@ impl CatalogueEditor {
         Ok(sentence)
     }
 
-    /// The packages the directory connects: what each is called, its number and its folder.
-    fn packages(&self, ui: &mut Ui, lang: Lang) {
-        if self.packages.is_empty() {
-            ui.small(if self.read_only {
-                Message::CatalogueStarterReadOnly.text(lang)
-            } else {
-                Message::CatalogueEmpty.text(lang)
-            });
-            return;
+    /// The connected packages with their facts and safe actions, and the package folders that can
+    /// be connected. Disconnect asks inline first and leaves the folder on disk; there is no delete.
+    fn packages(&mut self, ui: &mut Ui, lang: Lang) {
+        let packages = self.packages.clone();
+        let connected: Vec<String> = packages.iter().map(|package| package.folder.clone()).collect();
+        let available: Vec<catalog::AvailablePackage> =
+            self.available.iter().filter(|entry| !connected.contains(&entry.folder)).cloned().collect();
+        let writable = !self.read_only;
+        let reason = Message::CatalogueStarterReadOnly.text(lang).to_owned();
+        let mut open_folder: Option<PathBuf> = None;
+        let mut connect: Option<String> = None;
+        let mut disconnect: Option<String> = None;
+        let mut ask_disconnect: Option<String> = None;
+        if self.read_only {
+            ui.small(Message::CatalogueStarterReadOnly.text(lang));
+            ui.separator();
         }
-        for package in &self.packages {
-            ui.horizontal(|ui| {
-                ui.strong(package.label.as_str());
-                ui.monospace(format!("{} {}", Message::CataloguePackage.text(lang), package.id));
-                ui.small(package.folder.as_str());
-                if package.read_only {
-                    ui.small(format!("({})", Message::CatalogueReadOnly.text(lang)));
+        if packages.is_empty() && !self.read_only {
+            ui.small(Message::CatalogueEmpty.text(lang));
+        } else if !packages.is_empty() {
+            ui.strong(Message::CataloguePackageConnectedSection.text(lang));
+            for package in &packages {
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.strong(package.label.as_str());
+                    ui.monospace(format!("{} {}", Message::CataloguePackage.text(lang), package.id));
+                    let folder = format!("packages/{}", package.folder);
+                    ui.add(egui::Label::new(egui::RichText::new(&folder).small()).truncate())
+                        .on_hover_text(self.root.join("packages").join(&package.folder).display().to_string());
+                    if package.read_only {
+                        ui.small(format!("({})", Message::CatalogueReadOnly.text(lang)));
+                    }
+                });
+                let version = Message::CataloguePackageVersion.with(lang, [&package.package_version.to_string()]);
+                let rules = Message::CataloguePackageRulesCount.with(lang, [&package.rules.len().to_string()]);
+                let records = Message::CataloguePackageRecords.with(lang, [&package.records.to_string()]);
+                let updated = Message::CataloguePackageUpdated.text(lang);
+                ui.small(format!("{version} · {rules} · {records} · {updated}"));
+                ui.horizontal(|ui| {
+                    if ui.button(Message::CataloguePackageOpenFolder.text(lang)).clicked() {
+                        open_folder = Some(self.root.join("packages").join(&package.folder));
+                    }
+                    if action_button(ui, writable, Message::CataloguePackageDisconnect.text(lang), &reason) {
+                        ask_disconnect = Some(package.folder.clone());
+                    }
+                });
+                if self.package_disconnect.as_deref() == Some(package.folder.as_str()) {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.small(Message::CatalogueConfirmDisconnect.with(lang, [&package.folder]));
+                        if ui.button(Message::CatalogueConfirm.text(lang)).clicked() {
+                            disconnect = Some(package.folder.clone());
+                        }
+                        if ui.button(Message::Cancel.text(lang)).clicked() {
+                            ask_disconnect = None;
+                            self.package_disconnect = None;
+                        }
+                    });
                 }
-            });
+            }
+        }
+        ui.separator();
+        ui.strong(Message::CataloguePackageAvailable.text(lang));
+        if available.is_empty() {
+            ui.small(Message::CataloguePackageNoAvailable.text(lang));
+        } else {
+            for entry in &available {
+                ui.horizontal(|ui| {
+                    ui.strong(entry.manifest.name.as_str());
+                    ui.monospace(format!("{} {}", Message::CataloguePackage.text(lang), entry.manifest.id));
+                    let folder = format!("packages/{}", entry.folder);
+                    ui.add(egui::Label::new(egui::RichText::new(&folder).small()).truncate())
+                        .on_hover_text(self.root.join("packages").join(&entry.folder).display().to_string());
+                });
+                let version =
+                    Message::CataloguePackageVersion.with(lang, [&entry.manifest.package_version.to_string()]);
+                let rules = Message::CataloguePackageRulesCount.with(lang, [&entry.manifest.rules.len().to_string()]);
+                let updated = Message::CataloguePackageUpdated.text(lang);
+                ui.small(format!("{version} · {rules} · {updated}"));
+                ui.horizontal(|ui| {
+                    if ui.button(Message::CataloguePackageConnect.text(lang)).clicked() {
+                        connect = Some(entry.folder.clone());
+                    }
+                });
+            }
+        }
+        if let Some(folder) = open_folder {
+            self.open_folder_requested = Some(folder);
+        }
+        if let Some(folder) = ask_disconnect {
+            self.package_disconnect = Some(folder.clone());
+            if disconnect.is_none() {
+                // The press asks first: the confirmation row is drawn on the next frame.
+            }
+        }
+        if let Some(folder) = disconnect {
+            self.package_disconnect = None;
+            let _ = self.disconnect_package(&folder, lang);
+        }
+        if let Some(folder) = connect {
+            let _ = self.connect_package(&folder, lang);
         }
     }
 
@@ -2178,151 +2426,227 @@ impl CatalogueEditor {
         let free = ui.available_width();
         let directory = (free * 0.42).clamp(220.0, 320.0);
         let editor = (free - directory - 16.0).max(220.0);
-        ui.horizontal_top(|ui| {
-            ui.allocate_ui_with_layout(vec2(directory, body), Layout::top_down(Align::Min), |ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt("catalogue-directory")
-                    .show(ui, |ui| self.directory(ui, lang, catalogue.as_ref()));
-            });
-            ui.separator();
-            ui.allocate_ui_with_layout(vec2(editor, body), Layout::top_down(Align::Min), |ui| {
-                egui::ScrollArea::vertical().id_salt("catalogue-rule").show(ui, |ui| self.registry_panel(ui, lang));
-            });
+        let row_rect = egui::Rect::from_min_size(ui.cursor().min, vec2(free, body));
+        let mut row = ui.new_child(egui::UiBuilder::new().max_rect(row_rect).layout(Layout::left_to_right(Align::Min)));
+        row.set_clip_rect(row_rect.intersect(ui.clip_rect()));
+        row.allocate_ui_with_layout(vec2(directory, body), Layout::top_down(Align::Min), |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("catalogue-directory")
+                .max_height(body)
+                .show(ui, |ui| self.directory(ui, lang, catalogue.as_ref()));
         });
+        row.separator();
+        row.allocate_ui_with_layout(vec2(editor, body), Layout::top_down(Align::Min), |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("catalogue-rule")
+                .max_height(body)
+                .show(ui, |ui| self.registry_panel(ui, lang));
+        });
+        ui.allocate_rect(row_rect, egui::Sense::hover());
     }
 
-    /// The directory: every row the connected packages declare, read-only but for a rule table.
+    /// The directory: every row the connected packages declare, searchable by name or slug.
     fn directory(&mut self, ui: &mut Ui, lang: Lang, catalogue: &Catalogue) {
         let writable = !self.read_only;
         let reason = Message::CatalogueStarterReadOnly.text(lang).to_owned();
+        let response = ui.add(
+            TextEdit::singleline(&mut self.registry_filter)
+                .id(egui::Id::unique("catalogue-registry-search"))
+                .hint_text(Message::CatalogueRegistrySearch.text(lang))
+                .desired_width(f32::INFINITY),
+        );
+        if self.focus_search {
+            response.request_focus();
+            self.focus_search = false;
+        }
+        let needle = self.registry_filter.trim().to_lowercase();
+        let hit =
+            |fields: &[&str]| needle.is_empty() || fields.iter().any(|field| field.to_lowercase().contains(&needle));
+        let kinds: Vec<_> = catalogue
+            .kinds()
+            .iter()
+            .filter(|kind| {
+                let name = kind_label(kind.slug().as_str(), kind.label(), lang);
+                hit(&[kind.label(), name.as_str(), kind.slug().as_str()])
+            })
+            .collect();
+        let sets: Vec<_> = catalogue.sets().iter().filter(|set| hit(&[set.label(), set.slug().as_str()])).collect();
+        let properties: Vec<_> = catalogue
+            .properties()
+            .iter()
+            .filter(|row| {
+                let name = property_label(row.slug().as_str(), row.label(), lang);
+                hit(&[row.label(), name.as_str(), row.slug().as_str()])
+            })
+            .collect();
+        let units: Vec<_> =
+            catalogue.units().iter().filter(|unit| hit(&[unit.label(), unit.slug().as_str()])).collect();
+        let folders: Vec<_> =
+            catalogue.folders().iter().filter(|folder| hit(&[folder.label(), folder.slug().as_str()])).collect();
+        let rules: Vec<_> =
+            catalogue.rules().iter().filter(|table| hit(&[table.label(), table.id().as_str()])).collect();
+        let total = catalogue.kinds().len()
+            + catalogue.sets().len()
+            + catalogue.properties().len()
+            + catalogue.units().len()
+            + catalogue.folders().len()
+            + catalogue.rules().len();
+        let matched = kinds.len() + sets.len() + properties.len() + units.len() + folders.len() + rules.len();
+        if total > 0 {
+            let matched_text = matched.to_string();
+            let total_text = total.to_string();
+            ui.small(Message::CatalogueRegistryMatched.with(lang, [matched_text.as_str(), total_text.as_str()]));
+        }
+        if !needle.is_empty() && matched == 0 {
+            ui.small(Message::CatalogueRegistryNothingMatched.text(lang));
+            return;
+        }
         if !writable {
             ui.small(&reason);
             ui.separator();
         }
-        registry_section(ui, Message::CatalogueKinds, lang, catalogue.kinds().len());
-        if catalogue.kinds().is_empty() {
-            ui.small(Message::CatalogueNoRegistry.text(lang));
-        }
-        for kind in catalogue.kinds().iter() {
-            let name = kind_label(kind.slug().as_str(), kind.label(), lang);
-            let open =
-                self.registry_edit.as_ref().is_some_and(|edit| edit.row == Some(RegistryRow::Kind(kind.code().get())));
-            let text = format!("{name}  ({})", kind.slug());
-            let label =
-                egui::Label::new(if open { egui::RichText::new(text).strong() } else { egui::RichText::new(text) })
-                    .truncate()
-                    .sense(egui::Sense::click_and_drag());
-            if ui.add(label).clicked() {
-                self.open_registry_row(RegistryRow::Kind(kind.code().get()));
+        if !kinds.is_empty() || needle.is_empty() {
+            registry_section(ui, Message::CatalogueKinds, lang, kinds.len());
+            if catalogue.kinds().is_empty() {
+                ui.small(Message::CatalogueNoRegistry.text(lang));
             }
-            ui.small(format!(
-                "{} {} · {} {}",
-                kind.accepts().len(),
-                Message::CatalogueProperties.text(lang),
-                kind.sets().len(),
-                Message::CatalogueSets.text(lang)
-            ));
-        }
-        if action_button(ui, writable, Message::CatalogueNewKind.text(lang), &reason) {
-            self.new_registry_row(RegistryFields::kind(0));
+            for kind in &kinds {
+                let name = kind_label(kind.slug().as_str(), kind.label(), lang);
+                let open = self
+                    .registry_edit
+                    .as_ref()
+                    .is_some_and(|edit| edit.row == Some(RegistryRow::Kind(kind.code().get())));
+                let text = format!("{name}  ({})", kind.slug());
+                let label =
+                    egui::Label::new(if open { egui::RichText::new(text).strong() } else { egui::RichText::new(text) })
+                        .truncate()
+                        .sense(egui::Sense::click_and_drag());
+                if ui.add(label).clicked() {
+                    self.open_registry_row(RegistryRow::Kind(kind.code().get()));
+                }
+                ui.small(format!(
+                    "{} {} · {} {}",
+                    kind.accepts().len(),
+                    Message::CatalogueProperties.text(lang),
+                    kind.sets().len(),
+                    Message::CatalogueSets.text(lang)
+                ));
+            }
+            if action_button(ui, writable, Message::CatalogueNewKind.text(lang), &reason) {
+                self.new_registry_row(RegistryFields::kind(0));
+            }
         }
 
-        registry_section(ui, Message::CatalogueSets, lang, catalogue.sets().len());
-        for set in catalogue.sets().iter() {
-            let open =
-                self.registry_edit.as_ref().is_some_and(|edit| edit.row == Some(RegistryRow::Set(set.code().get())));
-            let text = format!("{}  ({})", set.label(), set.slug());
-            let label =
-                egui::Label::new(if open { egui::RichText::new(text).strong() } else { egui::RichText::new(text) })
-                    .truncate()
-                    .sense(egui::Sense::click_and_drag());
-            if ui.add(label).clicked() {
-                self.open_registry_row(RegistryRow::Set(set.code().get()));
+        if !sets.is_empty() || needle.is_empty() {
+            registry_section(ui, Message::CatalogueSets, lang, sets.len());
+            for set in &sets {
+                let open = self
+                    .registry_edit
+                    .as_ref()
+                    .is_some_and(|edit| edit.row == Some(RegistryRow::Set(set.code().get())));
+                let text = format!("{}  ({})", set.label(), set.slug());
+                let label =
+                    egui::Label::new(if open { egui::RichText::new(text).strong() } else { egui::RichText::new(text) })
+                        .truncate()
+                        .sense(egui::Sense::click_and_drag());
+                if ui.add(label).clicked() {
+                    self.open_registry_row(RegistryRow::Set(set.code().get()));
+                }
+                ui.small(format!("{} {}", set.entries().len(), Message::CatalogueProperties.text(lang)));
             }
-            ui.small(format!("{} {}", set.entries().len(), Message::CatalogueProperties.text(lang)));
-        }
-        if action_button(ui, writable, Message::CatalogueNewSet.text(lang), &reason) {
-            self.new_registry_row(RegistryFields::set(0));
+            if action_button(ui, writable, Message::CatalogueNewSet.text(lang), &reason) {
+                self.new_registry_row(RegistryFields::set(0));
+            }
         }
 
-        registry_section(ui, Message::CatalogueProperties, lang, catalogue.properties().len());
-        for row in catalogue.properties().iter() {
-            let name = property_label(row.slug().as_str(), row.label(), lang);
-            let open = self
-                .registry_edit
-                .as_ref()
-                .is_some_and(|edit| edit.row == Some(RegistryRow::Property(row.code().get())));
-            let text = format!("{name}  ({})", row.slug());
-            let label =
-                egui::Label::new(if open { egui::RichText::new(text).strong() } else { egui::RichText::new(text) })
-                    .truncate()
-                    .sense(egui::Sense::click_and_drag());
-            if ui.add(label).clicked() {
-                self.open_registry_row(RegistryRow::Property(row.code().get()));
+        if !properties.is_empty() || needle.is_empty() {
+            registry_section(ui, Message::CatalogueProperties, lang, properties.len());
+            for row in &properties {
+                let name = property_label(row.slug().as_str(), row.label(), lang);
+                let open = self
+                    .registry_edit
+                    .as_ref()
+                    .is_some_and(|edit| edit.row == Some(RegistryRow::Property(row.code().get())));
+                let text = format!("{name}  ({})", row.slug());
+                let label =
+                    egui::Label::new(if open { egui::RichText::new(text).strong() } else { egui::RichText::new(text) })
+                        .truncate()
+                        .sense(egui::Sense::click_and_drag());
+                if ui.add(label).clicked() {
+                    self.open_registry_row(RegistryRow::Property(row.code().get()));
+                }
+                ui.small(type_name(row.ty(), lang, number_unit(catalogue, row.ty())));
             }
-            ui.small(type_name(row.ty(), lang, number_unit(catalogue, row.ty())));
-        }
-        if action_button(ui, writable, Message::CatalogueNewProperty.text(lang), &reason) {
-            self.new_registry_row(RegistryFields::property(0));
+            if action_button(ui, writable, Message::CatalogueNewProperty.text(lang), &reason) {
+                self.new_registry_row(RegistryFields::property(0));
+            }
         }
 
-        registry_section(ui, Message::CatalogueUnits, lang, catalogue.units().len());
-        for unit in catalogue.units().iter() {
-            let open =
-                self.registry_edit.as_ref().is_some_and(|edit| edit.row == Some(RegistryRow::Unit(unit.code().get())));
-            let text = format!("{}  ({})", unit.label(), unit.slug());
-            let label =
-                egui::Label::new(if open { egui::RichText::new(text).strong() } else { egui::RichText::new(text) })
-                    .truncate()
-                    .sense(egui::Sense::click_and_drag());
-            if ui.add(label).clicked() {
-                self.open_registry_row(RegistryRow::Unit(unit.code().get()));
+        if !units.is_empty() || needle.is_empty() {
+            registry_section(ui, Message::CatalogueUnits, lang, units.len());
+            for unit in &units {
+                let open = self
+                    .registry_edit
+                    .as_ref()
+                    .is_some_and(|edit| edit.row == Some(RegistryRow::Unit(unit.code().get())));
+                let text = format!("{}  ({})", unit.label(), unit.slug());
+                let label =
+                    egui::Label::new(if open { egui::RichText::new(text).strong() } else { egui::RichText::new(text) })
+                        .truncate()
+                        .sense(egui::Sense::click_and_drag());
+                if ui.add(label).clicked() {
+                    self.open_registry_row(RegistryRow::Unit(unit.code().get()));
+                }
+                ui.small(format!("×{}", unit.scale()));
             }
-            ui.small(format!("×{}", unit.scale()));
-        }
-        if action_button(ui, writable, Message::CatalogueNewUnit.text(lang), &reason) {
-            self.new_registry_row(RegistryFields::unit(0));
+            if action_button(ui, writable, Message::CatalogueNewUnit.text(lang), &reason) {
+                self.new_registry_row(RegistryFields::unit(0));
+            }
         }
 
-        registry_section(ui, Message::CatalogueFolders, lang, catalogue.folders().len());
-        for folder in catalogue.folders().iter() {
-            let open = self
-                .registry_edit
-                .as_ref()
-                .is_some_and(|edit| edit.row == Some(RegistryRow::Folder(folder.code().get())));
-            let text = format!("{}  ({})", folder.label(), folder.slug());
-            let label =
-                egui::Label::new(if open { egui::RichText::new(text).strong() } else { egui::RichText::new(text) })
-                    .truncate()
-                    .sense(egui::Sense::click_and_drag());
-            if ui.add(label).clicked() {
-                self.open_registry_row(RegistryRow::Folder(folder.code().get()));
+        if !folders.is_empty() || needle.is_empty() {
+            registry_section(ui, Message::CatalogueFolders, lang, folders.len());
+            for folder in &folders {
+                let open = self
+                    .registry_edit
+                    .as_ref()
+                    .is_some_and(|edit| edit.row == Some(RegistryRow::Folder(folder.code().get())));
+                let text = format!("{}  ({})", folder.label(), folder.slug());
+                let label =
+                    egui::Label::new(if open { egui::RichText::new(text).strong() } else { egui::RichText::new(text) })
+                        .truncate()
+                        .sense(egui::Sense::click_and_drag());
+                if ui.add(label).clicked() {
+                    self.open_registry_row(RegistryRow::Folder(folder.code().get()));
+                }
             }
-        }
-        if action_button(ui, writable, Message::CatalogueNewFolder.text(lang), &reason) {
-            self.new_registry_row(RegistryFields::folder(0));
+            if action_button(ui, writable, Message::CatalogueNewFolder.text(lang), &reason) {
+                self.new_registry_row(RegistryFields::folder(0));
+            }
         }
 
-        registry_section(ui, Message::CatalogueRules, lang, catalogue.rules().len());
-        for table in catalogue.rules().iter() {
-            let open = self.rule.as_ref().is_some_and(|draft| draft.id == table.id().as_str());
-            let text = format!("{}  ({})", table.label(), table.id());
-            let label =
-                egui::Label::new(if open { egui::RichText::new(text).strong() } else { egui::RichText::new(text) })
-                    .truncate()
-                    .sense(egui::Sense::click_and_drag());
-            if ui.add(label).clicked() {
-                self.select_rule(table.id().as_str(), lang);
+        if !rules.is_empty() || needle.is_empty() {
+            registry_section(ui, Message::CatalogueRules, lang, rules.len());
+            for table in &rules {
+                let open = self.rule.as_ref().is_some_and(|draft| draft.id == table.id().as_str());
+                let text = format!("{}  ({})", table.label(), table.id());
+                let label =
+                    egui::Label::new(if open { egui::RichText::new(text).strong() } else { egui::RichText::new(text) })
+                        .truncate()
+                        .sense(egui::Sense::click_and_drag());
+                if ui.add(label).clicked() {
+                    self.select_rule(table.id().as_str(), lang);
+                }
+                ui.small(format!(
+                    "{} · {} → {}",
+                    family_name(table.family(), lang),
+                    table.axes().iter().map(|axis| axis.key().to_string()).collect::<Vec<_>>().join(" × "),
+                    table.fields().iter().map(|field| field.key().to_string()).collect::<Vec<_>>().join(", ")
+                ));
             }
-            ui.small(format!(
-                "{} · {} → {}",
-                family_name(table.family(), lang),
-                table.axes().iter().map(|axis| axis.key().to_string()).collect::<Vec<_>>().join(" × "),
-                table.fields().iter().map(|field| field.key().to_string()).collect::<Vec<_>>().join(", ")
-            ));
-        }
-        if action_button(ui, writable, Message::CatalogueNewRule.text(lang), &reason) {
-            self.new_rule(lang);
+            if action_button(ui, writable, Message::CatalogueNewRule.text(lang), &reason) {
+                self.new_rule(lang);
+            }
         }
     }
 
@@ -2558,8 +2882,12 @@ impl CatalogueEditor {
         ui.horizontal(|ui| {
             if let Some(package) = self.packages.first() {
                 ui.small(format!("{}: {}", Message::CataloguePackage.text(lang), package.label));
+                ui.separator();
             }
-            ui.separator();
+            if let Some(revision) = self.revision {
+                ui.small(Message::CatalogueRevision.with(lang, [&revision.to_string()]));
+                ui.separator();
+            }
             let sentence = self
                 .status
                 .clone()
@@ -5012,15 +5340,17 @@ mod tests {
         let context = egui::Context::default();
         crate::set_language(&context, Lang::En);
         answer(&mut editor);
-        let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1500.0, 600.0))),
-            ..Default::default()
-        };
-        let output = context.run_ui(input, |ui| editor.show(ui));
-        let drawn = placed(&output.shapes);
-        output.drop_without_applying_deltas();
-        click(&context, &mut editor, &drawn, "Import hardware set");
-        assert!(editor.take_set_request(), "the press becomes one request for the shell");
+        wide_click(&context, &mut editor, "…");
+        wide_click(&context, &mut editor, "Import hardware set");
+        assert!(!editor.take_set_request(), "the import waits for the inline confirmation");
+        let drawn = wide_frame(&context, &mut editor);
+        assert!(
+            words(&drawn).iter().any(|text| text == Message::CatalogueImportSetConfirm.text(Lang::En)),
+            "the inline confirmation is drawn: {:?}",
+            words(&drawn)
+        );
+        wide_click(&context, &mut editor, "Confirm");
+        assert!(editor.take_set_request(), "the confirmed press becomes one request for the shell");
         assert!(!editor.take_set_request(), "and the request is taken once");
     }
 
@@ -5156,7 +5486,7 @@ mod tests {
 
         let context = egui::Context::default();
         crate::set_language(&context, Lang::Ru);
-        let drawn = words(&frame(&context, &mut editor, Vec::new()));
+        let drawn = words(&frame_size(&context, &mut editor, Vec::new(), egui::vec2(900.0, 720.0)));
         for word in ["Крепёж", "Длина", "Диаметр", "Правило расстановки"] {
             assert!(drawn.iter().any(|text| text.starts_with(word)), "the card draws `{word}`: {drawn:?}");
         }
@@ -6603,5 +6933,256 @@ mod tests {
         click(&context, &mut editor, &registries, "New kind");
         assert!(editor.registry_edit.is_none(), "the disabled New kind opens no editor");
         assert_eq!(editor.status(), None);
+    }
+
+    #[test]
+    fn the_toolbar_fits_the_minimum_width_in_both_languages() {
+        for (lang, dirty) in
+            [(Lang::En, Message::CatalogueDirty.text(Lang::En)), (Lang::Ru, Message::CatalogueDirty.text(Lang::Ru))]
+        {
+            let root = folder(match lang {
+                Lang::En => "catalogue-720-en",
+                Lang::Ru => "catalogue-720-ru",
+            });
+            let mut editor = CatalogueEditor::open(&root);
+            editor.new_item(Lang::En);
+            editor.draft.as_mut().expect("a new record").name = "Unsaved".to_owned();
+            let context = egui::Context::default();
+            crate::set_language(&context, lang);
+            let drawn = frame_size(&context, &mut editor, Vec::new(), egui::vec2(720.0, 600.0));
+            let texts = words(&drawn);
+            for required in [
+                Message::CatalogueTitle.text(lang),
+                Message::CatalogueReload.text(lang),
+                Message::CatalogueNewItem.text(lang),
+                Message::CatalogueSave.text(lang),
+                "…",
+                dirty,
+            ] {
+                assert!(texts.iter().any(|text| text == required), "the 720 frame paints `{required}`: {texts:?}");
+            }
+            assert!(
+                !texts.iter().any(|text| text == Message::CatalogueImportPrices.text(lang)),
+                "the rare import stays inside the overflow menu at 720"
+            );
+            let widest = drawn
+                .iter()
+                .filter(|(_, rect)| rect.top() < 130.0 && rect.left() < 720.0)
+                .map(|(text, rect)| (rect.right(), text.as_str()))
+                .fold((0.0_f32, ""), |best, item| if item.0 > best.0 { item } else { best });
+            assert!(widest.0 <= 721.0, "no toolbar text runs past 720 px: {:?}", widest);
+            let revision_template = Message::CatalogueRevision.text(lang);
+            let revision_prefix = revision_template.split("{}").next().unwrap_or("Revision ");
+            assert!(
+                texts.iter().any(|text| text.starts_with(revision_prefix)),
+                "the directory revision is in the status line: {texts:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_filter_bar_has_one_view_selector_and_the_header_shows_the_sort_arrow() {
+        let root = folder("catalogue-view-selector");
+        let mut editor = CatalogueEditor::open(&root);
+        editor.catalogue = Some(Arc::new(many_records(3)));
+        let context = egui::Context::default();
+        crate::set_language(&context, Lang::En);
+        let _ = frame(&context, &mut editor, Vec::new());
+        let drawn = frame(&context, &mut editor, Vec::new());
+        assert!(!words(&drawn).iter().any(|text| text == "All kinds"), "the duplicate kind ComboBox is gone");
+        assert!(!words(&drawn).iter().any(|text| text == "Name ▲" || text == "Name ▼"));
+
+        click(&context, &mut editor, &drawn, "Name");
+        let _ = frame(&context, &mut editor, Vec::new());
+        let drawn = frame(&context, &mut editor, Vec::new());
+        assert!(words(&drawn).iter().any(|text| text == "Name ▲"), "an ascending column shows the up arrow");
+        click(&context, &mut editor, &drawn, "Name ▲");
+        let _ = frame(&context, &mut editor, Vec::new());
+        let drawn = frame(&context, &mut editor, Vec::new());
+        assert!(words(&drawn).iter().any(|text| text == "Name ▼"), "the descending column shows the down arrow");
+
+        editor.sort = Sort::Column { column: CatalogueColumn::Name, descending: true };
+        click(&context, &mut editor, &drawn, "By kind");
+        assert_eq!(editor.sort, Sort::Kind, "switching the navigator sets its default sort");
+        let drawn = frame(&context, &mut editor, Vec::new());
+        assert!(words(&drawn).iter().any(|text| text == "All kinds"), "the kind tree keeps All kinds");
+        click(&context, &mut editor, &drawn, "By folder");
+        assert_eq!(editor.sort, Sort::Folder, "and the folder switch sets the folder sort");
+    }
+
+    #[test]
+    fn the_count_line_reads_matched_of_total() {
+        let root = folder("catalogue-matched-of");
+        let mut editor = CatalogueEditor::open(&root);
+        editor.catalogue = Some(Arc::new(testkit::sample_catalog()));
+        let catalogue = editor.catalogue.clone().expect("the sample catalogue");
+        let board = catalogue.item(model::ItemId::new(1, 1).expect("an id")).expect("a board");
+        editor.kind = Some(board.kind());
+        let context = egui::Context::default();
+        crate::set_language(&context, Lang::En);
+        let _ = frame(&context, &mut editor, Vec::new());
+        let drawn = frame(&context, &mut editor, Vec::new());
+        assert!(
+            words(&drawn).iter().any(|text| text == "1 of 2 matched"),
+            "the line reads matched out of the total: {:?}",
+            words(&drawn)
+        );
+    }
+
+    #[test]
+    fn the_registry_search_filters_rows_counts_them_and_clears_on_escape() {
+        let root = folder("catalogue-registry-search");
+        let mut editor = CatalogueEditor::open(&root);
+        editor.tab = Tab::Registries;
+        let context = egui::Context::default();
+        crate::set_language(&context, Lang::En);
+        let _ = frame(&context, &mut editor, Vec::new());
+        let drawn = frame(&context, &mut editor, Vec::new());
+        assert!(
+            words(&drawn).iter().any(|text| text == "3 of 3 rows"),
+            "the directory counts its rows: {:?}",
+            words(&drawn)
+        );
+        editor.registry_filter = "thick".to_owned();
+        let drawn = frame(&context, &mut editor, Vec::new());
+        let texts = words(&drawn);
+        assert!(texts.iter().any(|text| text == "1 of 3 rows"), "{texts:?}");
+        assert!(texts.iter().any(|text| text.starts_with("Thickness")), "the matching row stays");
+        assert!(!texts.iter().any(|text| text.starts_with("Decor")), "the others are hidden");
+        editor.registry_filter = "nothing".to_owned();
+        let drawn = frame(&context, &mut editor, Vec::new());
+        assert!(
+            words(&drawn).iter().any(|text| text == Message::CatalogueRegistryNothingMatched.text(Lang::En)),
+            "an empty search says so"
+        );
+        let escape = egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let _ = frame(&context, &mut editor, vec![escape]);
+        assert!(editor.registry_filter.is_empty(), "Escape clears the registry search");
+    }
+
+    #[test]
+    fn packages_connect_disconnect_confirm_and_request_open_folder() {
+        let root = folder("catalogue-packages-manage");
+        let supplier = root.join("packages").join("supplier");
+        std::fs::create_dir_all(supplier.join("items")).expect("supplier items");
+        std::fs::write(
+            supplier.join("manifest.json"),
+            serde_json::to_string(&ManifestWire::new(2, "Supplier")).expect("manifest"),
+        )
+        .expect("manifest");
+        std::fs::write(supplier.join("registry.json"), json!({ "version": REGISTRY_VERSION }).to_string())
+            .expect("registry");
+        let mut editor = CatalogueEditor::open(&root);
+        assert_eq!(editor.packages.len(), 1);
+        assert!(editor.available.iter().any(|entry| entry.folder == "supplier"), "the unconnected folder is listed");
+        let context = egui::Context::default();
+        crate::set_language(&context, Lang::En);
+        let drawn = frame(&context, &mut editor, Vec::new());
+        click(&context, &mut editor, &drawn, "Packages");
+        let drawn = frame(&context, &mut editor, Vec::new());
+        let texts = words(&drawn);
+        for expected in [
+            "Connected packages",
+            "Available packages",
+            "Supplier",
+            "Connect",
+            "Open folder",
+            "Disconnect",
+            "version 1 · 0 rules · 0 records · updated —",
+            "version 1 · 0 rules · updated —",
+        ] {
+            assert!(texts.iter().any(|text| text == expected), "the packages tab paints `{expected}`: {texts:?}");
+        }
+        click(&context, &mut editor, &drawn, "Connect");
+        assert_eq!(editor.packages.len(), 2, "the package connected after the writer validated it");
+        assert!(supplier.join("manifest.json").is_file());
+        assert_eq!(editor.status(), Some(Message::CataloguePackageConnected.with(Lang::En, ["supplier"]).as_str()));
+
+        let drawn = frame(&context, &mut editor, Vec::new());
+        click(&context, &mut editor, &drawn, "Open folder");
+        assert_eq!(editor.take_open_folder_request(), Some(root.join("packages").join("starter")));
+        assert!(editor.take_open_folder_request().is_none());
+
+        let drawn = frame(&context, &mut editor, Vec::new());
+        click(&context, &mut editor, &drawn, "Disconnect");
+        assert_eq!(editor.packages.len(), 2, "the press alone disconnects nothing");
+        let drawn = frame(&context, &mut editor, Vec::new());
+        assert!(
+            words(&drawn)
+                .iter()
+                .any(|text| text.as_str() == Message::CatalogueConfirmDisconnect.with(Lang::En, ["starter"]).as_str()),
+            "the confirmation names the package: {:?}",
+            words(&drawn)
+        );
+        click(&context, &mut editor, &drawn, "Cancel");
+        assert_eq!(editor.packages.len(), 2);
+
+        let drawn = frame(&context, &mut editor, Vec::new());
+        click(&context, &mut editor, &drawn, "Disconnect");
+        let drawn = frame(&context, &mut editor, Vec::new());
+        click(&context, &mut editor, &drawn, "Confirm");
+        assert_eq!(editor.packages.len(), 1, "Disconnect hides the package");
+        assert!(root.join("packages/starter").is_dir(), "its folder stays on disk");
+        assert_eq!(editor.status(), Some(Message::CataloguePackageDisconnected.with(Lang::En, ["starter"]).as_str()));
+    }
+
+    #[test]
+    fn local_shortcuts_new_find_and_escape_respect_text_focus() {
+        let root = folder("catalogue-shortcuts");
+        let mut editor = CatalogueEditor::open(&root);
+        editor.catalogue = Some(Arc::new(many_records(2)));
+        let context = egui::Context::default();
+        crate::set_language(&context, Lang::En);
+        let _ = frame(&context, &mut editor, Vec::new());
+        let command = |key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        };
+        let plain = |key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let _ = frame(&context, &mut editor, vec![command(egui::Key::F)]);
+        assert_eq!(
+            context.memory(|memory| memory.focused()),
+            Some(egui::Id::unique("catalogue-filter")),
+            "Ctrl+F focuses the Library filter"
+        );
+        let _ = frame(&context, &mut editor, vec![command(egui::Key::N)]);
+        assert!(
+            editor.open_item().is_none() && editor.draft.is_none(),
+            "Ctrl+N does nothing while a text field has focus"
+        );
+
+        editor.registry_filter = "old".to_owned();
+        editor.tab = Tab::Registries;
+        let _ = frame(&context, &mut editor, vec![command(egui::Key::F)]);
+        assert_eq!(
+            context.memory(|memory| memory.focused()),
+            Some(egui::Id::unique("catalogue-registry-search")),
+            "Ctrl+F focuses the Registries search on that tab"
+        );
+        let _ = frame(&context, &mut editor, vec![plain(egui::Key::Escape)]);
+        let _ = frame(&context, &mut editor, vec![plain(egui::Key::Escape)]);
+        assert!(editor.registry_filter.is_empty(), "Escape clears the registry search once focus is released");
+
+        editor.tab = Tab::Library;
+        editor.filter = "old".to_owned();
+        let _ = frame(&context, &mut editor, vec![plain(egui::Key::Escape)]);
+        assert!(editor.filter.is_empty(), "Escape clears the Library filter");
+        let _ = frame(&context, &mut editor, vec![command(egui::Key::N)]);
+        assert!(editor.draft.is_some(), "Ctrl+N creates a new record when no text field owns the keyboard");
     }
 }

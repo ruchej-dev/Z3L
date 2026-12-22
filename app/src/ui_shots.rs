@@ -1882,6 +1882,94 @@ fn the_catalogue_o47_window_is_painted_offscreen_in_both_themes() {
     }
 }
 
+/// Draws the catalogue window at the 720 px minimum width in both languages and themes (O48).
+///
+/// The picture answers what the rectangle test cannot: the two-row toolbar, the truncated folder
+/// path with its tooltip, the dirty badge and the status revision all fit one window.
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/catalogue-o48-{en,ru}-{dark,light}.png"]
+fn the_catalogue_o48_toolbar_fits_seven_twenty_in_both_languages() {
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    let root = testkit::scratch_dir("ui-shots/catalogue-o48");
+    let package = root.join("packages").join("starter");
+    std::fs::create_dir_all(package.join("items")).expect("the package folder");
+    std::fs::write(root.join("directory.json"), r#"{"version":1,"packages":["starter"]}"#).expect("the list");
+    std::fs::write(
+        package.join("manifest.json"),
+        serde_json::to_string(&catalog::ManifestWire::new(1, "Starter")).expect("the manifest"),
+    )
+    .expect("the manifest");
+    std::fs::write(
+        package.join("registry.json"),
+        r#"{
+            "version": 2,
+            "kinds": [{"code": 1, "slug": "sheet-material", "label": "Sheet material",
+                       "accepts": [1, 2], "required": [1], "traits": ["sheet", "price-sheet"]}],
+            "properties": [
+                {"code": 1, "slug": "thickness", "label": "Thickness", "type": "length", "min_um": 1000, "max_um": 40000},
+                {"code": 2, "slug": "color", "label": "Decor", "type": "text", "max_chars": 48}
+            ]
+        }"#,
+    )
+    .expect("the registry");
+    std::fs::write(
+        package.join("items").join("sheet-material-1.json"),
+        r#"{
+            "id": "1-1", "kind": "sheet-material", "name": "White melamine chipboard 18 mm", "slug": "white-melamine",
+            "props": {"thickness": {"type": "length", "value": 18000}, "color": {"type": "text", "value": "white"}}
+        }"#,
+    )
+    .expect("the record");
+    let supplier = root.join("packages").join("supplier");
+    std::fs::create_dir_all(supplier.join("items")).expect("the supplier folder");
+    std::fs::write(
+        supplier.join("manifest.json"),
+        serde_json::to_string(&catalog::ManifestWire::new(2, "Supplier")).expect("the supplier manifest"),
+    )
+    .expect("the supplier manifest");
+    std::fs::write(supplier.join("registry.json"), r#"{"version":2}"#).expect("the supplier registry");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(720.0, 600.0));
+    for (preference, name) in [(egui::ThemePreference::Dark, "dark"), (egui::ThemePreference::Light, "light")] {
+        for (lang, code) in [(ui::Lang::En, "en"), (ui::Lang::Ru, "ru")] {
+            let ctx = egui::Context::default();
+            ui::theme::install_with(&ctx, preference, ThemePreset::GraphiteCopper, None);
+            ui::set_language(&ctx, lang);
+            let mut editor = ui::CatalogueEditor::open(&root);
+            editor.select(model::ItemId::new(1, 1).expect("an id"));
+            let mut jobs = Vec::new();
+            for _ in 0..SETTLE_FRAMES {
+                jobs = paint_frame(&ctx, &render_state, screen, Vec::new(), |ui| {
+                    ui.painter().rect_filled(ui.max_rect(), 0.0, ui::theme::surface(ui));
+                    editor.show(ui);
+                });
+                while let Some(query) = editor.take_query() {
+                    let Some(catalogue) = editor.catalogue_shared() else { break };
+                    let answer = catalogue.query(&query);
+                    editor.set_answer(query, answer);
+                }
+            }
+            let pixels_per_point = ctx.pixels_per_point();
+            let size = [
+                (screen.width() * pixels_per_point).round().max(1.0) as u32,
+                (screen.height() * pixels_per_point).round().max(1.0) as u32,
+            ];
+            let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the 720 window paints");
+            let path = directory.join(format!("catalogue-o48-{code}-{name}.png"));
+            testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+            let picture = Picture { width: size[0], height: size[1], rgba };
+            assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+            println!("the 720 catalogue window is in {}", path.display());
+        }
+    }
+}
+
 /// Draws the fastener section and its parameter card in both theme variants.
 ///
 /// The picture answers what rectangles cannot: the main card is one short row per line and the

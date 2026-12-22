@@ -229,6 +229,25 @@ impl CatalogueWindow {
         }
     }
 
+    /// Shows a package folder in the system file manager, the way the render page opens its own.
+    fn open_folder(&mut self, folder: &std::path::Path) {
+        let program = if cfg!(target_os = "windows") {
+            "explorer"
+        } else if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        };
+        if let Err(error) = std::process::Command::new(program).arg(folder).spawn() {
+            log::warn!(
+                target: "z3l::shell",
+                "the system file manager could not open {}: {error}",
+                folder.display()
+            );
+            self.editor.set_status(error.to_string());
+        }
+    }
+
     /// Turns the card's *Choose a model file…* press into a request to the system file manager.
     fn ask_for_model(&mut self, ctx: &egui::Context) {
         let lang = ui::language(ctx);
@@ -338,6 +357,9 @@ impl eframe::App for CatalogueWindow {
         self.take_set();
         if self.editor.take_set_request() {
             self.ask_for_set(ui.ctx());
+        }
+        if let Some(folder) = self.editor.take_open_folder_request() {
+            self.open_folder(&folder);
         }
         // The answer the worker finished, filed before the frame draws; then the frame, which asks
         // for the next one; then the question, which the worker takes (ADR 0257).
