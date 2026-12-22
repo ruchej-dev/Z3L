@@ -2120,7 +2120,7 @@ impl RenderPlace {
         let (width, height) = draft_size_for(self.settings.width, self.settings.height, long_side);
         let picture_frame = PictureFrame::full(self.settings.width.max(1), self.settings.height.max(1));
         let request = r#final::Request::new(width, height, samples).map_err(|error| error.to_string())?;
-        let settings = self.draft_settings(request)?;
+        let settings = self.draft_settings(request)?.with_batch_target(preview_batch_target(kind));
         let metadata =
             RenderMetadata::from_settings(&settings, request.samples(), r#final::Format::Png8, &self.grade());
         let worker = match self.ensure_worker(render_state) {
@@ -2304,6 +2304,16 @@ const PROGRESSIVE_LONG_SIDE: u32 = 640;
 /// The samples one Progressive Preview takes (Y66): more than the 4-sample interactive draft so
 /// the still frame cleans up, far fewer than an explicit final render.
 const PROGRESSIVE_SAMPLES: u32 = 8;
+
+/// The GPU batch target of one preview kind (Y70): Interactive keeps its 8 ms batches for a
+/// responsive camera move, Progressive uses the 16 ms Balanced band whose p95 stays ≤16 ms, and
+/// Final (handled by the job's own default) uses the larger throughput target.
+fn preview_batch_target(kind: WorkKind) -> Duration {
+    match kind {
+        WorkKind::Progressive => r#final::PROGRESSIVE_BATCH_TARGET,
+        WorkKind::Interactive | WorkKind::Final => r#final::INTERACTIVE_BATCH_TARGET,
+    }
+}
 
 /// The longest estimate the status row prints: a day.
 ///
@@ -4451,6 +4461,18 @@ mod tests {
         assert_eq!(stopped.generation, 7);
         assert!(pending_p.cancelled());
         assert!(queue.stopped());
+    }
+
+    #[test]
+    fn preview_modes_use_the_interactive_and_progressive_batch_targets() {
+        // Y70: camera drafts stay in the 8 ms interactive band and the Progressive preview uses
+        // the 16 ms Balanced band; both p95 budgets are inside 16 ms.
+        assert_eq!(preview_batch_target(WorkKind::Interactive), r#final::INTERACTIVE_BATCH_TARGET);
+        assert_eq!(preview_batch_target(WorkKind::Progressive), r#final::PROGRESSIVE_BATCH_TARGET);
+        assert_eq!(preview_batch_target(WorkKind::Interactive), Duration::from_millis(8));
+        assert_eq!(preview_batch_target(WorkKind::Progressive), Duration::from_millis(16));
+        assert!(preview_batch_target(WorkKind::Progressive) <= Duration::from_millis(16));
+        assert_eq!(r#final::DEFAULT_BATCH_TARGET, r#final::PROGRESSIVE_BATCH_TARGET);
     }
 
     #[test]

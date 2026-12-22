@@ -10262,11 +10262,17 @@ fn aim_cube_point(harness: &Harness, camera: Id) -> egui::Pos2 {
 }
 
 #[test]
-fn the_free_view_draws_the_aim_marker_for_the_selected_or_active_camera_only() {
-    // U236: in the ordinary/free view the selected camera shows its aim-target cube, ray and live
-    // label; clearing selection hides it unless that camera is the document's active render camera.
+fn the_free_view_draws_the_aim_marker_only_for_a_selected_camera() {
+    // U242: in the ordinary/free view the selected camera shows its aim-target cube, ray and live
+    // label; clearing selection, selecting another node or only marking the camera active hides it
+    // and leaves no draggable handle.
     let mut project = testkit::sample_project();
     let root = project.root().id();
+    let other = project
+        .query(&model::NodeQuery::any().with_kind(model::StructuralKind::Panel))
+        .into_iter()
+        .next()
+        .expect("the sample scene has a non-camera node");
     let placement = model::Placement::new(geom::DVec3::new(0.0, 0.0, 1_000.0), geom::DQuat::IDENTITY)
         .expect("a camera above the origin");
     let camera = project.add_camera(root, "Camera", placement, model::CameraProjection::DEFAULT).expect("a camera");
@@ -10285,7 +10291,18 @@ fn the_free_view_draws_the_aim_marker_for_the_selected_or_active_camera_only() {
     let session = engine::Session::with_directory(project, testkit::sample_catalog());
     let mut harness = Harness::with_session("frame-free-aim-marker", session);
     harness.settle();
-    assert_eq!(focus_label_count(&harness), 0, "no selected or active camera draws no marker");
+    assert_eq!(focus_label_count(&harness), 0, "no selected camera draws no free-view marker");
+    let cube = aim_cube_point(&harness, camera);
+    let before =
+        crate::scene_build::camera_by_id(harness.app.tabs.active().session.project(), camera).expect("the camera");
+    harness.press_at(cube, egui::PointerButton::Primary);
+    harness.run(vec![egui::Event::PointerMoved(cube + egui::vec2(24.0, 0.0))]);
+    harness.release_at(cube + egui::vec2(24.0, 0.0), egui::PointerButton::Primary);
+    harness.settle();
+    let after =
+        crate::scene_build::camera_by_id(harness.app.tabs.active().session.project(), camera).expect("the camera");
+    assert_eq!(after.forward(), before.forward(), "an unselected free-view marker takes no drag");
+    assert_eq!(after.focus(), before.focus(), "and writes no focus");
 
     harness.app.tabs.active_mut().editor.select_nodes(vec![camera]);
     harness.settle();
@@ -10293,19 +10310,93 @@ fn the_free_view_draws_the_aim_marker_for_the_selected_or_active_camera_only() {
     let cube = aim_cube_point(&harness, camera);
     assert!(harness.scene().contains(cube), "the selected camera marker is inside the viewport");
 
-    // Clearing the selection removes the marker when this camera is not the active one.
+    // Selecting another node or clearing the selection removes the marker and its hit target.
+    harness.app.tabs.active_mut().editor.select_nodes(vec![other]);
+    harness.settle();
+    assert_eq!(focus_label_count(&harness), 0, "selecting another node removes the free-view marker");
     harness.app.tabs.active_mut().editor.select_nodes(Vec::new());
     harness.settle();
     assert_eq!(focus_label_count(&harness), 0, "clearing the selection removes the free-view marker");
 
-    // Marking the camera active gives it the marker without selection; a selected other node
-    // still leaves the active render camera marked, while no camera active/selected marks nothing.
+    // Marking the camera active is not selection: it still shows no marker and no handle.
     let active_session = engine::Session::with_directory(active_project, testkit::sample_catalog());
     let mut active_harness = Harness::with_session("frame-active-aim-marker", active_session);
     active_harness.settle();
-    assert_eq!(focus_label_count(&active_harness), 1, "the active render camera draws its free-view aim marker");
+    assert_eq!(
+        focus_label_count(&active_harness),
+        0,
+        "the active render camera without selection draws no free-view aim marker"
+    );
     let active_cube = aim_cube_point(&active_harness, camera);
-    assert!(active_harness.scene().contains(active_cube), "and its marker is the same aim cube on screen");
+    let before_active =
+        crate::scene_build::camera_by_id(active_harness.app.tabs.active().session.project(), camera).expect("camera");
+    active_harness.press_at(active_cube, egui::PointerButton::Primary);
+    active_harness.run(vec![egui::Event::PointerMoved(active_cube + egui::vec2(24.0, 0.0))]);
+    active_harness.release_at(active_cube + egui::vec2(24.0, 0.0), egui::PointerButton::Primary);
+    active_harness.settle();
+    let after_active =
+        crate::scene_build::camera_by_id(active_harness.app.tabs.active().session.project(), camera).expect("camera");
+    assert_eq!(after_active.forward(), before_active.forward(), "an active but unselected camera takes no drag");
+    assert_eq!(after_active.focus(), before_active.focus(), "and writes no focus");
+}
+
+#[test]
+fn the_camera_view_draws_its_target_marker_only_while_that_camera_is_selected() {
+    // U242: a view looking through an authored camera shows the focus marker and takes its handles
+    // only while that camera is selected; clearing selection or selecting another node hides it and
+    // turning the view still leaves the U213 passepartout frame in place.
+    let (mut harness, camera) = still_life_camera_harness("frame-camera-marker-selected-only");
+    let rect = harness.scene();
+    let centre = rect.center();
+    assert_eq!(focus_label_count(&harness), 1, "the selected look-through camera draws one marker");
+    let camera_size = harness.app.tabs.active().session.project().camera(camera).expect("the camera").size();
+    assert!(
+        crate::scene_gizmo::camera_render_frame(rect, camera_size).is_some(),
+        "the U213 camera view keeps its dashed passepartout frame with the marker"
+    );
+
+    // Clear the selection: the marker vanishes and a drag on the old cube turns nothing.
+    harness.app.tabs.active_mut().editor.select_nodes(Vec::new());
+    harness.settle();
+    assert_eq!(focus_label_count(&harness), 0, "deselecting the camera removes the look-through marker");
+    let before =
+        crate::scene_build::camera_by_id(harness.app.tabs.active().session.project(), camera).expect("the camera");
+    let before_revision = harness.revision();
+    harness.press_at(centre, egui::PointerButton::Primary);
+    harness.run(vec![egui::Event::PointerMoved(centre + egui::vec2(24.0, 0.0))]);
+    harness.release_at(centre + egui::vec2(24.0, 0.0), egui::PointerButton::Primary);
+    harness.settle();
+    let after =
+        crate::scene_build::camera_by_id(harness.app.tabs.active().session.project(), camera).expect("the camera");
+    assert_eq!(after.forward(), before.forward(), "an unselected look-through marker takes no drag");
+    assert_eq!(harness.revision(), before_revision, "and writes nothing");
+    assert_eq!(
+        harness.app.tabs.active().layout.active_camera_mode(),
+        crate::view_layout::CameraMode::Authored(camera),
+        "the view still looks through the camera"
+    );
+    assert!(
+        crate::scene_gizmo::camera_render_frame(harness.scene(), camera_size).is_some(),
+        "and the passepartout frame stays"
+    );
+
+    // Selecting another node keeps the marker hidden; selecting the camera again brings it back.
+    let other = harness
+        .app
+        .tabs
+        .active()
+        .session
+        .project()
+        .query(&model::NodeQuery::any().with_kind(model::StructuralKind::Panel))
+        .into_iter()
+        .next()
+        .expect("the still life has a panel");
+    harness.app.tabs.active_mut().editor.select_nodes(vec![other]);
+    harness.settle();
+    assert_eq!(focus_label_count(&harness), 0, "selecting another node keeps the look-through marker hidden");
+    harness.app.tabs.active_mut().editor.select_nodes(vec![camera]);
+    harness.settle();
+    assert_eq!(focus_label_count(&harness), 1, "selecting the camera again restores its marker");
 }
 
 #[test]
@@ -10529,6 +10620,244 @@ fn chat_message_actions_copy_retry_show_timestamps_and_open_settings_from_the_mo
     assert_eq!(harness.app.settings_section, ui::settings::SettingsSection::Assistant);
     assert_eq!(harness.revision(), before, "chat convenience actions write no document");
     harness.app.tabs.active_mut().session.undo().expect("the fixture creation is still the only entry");
+}
+
+/// A finding fixture for the findings-panel tests: 100 repeated errors, 20 warnings in two codes
+/// and 3 info findings, all naming the real panel plus a distinct second node.
+fn findings_fixture(panel: Id) -> Vec<engine::Finding> {
+    let mut findings = Vec::new();
+    for _ in 0..100 {
+        findings.push(engine::Finding {
+            code: engine::Code::ConnectionLost,
+            severity: engine::Severity::Error,
+            nodes: vec![panel, Id::new(999).expect("id")],
+            message: Message::FindingConnectionLost,
+            args: vec!["7".to_owned(), "8".to_owned()],
+            suggested_commands: Vec::new(),
+        });
+    }
+    for n in 0..15 {
+        findings.push(engine::Finding {
+            code: engine::Code::ShelfFit,
+            severity: engine::Severity::Warning,
+            nodes: vec![panel, Id::new(1_000 + n).expect("id")],
+            message: Message::FindingShelfWide,
+            args: vec!["Shelf".to_owned(), "1".to_owned(), "600".to_owned()],
+            suggested_commands: Vec::new(),
+        });
+    }
+    for n in 0..5 {
+        findings.push(engine::Finding {
+            code: engine::Code::EdgeBand,
+            severity: engine::Severity::Warning,
+            nodes: vec![panel, Id::new(2_000 + n).expect("id")],
+            message: Message::FindingEdgeMissing,
+            args: vec!["Panel".to_owned(), "1".to_owned()],
+            suggested_commands: Vec::new(),
+        });
+    }
+    for n in 0..3 {
+        findings.push(engine::Finding {
+            code: engine::Code::CoplanarFaces,
+            severity: engine::Severity::Info,
+            nodes: vec![panel, Id::new(3_000 + n).expect("id")],
+            message: Message::FindingCoplanarFaces,
+            args: vec!["A".to_owned(), "B".to_owned(), "0".to_owned(), "1".to_owned()],
+            suggested_commands: Vec::new(),
+        });
+    }
+    findings
+}
+
+/// The middle of the first drawn text containing `fragment`.
+fn drawn_containing(harness: &Harness, fragment: &str) -> egui::Pos2 {
+    harness
+        .drawn_rects
+        .iter()
+        .find(|(_, text)| text.contains(fragment))
+        .map(|(rect, _)| rect.center())
+        .unwrap_or_else(|| panic!("the frame drew no text containing `{fragment}`: {:?}", harness.drawn))
+}
+
+#[test]
+fn chat_findings_are_hidden_by_default_behind_a_severity_counted_header_button() {
+    // U243: the footer list is gone; the header button carries severity counts and opens a bounded
+    // scrollable panel. The panel groups and filters 123 findings, aggregates 100 connection_lost
+    // rows into one expandable "100 connections" row, and a row click selects/reveals/highlights
+    // the real node with no document change. Close and Escape close the panel before the chat.
+    let (mut harness, panel) = chat_fixture("frame-chat-findings-panel");
+    harness.app.assistant_open = true;
+    let before = harness.revision();
+    let revision = before.get();
+    harness.app.chat_mut().set_findings_for_test(findings_fixture(panel), revision);
+    harness.settle();
+
+    assert!(!harness.app.chat().findings_open(), "the findings panel starts hidden");
+    assert!(!harness.drew(Message::AssistantFindingsTitle.text(Lang::En)), "no findings panel is drawn yet");
+    assert!(!harness.drew("Joint 7 names panel 8"), "and no finding row is in the footer");
+    let button = harness.app.chat().findings_button_text(Lang::En);
+    assert!(
+        button.contains("123") && button.contains("100E") && button.contains("20W") && button.contains("3I"),
+        "{button}"
+    );
+    assert!(harness.drew(&button), "the header button shows the severity counts: {:?}", harness.drawn);
+
+    harness.click(drawn_point(&harness, &button), egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.app.chat().findings_open(), "the header button opens the findings panel");
+    assert!(harness.drew(&Message::AssistantFindingsTitle.with(Lang::En, ["123"])), "the panel names its total");
+    assert!(harness.drew("Error · 100"), "the severity groups name their counts");
+    assert!(harness.drew("connection_lost · 100 connections"), "100 repeated findings are one aggregate row");
+    let scroll = harness.app.chat().findings_scroll_rect().expect("the list has a scroll rectangle");
+    let panel_rect = harness.app.chat().findings_panel_rect().expect("the panel has a rectangle");
+    assert!(scroll.height() <= 152.0, "the list is bounded and scrolls: {scroll:?}");
+    assert!(panel_rect.height() <= 280.0, "the whole panel leaves the chat readable: {panel_rect:?}");
+    assert!(harness.app.chat().last_field_rect().is_some_and(|rect| rect.height() > 0.0), "the input stays drawn");
+    assert!(harness.drew(Message::AssistantInputHint.text(Lang::En)), "and its hint stays readable");
+
+    // Severity and rule-code filters both narrow the list and keep their counts.
+    harness.click(drawn_point(&harness, "Warning (20)"), egui::PointerButton::Primary);
+    harness.settle();
+    assert!(
+        harness.drew("Shelf is 1 mm wider than its 600 mm opening"),
+        "warning rows are listed: {:?}",
+        harness.drawn
+    );
+    assert!(!harness.drew("Error · 100"), "the error group is filtered out");
+    harness.click(drawn_point(&harness, "edge_band (5)"), egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.drew("Panel has no banding on the visible edge 1"), "the chosen rule code is listed");
+    assert!(!harness.drew("Shelf is 1 mm wider than its 600 mm opening"), "the other rule code is filtered out");
+    assert!(harness.drew("Warning · 5"), "the visible severity count follows the filter");
+    harness.click(drawn_point(&harness, "All (123)"), egui::PointerButton::Primary);
+    harness.settle();
+    harness
+        .click(drawn_point(&harness, Message::AssistantFindingsRuleAll.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+
+    // The aggregate row starts collapsed; clicking it expands the children and selects the node.
+    assert!(!harness.drew("Joint 7 names panel 8"), "children stay hidden until the aggregate row expands");
+    harness.app.shell.panels.scene.visible = false;
+    harness.app.shell.panels.scene.expanded = false;
+    harness.settle();
+    harness.click(drawn_containing(&harness, "connection_lost · 100 connections"), egui::PointerButton::Primary);
+    harness.settle();
+    assert!(
+        harness.drew("Joint 7 names panel 8"),
+        "clicking the aggregate row expands its children: {:?}",
+        harness.drawn
+    );
+    assert_eq!(harness.selected(), vec![panel], "clicking the row selects the existing node");
+    assert!(harness.highlighted().contains(&panel), "the node is highlighted in the viewport");
+    assert!(
+        harness.app.shell.panels.scene.visible && harness.app.shell.panels.scene.expanded,
+        "the scene tree is shown and unfolded to reveal the node"
+    );
+
+    // Close button closes the panel; Escape closes the panel before the chat window.
+    harness.click(drawn_point(&harness, Message::Close.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+    assert!(!harness.app.chat().findings_open(), "Close hides the findings panel");
+    assert!(harness.app.assistant_open, "the chat stays open");
+    harness.click(drawn_point(&harness, &button), egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.app.chat().findings_open());
+    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(!harness.app.chat().findings_open(), "Escape closes the findings panel");
+    assert!(harness.app.assistant_open, "and not the chat on the first press");
+    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(!harness.app.assistant_open, "the second Escape closes the chat");
+    assert_eq!(harness.revision(), before, "opening, filtering, selecting and closing findings wrote nothing");
+}
+
+#[test]
+fn chat_findings_empty_state_and_suggested_fix_confirm_in_plan_and_build() {
+    // U243: no findings says so; a suggested fix never auto-writes, Plan runs it as a dry run and
+    // Build applies it only after the confirmation click as one undo entry.
+    let (mut harness, panel) = chat_fixture("frame-chat-findings-fix");
+    harness.app.assistant_open = true;
+    let before = harness.revision();
+    harness.app.chat_mut().set_findings_for_test(Vec::new(), before.get());
+    harness.settle();
+    let button = harness.app.chat().findings_button_text(Lang::En);
+    harness.click(drawn_point(&harness, &button), egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.drew(Message::AssistantFindingsNone.text(Lang::En)), "the empty state is a sentence");
+
+    let fix = engine::Finding {
+        code: engine::Code::ShelfFit,
+        severity: engine::Severity::Warning,
+        nodes: vec![panel],
+        message: Message::FindingShelfWide,
+        args: vec!["Shelf".to_owned(), "1".to_owned(), "600".to_owned()],
+        suggested_commands: vec![engine::SuggestedCommand {
+            command: "node.rename".to_owned(),
+            params: serde_json::json!({"node": panel.get(), "name": "Fixed"}),
+        }],
+    };
+    harness.app.chat_mut().set_findings_for_test(vec![fix], before.get());
+    harness.settle();
+    let button = harness.app.chat().findings_button_text(Lang::En);
+    harness.click(drawn_point(&harness, &button), egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.drew("Commands: node.rename"), "the suggested command is readable text");
+    harness.click(
+        drawn_point(&harness, Message::AssistantFindingsSuggestFix.text(Lang::En)),
+        egui::PointerButton::Primary,
+    );
+    harness.settle();
+    assert!(
+        harness.drew(&Message::AssistantFindingsFixPlan.with(Lang::En, ["1"])),
+        "Plan shows the confirmation and says nothing is written: {:?}",
+        harness.drawn
+    );
+    assert_eq!(harness.revision(), before, "Suggest fix alone writes nothing");
+    assert_eq!(panel_name(&harness, panel).as_deref(), Some("Side"), "and the panel keeps its name");
+    harness.click(
+        drawn_point(&harness, Message::AssistantFindingsFixConfirmPlan.text(Lang::En)),
+        egui::PointerButton::Primary,
+    );
+    harness.settle();
+    assert_eq!(harness.revision(), before, "the confirmed Plan is a dry run");
+    assert_eq!(panel_name(&harness, panel).as_deref(), Some("Side"));
+    assert!(
+        harness
+            .app
+            .chat()
+            .conversation
+            .lines()
+            .iter()
+            .any(|line| line.text.starts_with("Plan:") && line.text.contains("Nothing is written")),
+        "the plan report lands in the conversation: {:?}",
+        harness.app.chat().conversation.lines()
+    );
+
+    harness.app.tabs.active_mut().session.set_agent_mode(engine::AgentMode::Build);
+    harness.settle();
+    harness.click(
+        drawn_point(&harness, Message::AssistantFindingsSuggestFix.text(Lang::En)),
+        egui::PointerButton::Primary,
+    );
+    harness.settle();
+    assert!(
+        harness.drew(&Message::AssistantFindingsFixBuild.with(Lang::En, ["1"])),
+        "Build asks for confirmation as one undo entry: {:?}",
+        harness.drawn
+    );
+    assert_eq!(panel_name(&harness, panel).as_deref(), Some("Side"), "still nothing written before confirm");
+    harness.click(
+        drawn_point(&harness, Message::AssistantFindingsFixConfirmBuild.text(Lang::En)),
+        egui::PointerButton::Primary,
+    );
+    harness.settle();
+    assert_ne!(harness.revision(), before, "the confirmed Build applies the fix");
+    assert_eq!(panel_name(&harness, panel).as_deref(), Some("Fixed"), "the command did its work");
+    assert!(
+        harness.app.chat().conversation.lines().iter().any(|line| line.text.contains("as one undo entry")),
+        "the landed report names the one undo entry"
+    );
+    harness.app.tabs.active_mut().session.undo().expect("the fix is one undo entry");
+    assert_eq!(panel_name(&harness, panel).as_deref(), Some("Side"), "one undo takes the fix back");
 }
 
 #[test]

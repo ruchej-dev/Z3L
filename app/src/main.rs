@@ -2861,6 +2861,35 @@ impl App {
                 self.assistant_open = false;
                 self.chat_mut().forget_attachments();
             }
+            ChatAction::SelectNodes(nodes) => {
+                let document = self.tabs.active_mut();
+                let project = document.session.project();
+                let root = project.root().id();
+                let mut existing = Vec::new();
+                for node in nodes {
+                    if node != root && project.contains_node(node) && !existing.contains(&node) {
+                        existing.push(node);
+                    }
+                }
+                if !existing.is_empty() {
+                    document.editor.select_nodes(existing);
+                    if let Err(error) = document.sync_selection() {
+                        document.last_error = Some(error);
+                    }
+                    document.find_in_tree();
+                    self.shell.panels.reveal_scene();
+                }
+            }
+            ChatAction::SuggestedFix(commands) => {
+                let steps: Vec<engine::BatchStep> = commands
+                    .iter()
+                    .map(|command| engine::BatchStep::new(command.command.clone(), command.params.clone()))
+                    .collect();
+                let document = self.tabs.active_mut();
+                let report = document.session.agent_batch(&steps, engine::BatchOptions::ALL_OR_NOTHING);
+                let sentence = crate::chat::fix_report_sentence(&report, lang);
+                document.chat.note(sentence);
+            }
         }
     }
 
