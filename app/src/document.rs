@@ -8463,6 +8463,26 @@ impl Document {
         ctx: &egui::Context,
         render_state: Option<&eframe::egui_wgpu::RenderState>,
     ) -> Result<(), String> {
+        self.start_preview_on(slot, ctx, render_state, false)
+    }
+
+    /// Starts the Progressive Preview a still live pane asks for after its delay (Y66).
+    pub(crate) fn start_progressive_on(
+        &mut self,
+        slot: crate::render_place::RenderSlot,
+        ctx: &egui::Context,
+        render_state: Option<&eframe::egui_wgpu::RenderState>,
+    ) -> Result<(), String> {
+        self.start_preview_on(slot, ctx, render_state, true)
+    }
+
+    fn start_preview_on(
+        &mut self,
+        slot: crate::render_place::RenderSlot,
+        ctx: &egui::Context,
+        render_state: Option<&eframe::egui_wgpu::RenderState>,
+        progressive: bool,
+    ) -> Result<(), String> {
         let frame = self.render_frame()?;
         let (camera, revision, camera_frame) = {
             let project = self.session.project();
@@ -8487,7 +8507,11 @@ impl Document {
             place.set_camera_frame(camera_frame);
             place.prepare_environment(scene_path.as_deref(), &environment)?;
         }
-        self.render_slot_mut(slot).start_draft(ctx, render_state, frame, camera, revision)
+        if progressive {
+            self.render_slot_mut(slot).start_progressive(ctx, render_state, frame, camera, revision)
+        } else {
+            self.render_slot_mut(slot).start_draft(ctx, render_state, frame, camera, revision)
+        }
     }
 
     /// Paints every live render pane of the current layout into its leaf's region (U219), with its

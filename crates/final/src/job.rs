@@ -651,7 +651,7 @@ pub fn run(
             light_ids,
         },
     )?;
-    if progress.cancelled() {
+    if progress.outdated() {
         return Err(FinalError::Cancelled { samples: progress.done(), total: progress.total() });
     }
     // Both linear pictures of the one accumulation travel back: the shell keeps them so ticking

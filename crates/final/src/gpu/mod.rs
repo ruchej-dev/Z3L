@@ -740,7 +740,7 @@ impl Tracer {
             reservoir,
         )?;
         // A cancel that arrived on the last sample stops before any host filtering starts (Y43).
-        if watch.progress.cancelled() {
+        if watch.progress.outdated() {
             return Err(watch.progress.refusal());
         }
         let levels = watch.denoise_levels;
@@ -768,7 +768,7 @@ impl Tracer {
         let mut mix_variances = mix_on.then(|| vec![[0.0f32; 3]; capacity]);
         let mut mix_counts = mix_on.then(|| vec![0u32; capacity]);
         for band in &accumulators.bands {
-            if watch.progress.cancelled() {
+            if watch.progress.outdated() {
                 return Err(watch.progress.refusal());
             }
             // The rows this band owns, and the pad the filter's widest tap reaches into. The pad rows
@@ -778,7 +778,7 @@ impl Tracer {
             let rows = end.saturating_sub(start);
             let traced: Vec<layout::GpuPixel> =
                 read_rows(device, queue, &accumulators.bands, request.width(), start, rows)?;
-            if watch.progress.cancelled() {
+            if watch.progress.outdated() {
                 return Err(watch.progress.refusal());
             }
             if let Some(mix_channels) = mix_channels.as_mut()
@@ -799,7 +799,7 @@ impl Tracer {
                 let band_base = usize::try_from(band.first_row).unwrap_or(0).saturating_mul(width);
                 let traced_base = usize::try_from(band.first_row - start).unwrap_or(0).saturating_mul(width);
                 for row in 0..usize::try_from(band.rows).unwrap_or(0) {
-                    if watch.progress.cancelled() {
+                    if watch.progress.outdated() {
                         return Err(watch.progress.refusal());
                     }
                     for column in 0..width {
@@ -856,12 +856,12 @@ impl Tracer {
                     .ok_or_else(|| watch.progress.refusal())?;
                 match &neural_pass {
                     Some(pass) => {
-                        if watch.progress.cancelled() {
+                        if watch.progress.outdated() {
                             return Err(watch.progress.refusal());
                         }
                         let prior = frame.denoise_learned();
                         let refined = pass.refine(device, queue, &frame, &prior)?;
-                        if watch.progress.cancelled() {
+                        if watch.progress.outdated() {
                             return Err(watch.progress.refusal());
                         }
                         Ok(refined)
@@ -870,7 +870,7 @@ impl Tracer {
                 }
             };
             let split_plain = if levels > 0 {
-                if watch.progress.cancelled() {
+                if watch.progress.outdated() {
                     return Err(watch.progress.refusal());
                 }
                 let direct = split_frame(request.width(), rows, &traced, true)?;
@@ -883,11 +883,11 @@ impl Tracer {
                         watch.progress,
                     )
                     .ok_or_else(|| watch.progress.refusal())?;
-                if watch.progress.cancelled() {
+                if watch.progress.outdated() {
                     return Err(watch.progress.refusal());
                 }
                 let (demodulated, albedo) = indirect.demodulate();
-                if watch.progress.cancelled() {
+                if watch.progress.outdated() {
                     return Err(watch.progress.refusal());
                 }
                 let indirect_plain = demodulated
@@ -898,7 +898,7 @@ impl Tracer {
                         watch.progress,
                     )
                     .ok_or_else(|| watch.progress.refusal())?;
-                if watch.progress.cancelled() {
+                if watch.progress.outdated() {
                     return Err(watch.progress.refusal());
                 }
                 let plain = direct_plain
@@ -918,11 +918,11 @@ impl Tracer {
                 // (Y20, Y41).
                 let chosen = match &neural_pass {
                     Some(pass) => {
-                        if watch.progress.cancelled() {
+                        if watch.progress.outdated() {
                             return Err(watch.progress.refusal());
                         }
                         let refined = pass.refine(device, queue, &frame, &plain)?;
-                        if watch.progress.cancelled() {
+                        if watch.progress.outdated() {
                             return Err(watch.progress.refusal());
                         }
                         refined
@@ -1243,7 +1243,7 @@ impl Tracer {
         let mut checkpoints = Checkpoints::new(request.samples());
         let started = Instant::now();
         for sample in 0..request.samples() {
-            if watch.progress.cancelled() {
+            if watch.progress.outdated() {
                 return Err(watch.progress.refusal());
             }
             for band in &accumulators.bands {
@@ -1255,7 +1255,7 @@ impl Tracer {
                 let width = request.width();
                 let mut row = 0u32;
                 while row < band.rows {
-                    if watch.progress.cancelled() {
+                    if watch.progress.outdated() {
                         return Err(watch.progress.refusal());
                     }
                     let side = scheduler.side();
@@ -1265,7 +1265,7 @@ impl Tracer {
                     let mut row_count = 0u32;
                     let mut row_max = Duration::ZERO;
                     while column < width {
-                        if watch.progress.cancelled() {
+                        if watch.progress.outdated() {
                             return Err(watch.progress.refusal());
                         }
                         let tile_width = side.min(width - column).max(1);
@@ -1309,7 +1309,7 @@ impl Tracer {
                         row_count = row_count.saturating_add(1);
                         row_max = row_max.max(elapsed);
                         // A cancel is honoured after every batch, not at a sample boundary (Y65).
-                        if watch.progress.cancelled() {
+                        if watch.progress.outdated() {
                             return Err(watch.progress.refusal());
                         }
                         column = column.saturating_add(tile_width);
@@ -1324,7 +1324,7 @@ impl Tracer {
             watch.progress.advance();
             // A cancel that arrived during the sample stops here, before the checkpoint's reduce and
             // read-back pay for a picture nobody will use (Y43).
-            if watch.progress.cancelled() {
+            if watch.progress.outdated() {
                 return Err(watch.progress.refusal());
             }
             if !watch.snapshots.pending() && checkpoints.due(watch.progress.done(), watch.progress.total()) {
@@ -1597,6 +1597,59 @@ impl Snapshot {
     }
 }
 
+/// The latest generation and scene revision a worker accepts (Y66).
+///
+/// Shared by the shell's persistent render worker and the run's [`Progress`] and [`Snapshots`]: a
+/// newer request advances the generation, a scene edit advances the revision, and any run whose
+/// tag no longer matches is stale — it stops at the next batch boundary and its snapshots are
+/// refused before publication. A fresh token with no tag accepts generation zero at revision zero.
+#[derive(Clone, Debug)]
+pub struct Freshness {
+    generation: std::sync::Arc<AtomicU64>,
+    revision: std::sync::Arc<AtomicU64>,
+}
+
+impl Default for Freshness {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Freshness {
+    /// A token at generation zero and revision zero.
+    pub fn new() -> Self {
+        Self { generation: std::sync::Arc::new(AtomicU64::new(0)), revision: std::sync::Arc::new(AtomicU64::new(0)) }
+    }
+
+    /// Publishes an explicit `(generation, revision)` pair, monotonic in normal use.
+    pub fn set(&self, generation: u64, revision: u64) {
+        self.revision.store(revision, Ordering::SeqCst);
+        self.generation.store(generation, Ordering::SeqCst);
+    }
+
+    /// Advances to the next generation for a request of `revision` and returns the new generation.
+    pub fn advance(&self, revision: u64) -> u64 {
+        let generation = self.generation.fetch_add(1, Ordering::SeqCst).saturating_add(1);
+        self.revision.store(revision, Ordering::SeqCst);
+        generation
+    }
+
+    /// The newest generation.
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
+    }
+
+    /// The newest scene revision.
+    pub fn revision(&self) -> u64 {
+        self.revision.load(Ordering::SeqCst)
+    }
+
+    /// Whether `(generation, revision)` is still the newest pair.
+    pub fn current(&self, generation: u64, revision: u64) -> bool {
+        self.generation() == generation && self.revision() == revision
+    }
+}
+
 /// The one slot a run publishes its pictures into.
 ///
 /// Bounded, not a queue: a picture nobody has taken is replaced by the next one, so a window that is
@@ -1608,6 +1661,8 @@ pub struct Snapshots {
     slot: Mutex<Option<Snapshot>>,
     published: AtomicU64,
     replaced: AtomicU64,
+    rejected: AtomicU64,
+    gate: Option<(u64, u64, Freshness)>,
 }
 
 impl Snapshots {
@@ -1616,8 +1671,19 @@ impl Snapshots {
         Self::default()
     }
 
-    /// Publishes `snapshot`, replacing one nobody has taken.
+    /// A mailbox that refuses pictures from a stale generation or scene revision (Y66).
+    pub fn tagged(generation: u64, revision: u64, freshness: Freshness) -> Self {
+        Self { gate: Some((generation, revision, freshness)), ..Self::default() }
+    }
+
+    /// Publishes `snapshot`, replacing one nobody has taken, unless its tag is stale (Y66).
     pub fn publish(&self, snapshot: Snapshot) {
+        if let Some((generation, revision, freshness)) = &self.gate
+            && !freshness.current(*generation, *revision)
+        {
+            self.rejected.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
         let mut slot = self.lock();
         if slot.replace(snapshot).is_some() {
             self.replaced.fetch_add(1, Ordering::Relaxed);
@@ -1645,6 +1711,11 @@ impl Snapshots {
     /// How many pictures were published while an unread one waited, and so never seen.
     pub fn replaced(&self) -> u64 {
         self.replaced.load(Ordering::Relaxed)
+    }
+
+    /// How many pictures were refused because their generation or revision was stale (Y66).
+    pub fn rejected(&self) -> u64 {
+        self.rejected.load(Ordering::Relaxed)
     }
 
     /// The slot, even when a thread that died inside a publish poisoned the lock: a lost picture is
@@ -1890,12 +1961,47 @@ pub struct Progress {
     total: u32,
     done: AtomicU32,
     cancelled: AtomicBool,
+    generation: u64,
+    revision: u64,
+    freshness: Option<Freshness>,
 }
 
 impl Progress {
-    /// A fresh run of `total` samples.
+    /// A fresh run of `total` samples with no freshness tag (always current unless cancelled).
     pub fn new(total: u32) -> Self {
-        Self { total, done: AtomicU32::new(0), cancelled: AtomicBool::new(false) }
+        Self {
+            total,
+            done: AtomicU32::new(0),
+            cancelled: AtomicBool::new(false),
+            generation: 0,
+            revision: 0,
+            freshness: None,
+        }
+    }
+
+    /// A run of `total` samples tagged with its generation and scene revision (Y66).
+    ///
+    /// The tag stops the run at the next batch boundary once a newer request or scene revision
+    /// advances `freshness`, and [`Self::stale`] lets the publisher refuse its snapshots.
+    pub fn tagged(total: u32, generation: u64, revision: u64, freshness: Freshness) -> Self {
+        Self {
+            total,
+            done: AtomicU32::new(0),
+            cancelled: AtomicBool::new(false),
+            generation,
+            revision,
+            freshness: Some(freshness),
+        }
+    }
+
+    /// Whether a newer generation or scene revision superseded this run (Y66).
+    pub fn stale(&self) -> bool {
+        self.freshness.as_ref().is_some_and(|freshness| !freshness.current(self.generation, self.revision))
+    }
+
+    /// Whether the run should stop at a batch boundary: cancelled or superseded (Y66).
+    pub fn outdated(&self) -> bool {
+        self.cancelled() || self.stale()
     }
 
     /// How many samples the run takes.
@@ -2232,7 +2338,7 @@ mod tests {
             "each batch waits for its own submission"
         );
         assert!(loop_body.contains("scheduler.observe_row("), "the row strip timing feeds the adaptation");
-        assert!(loop_body.contains("watch.progress.cancelled()"), "cancellation is checked between batches");
+        assert!(loop_body.contains("watch.progress.outdated()"), "cancellation is checked between batches");
         assert!(loop_body.contains("watch.progress.advance()"), "progress advances only after the sample");
         let shader = include_str!("shader.wgsl");
         assert!(shader.contains("let col = camera.tile.x + id.x;"), "the shader reads the tile column");
@@ -2265,6 +2371,40 @@ mod tests {
         assert!(!mailbox.pending(), "and the worker may publish again");
         assert_eq!(mailbox.replaced(), 2, "a taken picture is not a replaced one");
         assert_eq!(mailbox.published(), 3, "publishing counts them all");
+    }
+
+    #[test]
+    fn a_stale_generation_or_revision_stops_progress_and_refuses_snapshots() {
+        // Y66: the shell's latest-wins worker tags every run; a newer generation or scene revision
+        // makes Progress outdated at the next batch boundary and Snapshots refuses stale pictures
+        // before they can enter the mailbox.
+        let freshness = Freshness::new();
+        let generation = freshness.advance(7);
+        let progress = Progress::tagged(4, generation, 7, freshness.clone());
+        let snapshots = Snapshots::tagged(generation, 7, freshness.clone());
+        assert!(!progress.outdated(), "a fresh tag is current");
+        let image = picture(4, 4, 0.5, 0.5);
+        snapshots.publish(Snapshot::of(&image, 1).expect("a snapshot"));
+        assert!(snapshots.take().is_some(), "a current generation publishes normally");
+
+        // A newer request advances the generation for the same scene revision.
+        let next = freshness.advance(7);
+        assert_ne!(next, generation);
+        assert!(progress.stale(), "the old generation is stale");
+        assert!(progress.outdated(), "stale stops the run at the next batch boundary");
+        snapshots.publish(Snapshot::of(&image, 2).expect("a snapshot"));
+        assert!(snapshots.take().is_none(), "a stale snapshot never enters the mailbox");
+        assert_eq!(snapshots.rejected(), 1, "the refused snapshot is counted");
+
+        // A scene revision change alone (same generation) is stale too.
+        let revision_progress = Progress::tagged(4, next, 7, freshness.clone());
+        let revision_snapshots = Snapshots::tagged(next, 7, freshness.clone());
+        assert!(!revision_progress.stale());
+        freshness.set(next, 8);
+        assert!(revision_progress.stale(), "a scene edit marks the tagged run stale");
+        revision_snapshots.publish(Snapshot::of(&image, 1).expect("a snapshot"));
+        assert!(revision_snapshots.take().is_none(), "the old scene revision is refused");
+        assert_eq!(revision_snapshots.rejected(), 1);
     }
 
     #[test]

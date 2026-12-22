@@ -58,7 +58,9 @@ pub mod view;
 
 pub use bvh::Bvh;
 pub use denoise::{ErrorMetrics, Frame, Guide, Sample, error_metrics};
-pub use gpu::{Accumulation, BatchReport, DEFAULT_BATCH_TARGET, Progress, Snapshot, Snapshots, Tracer, Watch};
+pub use gpu::{
+    Accumulation, BatchReport, DEFAULT_BATCH_TARGET, Freshness, Progress, Snapshot, Snapshots, Tracer, Watch,
+};
 pub use image::{
     AOV_DISTANCE_FULL_SCALE_MM, AOV_VARIANCE_SCALE, Aov, ContactCell, Format, Image, blend, compose_cells,
     contact_sheet, display_u16, encode_aov_png, encode_png, encode_png_with, encode_png_with_metadata, encode_png16,

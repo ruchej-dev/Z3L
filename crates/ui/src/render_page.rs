@@ -2439,6 +2439,7 @@ pub fn pane_show(ui: &mut Ui, rect: egui::Rect, id: egui::Id, active: bool, page
     }
     // Badges: Draft preview / Rendering / Settled, top-left of the picture room.
     let badge_at = egui::pos2(room.left() + theme::STEP, room.top() + theme::STEP);
+    let stale = !stage.is_running() && stage.run().is_some_and(|run| !run.is_current(settings, trace, environment));
     if draft {
         paint_badge(
             ui,
@@ -2457,13 +2458,16 @@ pub fn pane_show(ui: &mut Ui, rect: egui::Rect, id: egui::Id, active: bool, page
             theme::accent_fill(ui),
             theme::accent(ui),
         );
-    } else if stage.run().is_some_and(|run| !run.is_current(settings, trace, environment)) {
-        // Y64: a finished pane picture is tied to the frozen scene and camera snapshot; changing
-        // the document marks it Out of date instead of presenting it as current.
+    }
+    if stale {
+        // Y64, Y66: a finished pane picture is tied to the frozen scene and camera snapshot;
+        // changing the document marks it Out of date instead of presenting it as current, even
+        // while it is the interactive or progressive preview picture.
+        let offset = if draft { egui::vec2(0.0, 26.0) } else { egui::vec2(0.0, 0.0) };
         paint_badge(
             ui,
             &painter,
-            badge_at + egui::vec2(0.0, 26.0),
+            badge_at + offset,
             Message::RenderPictureOlder.text(lang).to_owned(),
             theme::floating(ui),
             theme::warn(ui),
@@ -2732,8 +2736,7 @@ fn status_row(ui: &mut Ui, rect: egui::Rect, row: StatusRow<'_>) {
         });
         // A size or a sample count that moved after the run is a picture of other numbers: say so
         // rather than letting a person read the plate as the settings above it (Y6).
-        if !draft
-            && let Some(run) = stage.run()
+        if let Some(run) = stage.run()
             && !run.is_current(settings, trace, environment)
         {
             let note = Message::RenderPictureOlder.text(lang).to_owned();
@@ -6367,6 +6370,7 @@ mod tests {
         stage: Stage,
         cameras: Vec<CameraOption>,
         trace: SceneTrace,
+        draft: bool,
     }
 
     impl PaneRun {
@@ -6383,6 +6387,7 @@ mod tests {
                     name: Message::RenderViewCameraName.text(text::Lang::En).to_owned(),
                 }],
                 trace: SceneTrace::default(),
+                draft: false,
             }
         }
 
@@ -6420,7 +6425,7 @@ mod tests {
                         saved: None,
                         mode: PictureMode::Camera,
                         view: &mut self.view,
-                        draft: false,
+                        draft: self.draft,
                     },
                 );
             });
@@ -6498,6 +6503,36 @@ mod tests {
         run.trace.frame.revision += 1;
         let (_, output) = run.frame(Vec::new());
         assert!(text_center(&output, note).is_some(), "a document change marks the pane picture Out of date");
+    }
+
+    #[test]
+    fn a_live_render_pane_marks_its_interactive_preview_out_of_date_when_the_scene_moves() {
+        // Y66: a scene change marks an interactive/progressive preview picture Out of date even
+        // while the Draft preview badge is drawn; both badges stay distinct.
+        let mut run = PaneRun::new(Stage::Done(run(4, 4)));
+        run.draft = true;
+        run.settings.auto_size = false;
+        run.settings.width = 64;
+        run.settings.height = 48;
+        let inputs = RenderInputs::of(&run.settings, run.trace, &model::Environment::None);
+        run.stage = Stage::Done(Run {
+            width: 64,
+            height: 48,
+            done: 4,
+            total: 4,
+            elapsed: Duration::from_secs(1),
+            estimate: None,
+            inputs,
+        });
+        let note = Message::RenderPictureOlder.text(text::Lang::En);
+        let draft = Message::RenderDraftBadge.text(text::Lang::En);
+        let (_, output) = run.frame(Vec::new());
+        assert!(text_center(&output, draft).is_some(), "the preview has the Draft badge");
+        assert!(text_center(&output, note).is_none(), "a current preview is not stale");
+        run.trace.frame.revision += 1;
+        let (_, output) = run.frame(Vec::new());
+        assert!(text_center(&output, draft).is_some());
+        assert!(text_center(&output, note).is_some(), "a scene change marks the preview Out of date");
     }
 
     #[test]

@@ -2,10 +2,11 @@
 //! what the page shows meanwhile.
 //!
 //! The page (`ui::render_page`) owns the numbers and the drawing; this module owns the run, the
-//! picture and the save. A final render takes minutes, so it runs on its own thread and never on the
-//! frame path: the page polls the run's own counter between frames, the Cancel button sets the run's
-//! own flag, and the finished value is taken at the frame boundary exactly like a directory or a
-//! file-manager answer (`docs/domain/nomenclature.md` §13, ADR 0182). Nothing here touches a
+//! picture and the save. A final render takes minutes, so one persistent worker thread per place
+//! serves every Interactive, Progressive and Final request (Y66) and never touches the frame path:
+//! the page polls the run's own counter between frames, the Cancel button sets the run's own flag,
+//! and the finished value is taken at the frame boundary like a directory or a file-manager answer
+//! (`docs/domain/nomenclature.md` §13, ADR 0182). Nothing here touches a
 //! document: the frame is a clone of the one the viewport draws, and the file the place writes is one
 //! PNG, written when the person asks for it and not when the run ends (Y12, ADR 0210).
 //!
@@ -32,7 +33,8 @@
 //! lands, changes.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -40,8 +42,8 @@ use eframe::egui;
 use eframe::egui_wgpu;
 use eframe::wgpu;
 use r#final::{
-    Curve, Image, Input, Look as Grade, Progress, RenderMetadata, Settings as RenderSettings, Snapshot, Snapshots,
-    Tracer,
+    Curve, Freshness, Image, Input, Look as Grade, Progress, RenderMetadata, Settings as RenderSettings, Snapshot,
+    Snapshots, Tracer,
 };
 
 use ui::render_page::{
@@ -52,13 +54,87 @@ use ui::render_page::{
 /// What a worker hands back: its result and, when it still holds one, the tracer to reuse.
 type RunOutcome = (Result<r#final::Pictures, String>, Option<Tracer>);
 
-/// One run: the counter the page reads, the pictures it publishes and the thread that fills them.
+/// What kind of work a persistent render worker is doing (Y66).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WorkKind {
+    /// The cheap 480 px / 4-sample picture that follows a moving camera.
+    Interactive,
+    /// The medium 640 px / 8-sample picture after 600–1000 ms of stillness.
+    Progressive,
+    /// The explicit full-quality Render action.
+    Final,
+}
+
+/// How the render place's live preview currently stands (Y66).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PreviewMode {
+    /// The full Render place before its explicit first render.
+    Idle,
+    /// Opening or moving: saved preview or cheap Interactive Preview.
+    Interactive,
+    /// Stillness lasted past the progressive delay: Progressive Preview.
+    Progressive,
+    /// An explicit Final Render was asked for.
+    Final,
+}
+
+/// One job's completion slot, filled by the persistent worker or a test stand-in.
+#[derive(Debug, Default)]
+struct JobSlot {
+    outcome: Mutex<Option<RunOutcome>>,
+    ready: Condvar,
+    finished: AtomicBool,
+}
+
+impl JobSlot {
+    fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    fn complete(&self, outcome: RunOutcome) {
+        let mut slot = lock_mutex(&self.outcome);
+        if slot.is_none() {
+            *slot = Some(outcome);
+        }
+        drop(slot);
+        self.finished.store(true, Ordering::SeqCst);
+        self.ready.notify_all();
+    }
+
+    fn is_finished(&self) -> bool {
+        self.finished.load(Ordering::SeqCst)
+    }
+
+    fn join(&self) -> Result<RunOutcome, ()> {
+        let mut slot = lock_mutex(&self.outcome);
+        while slot.is_none() && !self.is_finished() {
+            slot = match self.ready.wait(slot) {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+        }
+        slot.take().ok_or(())
+    }
+}
+
+fn lock_mutex<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    match mutex.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+/// One run's shell handle: the counter the page reads, the mailbox of pictures and the slot that
+/// receives its answer from the persistent worker (Y66).
 #[derive(Debug)]
 struct Job {
     progress: Arc<Progress>,
     /// The mailbox this run publishes its checkpoints into, of one.
     snapshots: Arc<Snapshots>,
-    thread: JoinHandle<RunOutcome>,
+    /// The persistent worker's or test stand-in's answer slot.
+    thread: Arc<JobSlot>,
+    /// The work this job asked the worker for (Y66).
+    kind: WorkKind,
     /// The size the run was asked for, which the page keeps editing while it runs.
     width: u32,
     /// The height the run was asked for.
@@ -77,19 +153,295 @@ struct Job {
     inputs: RenderInputs,
 }
 
-/// One worker's setup, passed as one value so the spawn call stays readable.
-struct RunThread {
-    name: &'static str,
-    device: wgpu::Device,
-    queue: wgpu::Queue,
-    ctx: egui::Context,
+/// One queued request before the worker starts it (Y66).
+struct Tagged<T> {
+    generation: u64,
+    revision: u64,
+    kind: WorkKind,
+    progress: Arc<Progress>,
+    payload: T,
+}
+
+/// What `LatestWins::enqueue` did with a request.
+enum Enqueued<T> {
+    Accepted { replaced: Option<Tagged<T>> },
+    Refused(Tagged<T>),
+}
+
+/// The latest-wins queue of one persistent worker: one pending request (the newest), one running
+/// request, and no accumulation of stale work (Y66).
+struct LatestWins<T> {
+    pending: Option<Tagged<T>>,
+    current: Option<(u64, WorkKind, Arc<Progress>)>,
+    stopped: bool,
+}
+
+impl<T> Default for LatestWins<T> {
+    fn default() -> Self {
+        Self { pending: None, current: None, stopped: false }
+    }
+}
+
+impl<T> LatestWins<T> {
+    /// Submits `new`: a newer generation replaces the pending request and cancels the running one;
+    /// an automatic progressive preview is refused while an explicit final render is current or
+    /// pending, so a steady camera never starves Final Render and Final Render never starves motion.
+    fn enqueue(&mut self, new: Tagged<T>) -> Enqueued<T> {
+        if self.stopped {
+            return Enqueued::Refused(new);
+        }
+        let final_busy = matches!(&self.current, Some((_, WorkKind::Final, _)))
+            || matches!(&self.pending, Some(pending) if pending.kind == WorkKind::Final);
+        if new.kind == WorkKind::Progressive && final_busy {
+            return Enqueued::Refused(new);
+        }
+        let mut replaced = None;
+        if let Some(pending) = self.pending.take() {
+            if pending.generation > new.generation {
+                self.pending = Some(pending);
+                return Enqueued::Refused(new);
+            }
+            pending.progress.cancel();
+            replaced = Some(pending);
+        }
+        if let Some((generation, _, progress)) = &self.current
+            && *generation < new.generation
+        {
+            progress.cancel();
+        }
+        self.pending = Some(new);
+        Enqueued::Accepted { replaced }
+    }
+
+    /// Takes the newest pending request when nothing is running, marking it current.
+    fn take_next(&mut self) -> Option<Tagged<T>> {
+        if self.current.is_some() {
+            return None;
+        }
+        let request = self.pending.take()?;
+        self.current = Some((request.generation, request.kind, Arc::clone(&request.progress)));
+        Some(request)
+    }
+
+    /// Marks the running generation finished, if it still is the running one.
+    fn finish(&mut self, generation: u64) {
+        if matches!(&self.current, Some((current, _, _)) if *current == generation) {
+            self.current = None;
+        }
+    }
+
+    /// Stops the worker, returning the pending request and cancelling the running one.
+    fn stop(&mut self) -> Option<Tagged<T>> {
+        self.stopped = true;
+        if let Some((_, _, progress)) = &self.current {
+            progress.cancel();
+        }
+        let pending = self.pending.take();
+        if let Some(pending) = &pending {
+            pending.progress.cancel();
+        }
+        pending
+    }
+
+    fn stopped(&self) -> bool {
+        self.stopped
+    }
+}
+
+/// The worker thread's one request: the frozen scene, settings and worker-owned mailboxes (Y66).
+struct WorkRequest {
     frame: Arc<scene::SceneFrame>,
     camera: scene::Camera,
     revision: u64,
     light_ids: r#final::LightIds,
     settings: RenderSettings,
-    progress: Arc<Progress>,
     snapshots: Arc<Snapshots>,
+    slot: Arc<JobSlot>,
+    ctx: egui::Context,
+}
+
+/// One preview request's inputs, grouped so the preview start stays one readable value (Y66).
+struct PreviewStart<'a> {
+    kind: WorkKind,
+    long_side: u32,
+    samples: u32,
+    ctx: &'a egui::Context,
+    render_state: Option<&'a egui_wgpu::RenderState>,
+    frame: Arc<scene::SceneFrame>,
+    camera: scene::Camera,
+    revision: u64,
+}
+
+/// State shared between the render place and its one persistent worker thread (Y66).
+struct WorkerShared {
+    queue: Mutex<LatestWins<WorkRequest>>,
+    wake: Condvar,
+    freshness: Freshness,
+    tracer_ready: AtomicBool,
+    tracer_builds: AtomicU64,
+}
+
+impl WorkerShared {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            queue: Mutex::new(LatestWins::default()),
+            wake: Condvar::new(),
+            freshness: Freshness::new(),
+            tracer_ready: AtomicBool::new(false),
+            tracer_builds: AtomicU64::new(0),
+        })
+    }
+
+    fn begin(&self, kind: WorkKind, revision: u64) -> Option<(u64, Freshness)> {
+        let queue = lock_mutex(&self.queue);
+        let final_busy = matches!(&queue.current, Some((_, WorkKind::Final, _)))
+            || matches!(&queue.pending, Some(pending) if pending.kind == WorkKind::Final);
+        if kind == WorkKind::Progressive && final_busy {
+            return None;
+        }
+        let generation = self.freshness.advance(revision);
+        Some((generation, self.freshness.clone()))
+    }
+
+    fn final_busy(&self) -> bool {
+        let queue = lock_mutex(&self.queue);
+        matches!(&queue.current, Some((_, WorkKind::Final, _)))
+            || matches!(&queue.pending, Some(pending) if pending.kind == WorkKind::Final)
+    }
+
+    fn submit(&self, tagged: Tagged<WorkRequest>) {
+        let mut queue = lock_mutex(&self.queue);
+        match queue.enqueue(tagged) {
+            Enqueued::Accepted { replaced } => {
+                drop(queue);
+                if let Some(old) = replaced {
+                    old.payload.slot.complete((Err("superseded by a newer render".to_owned()), None));
+                }
+            }
+            Enqueued::Refused(refused) => {
+                drop(queue);
+                refused.progress.cancel();
+                refused.payload.slot.complete((Err("the request was superseded before it started".to_owned()), None));
+            }
+        }
+        self.wake.notify_all();
+    }
+
+    fn finish(&self, generation: u64) {
+        let mut queue = lock_mutex(&self.queue);
+        queue.finish(generation);
+    }
+}
+
+/// The one persistent render worker of a place: it owns the tracer and outlives every request
+/// (Y66), so movement and settles never recreate the thread.
+struct RenderWorker {
+    shared: Arc<WorkerShared>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl RenderWorker {
+    fn stop(&mut self) {
+        let pending = {
+            let mut queue = lock_mutex(&self.shared.queue);
+            queue.stop()
+        };
+        if let Some(pending) = pending {
+            pending.progress.cancel();
+            pending.payload.slot.complete((Err("the render worker stopped".to_owned()), None));
+        }
+        self.shared.wake.notify_all();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Spawns the one persistent worker thread that owns `warm` or builds one `Tracer` lazily (Y66).
+fn spawn_worker(
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    shared: Arc<WorkerShared>,
+    warm: Option<Tracer>,
+    warming: Option<JoinHandle<Option<Tracer>>>,
+) -> std::io::Result<JoinHandle<()>> {
+    std::thread::Builder::new().name("z3l-final-worker".to_owned()).spawn(move || {
+        let mut tracer = warm;
+        let mut warming = warming;
+        loop {
+            let request = {
+                let mut inner = lock_mutex(&shared.queue);
+                loop {
+                    if let Some(request) = inner.take_next() {
+                        break Some(request);
+                    }
+                    if inner.stopped() {
+                        break None;
+                    }
+                    inner = match shared.wake.wait(inner) {
+                        Ok(guard) => guard,
+                        Err(poisoned) => poisoned.into_inner(),
+                    };
+                }
+            };
+            let Some(request) = request else { break };
+            if !shared.freshness.current(request.generation, request.revision) || request.progress.cancelled() {
+                request.progress.cancel();
+                shared.finish(request.generation);
+                request.payload.slot.complete((Err("superseded by a newer render".to_owned()), None));
+                request.payload.ctx.request_repaint();
+                continue;
+            }
+            if tracer.is_none()
+                && let Some(thread) = warming.take()
+                && let Ok(Some(warmed)) = thread.join()
+            {
+                tracer = Some(warmed);
+            }
+            if tracer.is_none() {
+                match Tracer::new(&device) {
+                    Ok(created) => tracer = Some(created),
+                    Err(error) => {
+                        shared.finish(request.generation);
+                        request.payload.slot.complete((Err(error.to_string()), None));
+                        request.payload.ctx.request_repaint();
+                        continue;
+                    }
+                }
+            }
+            if let Some(created) = &tracer {
+                shared.tracer_ready.store(true, Ordering::SeqCst);
+                shared.tracer_builds.store(created.build_count() as u64, Ordering::SeqCst);
+            }
+            let result = match tracer.as_mut() {
+                Some(created) => r#final::run(
+                    created,
+                    &device,
+                    &queue,
+                    Input {
+                        frame: request.payload.frame.as_ref(),
+                        camera: request.payload.camera,
+                        revision: request.payload.revision,
+                        light_ids: &request.payload.light_ids,
+                    },
+                    &request.payload.settings,
+                    &request.progress,
+                    &request.payload.snapshots,
+                )
+                .map_err(|error| error.to_string()),
+                None => Err("no tracer was created".to_owned()),
+            };
+            if let Some(created) = &tracer {
+                shared.tracer_builds.store(created.build_count() as u64, Ordering::SeqCst);
+            }
+            shared.finish(request.generation);
+            let current =
+                shared.freshness.current(request.generation, request.revision) && !request.progress.cancelled();
+            let outcome = if current { (result, None) } else { (Err("superseded by a newer render".to_owned()), None) };
+            request.payload.slot.complete(outcome);
+            request.payload.ctx.request_repaint();
+        }
+    })
 }
 
 /// The picture the place shows: the last snapshot's radiance and the texture it is toned into.
@@ -286,11 +638,13 @@ pub(crate) struct RenderPlace {
     draft_due: Option<Instant>,
     /// Whether the camera moved again while a draft was in flight.
     draft_pending: bool,
-    /// The tracer the last run left behind, kept so the next camera draft reuses its compiled
-    /// pipelines and the frame's BVH instead of rebuilding them on every turn (U167).
+    /// A warmed tracer waiting for the persistent worker's first run (Y43).
     tracer: Option<Tracer>,
     /// A tracer being compiled on a background thread for the first run (Y43).
     warming: Option<JoinHandle<Option<Tracer>>>,
+    /// The place's one persistent render worker, created on first use and reused across every
+    /// draft, progressive preview and final render (Y66).
+    worker: Option<RenderWorker>,
     /// The scene path and environment the loaded map was decoded from, so camera moves do not
     /// re-read an HDRI from disk every draft (Y43).
     environment_key: Option<(Option<PathBuf>, model::Environment)>,
@@ -315,12 +669,21 @@ pub(crate) struct RenderPlace {
     /// previews with cheap drafts on camera moves and starts a full run only when asked, so moving
     /// the camera never restarts a heavy full-render on every settle.
     live_pane: bool,
+    /// The preview state machine: Interactive on movement, Progressive after stillness, Final for
+    /// the explicit full run (Y66).
+    preview_mode: PreviewMode,
+    /// When the camera last moved or settled, so 600–1000 ms of stillness can promote the preview
+    /// to Progressive Preview (Y66).
+    still_since: Option<Instant>,
 }
 
 impl Drop for RenderPlace {
     fn drop(&mut self) {
-        // A background warm-up still compiling owns the device: joining it before the tab and the
-        // window drop their GPU handles keeps a detached thread off process teardown (Y43).
+        // The persistent worker owns the tracer and the device handles: stop it first, then a
+        // background warm-up still compiling, so no detached thread outlives the window (Y43, Y66).
+        if let Some(mut worker) = self.worker.take() {
+            worker.stop();
+        }
         if let Some(thread) = self.warming.take() {
             let _ = thread.join();
         }
@@ -351,6 +714,7 @@ impl RenderPlace {
             draft_pending: false,
             tracer: None,
             warming: None,
+            worker: None,
             environment_key: None,
             environment_map: None,
             mix: None,
@@ -361,6 +725,8 @@ impl RenderPlace {
             started: false,
             view_menu_open: false,
             live_pane: false,
+            preview_mode: PreviewMode::Idle,
+            still_since: None,
         }
     }
 
@@ -370,6 +736,8 @@ impl RenderPlace {
         let mut place = Self::new();
         place.mode = PictureMode::Camera;
         place.live_pane = true;
+        place.preview_mode = PreviewMode::Interactive;
+        place.still_since = Some(Instant::now());
         place
     }
 
@@ -551,7 +919,7 @@ impl RenderPlace {
     /// Compiles the tracer on a background thread so the first render does not pay the driver's
     /// shader compilation when it starts (Y43).
     pub(crate) fn warm(&mut self, render_state: Option<&egui_wgpu::RenderState>) {
-        if self.tracer.is_some() || self.warming.is_some() {
+        if self.has_tracer() || self.warming.is_some() {
             return;
         }
         let Some(state) = render_state else {
@@ -663,12 +1031,16 @@ impl RenderPlace {
         if mode != PictureMode::Camera {
             self.draft_due = None;
             self.draft_pending = false;
+            self.still_since = None;
             if let Some(draft) = &self.draft {
                 draft.progress.cancel();
             }
             if self.shown.is_some() {
                 self.preview_active = false;
             }
+        } else if self.live_pane {
+            self.preview_mode = PreviewMode::Interactive;
+            self.still_since = Some(Instant::now());
         }
     }
 
@@ -687,10 +1059,45 @@ impl RenderPlace {
         self.preview_active && self.preview.is_some()
     }
 
+    /// Whether a warmed tracer is held by the place or its persistent worker (Y43, Y66).
+    pub(crate) fn has_tracer(&self) -> bool {
+        self.tracer.is_some()
+            || self.worker.as_ref().is_some_and(|worker| worker.shared.tracer_ready.load(Ordering::SeqCst))
+    }
+
     /// Whether the background warm-up handed a tracer to the place, for a shot test (Y43).
     #[cfg(test)]
     pub(crate) fn is_tracer_ready(&self) -> bool {
-        self.tracer.is_some()
+        self.has_tracer()
+    }
+
+    /// How many times the persistent worker built its tracer cache, for a reuse test (Y43, Y66).
+    #[cfg(test)]
+    pub(crate) fn tracer_builds(&self) -> Option<u64> {
+        self.worker.as_ref().map(|worker| worker.shared.tracer_builds.load(Ordering::SeqCst))
+    }
+
+    /// The preview state machine's current state (Y66).
+    #[cfg(test)]
+    pub(crate) fn preview_mode(&self) -> PreviewMode {
+        self.preview_mode
+    }
+
+    /// Whether a still live pane is waiting out the progressive delay (Y66).
+    pub(crate) fn waiting_for_progressive(&self) -> bool {
+        self.live_pane
+            && self.mode == PictureMode::Camera
+            && self.preview_mode == PreviewMode::Interactive
+            && self.still_since.is_some()
+            && self.draft.is_none()
+            && self.job.is_none()
+            && !self.has_pending_draft()
+    }
+
+    /// The persistent worker's thread id, for a no-restart test (Y66).
+    #[cfg(test)]
+    pub(crate) fn worker_thread_id(&self) -> Option<std::thread::ThreadId> {
+        self.worker.as_ref().and_then(|worker| worker.thread.as_ref()).map(JoinHandle::thread).map(|thread| thread.id())
     }
 
     /// The camera a run would use: the place's free one when it has one, the scene's own otherwise.
@@ -807,15 +1214,20 @@ impl RenderPlace {
     /// A live pane never schedules the heavy settle on its own (Y64): its cheap draft already shows
     /// the camera, and the full render waits for the person to press Render.
     pub(crate) fn settle_camera(&mut self) {
-        if self.free_camera.is_some() && !self.live_pane {
+        if self.live_pane {
+            self.still_since = Some(Instant::now());
+        } else if self.free_camera.is_some() {
             self.schedule(FULL_REDRAW_DELAY);
         }
     }
 
     /// The wheel moved: redraw once the notches have paused for the same debounce (Y43), except in
-    /// a live pane where the cheap draft stays the automatic preview (Y64).
+    /// a live pane where the cheap draft stays the automatic preview (Y64) and stillness starts the
+    /// progressive preview timer (Y66).
     pub(crate) fn settle_zoom(&mut self) {
-        if self.free_camera.is_some() && !self.live_pane {
+        if self.live_pane {
+            self.still_since = Some(Instant::now());
+        } else if self.free_camera.is_some() {
             self.schedule(FULL_REDRAW_DELAY);
         }
     }
@@ -872,6 +1284,33 @@ impl RenderPlace {
         }
     }
 
+    /// Takes the due Progressive Preview after 600–1000 ms of stillness in a live pane (Y66).
+    ///
+    /// Movement resets `still_since` and returns the state to Interactive; a running or pending
+    /// explicit Final Render is never superseded by this automatic promotion.
+    pub(crate) fn take_due_progressive(&mut self, now: Instant) -> bool {
+        if !self.live_pane
+            || self.mode != PictureMode::Camera
+            || self.preview_mode != PreviewMode::Interactive
+            || self.draft.is_some()
+            || self.job.is_some()
+            || self.has_pending_draft()
+            || !self.started
+        {
+            return false;
+        }
+        let Some(since) = self.still_since else { return false };
+        if now.saturating_duration_since(since) < PROGRESSIVE_DELAY {
+            return false;
+        }
+        if self.worker.as_ref().is_some_and(|worker| worker.shared.final_busy()) {
+            return false;
+        }
+        self.still_since = None;
+        self.preview_mode = PreviewMode::Progressive;
+        true
+    }
+
     /// Asks for a draft preview after the camera moved, cancelling an old full run and any settled
     /// redraw still waiting; the shell starts the draft at the next frame boundary.
     fn request_draft(&mut self) {
@@ -879,10 +1318,17 @@ impl RenderPlace {
             return;
         }
         self.pending = None;
+        self.preview_mode = PreviewMode::Interactive;
+        self.still_since = Some(Instant::now());
         if let Some(job) = &self.job {
             job.progress.cancel();
         }
-        if self.draft.is_some() {
+        if let Some(draft) = &self.draft {
+            if draft.kind == WorkKind::Progressive {
+                // A medium progressive preview must not delay the cheap interactive picture after
+                // new movement: cancel it at its batch boundary and queue the latest draft (Y66).
+                draft.progress.cancel();
+            }
             // The camera moved again while a draft traced the old one: let it finish and publish
             // its checkpoints instead of cancelling it on every event, and coalesce all moves into
             // one pending flag. The next draft starts with the latest camera when the worker hands
@@ -1141,10 +1587,17 @@ impl RenderPlace {
         self.finished = Stage::Failed(reason.into());
     }
 
-    /// Stops the run in flight at its next sample; the page keeps drawing until it answers.
+    /// Stops the run in flight at its next sample or batch; the page keeps drawing until it answers.
     pub(crate) fn cancel(&mut self) {
         if let Some(job) = &self.job {
             job.progress.cancel();
+        }
+        if let Some(draft) = &self.draft {
+            draft.progress.cancel();
+        }
+        if self.live_pane && self.preview_mode == PreviewMode::Final {
+            self.preview_mode = PreviewMode::Interactive;
+            self.still_since = Some(Instant::now());
         }
     }
 
@@ -1158,8 +1611,10 @@ impl RenderPlace {
     /// is still current, and the last finished picture stays underneath it all the while.
     pub(crate) fn poll(&mut self, ctx: &eframe::egui::Context, render_state: Option<&egui_wgpu::RenderState>) -> bool {
         let mut changed = false;
-        // A finished background warm-up keeps its tracer for the next run (Y43).
-        if self.warming.as_ref().is_some_and(JoinHandle::is_finished)
+        // A finished background warm-up keeps its tracer for the next run when no worker owns it
+        // yet (Y43, Y66).
+        if self.worker.is_none()
+            && self.warming.as_ref().is_some_and(JoinHandle::is_finished)
             && let Some(thread) = self.warming.take()
             && let Ok(Some(tracer)) = thread.join()
             && self.tracer.is_none()
@@ -1179,9 +1634,15 @@ impl RenderPlace {
             // The next draft is due now: start it on the next frame instead of waiting out the
             // progress poll interval, so a continuous gesture keeps refreshing the picture (Y57).
             ctx.request_repaint();
-        } else if self.draft.is_some() || self.job.is_some() || self.has_pending_draft() || self.pending.is_some() {
+        } else if self.draft.is_some()
+            || self.job.is_some()
+            || self.has_pending_draft()
+            || self.pending.is_some()
+            || self.waiting_for_progressive()
+        {
             // Y64: draft previews refresh at 10–15 Hz, progress/final preview at 5–10 Hz; new
             // snapshots and finished answers still return changed for one immediate notification.
+            // Y66: a still pane also wakes for its Progressive Preview promotion.
             let interval = if self.draft.is_some() || self.has_pending_draft() {
                 Duration::from_millis(80)
             } else {
@@ -1200,17 +1661,31 @@ impl RenderPlace {
             return false;
         }
         let Some(job) = self.draft.take() else { return false };
-        let cancelled = job.progress.cancelled();
+        let outdated = job.progress.outdated();
+        let kind = job.kind;
         let frame = job.frame;
-        if let Ok((_, tracer)) = job.thread.join() {
-            self.adopt_tracer(tracer);
-        }
+        let answer = job.thread.join();
         let mut changed = false;
-        if !cancelled
+        if !outdated
+            && !matches!(answer, Ok((Err(ref reason), _)) if reason.contains("superseded"))
             && let Some(snapshot) = job.snapshots.take()
             && let Some(state) = state
         {
             changed |= self.show_preview(&snapshot, state, frame);
+            if self.live_pane {
+                let run = Run {
+                    width: snapshot.width(),
+                    height: snapshot.height(),
+                    done: snapshot.samples(),
+                    total: job.total,
+                    elapsed: job.started.elapsed(),
+                    estimate: None,
+                    inputs: job.inputs.clone(),
+                };
+                self.finished = Stage::Done(run);
+                self.preview_mode =
+                    if kind == WorkKind::Progressive { PreviewMode::Progressive } else { PreviewMode::Interactive };
+            }
         }
         if self.draft_pending && self.mode == PictureMode::Camera {
             self.draft_pending = false;
@@ -1231,10 +1706,10 @@ impl RenderPlace {
         let frame = job.frame;
         let mut job_metadata = job.metadata;
         let was_cancelled = job.progress.cancelled();
+        let superseded = job.progress.stale();
         let mut changed = false;
         match job.thread.join() {
-            Ok((pictures, tracer)) => {
-                self.adopt_tracer(tracer);
+            Ok((pictures, _)) => {
                 match pictures {
                     Ok(pictures) => {
                         // A crop or region run traced its padded window for the filter; the output
@@ -1286,6 +1761,9 @@ impl RenderPlace {
                                 });
                                 self.saved = None;
                                 self.finished = Stage::Done(run);
+                                if self.live_pane {
+                                    self.preview_mode = PreviewMode::Final;
+                                }
                                 if let Some(state) = state {
                                     changed |= self.show_finished(state);
                                 }
@@ -1298,9 +1776,19 @@ impl RenderPlace {
                         }
                     }
                     Err(reason) => {
-                        self.finished = if was_cancelled { Stage::Cancelled(cancelled) } else { Stage::Failed(reason) };
+                        if superseded && !was_cancelled {
+                            // A newer generation or scene revision superseded this final run; the
+                            // newer request owns the picture, so do not publish a stale failure.
+                        } else {
+                            self.finished =
+                                if was_cancelled { Stage::Cancelled(cancelled) } else { Stage::Failed(reason) };
+                        }
                         if !was_cancelled && self.shown.is_some() {
                             self.preview_active = false;
+                        }
+                        if self.live_pane && self.preview_mode == PreviewMode::Final {
+                            self.preview_mode = PreviewMode::Interactive;
+                            self.still_since = Some(Instant::now());
                         }
                     }
                 }
@@ -1315,14 +1803,6 @@ impl RenderPlace {
         changed
     }
 
-    /// Keeps a tracer a finished worker handed back for the next run of this place; a second tracer
-    /// arriving while one is already kept is dropped, since one compiled pipeline and BVH are enough.
-    fn adopt_tracer(&mut self, tracer: Option<Tracer>) {
-        if self.tracer.is_none() {
-            self.tracer = tracer;
-        }
-    }
-
     /// Drains the running runs' mailboxes so the picture area shows progressive intermediate results
     /// (Y51): a full run's snapshots update the shown picture as they arrive (including a later run
     /// over a previous kept picture), and a draft run's snapshots update the camera preview. A
@@ -1333,7 +1813,7 @@ impl RenderPlace {
         let draft = self
             .draft
             .as_ref()
-            .filter(|job| !job.progress.cancelled() && job.inner.is_none())
+            .filter(|job| !job.progress.outdated() && job.inner.is_none())
             .and_then(|job| job.snapshots.take().map(|snapshot| (snapshot, job.frame)));
         if let Some((snapshot, frame)) = draft {
             changed |= self.show_preview(&snapshot, state, frame);
@@ -1341,7 +1821,7 @@ impl RenderPlace {
         let full = self
             .job
             .as_ref()
-            .filter(|job| !job.progress.cancelled() && job.inner.is_none())
+            .filter(|job| !job.progress.outdated() && job.inner.is_none())
             .and_then(|job| job.snapshots.take().map(|snapshot| (snapshot, job.frame)));
         if let Some((snapshot, frame)) = full
             && self.show(&snapshot, state, frame)
@@ -1453,55 +1933,32 @@ impl RenderPlace {
         }
     }
 
-    /// Spawns one worker with the cached tracer when there is one, so a camera draft reuses the
-    /// compiled pipelines and the frame's BVH instead of paying for them on every move (U167). The
-    /// tracer travels back with the worker's result and is kept for the next run.
-    fn spawn_run(&mut self, setup: RunThread) -> std::io::Result<JoinHandle<RunOutcome>> {
-        let RunThread { name, device, queue, ctx, frame, camera, revision, light_ids, settings, progress, snapshots } =
-            setup;
-        let cached = self.tracer.take();
-        let warming = if cached.is_none() { self.warming.take() } else { None };
-        std::thread::Builder::new().name(name.to_owned()).spawn(move || {
-            let mut tracer = match cached {
-                Some(tracer) => tracer,
-                None => {
-                    // Wait for the background warm-up inside the worker when one is in flight, so
-                    // the UI thread never joins a compile and two pipelines are never built at once.
-                    let warmed = warming.and_then(|thread| thread.join().ok().flatten());
-                    match warmed {
-                        Some(tracer) => tracer,
-                        None => match Tracer::new(&device) {
-                            Ok(tracer) => tracer,
-                            Err(error) => {
-                                ctx.request_repaint();
-                                return (Err(error.to_string()), None);
-                            }
-                        },
-                    }
-                }
-            };
-            let result = r#final::run(
-                &mut tracer,
-                &device,
-                &queue,
-                Input { frame: frame.as_ref(), camera, revision, light_ids: &light_ids },
-                &settings,
-                &progress,
-                &snapshots,
+    /// Creates the place's one persistent worker on first use, handing it any warmed tracer so
+    /// drafts, progressive previews and final renders share the compiled pipelines and BVH (Y66).
+    fn ensure_worker(&mut self, render_state: &egui_wgpu::RenderState) -> Result<&RenderWorker, String> {
+        if self.worker.is_none() {
+            let shared = WorkerShared::new();
+            let warm = self.tracer.take();
+            let warming = if warm.is_none() { self.warming.take() } else { None };
+            let thread = spawn_worker(
+                render_state.device.clone(),
+                render_state.queue.clone(),
+                Arc::clone(&shared),
+                warm,
+                warming,
             )
-            .map_err(|error| error.to_string());
-            // A dropped context means the window closed under the run; nobody is left to tell.
-            ctx.request_repaint();
-            (result, Some(tracer))
-        })
+            .map_err(|error| format!("the render worker could not be started: {error}"))?;
+            self.worker = Some(RenderWorker { shared, thread: Some(thread) });
+        }
+        self.worker.as_ref().ok_or_else(|| "the render worker is unavailable".to_owned())
     }
 
-    /// Starts a full run over `frame`, from `camera`, at `revision`.
+    /// Starts a full run over `frame`, from `camera`, at `revision` as an explicit Final Render.
     ///
-    /// The frame is cloned into the thread: the person may keep editing while the image is drawn, and
-    /// a render of a document that changed under it would be an image nobody asked for. The device is
-    /// the window's own, borrowed for the run (ADR 0210). No file is named here: a run draws a picture
-    /// and where it lands is the save's own act (Y12).
+    /// The frame is cloned into the persistent worker: the person may keep editing while the image
+    /// is drawn, and a render of a document that changed under it would be an image nobody asked
+    /// for. The device is the window's own, borrowed for the run (ADR 0210). No file is named here:
+    /// a run draws a picture and where it lands is the save's own act (Y12).
     pub(crate) fn start(
         &mut self,
         ctx: &eframe::egui::Context,
@@ -1518,6 +1975,7 @@ impl RenderPlace {
         self.pending = None;
         self.draft_due = None;
         self.draft_pending = false;
+        self.still_since = None;
         if let Some(draft) = &self.draft {
             draft.progress.cancel();
         }
@@ -1589,42 +2047,142 @@ impl RenderPlace {
             .take()
             .unwrap_or(SceneTrace { camera, frame: FrameStamp { revision, ..FrameStamp::default() } });
         let inputs = RenderInputs::of(&self.settings, trace, &environment);
-        let progress = Arc::new(Progress::new(request.samples()));
-        let snapshots = Arc::new(Snapshots::new());
-        let spawned = self.spawn_run(RunThread {
-            name: "z3l-final-render",
-            device: render_state.device.clone(),
-            queue: render_state.queue.clone(),
-            ctx: ctx.clone(),
-            frame,
-            camera,
+        let light_ids = self.light_ids.clone();
+        let worker = self.ensure_worker(render_state)?;
+        let Some((generation, freshness)) = worker.shared.begin(WorkKind::Final, revision) else {
+            return Err("the render worker refused the request".to_owned());
+        };
+        let progress = Arc::new(Progress::tagged(request.samples(), generation, revision, freshness.clone()));
+        let snapshots = Arc::new(Snapshots::tagged(generation, revision, freshness));
+        let slot = JobSlot::new();
+        worker.shared.submit(Tagged {
+            generation,
             revision,
-            light_ids: self.light_ids.clone(),
-            settings,
+            kind: WorkKind::Final,
             progress: Arc::clone(&progress),
-            snapshots: Arc::clone(&snapshots),
+            payload: WorkRequest {
+                frame: Arc::clone(&frame),
+                camera,
+                revision,
+                light_ids,
+                settings,
+                snapshots: Arc::clone(&snapshots),
+                slot: Arc::clone(&slot),
+                ctx: ctx.clone(),
+            },
         });
-        match spawned {
-            Ok(thread) => {
-                self.finished = Stage::Idle;
-                self.saved = None;
-                self.job = Some(Job {
-                    progress,
-                    snapshots,
-                    thread,
-                    width: output_width,
-                    height: output_height,
-                    total: request.samples(),
-                    started: Instant::now(),
-                    inner,
-                    frame: picture_frame,
-                    metadata,
-                    inputs,
-                });
-                Ok(())
-            }
-            Err(error) => Err(format!("the render thread could not be started: {error}")),
+        self.finished = Stage::Idle;
+        self.saved = None;
+        self.preview_mode = PreviewMode::Final;
+        self.job = Some(Job {
+            progress,
+            snapshots,
+            thread: slot,
+            kind: WorkKind::Final,
+            width: output_width,
+            height: output_height,
+            total: request.samples(),
+            started: Instant::now(),
+            inner,
+            frame: picture_frame,
+            metadata,
+            inputs,
+        });
+        Ok(())
+    }
+
+    /// Starts a short preview of a moving camera at `long_side` and `samples` (Y43, Y66).
+    fn start_preview(&mut self, setup: PreviewStart<'_>) -> Result<(), String> {
+        let PreviewStart { kind, long_side, samples, ctx, render_state, frame, camera, revision } = setup;
+        // Whether the first preview starts or has no device, the pane does not ask again every
+        // frame; `start` already marks the same flag for a full run (U219, Y64).
+        self.started = true;
+        if self.mode != PictureMode::Camera {
+            return Ok(());
         }
+        if self.draft.is_some() {
+            self.draft_pending = true;
+            return Ok(());
+        }
+        let Some(render_state) = render_state else {
+            if kind == WorkKind::Progressive {
+                self.preview_mode = PreviewMode::Interactive;
+                self.still_since = Some(Instant::now());
+            }
+            return Err("this machine has no device to preview with".to_owned());
+        };
+        if kind == WorkKind::Progressive && self.worker.as_ref().is_some_and(|worker| worker.shared.final_busy()) {
+            self.preview_mode = PreviewMode::Interactive;
+            self.still_since = Some(Instant::now());
+            return Ok(());
+        }
+        self.normalize_camera_frame();
+        let (width, height) = draft_size_for(self.settings.width, self.settings.height, long_side);
+        let picture_frame = PictureFrame::full(self.settings.width.max(1), self.settings.height.max(1));
+        let request = r#final::Request::new(width, height, samples).map_err(|error| error.to_string())?;
+        let settings = self.draft_settings(request)?;
+        let metadata =
+            RenderMetadata::from_settings(&settings, request.samples(), r#final::Format::Png8, &self.grade());
+        let worker = match self.ensure_worker(render_state) {
+            Ok(worker) => worker,
+            Err(error) => {
+                if kind == WorkKind::Progressive {
+                    self.preview_mode = PreviewMode::Interactive;
+                    self.still_since = Some(Instant::now());
+                }
+                return Err(error);
+            }
+        };
+        let Some((generation, freshness)) = worker.shared.begin(kind, revision) else {
+            if kind == WorkKind::Progressive {
+                self.preview_mode = PreviewMode::Interactive;
+                self.still_since = Some(Instant::now());
+            }
+            return Ok(());
+        };
+        let progress = Arc::new(Progress::tagged(request.samples(), generation, revision, freshness.clone()));
+        let snapshots = Arc::new(Snapshots::tagged(generation, revision, freshness));
+        let slot = JobSlot::new();
+        worker.shared.submit(Tagged {
+            generation,
+            revision,
+            kind,
+            progress: Arc::clone(&progress),
+            payload: WorkRequest {
+                frame,
+                camera,
+                revision,
+                light_ids: r#final::LightIds::default(),
+                settings,
+                snapshots: Arc::clone(&snapshots),
+                slot: Arc::clone(&slot),
+                ctx: ctx.clone(),
+            },
+        });
+        if kind == WorkKind::Progressive {
+            self.preview_mode = PreviewMode::Progressive;
+        } else {
+            self.preview_mode = PreviewMode::Interactive;
+        }
+        self.draft = Some(Job {
+            progress,
+            snapshots,
+            thread: slot,
+            kind,
+            width: request.width(),
+            height: request.height(),
+            total: request.samples(),
+            started: Instant::now(),
+            inner: None,
+            frame: picture_frame,
+            metadata,
+            inputs: RenderInputs::of(
+                &self.settings,
+                SceneTrace { camera, frame: FrameStamp { revision, ..FrameStamp::default() } },
+                &model::Environment::None,
+            ),
+        });
+        Ok(())
     }
 
     /// Starts the short draft preview of a moving camera, at a long side of [`DRAFT_LONG_SIDE`].
@@ -1640,65 +2198,37 @@ impl RenderPlace {
         camera: scene::Camera,
         revision: u64,
     ) -> Result<(), String> {
-        let frame = frame.into();
-        // Whether the first preview starts or has no device, the pane does not ask again every
-        // frame; `start` already marks the same flag for a full run (U219, Y64).
-        self.started = true;
-        if self.mode != PictureMode::Camera {
-            return Ok(());
-        }
-        if self.draft.is_some() {
-            self.draft_pending = true;
-            return Ok(());
-        }
-        let Some(render_state) = render_state else {
-            return Err("this machine has no device to preview with".to_owned());
-        };
-        self.normalize_camera_frame();
-        let (width, height) = draft_size(self.settings.width, self.settings.height);
-        let picture_frame = PictureFrame::full(self.settings.width.max(1), self.settings.height.max(1));
-        let request = r#final::Request::new(width, height, DRAFT_SAMPLES).map_err(|error| error.to_string())?;
-        let settings = self.draft_settings(request)?;
-        let metadata =
-            RenderMetadata::from_settings(&settings, request.samples(), r#final::Format::Png8, &self.grade());
-        let progress = Arc::new(Progress::new(request.samples()));
-        let snapshots = Arc::new(Snapshots::new());
-        let spawned = self.spawn_run(RunThread {
-            name: "z3l-render-draft",
-            device: render_state.device.clone(),
-            queue: render_state.queue.clone(),
-            ctx: ctx.clone(),
-            frame,
+        self.start_preview(PreviewStart {
+            kind: WorkKind::Interactive,
+            long_side: DRAFT_LONG_SIDE,
+            samples: DRAFT_SAMPLES,
+            ctx,
+            render_state,
+            frame: frame.into(),
             camera,
             revision,
-            light_ids: r#final::LightIds::default(),
-            settings,
-            progress: Arc::clone(&progress),
-            snapshots: Arc::clone(&snapshots),
-        });
-        match spawned {
-            Ok(thread) => {
-                self.draft = Some(Job {
-                    progress,
-                    snapshots,
-                    thread,
-                    width: request.width(),
-                    height: request.height(),
-                    total: request.samples(),
-                    started: Instant::now(),
-                    inner: None,
-                    frame: picture_frame,
-                    metadata,
-                    inputs: RenderInputs::of(
-                        &self.settings,
-                        SceneTrace { camera, frame: FrameStamp { revision, ..FrameStamp::default() } },
-                        &model::Environment::None,
-                    ),
-                });
-                Ok(())
-            }
-            Err(error) => Err(format!("the draft thread could not be started: {error}")),
-        }
+        })
+    }
+
+    /// Starts the Progressive Preview after stillness in a live pane (Y66): 640 px / 8 raw samples.
+    pub(crate) fn start_progressive(
+        &mut self,
+        ctx: &eframe::egui::Context,
+        render_state: Option<&egui_wgpu::RenderState>,
+        frame: impl Into<Arc<scene::SceneFrame>>,
+        camera: scene::Camera,
+        revision: u64,
+    ) -> Result<(), String> {
+        self.start_preview(PreviewStart {
+            kind: WorkKind::Progressive,
+            long_side: PROGRESSIVE_LONG_SIDE,
+            samples: PROGRESSIVE_SAMPLES,
+            ctx,
+            render_state,
+            frame: frame.into(),
+            camera,
+            revision,
+        })
     }
 
     /// Waits for the run in flight to answer and takes its last picture, which a headless test does
@@ -1707,7 +2237,9 @@ impl RenderPlace {
     pub(crate) fn wait(&mut self, ctx: &eframe::egui::Context, render_state: Option<&egui_wgpu::RenderState>) {
         // A test has no frames to wait for: the run's own end is the wait, and one poll takes the
         // answer and the finished picture together.
-        while self.job.as_ref().is_some_and(|job| !job.thread.is_finished()) {
+        while self.job.as_ref().is_some_and(|job| !job.thread.is_finished())
+            || self.draft.as_ref().is_some_and(|job| !job.thread.is_finished())
+        {
             std::thread::sleep(Duration::from_millis(2));
         }
         self.poll(ctx, render_state);
@@ -1735,15 +2267,15 @@ const DRAFT_LONG_SIDE: u32 = 480;
 /// the host filter, cheap enough to update while the hand moves (Y43).
 const DRAFT_SAMPLES: u32 = 4;
 
-/// The pixel size of a draft preview with the final image's aspect.
-fn draft_size(width: u32, height: u32) -> (u32, u32) {
+/// The pixel size of a preview at `long_side` with the final image's aspect.
+fn draft_size_for(width: u32, height: u32, long_side: u32) -> (u32, u32) {
     let width = width.max(r#final::MIN_SIDE);
     let height = height.max(r#final::MIN_SIDE);
     let longest = width.max(height);
-    if longest <= DRAFT_LONG_SIDE {
+    if longest <= long_side {
         return (width, height);
     }
-    let scale = DRAFT_LONG_SIDE as f64 / f64::from(longest);
+    let scale = long_side as f64 / f64::from(longest);
     let scaled =
         |side: u32| -> u32 { ((f64::from(side) * scale).round() as u32).clamp(r#final::MIN_SIDE, r#final::MAX_SIDE) };
     (scaled(width), scaled(height))
@@ -1759,6 +2291,19 @@ const ZOOM_PER_SCROLL_POINT: f64 = 0.004;
 /// (Y43, Y54): long enough that the last pointer samples land in one camera, short enough that
 /// letting go settles at once rather than a second later.
 const FULL_REDRAW_DELAY: Duration = Duration::from_millis(300);
+
+/// How long a live pane stays still before Interactive Preview promotes to Progressive Preview
+/// (Y66): 800 ms is inside the 600–1000 ms band, short enough to feel responsive and long enough
+/// that a paused hand does not start extra work mid-gesture.
+const PROGRESSIVE_DELAY: Duration = Duration::from_millis(800);
+
+/// The long side of a Progressive Preview, in pixels (Y66): between the 480 px interactive draft
+/// and the full final resolution.
+const PROGRESSIVE_LONG_SIDE: u32 = 640;
+
+/// The samples one Progressive Preview takes (Y66): more than the 4-sample interactive draft so
+/// the still frame cleans up, far fewer than an explicit final render.
+const PROGRESSIVE_SAMPLES: u32 = 8;
 
 /// The longest estimate the status row prints: a day.
 ///
@@ -1861,6 +2406,24 @@ mod tests {
 
     use super::*;
 
+    /// A test stand-in for the persistent worker's completion slot (Y66).
+    fn test_thread(f: impl FnOnce() -> RunOutcome + Send + 'static) -> Arc<JobSlot> {
+        let slot = JobSlot::new();
+        let answer = Arc::clone(&slot);
+        let _ = std::thread::Builder::new().name("z3l-test-job".to_owned()).spawn(move || {
+            let outcome = f();
+            answer.complete(outcome);
+        });
+        slot
+    }
+
+    /// A completion slot already answered (Y66).
+    fn ready_thread(outcome: RunOutcome) -> Arc<JobSlot> {
+        let slot = JobSlot::new();
+        slot.complete(outcome);
+        slot
+    }
+
     impl RenderPlace {
         /// Installs a running placeholder job that stays alive until cancelled, so tests of the
         /// poll/repaint and live-pane paths need no GPU or real trace (Y64).
@@ -1868,7 +2431,7 @@ mod tests {
             let progress = Arc::new(Progress::new(100));
             let snapshots = Arc::new(Snapshots::new());
             let worker = Arc::clone(&progress);
-            let thread = std::thread::spawn(move || {
+            let thread = test_thread(move || {
                 while !worker.cancelled() {
                     std::thread::sleep(Duration::from_millis(2));
                 }
@@ -1878,6 +2441,7 @@ mod tests {
                 progress,
                 snapshots,
                 thread,
+                kind: WorkKind::Final,
                 width: 8,
                 height: 8,
                 total: 100,
@@ -1896,7 +2460,7 @@ mod tests {
             let progress = Arc::new(Progress::new(4));
             let snapshots = Arc::new(Snapshots::new());
             let worker = Arc::clone(&progress);
-            let thread = std::thread::spawn(move || {
+            let thread = test_thread(move || {
                 while !worker.cancelled() {
                     std::thread::sleep(Duration::from_millis(2));
                 }
@@ -1906,6 +2470,7 @@ mod tests {
                 progress,
                 snapshots,
                 thread,
+                kind: WorkKind::Interactive,
                 width: 8,
                 height: 8,
                 total: 4,
@@ -2021,11 +2586,12 @@ mod tests {
         let pictures_again = pictures.clone();
         let progress = Arc::new(Progress::new(1));
         let snapshots = Arc::new(Snapshots::new());
-        let thread = std::thread::spawn(move || (Ok(pictures), None));
+        let thread = ready_thread((Ok(pictures), None));
         place.job = Some(Job {
             progress,
             snapshots,
             thread,
+            kind: WorkKind::Final,
             width: 8,
             height: 8,
             total: 1,
@@ -2056,11 +2622,12 @@ mod tests {
         place.settle_camera();
         let progress = Arc::new(Progress::new(1));
         let snapshots = Arc::new(Snapshots::new());
-        let thread = std::thread::spawn(move || (Ok(pictures_again), None));
+        let thread = ready_thread((Ok(pictures_again), None));
         place.draft = Some(Job {
             progress,
             snapshots,
             thread,
+            kind: WorkKind::Interactive,
             width: 8,
             height: 8,
             total: 1,
@@ -2107,7 +2674,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1));
         }
         place.poll(&ctx, Some(&state));
-        assert!(place.tracer.is_some(), "the draft kept the warmed tracer for the next run");
+        assert!(place.has_tracer(), "the persistent worker kept the warmed tracer for the next run");
         assert!(place.picture().is_some(), "and published its interactive picture");
         place.release(&state);
     }
@@ -2740,14 +3307,15 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1));
         }
         place.poll(&ctx, Some(&state));
-        assert!(place.tracer.is_some(), "the finished draft keeps its tracer for the next move");
+        assert!(place.has_tracer(), "the finished draft keeps its tracer in the persistent worker");
+        let builds = place.tracer_builds();
+        assert_eq!(builds, Some(1), "one tracer was built for the first draft");
         place.start_draft(&ctx, Some(&state), frame, camera, 1).expect("the second draft starts");
-        assert!(place.tracer.is_none(), "and the next draft takes that tracer instead of building one");
         while place.draft.as_ref().is_some_and(|job| !job.thread.is_finished()) {
             std::thread::sleep(Duration::from_millis(1));
         }
         place.poll(&ctx, Some(&state));
-        assert!(place.tracer.is_some(), "the second draft hands it back too");
+        assert_eq!(place.tracer_builds(), builds, "the second draft reused the same worker tracer");
         place.release(&state);
     }
 
@@ -2846,11 +3414,12 @@ mod tests {
         let pictures = r#final::Pictures::new(image.clone(), image, 3).expect("one size");
         let progress = Arc::new(Progress::new(512));
         let snapshots = Arc::new(Snapshots::new());
-        let thread = std::thread::spawn(move || (Ok(pictures), None));
+        let thread = ready_thread((Ok(pictures), None));
         place.job = Some(Job {
             progress,
             snapshots,
             thread,
+            kind: WorkKind::Final,
             width: 8,
             height: 8,
             total: 512,
@@ -3100,11 +3669,12 @@ mod tests {
         place.mode = PictureMode::Camera;
         let progress = Arc::new(Progress::new(4));
         let snapshots = Arc::new(Snapshots::new());
-        let thread = std::thread::spawn(|| (Err("stopped".to_owned()), None));
+        let thread = ready_thread((Err("stopped".to_owned()), None));
         place.draft = Some(Job {
             progress: Arc::clone(&progress),
             snapshots,
             thread,
+            kind: WorkKind::Interactive,
             width: 8,
             height: 8,
             total: 4,
@@ -3325,7 +3895,7 @@ mod tests {
             // The document opened with a background warm-up; the real window gives it the workshop's
             // usual pause before Render/F12, so wait for it as that pause would.
             let waited = Instant::now();
-            while document.render_place.tracer.is_none() && waited.elapsed() < Duration::from_secs(10) {
+            while !document.render_place.has_tracer() && waited.elapsed() < Duration::from_secs(10) {
                 document.render_place.poll(&ctx, Some(&state));
                 std::thread::sleep(Duration::from_millis(1));
             }
@@ -3558,7 +4128,7 @@ mod tests {
         place.start(&ctx, Some(&state), frame.clone(), camera, 1).expect("the run starts");
         place.wait(&ctx, Some(&state));
         assert!(matches!(place.stage(), Stage::Done(_)), "the mixed run finished");
-        let builds = place.tracer.as_ref().map(r#final::Tracer::build_count);
+        let builds = place.tracer_builds();
         let kept = place.kept.as_ref().expect("the place keeps the picture");
         assert!(kept.pictures.has_mix(), "the run kept per-light channels");
         assert_eq!(kept.pictures.mix_ids(), &[101, 102, 103], "the key and both lamps");
@@ -3576,7 +4146,7 @@ mod tests {
         assert!(!place.is_running(), "a mix switch starts no run");
         assert!(place.job.is_none(), "and no worker thread");
         assert!(!place.take_due_re_render(Instant::now()), "and asks for no redraw");
-        assert_eq!(place.tracer.as_ref().map(r#final::Tracer::build_count), builds, "no second trace tree");
+        assert_eq!(place.tracer_builds(), builds, "no second trace tree");
         assert!(matches!(place.stage(), Stage::Done(_)), "the finished stage stays finished");
         assert!(!place.mix_option(lamp).expect("row").on, "the row follows the mix");
         assert_ne!(place.shown.as_ref().expect("shown").image, shown_before, "the shown picture moved");
@@ -3607,7 +4177,7 @@ mod tests {
         assert!(place.edit_mix(Some(&state), MixEdit::Colour { id: first, colour: [1.0, 0.5, 0.2] }));
         assert_eq!(place.mix_option(first).expect("row").colour, [1.0, 0.5, 0.2]);
         assert!(!place.is_running(), "strength and colour trace nothing");
-        assert_eq!(place.tracer.as_ref().map(r#final::Tracer::build_count), builds);
+        assert_eq!(place.tracer_builds(), builds);
 
         // Switching the lamp back on returns the all-on picture byte for byte: the kept all-on pair
         // is what the identity mix hands back.
@@ -3821,5 +4391,126 @@ mod tests {
         );
         full.release(&state);
         cropped.release(&state);
+    }
+    #[test]
+    fn the_latest_wins_queue_never_accumulates_and_never_starves_final_or_draft() {
+        // Y66: one pending slot, newest generation wins; a new request cancels the running one,
+        // an old pending request is returned cancelled, a progressive preview is refused while a
+        // final render is current or pending, and movement after a final still runs.
+        fn tagged(generation: u64, kind: WorkKind, progress: &Arc<Progress>) -> Tagged<u32> {
+            Tagged { generation, revision: 1, kind, progress: Arc::clone(progress), payload: generation as u32 }
+        }
+        let mut queue: LatestWins<u32> = LatestWins::default();
+        let p1 = Arc::new(Progress::new(1));
+        assert!(matches!(queue.enqueue(tagged(1, WorkKind::Interactive, &p1)), Enqueued::Accepted { replaced: None }));
+        let first = queue.take_next().expect("the first request runs");
+        assert_eq!(first.generation, 1);
+        assert!(queue.take_next().is_none(), "only one request runs at a time");
+
+        let p2 = Arc::new(Progress::new(1));
+        let p3 = Arc::new(Progress::new(1));
+        assert!(matches!(queue.enqueue(tagged(2, WorkKind::Interactive, &p2)), Enqueued::Accepted { replaced: None }));
+        assert!(p1.cancelled(), "a newer generation cancels the running one at its next batch boundary");
+        match queue.enqueue(tagged(3, WorkKind::Interactive, &p3)) {
+            Enqueued::Accepted { replaced: Some(old) } => {
+                assert_eq!(old.generation, 2, "only the newest pending request survives");
+                assert!(p2.cancelled(), "the replaced pending request is cancelled");
+            }
+            other => panic!("expected a replaced pending request, got {}", matches!(other, Enqueued::Accepted { .. })),
+        }
+        queue.finish(1);
+        let third = queue.take_next().expect("the newest pending request runs next");
+        assert_eq!(third.generation, 3, "no stale accumulation: generation 3 runs, not 2");
+
+        // Explicit Final is current: an automatic Progressive request is refused, not queued over it.
+        queue.finish(3);
+        let final_p = Arc::new(Progress::new(1));
+        assert!(matches!(queue.enqueue(tagged(4, WorkKind::Final, &final_p)), Enqueued::Accepted { .. }));
+        let final_req = queue.take_next().expect("the final request runs");
+        assert_eq!(final_req.generation, 4);
+        let prog_p = Arc::new(Progress::new(1));
+        match queue.enqueue(tagged(5, WorkKind::Progressive, &prog_p)) {
+            Enqueued::Refused(request) => assert_eq!(request.generation, 5),
+            _ => panic!("Progressive must not supersede an explicit Final render"),
+        }
+        assert!(!final_p.cancelled(), "the final render keeps running while the camera stays still");
+
+        // New movement after the explicit Final is a newer Interactive request: it supersedes it.
+        let move_p = Arc::new(Progress::new(1));
+        assert!(matches!(queue.enqueue(tagged(6, WorkKind::Interactive, &move_p)), Enqueued::Accepted { .. }));
+        assert!(final_p.cancelled(), "movement supersedes the Final render instead of being starved by it");
+        queue.finish(4);
+        let moved = queue.take_next().expect("the interactive request runs");
+        assert_eq!(moved.generation, 6);
+
+        // Stop clears the pending slot and cancels the running request.
+        queue.finish(6);
+        let pending_p = Arc::new(Progress::new(1));
+        queue.enqueue(tagged(7, WorkKind::Interactive, &pending_p));
+        let stopped = queue.stop().expect("the pending request is handed back on stop");
+        assert_eq!(stopped.generation, 7);
+        assert!(pending_p.cancelled());
+        assert!(queue.stopped());
+    }
+
+    #[test]
+    fn a_still_live_pane_promotes_to_progressive_and_new_movement_returns_interactive() {
+        // Y66: opening a pane is Interactive Preview; after 800 ms of stillness (inside the
+        // 600–1000 ms band) it promotes to Progressive Preview; a new movement returns Interactive.
+        let mut place = RenderPlace::live_pane();
+        place.started = true;
+        assert_eq!(place.preview_mode(), PreviewMode::Interactive, "a pane opens in Interactive Preview");
+        let start = Instant::now();
+        place.still_since = Some(start);
+        assert!(!place.take_due_progressive(start + Duration::from_millis(600)), "still interactive at 600 ms");
+        assert!(!place.take_due_progressive(start + Duration::from_millis(799)), "not yet at 799 ms");
+        assert!(place.take_due_progressive(start + PROGRESSIVE_DELAY), "promotes at the 800 ms delay");
+        assert_eq!(place.preview_mode(), PreviewMode::Progressive, "Progressive Preview after stillness");
+
+        let pinned = scene::Camera::new(geom::DVec3::ZERO, 2_000.0).expect("a camera");
+        place.orbit(pinned, 4.0, 2.0);
+        assert_eq!(place.preview_mode(), PreviewMode::Interactive, "movement returns to Interactive Preview");
+        assert!(!place.take_due_progressive(start + Duration::from_secs(5)), "a pending draft blocks promotion");
+        place.draft_due = None;
+        let moved_at = Instant::now();
+        assert!(place.take_due_progressive(moved_at + PROGRESSIVE_DELAY), "stillness promotes again");
+        assert_eq!(place.preview_mode(), PreviewMode::Progressive);
+    }
+
+    #[test]
+    fn the_persistent_worker_outlives_draft_progressive_and_final_without_a_restart_storm() {
+        // Y66: one persistent worker thread serves Interactive, Progressive and Final requests in
+        // the same place; the thread id and the tracer build count do not change between them.
+        let Ok(state) = crate::ui_shots::render_state() else {
+            println!("this machine has no GPU adapter to measure the persistent render worker on");
+            return;
+        };
+        let ctx = eframe::egui::Context::default();
+        let (frame, camera) = fixture();
+        let mut place = RenderPlace::live_pane();
+        place.settings.width = 32;
+        place.settings.height = 24;
+        place.settings.samples = 1;
+        place.settings.auto_size = false;
+        place.start_draft(&ctx, Some(&state), frame.clone(), camera, 1).expect("draft starts");
+        while place.draft.is_some() {
+            place.poll(&ctx, Some(&state));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let thread_id = place.worker_thread_id().expect("the persistent worker exists");
+        let builds = place.tracer_builds().expect("the worker tracks its tracer");
+        place.start_progressive(&ctx, Some(&state), frame.clone(), camera, 1).expect("progressive starts");
+        while place.draft.is_some() {
+            place.poll(&ctx, Some(&state));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(place.worker_thread_id(), Some(thread_id), "Progressive reuses the same worker thread");
+        assert_eq!(place.tracer_builds(), Some(builds), "Progressive reuses the same tracer");
+        place.start(&ctx, Some(&state), frame, camera, 1).expect("final starts");
+        place.wait(&ctx, Some(&state));
+        assert_eq!(place.worker_thread_id(), Some(thread_id), "Final reuses the same worker thread");
+        assert_eq!(place.tracer_builds(), Some(builds), "Final reuses the same tracer");
+        assert!(!place.stage().is_running(), "the final run finished on that worker");
+        place.release(&state);
     }
 }

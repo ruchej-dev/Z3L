@@ -4100,11 +4100,12 @@ impl App {
         let pane_slots = self.tabs.active_mut().render_pane_slots();
         for slot in pane_slots {
             let now = std::time::Instant::now();
-            let (due_render, due_draft, first) = {
+            let (due_render, due_draft, due_progressive, first) = {
                 let place = self.tabs.active_mut().render_slot_mut(slot);
                 (
                     place.take_due_re_render(now),
                     place.take_due_draft(now),
+                    place.take_due_progressive(now),
                     place.needs_first_render() && !place.is_running(),
                 )
             };
@@ -4115,19 +4116,22 @@ impl App {
                 }
             }
             // Y64: a fresh live pane starts its cheap draft, not a heavy full render; the full run
-            // waits for the explicit Render action.
+            // waits for the explicit Render action. Y66: after stillness the draft promotes to
+            // Progressive Preview, and any movement returns to Interactive Preview.
             if due_draft || first {
                 let result = self.tabs.active_mut().start_draft_on(slot, ui.ctx(), state.as_ref());
                 if let Err(error) = result {
                     log::warn!(target: "z3l::shell", "the pane draft did not start: {error}");
                 }
+            } else if due_progressive {
+                let result = self.tabs.active_mut().start_progressive_on(slot, ui.ctx(), state.as_ref());
+                if let Err(error) = result {
+                    log::warn!(target: "z3l::shell", "the pane progressive preview did not start: {error}");
+                }
             }
-            if self
-                .tabs
-                .active()
-                .render_slot(slot)
-                .is_some_and(|place| place.has_pending_re_render() || place.has_pending_draft())
-            {
+            if self.tabs.active().render_slot(slot).is_some_and(|place| {
+                place.has_pending_re_render() || place.has_pending_draft() || place.waiting_for_progressive()
+            }) {
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
             }
         }
