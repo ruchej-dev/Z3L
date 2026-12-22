@@ -17,11 +17,11 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use catalog::{Catalogue, ContentHash, PartPath, PartRef};
+use catalog::{Catalogue, ContentHash, InteriorLibrary, PartPath, PartRef};
 use geom::{DQuat, DVec3};
 use model::{
-    Bore, BoreDepth, Bounds, Drilling, DrillingAt, DrillingSegment, EdgeRef, FastenSpan, Id, ItemId, MachiningAnchor,
-    Node, Panel, Placement, Project, RectEdge, Revision,
+    Bore, BoreDepth, Bounds, ContactPlanes, Drilling, DrillingAt, DrillingSegment, EdgeRef, FastenSpan, Id, ItemId,
+    MachiningAnchor, Node, Panel, Placement, Project, RectEdge, Revision,
 };
 use units::Length;
 
@@ -274,6 +274,7 @@ pub struct InstanceResolve {
 struct InstanceStamp {
     document: Revision,
     directory: u64,
+    interior: u64,
 }
 
 impl Default for InstanceResolve {
@@ -309,18 +310,31 @@ impl InstanceResolve {
         self.stamp = None;
     }
 
-    /// The answer for `project` as `catalogue` and the directory stand, resolving when they moved.
+    /// The answer for `project` as `catalogue` and the directory stand, with no interior assets.
     pub fn resolve(&mut self, project: &Project, catalogue: &Catalogue, directory: u64) -> &Resolve {
-        let stamp = InstanceStamp { document: project.revision(), directory };
+        self.resolve_with_interior(project, catalogue, &InteriorLibrary::default(), directory, 0)
+    }
+
+    /// The answer for `project` as `catalogue`, the interior asset library and the directory stand,
+    /// resolving when they moved.
+    pub fn resolve_with_interior(
+        &mut self,
+        project: &Project,
+        catalogue: &Catalogue,
+        interior: &InteriorLibrary,
+        directory: u64,
+        interior_version: u64,
+    ) -> &Resolve {
+        let stamp = InstanceStamp { document: project.revision(), directory, interior: interior_version };
         if self.stamp == Some(stamp) {
             return &self.answer;
         }
-        // A reloaded directory may name a different part file for a record that did not move, so the
-        // whole read cache goes with the answer it belonged to.
-        if self.stamp.is_some_and(|held| held.directory != directory) {
+        // A reloaded directory or asset library may name a different part file for a record that did
+        // not move, so the whole read cache goes with the answer it belonged to.
+        if self.stamp.is_some_and(|held| held.directory != directory || held.interior != interior_version) {
             self.cache.clear();
         }
-        self.answer = resolve(project, catalogue, &*self.source, &mut self.cache);
+        self.answer = resolve_with_interior(project, catalogue, interior, &*self.source, &mut self.cache);
         self.stamp = Some(stamp);
         &self.answer
     }
@@ -333,6 +347,33 @@ impl InstanceResolve {
     /// How many records the read cache holds, for a test and the frame's own report.
     pub fn cached(&self) -> usize {
         self.cache.len()
+    }
+
+    /// The contact plane set a record's part document root carries, when it can be read.
+    ///
+    /// This serves the insertion arm before an instance exists: the catalogue cache gives the same
+    /// document the resolver would read for a placed instance.
+    pub fn contact_planes_of(
+        &mut self,
+        item: ItemId,
+        catalogue: &Catalogue,
+        interior: &InteriorLibrary,
+    ) -> Option<ContactPlanes> {
+        if let Some(planes) = interior.contact_planes_of(item) {
+            return Some(planes.clone());
+        }
+        if let Some(document) = self.answer.document_of(item) {
+            return document.contact_planes(document.root().id());
+        }
+        let part = if item.is_interior_asset() {
+            interior.part_of(item)?.clone()
+        } else {
+            catalogue.item(item)?.part()?.clone()
+        };
+        match self.cache.read(item, &part, &*self.source) {
+            PartRead::Document { document, .. } => document.contact_planes(document.root().id()),
+            _ => None,
+        }
     }
 }
 
@@ -460,8 +501,21 @@ fn placed_line(line: DrillingAt, source: Id, placed: Placement) -> DrillingAt {
 /// one node's sentence without sorting. A failure is a state, not an error: the scene keeps drawing
 /// and the card reports it (`docs/domain/document.md` §5.4).
 pub fn resolve(project: &Project, catalogue: &Catalogue, source: &dyn PartSource, cache: &mut PartCache) -> Resolve {
+    resolve_with_interior(project, catalogue, &InteriorLibrary::default(), source, cache)
+}
+
+/// Resolves every instance in `project`, with the workspace's interior asset library beside the
+/// catalogue: an instance naming an asset id reads that asset's part document.
+pub fn resolve_with_interior(
+    project: &Project,
+    catalogue: &Catalogue,
+    interior: &InteriorLibrary,
+    source: &dyn PartSource,
+    cache: &mut PartCache,
+) -> Resolve {
     let mut walk = Walk {
         catalogue,
+        interior,
         source,
         cache,
         budget: MAX_PART_BUDGET,
@@ -478,6 +532,7 @@ pub fn resolve(project: &Project, catalogue: &Catalogue, source: &dyn PartSource
 /// The state of the walk itself: the guards, the chain and the answer being built.
 struct Walk<'a> {
     catalogue: &'a Catalogue,
+    interior: &'a InteriorLibrary,
     source: &'a dyn PartSource,
     cache: &'a mut PartCache,
     budget: usize,
@@ -547,13 +602,20 @@ impl Walk<'_> {
         if self.budget == 0 {
             return InstanceState::Budget { item };
         }
-        let Some(record) = self.catalogue.item(item) else {
-            return InstanceState::MissingItem { item };
+        let part = if item.is_interior_asset() {
+            let Some(asset) = self.interior.asset(item) else {
+                return InstanceState::MissingItem { item };
+            };
+            asset.part().clone()
+        } else {
+            let Some(record) = self.catalogue.item(item) else {
+                return InstanceState::MissingItem { item };
+            };
+            let Some(part) = record.part() else {
+                return InstanceState::NoPart { item };
+            };
+            part.clone()
         };
-        let Some(part) = record.part() else {
-            return InstanceState::NoPart { item };
-        };
-        let part = part.clone();
         self.budget = self.budget.saturating_sub(1);
         let read = self.cache.read(item, &part, self.source);
         let (document, hash) = match read {
@@ -1597,8 +1659,10 @@ mod tests {
         );
         // A budget smaller than the graph: the same catalogue, a budget of nothing.
         let mut cache = PartCache::new();
+        let interior = InteriorLibrary::default();
         let mut walk = Walk {
             catalogue: &catalogue,
+            interior: &interior,
             source: &source,
             cache: &mut cache,
             budget: 0,

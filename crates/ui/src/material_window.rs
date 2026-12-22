@@ -27,12 +27,12 @@ use egui::{
 };
 use materials::{
     Base, Catalog, Coat, Decor, DecorDirection, DecorProjection, Emboss, EmbossKind, EmbossPreset, FibreAxis,
-    LibraryKind, MAX_ABSORPTION, MAX_EMISSION_STRENGTH, MAX_IOR, MAX_NEAR_FADE, MAX_NORMAL_STRENGTH, MAX_TEMPERATURE,
-    MIN_TEMPERATURE, Material, MaterialError, MaterialId, MaterialKind, NormalMap, RoughnessPattern, TextureAsset,
-    TextureSlot,
+    LibraryKind, MAX_ABSORPTION, MAX_DISPERSION, MAX_EMISSION_STRENGTH, MAX_IOR, MAX_NEAR_FADE, MAX_NORMAL_STRENGTH,
+    MAX_SUBSURFACE_RADIUS, MAX_TEMPERATURE, MIN_TEMPERATURE, Material, MaterialError, MaterialId, MaterialKind,
+    NormalMap, RoughnessPattern, TextureAsset, TextureFamily, TextureSettings, TextureSlot,
 };
 use text::{Lang, Message};
-use units::Length;
+use units::{Degrees, Length};
 
 use crate::scrub::Scrub;
 use crate::theme;
@@ -172,6 +172,17 @@ pub enum Act {
     },
     /// Import a picture file into the workspace library's `textures/` folder as a texture asset.
     ImportTexture,
+    /// Generate a tileable procedural decor into `textures/`, optionally attaching it to a Surface (Y30).
+    GenerateTexture {
+        /// The destination under `textures/`.
+        target: String,
+        /// The family and its physical numbers.
+        settings: TextureSettings,
+        /// The Surface record that takes the picture as its decor, when attaching.
+        material: Option<MaterialId>,
+        /// The decor grain direction when attaching.
+        direction: Option<Degrees>,
+    },
     /// Replace one workspace texture's picture bytes in place, keeping the old picture as a backup.
     ReplaceTexture {
         /// The texture's path relative to its library, `textures/…`.
@@ -559,12 +570,67 @@ pub struct Use {
     pub named: BTreeMap<MaterialId, Vec<String>>,
     /// The ids a document names that the library does not hold.
     pub missing: Vec<MaterialId>,
+    /// The records the active scene uses: its panels/objects' bases and finishes and its resolved
+    /// catalogue instances' materials, for the Scene materials filter (U230).
+    pub scene: BTreeSet<MaterialId>,
 }
 
 impl Use {
     /// The nodes that name `material`, or an empty list.
     fn of(&self, material: MaterialId) -> &[String] {
         self.named.get(&material).map(Vec::as_slice).unwrap_or_default()
+    }
+}
+
+/// The generator form's draft on the Textures tab: the family, physical numbers, palette wells and
+/// the optional decor attachment (Y30).
+#[derive(Clone, Debug)]
+pub(crate) struct TextureGeneratorDraft {
+    family: TextureFamily,
+    target: String,
+    width_px: f64,
+    height_px: f64,
+    tile_width_mm: f64,
+    tile_height_mm: f64,
+    repeat: f64,
+    seed_text: String,
+    palette_base: [f32; 3],
+    palette_accent: [f32; 3],
+    knot_frequency: f64,
+    knot_scatter_percent: f64,
+    knot_size_mm: f64,
+    plank_angle_deg: f64,
+    plank_width_mm: f64,
+    plank_length_mm: f64,
+    grout_mm: f64,
+    attach: bool,
+    direction_deg: f64,
+}
+
+impl Default for TextureGeneratorDraft {
+    fn default() -> Self {
+        let palette = TextureFamily::Wood.default_palette();
+        Self {
+            family: TextureFamily::Wood,
+            target: "wood.png".to_owned(),
+            width_px: f64::from(materials::DEFAULT_TEXTURE_SIDE),
+            height_px: f64::from(materials::DEFAULT_TEXTURE_SIDE),
+            tile_width_mm: materials::DEFAULT_TILE.millimetres_f64(),
+            tile_height_mm: materials::DEFAULT_TILE.millimetres_f64(),
+            repeat: f64::from(materials::DEFAULT_REPEAT),
+            seed_text: "1".to_owned(),
+            palette_base: palette[0],
+            palette_accent: palette[palette.len() - 1],
+            knot_frequency: f64::from(materials::DEFAULT_KNOT_FREQUENCY),
+            knot_scatter_percent: 50.0,
+            knot_size_mm: materials::DEFAULT_KNOT_SIZE.millimetres_f64(),
+            plank_angle_deg: 0.0,
+            plank_width_mm: materials::DEFAULT_PLANK_WIDTH.millimetres_f64(),
+            plank_length_mm: materials::DEFAULT_PLANK_LENGTH.millimetres_f64(),
+            grout_mm: materials::DEFAULT_GROUT.millimetres_f64(),
+            attach: false,
+            direction_deg: 0.0,
+        }
     }
 }
 
@@ -653,6 +719,10 @@ pub struct MaterialWindow {
     texture_rename_focus: bool,
     /// The texture role filter selected on the Textures tab (U205).
     texture_role: TextureRole,
+    /// Whether the procedural texture generator form is open in the Textures inspector (Y30).
+    generator_open: bool,
+    /// The generator form's draft (Y30).
+    generator: TextureGeneratorDraft,
     /// The selected procedural map key (`preset:<code>` or `saved:<name>`) (U205).
     procedural_selected: Option<String>,
     /// Which procedural gallery scope the left tree shows: 0 all, 1 built-in, 2 workspace (U205).
@@ -677,6 +747,12 @@ pub struct MaterialWindow {
     library_menu_open: bool,
     /// Non-refusal feedback naming the target node a library operation landed on.
     status: Option<String>,
+    /// The material whose viewport pick is armed, while the window is hidden for the pick (U229).
+    assign_pick: Option<MaterialId>,
+    /// Whether the Materials tree shows only records used in the active scene (U230).
+    scene_only: bool,
+    /// The rectangle the window drew last frame, so the shell can highlight it (J37).
+    last_rect: Option<egui::Rect>,
 }
 
 impl MaterialWindow {
@@ -695,6 +771,11 @@ impl MaterialWindow {
     /// Whether the window is up.
     pub const fn is_open(&self) -> bool {
         self.open
+    }
+
+    /// The rectangle the window drew last frame, when it was open (J37).
+    pub const fn last_rect(&self) -> Option<egui::Rect> {
+        self.last_rect
     }
 
     /// The tab in front.
@@ -718,6 +799,9 @@ impl MaterialWindow {
         self.emboss_variation_open = false;
         self.emboss_naming = false;
         self.emboss_name.clear();
+        self.generator_open = false;
+        self.assign_pick = None;
+        self.scene_only = false;
         if let Some(editing) = self.editing.as_ref()
             && self.selection == Node::None
         {
@@ -746,6 +830,9 @@ impl MaterialWindow {
         self.emboss_variation_open = false;
         self.emboss_naming = false;
         self.emboss_name.clear();
+        self.generator_open = false;
+        self.assign_pick = None;
+        self.scene_only = false;
     }
 
     /// Whether the library search field holds text.
@@ -892,6 +979,20 @@ impl MaterialWindow {
         self.notice = None;
         self.texture_rename_open = false;
         self.texture_rename_text.clear();
+        self.generator_open = false;
+    }
+
+    /// Refreshes the editing draft when a generated picture was attached to that record (Y30).
+    pub fn record_attached(&mut self, record: &Material) {
+        if self.editing.as_ref().is_some_and(|editing| editing.id == record.id()) {
+            self.editing = Some(Editing::of(record, true));
+            self.dirty = false;
+        }
+    }
+
+    /// Whether the generator form is open, for a shell test that reads the surface.
+    pub fn generator_open(&self) -> bool {
+        self.generator_open
     }
 
     /// The texture asset selected on the Textures tab, for a shell test and the preview image.
@@ -955,6 +1056,7 @@ impl MaterialWindow {
 
     /// Selects a record in the window, after a copy or a new file landed.
     pub fn select(&mut self, record: &Material) {
+        self.assign_pick = None;
         self.editing = Some(Editing::of(record, true));
         self.selection = Node::Material(record.id());
         self.notice = None;
@@ -966,6 +1068,9 @@ impl MaterialWindow {
 
     /// Removes a record deleted elsewhere, so the fields stop showing it.
     pub fn forget(&mut self, material: MaterialId) {
+        if self.assign_pick == Some(material) {
+            self.assign_pick = None;
+        }
         if self.editing.as_ref().is_some_and(|editing| editing.id == material) {
             self.editing = None;
             self.dirty = false;
@@ -983,6 +1088,37 @@ impl MaterialWindow {
     /// Whether the fields hold edits that have not been saved yet, for a shell test.
     pub fn is_dirty(&self) -> bool {
         self.dirty
+    }
+
+    /// The material whose viewport pick is armed, or `None` while the window is shown normally (U229).
+    pub fn assign_armed(&self) -> Option<MaterialId> {
+        self.assign_pick
+    }
+
+    /// Whether the Materials tree is filtered to the active scene's used records (U230).
+    pub const fn scene_only(&self) -> bool {
+        self.scene_only
+    }
+
+    /// The material id the shell may arm in the active viewport: only a saved, clean library record.
+    pub fn assign_material(&self, library: &Catalog) -> Option<MaterialId> {
+        let id = self.assign_pick?;
+        if self.dirty || library.get(id).is_none() {
+            return None;
+        }
+        let editing = self.editing.as_ref()?;
+        (editing.id == id && !editing.fresh).then_some(id)
+    }
+
+    /// Cancels the armed viewport pick without touching the library or the document (U229).
+    pub fn cancel_assign(&mut self) {
+        self.assign_pick = None;
+    }
+
+    /// A successful viewport pick: the arm ends and the window names the node it landed on (U229).
+    pub fn assigned(&mut self, material_name: &str, node_name: &str, lang: Lang) {
+        self.assign_pick = None;
+        self.informed(Message::MaterialAssignDone.with(lang, [material_name, node_name]));
     }
 
     /// The 3D preview's current view, so the shell traces the same camera the window draws.
@@ -1184,6 +1320,7 @@ impl MaterialWindow {
         if flags.dirty {
             self.notice = None;
             self.status = None;
+            self.assign_pick = None;
         }
     }
 }
@@ -1226,6 +1363,47 @@ pub fn show(
     {
         window.editing = None;
     }
+    if let Some(id) = window.assign_pick {
+        let valid = window.assign_material(library).is_some();
+        if !valid {
+            window.assign_pick = None;
+        } else {
+            let name = window
+                .editing
+                .as_ref()
+                .filter(|editing| editing.id == id)
+                .map(|editing| editing.name.clone())
+                .or_else(|| library.get(id).map(|record| record.name().to_owned()))
+                .unwrap_or_default();
+            let mut cancel = false;
+            egui::Area::new(Id::unique("material.assign_hint"))
+                .order(egui::Order::Foreground)
+                .anchor(Align2::CENTER_TOP, egui::vec2(0.0, 72.0))
+                .show(ctx, |ui| {
+                    egui::Frame::new()
+                        .fill(theme::panel(ui))
+                        .stroke(Stroke::new(1.0, theme::line(ui)))
+                        .corner_radius(egui::CornerRadius::same(theme::RADIUS))
+                        .inner_margin(egui::Margin::same(8))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(Message::MaterialAssignArmed.with(lang, [name])).strong());
+                                if ui
+                                    .button(Message::Cancel.text(lang))
+                                    .on_hover_text(Message::MaterialAssignCancelHint.text(lang))
+                                    .clicked()
+                                {
+                                    cancel = true;
+                                }
+                            });
+                        });
+                });
+            if cancel {
+                window.assign_pick = None;
+            }
+            return None;
+        }
+    }
     if let Node::Material(id) = window.selection
         && window.editing.as_ref().is_none_or(|editing| editing.id != id)
         && library.get(id).is_none()
@@ -1234,7 +1412,7 @@ pub fn show(
     }
     let mut open = true;
     let mut act = None;
-    Window::new(Message::MaterialsTitle.text(lang))
+    let shown = Window::new(Message::MaterialsTitle.text(lang))
         .id(Id::unique("material_window"))
         .order(egui::Order::Foreground)
         .open(&mut open)
@@ -1303,6 +1481,7 @@ pub fn show(
                 );
             });
         });
+    window.last_rect = shown.as_ref().map(|shown| shown.response.rect);
     window.open = open;
     if !window.open {
         window.textures.clear();
@@ -1427,9 +1606,27 @@ fn tree_pane(ui: &mut Ui, window: &mut MaterialWindow, library: &Catalog, used: 
         Tab::Procedural => Message::MaterialsProceduralSearch.text(lang),
     };
     ui.add(egui::TextEdit::singleline(&mut window.filter).hint_text(search_hint).desired_width(f32::INFINITY));
+    if window.tab == Tab::Materials {
+        let toggle = ui
+            .add(
+                egui::Button::new(RichText::new(Message::MaterialsSceneFilter.text(lang)).small())
+                    .selected(window.scene_only)
+                    .min_size(egui::vec2(ui.available_width(), ROW_HEIGHT)),
+            )
+            .on_hover_text(Message::MaterialsSceneFilterHint.text(lang));
+        if toggle.clicked() {
+            window.scene_only = !window.scene_only;
+            window.notice = None;
+        }
+    }
     let needle = window.filter.trim().to_lowercase();
     let matching = match window.tab {
-        Tab::Materials => library.records().filter(|record| matches_record(record, &needle)).count(),
+        Tab::Materials => library
+            .records()
+            .filter(|record| {
+                matches_record(record, &needle) && (!window.scene_only || used.scene.contains(&record.id()))
+            })
+            .count(),
         Tab::Textures => library.texture_assets().iter().filter(|asset| texture_matches(asset, &needle)).count(),
         Tab::Procedural => {
             procedural_entries(library, lang).iter().filter(|entry| procedural_matches(entry, &needle)).count()
@@ -1445,8 +1642,15 @@ fn tree_pane(ui: &mut Ui, window: &mut MaterialWindow, library: &Catalog, used: 
     ui.label(RichText::new(count_line).small().color(theme::text_dim(ui)));
     if library.is_empty() && window.tab == Tab::Materials {
         ui.label(RichText::new(Message::MaterialsEmpty.text(lang)).color(theme::text_dim(ui)));
+    } else if window.tab == Tab::Materials && window.scene_only && used.scene.is_empty() {
+        ui.label(RichText::new(Message::MaterialsSceneEmpty.text(lang)).small().color(theme::text_dim(ui)));
     } else if matching == 0 {
-        ui.label(RichText::new(Message::MaterialPickerNoMatch.text(lang)).small().color(theme::text_dim(ui)));
+        let empty = if window.tab == Tab::Materials && window.scene_only {
+            Message::MaterialsSceneNoMatch
+        } else {
+            Message::MaterialPickerNoMatch
+        };
+        ui.label(RichText::new(empty.text(lang)).small().color(theme::text_dim(ui)));
     }
     if window.tab == Tab::Procedural {
         let entries = procedural_entries(library, lang);
@@ -1485,7 +1689,7 @@ fn tree_pane(ui: &mut Ui, window: &mut MaterialWindow, library: &Catalog, used: 
             }
         });
         if direction != 0 {
-            let nodes = flatten_material_tree(window, library, &needle);
+            let nodes = flatten_material_tree(window, library, &needle, used);
             if !nodes.is_empty() {
                 let current = nodes.iter().position(|node| *node == window.selection);
                 let index = match current {
@@ -1534,10 +1738,13 @@ fn tree_pane(ui: &mut Ui, window: &mut MaterialWindow, library: &Catalog, used: 
             let index = info.index();
             let records: Vec<&Material> = library
                 .records_of(index)
-                .filter(|record| tree_needle.is_empty() || matches_record(record, tree_needle))
+                .filter(|record| {
+                    (tree_needle.is_empty() || matches_record(record, tree_needle))
+                        && (!window.scene_only || used.scene.contains(&record.id()))
+                })
                 .collect();
-            let folders = folders_of(library, index, &records);
-            if !tree_needle.is_empty() && records.is_empty() && folders.is_empty() {
+            let folders = folders_of(library, index, &records, !window.scene_only);
+            if (!tree_needle.is_empty() || window.scene_only) && records.is_empty() && folders.is_empty() {
                 continue;
             }
             library_node(ui, window, library, info, &records, &folders, tree_needle, used, lang, act);
@@ -1552,7 +1759,7 @@ struct MaterialDrag {
 }
 
 /// The visible tree rows in drawing order, used by the keyboard arrows (U205).
-fn flatten_material_tree(window: &MaterialWindow, library: &Catalog, needle: &str) -> Vec<Node> {
+fn flatten_material_tree(window: &MaterialWindow, library: &Catalog, needle: &str, used: &Use) -> Vec<Node> {
     fn push_folder(
         out: &mut Vec<Node>,
         window: &MaterialWindow,
@@ -1582,10 +1789,13 @@ fn flatten_material_tree(window: &MaterialWindow, library: &Catalog, needle: &st
         let index = info.index();
         let records: Vec<&Material> = library
             .records_of(index)
-            .filter(|record| tree_needle.is_empty() || matches_record(record, tree_needle))
+            .filter(|record| {
+                (tree_needle.is_empty() || matches_record(record, tree_needle))
+                    && (!window.scene_only || used.scene.contains(&record.id()))
+            })
             .collect();
-        let folders = folders_of(library, index, &records);
-        if !tree_needle.is_empty() && records.is_empty() && folders.is_empty() {
+        let folders = folders_of(library, index, &records, !window.scene_only);
+        if (!tree_needle.is_empty() || window.scene_only) && records.is_empty() && folders.is_empty() {
             continue;
         }
         out.push(Node::Library(index));
@@ -1709,6 +1919,7 @@ fn creation_controls(ui: &mut Ui, window: &mut MaterialWindow, library: &Catalog
     let mut open = window.create_open;
     let mut chosen: Option<MaterialKind> = None;
     let mut import_texture = false;
+    let mut generate_texture = false;
     egui::Popup::from_response(&anchor)
         .id(Id::unique("material.create_menu"))
         .open_bool(&mut open)
@@ -1742,10 +1953,14 @@ fn creation_controls(ui: &mut Ui, window: &mut MaterialWindow, library: &Catalog
                 if button.on_hover_text(Message::MaterialsCreateTextureHint.text(lang)).clicked() {
                     import_texture = true;
                 }
+                let generate = ui.button(Message::MaterialsGenerateTexture.text(lang));
+                if generate.on_hover_text(Message::MaterialsGenerateTextureHint.text(lang)).clicked() {
+                    generate_texture = true;
+                }
             }
             Tab::Procedural => {}
         });
-    window.create_open = open && chosen.is_none() && !import_texture;
+    window.create_open = open && chosen.is_none() && !import_texture && !generate_texture;
     if let Some(kind) = chosen {
         window.create_open = false;
         let Some(id) = library.next_id() else {
@@ -1765,6 +1980,14 @@ fn creation_controls(ui: &mut Ui, window: &mut MaterialWindow, library: &Catalog
     if import_texture {
         window.create_open = false;
         *act = Some(Act::ImportTexture);
+    }
+    if generate_texture {
+        window.create_open = false;
+        window.generator_open = true;
+        window.texture_rename_open = false;
+        if window.generator.target.trim().is_empty() {
+            window.generator.target = format!("{}.png", window.generator.family.default_name());
+        }
     }
 
     let selected = window.selection.clone();
@@ -2032,7 +2255,7 @@ fn matches_record(record: &Material, needle: &str) -> bool {
 }
 
 /// Every folder path of one source: the library's own list, each record's group and the parents.
-fn folders_of(library: &Catalog, index: usize, records: &[&Material]) -> Vec<String> {
+fn folders_of(library: &Catalog, index: usize, records: &[&Material], include_empty: bool) -> Vec<String> {
     let mut set: BTreeSet<String> = BTreeSet::new();
     let mut insert = |folder: &str| {
         let mut prefix = String::new();
@@ -2047,8 +2270,10 @@ fn folders_of(library: &Catalog, index: usize, records: &[&Material]) -> Vec<Str
             set.insert(prefix.clone());
         }
     };
-    for folder in library.folders_of(index) {
-        insert(folder);
+    if include_empty {
+        for folder in library.folders_of(index) {
+            insert(folder);
+        }
     }
     for record in records {
         if let Some(group) = record.group() {
@@ -2267,6 +2492,7 @@ fn select_node(window: &mut MaterialWindow, node: Node, lang: Lang) {
     if window.selection == node {
         return;
     }
+    window.assign_pick = None;
     if window.dirty {
         window.notice = Some(Message::MaterialUnsaved.text(lang).to_owned());
         return;
@@ -2285,6 +2511,7 @@ fn open_record(window: &mut MaterialWindow, library: &Catalog, record: &Material
     if window.selection == Node::Material(id) {
         return;
     }
+    window.assign_pick = None;
     if window.dirty {
         window.notice = Some(Message::MaterialUnsaved.text(lang).to_owned());
         return;
@@ -3533,6 +3760,23 @@ fn record_settings(
                 window.notice = None;
             }
         }
+        let can_assign = !window.dirty && !flags.dirty && !editing.fresh && library.get(editing.id).is_some();
+        let assigning = window.assign_pick == Some(editing.id);
+        let assign_hint = if !can_assign {
+            Message::MaterialUnsaved
+        } else if assigning {
+            Message::MaterialAssignCancelHint
+        } else {
+            Message::MaterialAssignHint
+        };
+        let assign =
+            ui.add_enabled(can_assign, egui::Button::new(Message::MaterialAssign.text(lang)).selected(assigning));
+        let assign = crate::icons::hinted(assign, assign_hint.text(lang), can_assign);
+        if assign.clicked() {
+            window.assign_pick = if assigning { None } else { Some(editing.id) };
+            window.notice = None;
+            window.status = None;
+        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = theme::STEP * 2.0;
             let delete_hint = if can_delete { Message::MaterialDeleteHint } else { Message::RefusalMaterialReadOnly };
@@ -4258,6 +4502,26 @@ fn surface_base_card(ui: &mut Ui, flags: &mut Flags, lang: Lang, editing: &mut E
                     );
                 });
                 ui.end_row();
+                let can_disperse = enabled && editing.transmission > 0.0;
+                if can_disperse {
+                    row_label(ui, lang, Message::MaterialDispersion);
+                } else {
+                    row_label_hint(ui, lang, Message::MaterialDispersion, Message::MaterialDispersionHint);
+                }
+                ui.horizontal(|ui| {
+                    let response = number_enabled(
+                        ui,
+                        &mut editing.dispersion,
+                        0.0..=MAX_DISPERSION,
+                        Message::MaterialDispersionUnit.text(lang),
+                        can_disperse,
+                    );
+                    if response.changed() {
+                        flags.typed(ui);
+                    }
+                });
+                ui.end_row();
+                field_row(ui, flags, lang, Message::MaterialAnisotropy, &mut editing.anisotropy, 0.0..=1.0, "");
                 field_row(ui, flags, lang, Message::MaterialSpecular, &mut editing.specular, 0.0..=1.0, "");
                 field_row(ui, flags, lang, Message::MaterialBump, &mut editing.bump, 0.0..=1.0, "");
                 field_row(ui, flags, lang, Message::MaterialSheen, &mut editing.sheen, 0.0..=1.0, "");
@@ -4272,6 +4536,26 @@ fn surface_base_card(ui: &mut Ui, flags: &mut Flags, lang: Lang, editing: &mut E
                 );
                 row_label(ui, lang, Message::MaterialSheenTint);
                 ui.horizontal(|ui| colour_row(ui, flags, lang, &mut editing.sheen_tint, 0.0..=1.0, enabled));
+                ui.end_row();
+                let can_scatter = enabled && editing.subsurface > 0.0;
+                field_row(ui, flags, lang, Message::MaterialSubsurface, &mut editing.subsurface, 0.0..=1.0, "");
+                if can_scatter {
+                    row_label(ui, lang, Message::MaterialSubsurfaceRadius);
+                } else {
+                    row_label_hint(ui, lang, Message::MaterialSubsurfaceRadius, Message::MaterialSubsurfaceRadiusHint);
+                }
+                ui.horizontal(|ui| {
+                    let field = Scrub::new(&mut editing.subsurface_radius_mm)
+                        .decimals(1)
+                        .speed(1.0)
+                        .range(0.0..=MAX_SUBSURFACE_RADIUS.millimetres_f64())
+                        .width(FIELD_WIDTH)
+                        .unit("mm");
+                    let response = ui.add_enabled(can_scatter, field);
+                    if response.changed() {
+                        flags.typed(ui);
+                    }
+                });
                 ui.end_row();
             });
         });
@@ -4350,6 +4634,14 @@ fn surface_coat_card(ui: &mut Ui, flags: &mut Flags, lang: Lang, editing: &mut E
                 field_row(ui, flags, lang, Message::MaterialCoatIor, &mut editing.coat_ior, 1.0..=MAX_IOR, "");
                 row_label(ui, lang, Message::MaterialCoatTint);
                 ui.horizontal(|ui| colour_row(ui, flags, lang, &mut editing.coat_tint, 0.0..=1.0, enabled));
+                ui.end_row();
+                row_label_hint(ui, lang, Message::MaterialCoatAnisotropy, Message::MaterialCoatAnisotropyHint);
+                ui.horizontal(|ui| {
+                    let response = number_enabled(ui, &mut editing.coat_anisotropy, 0.0..=1.0, "", enabled);
+                    if response.changed() {
+                        flags.typed(ui);
+                    }
+                });
                 ui.end_row();
             });
         });
@@ -5018,7 +5310,11 @@ fn preview_pane(
     });
     if textures_tab {
         egui::ScrollArea::vertical().id_salt("material.texture_inspector").auto_shrink([false, false]).show(ui, |ui| {
-            texture_preview(ui, window, library, texture, act, lang);
+            if window.generator_open {
+                texture_generator_form(ui, window, library, act, lang);
+            } else {
+                texture_preview(ui, window, library, texture, act, lang);
+            }
         });
         return;
     }
@@ -5213,6 +5509,380 @@ fn preview_pane(
             window.exposure = exposure;
         }
     });
+}
+
+/// The readable label of one procedural texture family.
+fn texture_family_label(family: TextureFamily, lang: Lang) -> &'static str {
+    match family {
+        TextureFamily::Wood => Message::MaterialsGenerateFamilyWood.text(lang),
+        TextureFamily::Parquet => Message::MaterialsGenerateFamilyParquet.text(lang),
+        TextureFamily::Laminate => Message::MaterialsGenerateFamilyLaminate.text(lang),
+        TextureFamily::Marble => Message::MaterialsGenerateFamilyMarble.text(lang),
+        TextureFamily::Ceramic => Message::MaterialsGenerateFamilyCeramic.text(lang),
+        TextureFamily::Fruit => Message::MaterialsGenerateFamilyFruit.text(lang),
+    }
+}
+
+/// The procedural texture generator form in the Textures inspector (Y30): one primary Generate
+/// action, Cancel, and the family-dependent rows disabled in place with their reason.
+fn texture_generator_form(
+    ui: &mut Ui,
+    window: &mut MaterialWindow,
+    library: &Catalog,
+    act: &mut Option<Act>,
+    lang: Lang,
+) {
+    let mut draft = window.generator.clone();
+    let attach_target = window
+        .editing
+        .as_ref()
+        .filter(|editing| editing.kind == MaterialKind::Surface && editing.editable && !editing.fresh)
+        .map(|editing| (editing.id, editing.name.clone()));
+    let attachable = attach_target.is_some() && !window.dirty;
+    let attach_reason =
+        if attach_target.is_none() { Message::MaterialsGenerateAttachReason } else { Message::MaterialUnsaved };
+    if !attachable {
+        draft.attach = false;
+    }
+    let has_workspace = library.sources().any(|info| *info.kind() == LibraryKind::Workspace);
+    let mut cancel_clicked = false;
+    ui.horizontal(|ui| {
+        ui.add(egui::Label::new(RichText::new(Message::MaterialsGenerateHeading.text(lang)).strong()).truncate());
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.button(Message::Cancel.text(lang)).clicked() {
+                cancel_clicked = true;
+            }
+        });
+    });
+    if cancel_clicked {
+        window.generator_open = false;
+        return;
+    }
+    let field_width = 176.0;
+    let numeric_width = 60.0;
+    let wood = draft.family == TextureFamily::Wood;
+    let boards = matches!(draft.family, TextureFamily::Parquet | TextureFamily::Laminate);
+    let ceramic = draft.family == TextureFamily::Ceramic;
+    egui::Grid::new("material.generator").num_columns(2).spacing([theme::STEP * 2.0, theme::STEP]).show(ui, |ui| {
+        row_label(ui, lang, Message::MaterialsGenerateFamily);
+        let mut chosen_family = None;
+        egui::ComboBox::from_id_salt("material.generator_family")
+            .selected_text(texture_family_label(draft.family, lang))
+            .width(field_width)
+            .show_ui(ui, |ui| {
+                for family in TextureFamily::ALL {
+                    if ui.selectable_label(draft.family == family, texture_family_label(family, lang)).clicked()
+                        && draft.family != family
+                    {
+                        chosen_family = Some(family);
+                    }
+                }
+            });
+        if let Some(family) = chosen_family {
+            let previous_stem = format!("{}.png", draft.family.default_name());
+            let palette = family.default_palette();
+            draft.family = family;
+            draft.palette_base = palette[0];
+            draft.palette_accent = palette[palette.len() - 1];
+            if draft.target.trim().is_empty() || draft.target.trim() == previous_stem {
+                draft.target = format!("{}.png", family.default_name());
+            }
+        }
+        ui.end_row();
+
+        row_label(ui, lang, Message::MaterialsGenerateName);
+        ui.add(
+            egui::TextEdit::singleline(&mut draft.target)
+                .hint_text(Message::MaterialsGenerateNameHint.text(lang))
+                .desired_width(field_width),
+        );
+        ui.end_row();
+
+        row_label(ui, lang, Message::MaterialsGenerateWidth);
+        ui.horizontal(|ui| {
+            let field = Scrub::new(&mut draft.width_px)
+                .decimals(0)
+                .speed(1.0)
+                .range(f64::from(materials::MIN_TEXTURE_SIDE)..=f64::from(materials::MAX_TEXTURE_SIDE))
+                .width(numeric_width)
+                .unit("px");
+            ui.add(field);
+        });
+        ui.end_row();
+
+        row_label(ui, lang, Message::MaterialsGenerateHeight);
+        ui.horizontal(|ui| {
+            let field = Scrub::new(&mut draft.height_px)
+                .decimals(0)
+                .speed(1.0)
+                .range(f64::from(materials::MIN_TEXTURE_SIDE)..=f64::from(materials::MAX_TEXTURE_SIDE))
+                .width(numeric_width)
+                .unit("px");
+            ui.add(field);
+        });
+        ui.end_row();
+
+        row_label(ui, lang, Message::MaterialsGenerateTileWidth);
+        ui.horizontal(|ui| {
+            let field = Scrub::new(&mut draft.tile_width_mm)
+                .decimals(1)
+                .speed(1.0)
+                .range(10.0..=6000.0)
+                .width(numeric_width)
+                .unit("mm");
+            ui.add(field);
+        });
+        ui.end_row();
+
+        row_label(ui, lang, Message::MaterialsGenerateTileHeight);
+        ui.horizontal(|ui| {
+            let field = Scrub::new(&mut draft.tile_height_mm)
+                .decimals(1)
+                .speed(1.0)
+                .range(10.0..=6000.0)
+                .width(numeric_width)
+                .unit("mm");
+            ui.add(field);
+        });
+        ui.end_row();
+
+        row_label(ui, lang, Message::MaterialsGenerateRepeat);
+        ui.horizontal(|ui| {
+            let field = Scrub::new(&mut draft.repeat)
+                .decimals(0)
+                .speed(0.1)
+                .range(f64::from(materials::MIN_REPEAT)..=f64::from(materials::MAX_REPEAT))
+                .width(numeric_width);
+            ui.add(field);
+        });
+        ui.end_row();
+
+        row_label(ui, lang, Message::MaterialsGenerateSeed);
+        let seed_field = ui
+            .add(
+                egui::TextEdit::singleline(&mut draft.seed_text)
+                    .hint_text(Message::MaterialsGenerateSeedHint.text(lang))
+                    .desired_width(field_width),
+            )
+            .on_hover_text(Message::MaterialsGenerateSeedHint.text(lang));
+        let _ = seed_field;
+        ui.end_row();
+
+        row_label(ui, lang, Message::MaterialsGenerateColour);
+        let base_response = ui.add(ColorPickerButton { rgb: &mut draft.palette_base });
+        let _ = base_response.on_hover_text(Message::MaterialColorPicker.text(lang));
+        ui.end_row();
+
+        row_label(ui, lang, Message::MaterialsGenerateAccent);
+        let accent_response = ui.add(ColorPickerButton { rgb: &mut draft.palette_accent });
+        let _ = accent_response.on_hover_text(Message::MaterialColorPicker.text(lang));
+        ui.end_row();
+
+        let wood_reason = Message::MaterialsGenerateWoodOnly.text(lang);
+        row_label(ui, lang, Message::MaterialsGenerateKnots);
+        ui.horizontal(|ui| {
+            let field = Scrub::new(&mut draft.knot_frequency)
+                .decimals(0)
+                .speed(1.0)
+                .range(0.0..=f64::from(materials::MAX_KNOT_FREQUENCY))
+                .width(numeric_width);
+            let response = ui.add_enabled(wood, field);
+            if !wood {
+                response.on_disabled_hover_text(wood_reason);
+            }
+        });
+        ui.end_row();
+
+        row_label(ui, lang, Message::MaterialsGenerateKnotScatter);
+        ui.horizontal(|ui| {
+            let field = Scrub::new(&mut draft.knot_scatter_percent)
+                .decimals(0)
+                .speed(1.0)
+                .range(0.0..=100.0)
+                .width(numeric_width)
+                .unit("%");
+            let response = ui.add_enabled(wood, field);
+            if !wood {
+                response.on_disabled_hover_text(wood_reason);
+            }
+        });
+        ui.end_row();
+
+        row_label(ui, lang, Message::MaterialsGenerateKnotSize);
+        ui.horizontal(|ui| {
+            let field = Scrub::new(&mut draft.knot_size_mm)
+                .decimals(1)
+                .speed(1.0)
+                .range(2.0..=500.0)
+                .width(numeric_width)
+                .unit("mm");
+            let response = ui.add_enabled(wood, field);
+            if !wood {
+                response.on_disabled_hover_text(wood_reason);
+            }
+        });
+        ui.end_row();
+
+        let boards_reason = Message::MaterialsGenerateBoardsOnly.text(lang);
+        row_label(ui, lang, Message::MaterialsGeneratePlankAngle);
+        ui.horizontal(|ui| {
+            let field = Scrub::new(&mut draft.plank_angle_deg)
+                .decimals(1)
+                .speed(1.0)
+                .range(0.0..=359.9)
+                .width(numeric_width)
+                .unit("°");
+            let response = ui.add_enabled(boards, field);
+            if !boards {
+                response.on_disabled_hover_text(boards_reason);
+            }
+        });
+        ui.end_row();
+
+        row_label(ui, lang, Message::MaterialsGeneratePlankWidth);
+        ui.horizontal(|ui| {
+            let field = Scrub::new(&mut draft.plank_width_mm)
+                .decimals(1)
+                .speed(1.0)
+                .range(10.0..=1000.0)
+                .width(numeric_width)
+                .unit("mm");
+            let response = ui.add_enabled(boards, field);
+            if !boards {
+                response.on_disabled_hover_text(boards_reason);
+            }
+        });
+        ui.end_row();
+
+        row_label(ui, lang, Message::MaterialsGeneratePlankLength);
+        ui.horizontal(|ui| {
+            let field = Scrub::new(&mut draft.plank_length_mm)
+                .decimals(1)
+                .speed(1.0)
+                .range(50.0..=6000.0)
+                .width(numeric_width)
+                .unit("mm");
+            let response = ui.add_enabled(boards, field);
+            if !boards {
+                response.on_disabled_hover_text(boards_reason);
+            }
+        });
+        ui.end_row();
+
+        let ceramic_reason = Message::MaterialsGenerateCeramicOnly.text(lang);
+        row_label(ui, lang, Message::MaterialsGenerateGrout);
+        ui.horizontal(|ui| {
+            let field = Scrub::new(&mut draft.grout_mm)
+                .decimals(1)
+                .speed(0.1)
+                .range(0.5..=20.0)
+                .width(numeric_width)
+                .unit("mm");
+            let response = ui.add_enabled(ceramic, field);
+            if !ceramic {
+                response.on_disabled_hover_text(ceramic_reason);
+            }
+        });
+        ui.end_row();
+
+        row_label(ui, lang, Message::MaterialsGenerateAttach);
+        let attach = ui.add_enabled(
+            attachable,
+            egui::Checkbox::new(&mut draft.attach, Message::MaterialsGenerateAttach.text(lang)),
+        );
+        let attach = if attachable {
+            attach.on_hover_text(Message::MaterialsGenerateAttachHint.text(lang))
+        } else {
+            attach.on_disabled_hover_text(attach_reason.text(lang))
+        };
+        let _ = attach;
+        ui.end_row();
+
+        row_label(ui, lang, Message::MaterialsGenerateDirection);
+        ui.horizontal(|ui| {
+            let field = Scrub::new(&mut draft.direction_deg)
+                .decimals(1)
+                .speed(1.0)
+                .range(0.0..=359.9)
+                .width(numeric_width)
+                .unit("°");
+            let enabled = attachable && draft.attach;
+            let response = ui.add_enabled(enabled, field);
+            if !enabled {
+                let reason = if attachable { Message::MaterialsGenerateAttachReason } else { attach_reason };
+                response.on_disabled_hover_text(reason.text(lang));
+            }
+        });
+        ui.end_row();
+    });
+    ui.add_space(theme::STEP);
+    let name_ready = !draft.target.trim().is_empty();
+    let can_generate = name_ready && has_workspace;
+    let disabled_reason = if !name_ready {
+        Some(Message::MaterialsGenerateNameReason)
+    } else if !has_workspace {
+        Some(Message::MaterialsGenerateNoWorkshop)
+    } else {
+        None
+    };
+    let mut generate_clicked = false;
+    ui.horizontal(|ui| {
+        let button = ui.add_enabled(can_generate, egui::Button::new(Message::MaterialsGenerateConfirm.text(lang)));
+        let button = match disabled_reason {
+            Some(reason) => button.on_disabled_hover_text(reason.text(lang)),
+            None => button,
+        };
+        if button.clicked() {
+            generate_clicked = true;
+        }
+        if ui.button(Message::Cancel.text(lang)).clicked() {
+            cancel_clicked = true;
+        }
+    });
+    if cancel_clicked {
+        window.generator_open = false;
+        return;
+    }
+    if generate_clicked {
+        match draft.seed_text.trim().parse::<u64>() {
+            Ok(seed) => {
+                let settings = TextureSettings {
+                    family: draft.family,
+                    width: draft.width_px.round().clamp(0.0, f64::from(u32::MAX)) as u32,
+                    height: draft.height_px.round().clamp(0.0, f64::from(u32::MAX)) as u32,
+                    tile_width: mm_length(draft.tile_width_mm),
+                    tile_height: mm_length(draft.tile_height_mm),
+                    repeat: draft.repeat.round().clamp(0.0, f64::from(u32::MAX)) as u32,
+                    seed,
+                    palette: Some(vec![draft.palette_base, draft.palette_accent]),
+                    knot_frequency: draft.knot_frequency.round().clamp(0.0, f64::from(u32::MAX)) as u32,
+                    knot_scatter: (draft.knot_scatter_percent / 100.0).clamp(0.0, 1.0) as f32,
+                    knot_size: mm_length(draft.knot_size_mm),
+                    plank_angle: Degrees::from_millidegrees((draft.plank_angle_deg * 1000.0).round() as i64),
+                    plank_width: mm_length(draft.plank_width_mm),
+                    plank_length: mm_length(draft.plank_length_mm),
+                    grout: mm_length(draft.grout_mm),
+                };
+                let material = if draft.attach { attach_target.as_ref().map(|(id, _)| *id) } else { None };
+                let direction = if draft.attach {
+                    Some(Degrees::from_millidegrees((draft.direction_deg * 1000.0).round() as i64))
+                } else {
+                    None
+                };
+                *act = Some(Act::GenerateTexture {
+                    target: draft.target.trim().to_owned(),
+                    settings,
+                    material,
+                    direction,
+                });
+                window.generator_open = false;
+            }
+            Err(_) => {
+                window.refused(Message::MaterialsGenerateSeedInvalid.text(lang));
+            }
+        }
+    }
+    window.generator = draft;
 }
 
 /// The Textures tab's inspector: the selected texture's picture in the colour space its slot
@@ -5725,6 +6395,10 @@ struct Editing {
     sheen_roughness: f32,
     sheen_tint: [f32; 3],
     bump: f32,
+    subsurface: f32,
+    subsurface_radius_mm: f64,
+    anisotropy: f32,
+    dispersion: f32,
     decor: bool,
     picture: String,
     tile_width_mm: f64,
@@ -5748,6 +6422,7 @@ struct Editing {
     gloss: f32,
     coat_ior: f32,
     coat_tint: [f32; 3],
+    coat_anisotropy: f32,
 }
 
 impl Editing {
@@ -5791,6 +6466,10 @@ impl Editing {
             sheen_roughness: 0.5,
             sheen_tint: [1.0; 3],
             bump: 0.0,
+            subsurface: 0.0,
+            subsurface_radius_mm: 1.0,
+            anisotropy: 0.0,
+            dispersion: 0.0,
             decor: false,
             picture: String::new(),
             tile_width_mm: f64::from(DEFAULT_COVERS_MM),
@@ -5813,6 +6492,7 @@ impl Editing {
             gloss: 70.0,
             coat_ior: Coat::IOR,
             coat_tint: [1.0; 3],
+            coat_anisotropy: 0.0,
         }
     }
 
@@ -5858,6 +6538,12 @@ impl Editing {
             sheen_roughness: base.map_or(0.5, Base::sheen_roughness),
             sheen_tint: base.map_or([1.0; 3], Base::sheen_tint),
             bump: base.map_or(0.0, Base::bump),
+            subsurface: base.map_or(0.0, Base::subsurface),
+            subsurface_radius_mm: base
+                .map_or(materials::DEFAULT_SUBSURFACE_RADIUS, Base::subsurface_radius)
+                .millimetres_f64(),
+            anisotropy: base.map_or(0.0, Base::anisotropy),
+            dispersion: base.map_or(0.0, Base::dispersion),
             decor: decor.is_some(),
             picture: decor.map_or_else(String::new, |decor| decor.picture().to_owned()),
             tile_width_mm: decor.map_or(f64::from(DEFAULT_COVERS_MM), |decor| mm(decor.width())),
@@ -5886,6 +6572,7 @@ impl Editing {
             gloss: coat.map_or(70.0, Coat::gloss),
             coat_ior: coat.map_or(Coat::IOR, Coat::ior),
             coat_tint: coat.map_or([1.0; 3], Coat::tint),
+            coat_anisotropy: coat.map_or(0.0, Coat::anisotropy),
         }
     }
 
@@ -5921,7 +6608,17 @@ impl Editing {
             .with_specular(self.specular)?
             .with_emission(self.emission, self.emission_strength)?
             .with_sheen(self.sheen, self.sheen_roughness, self.sheen_tint)?
-            .with_bump(self.bump)?;
+            .with_bump(self.bump)?
+            .with_subsurface(self.subsurface)?
+            .with_anisotropy(self.anisotropy)?
+            .with_dispersion(self.dispersion)?;
+            let radius = length_of_millimetres(self.subsurface_radius_mm).ok_or(MaterialError::LengthField {
+                field: "base subsurface radius",
+                value: (self.subsurface_radius_mm * 1_000.0).round().clamp(0.0, f64::from(i32::MAX)) as i64,
+                min: 0,
+                max: MAX_SUBSURFACE_RADIUS.micrometres(),
+            })?;
+            built = built.with_subsurface_radius(radius)?;
             if self.roughness_noise {
                 let scale = length_of_millimetres(self.roughness_scale_mm)
                     .ok_or(MaterialError::Covers { covers: Length::ZERO })?;
@@ -5954,7 +6651,11 @@ impl Editing {
             None
         };
         let coat = if self.coat {
-            Some(Coat::new(self.weight, self.gloss, self.coat_ior)?.with_tint(self.coat_tint)?)
+            Some(
+                Coat::new(self.weight, self.gloss, self.coat_ior)?
+                    .with_tint(self.coat_tint)?
+                    .with_anisotropy(self.coat_anisotropy)?,
+            )
         } else {
             None
         };
@@ -6336,6 +7037,59 @@ mod tests {
         assert_eq!(fields.fibre, FibreAxis::Height);
         let rebuilt = fields.record().expect("the fields describe the record they came from");
         assert_eq!(rebuilt, record, "a record the window opened and wrote back is the same record");
+    }
+
+    #[test]
+    fn the_finish_channels_round_trip_and_draw_in_the_surface_and_coat_cards() {
+        let mut fields = editing();
+        fields.subsurface = 0.4;
+        fields.subsurface_radius_mm = 3.5;
+        fields.anisotropy = 0.6;
+        fields.transmission = 0.8;
+        fields.dispersion = 0.05;
+        fields.coat = true;
+        fields.coat_anisotropy = 0.3;
+        let record = fields.record().expect("the finish channels make a valid record");
+        let base = record.base().expect("a base");
+        assert_eq!(base.subsurface(), 0.4);
+        assert_eq!(base.subsurface_radius().micrometres(), 3_500);
+        assert_eq!(base.anisotropy(), 0.6);
+        assert_eq!(base.dispersion(), 0.05);
+        assert_eq!(record.coat().map(Coat::anisotropy), Some(0.3));
+        let rebuilt = Editing::of(&record, true);
+        assert_eq!(rebuilt.subsurface, 0.4);
+        assert!((rebuilt.subsurface_radius_mm - 3.5).abs() < 1.0e-9);
+        assert_eq!(rebuilt.anisotropy, 0.6);
+        assert_eq!(rebuilt.dispersion, 0.05);
+        assert_eq!(rebuilt.coat_anisotropy, 0.3);
+        assert_eq!(rebuilt.record().expect("the rebuilt fields save the same record"), record);
+
+        let mut fields = rebuilt;
+        fields.transmission = 0.0;
+        let context = egui::Context::default();
+        crate::set_language(&context, Lang::En);
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(700.0, 700.0));
+        let mut texts = Vec::new();
+        for _ in 0..2 {
+            let output = context.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let mut flags = Flags::default();
+                    surface_base_card(ui, &mut flags, Lang::En, &mut fields);
+                    surface_coat_card(ui, &mut flags, Lang::En, &mut fields);
+                });
+            });
+            texts = drawn_texts(&output.shapes);
+            output.drop_without_applying_deltas();
+        }
+        for label in [
+            Message::MaterialSubsurface.text(Lang::En),
+            Message::MaterialSubsurfaceRadius.text(Lang::En),
+            Message::MaterialAnisotropy.text(Lang::En),
+            Message::MaterialDispersion.text(Lang::En),
+            Message::MaterialCoatAnisotropy.text(Lang::En),
+        ] {
+            assert!(texts.iter().any(|text| text == label), "`{label}` is drawn: {texts:?}");
+        }
     }
 
     #[test]
@@ -8412,5 +9166,256 @@ mod tests {
             "dropping Oak on Paint2 emits the move: {:?}",
             dropped.act
         );
+    }
+
+    #[test]
+    fn the_generator_form_opens_from_the_textures_menu_switches_family_and_emits_generate() {
+        let (store, library) = texture_library("material-window-generator");
+        let record = library.get(id(1)).cloned().expect("the Oak board record");
+        let mut window = MaterialWindow::new();
+        window.open();
+        window.tab = Tab::Textures;
+        window.select(&record);
+        let context = test_context(Lang::En);
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(1200.0, 900.0));
+        for _ in 0..2 {
+            let _ = show_frame(&context, &mut window, &library, screen, Vec::new());
+        }
+        let shot = show_frame(&context, &mut window, &library, screen, Vec::new());
+        let create = shot
+            .texts
+            .iter()
+            .find(|(_, text)| text.starts_with("Create asset"))
+            .map(|(rect, _)| rect.center())
+            .expect("the Create asset button is drawn");
+        let _ = click_at(&context, &mut window, &library, screen, create);
+        let menu = show_frame(&context, &mut window, &library, screen, Vec::new());
+        let generate = menu
+            .rect(Message::MaterialsGenerateTexture.text(Lang::En))
+            .expect("the Textures menu offers Generate texture…")
+            .center();
+        let opened = click_at(&context, &mut window, &library, screen, generate);
+        assert!(window.generator_open(), "the generator form opens in the inspector");
+        assert!(opened.drew(Message::MaterialsGenerateHeading.text(Lang::En)));
+        assert!(opened.drew(Message::MaterialsGenerateFamily.text(Lang::En)));
+        assert!(opened.drew(Message::MaterialsGenerateKnots.text(Lang::En)));
+        assert!(opened.drew(Message::MaterialsGeneratePlankAngle.text(Lang::En)));
+        assert!(opened.drew(Message::MaterialsGenerateGrout.text(Lang::En)));
+
+        // The form fits the narrowest window in both languages without drawing outside it.
+        for lang in Lang::ALL {
+            let context = test_context(lang);
+            let mut narrow = MaterialWindow::new();
+            narrow.open();
+            narrow.tab = Tab::Textures;
+            narrow.generator_open = true;
+            narrow.select(&record);
+            let small = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(MIN_WIDTH, MIN_HEIGHT));
+            for _ in 0..2 {
+                let _ = show_frame(&context, &mut narrow, &library, small, Vec::new());
+            }
+            let shot = show_frame(&context, &mut narrow, &library, small, Vec::new());
+            assert!(shot.drew(Message::MaterialsGenerateHeading.text(lang)), "the form draws in {lang:?}");
+            for (rect, text) in &shot.texts {
+                assert!(
+                    rect.min.x >= small.left() - 0.5
+                        && rect.max.x <= small.right() + 0.5
+                        && rect.min.y >= small.top() - 0.5
+                        && rect.max.y <= small.bottom() + 0.5,
+                    "generator text `{text}` fits the minimum window in {lang:?}: {rect:?}"
+                );
+            }
+        }
+        // Switching the family to Ceramic updates the palette and default name in place.
+        let _ = show_frame(&context, &mut window, &library, screen, Vec::new());
+        let form_shot = show_frame(&context, &mut window, &library, screen, Vec::new());
+        let wood = form_shot
+            .rect(Message::MaterialsGenerateFamilyWood.text(Lang::En))
+            .unwrap_or_else(|| panic!("the family picker shows Wood: {:?}", form_shot.texts))
+            .center();
+        let _ = click_at(&context, &mut window, &library, screen, wood);
+        let opened = show_frame(&context, &mut window, &library, screen, Vec::new());
+        let ceramic = opened
+            .rect(Message::MaterialsGenerateFamilyCeramic.text(Lang::En))
+            .expect("the picker lists Ceramic")
+            .center();
+        let after = click_at(&context, &mut window, &library, screen, ceramic);
+        assert!(window.generator.family == TextureFamily::Ceramic, "the family changes in place");
+        assert_eq!(window.generator.target, "ceramic.png", "the default name follows the family");
+        assert!(after.drew(Message::MaterialsGenerateGrout.text(Lang::En)));
+
+        // Generate emits the shared operation request with the form's numbers.
+        let act = click_window_text(&context, &mut window, &library, Message::MaterialsGenerateConfirm.text(Lang::En));
+        let Some(Act::GenerateTexture { target, settings, material, direction }) = act else {
+            panic!("Generate emits one GenerateTexture act: {act:?}");
+        };
+        assert_eq!(target, "ceramic.png");
+        assert_eq!(settings.family, TextureFamily::Ceramic);
+        assert_eq!((settings.width, settings.height), (512, 512));
+        assert_eq!(settings.tile_width, Length::from_millimetres(600).expect("a length"));
+        assert_eq!(settings.repeat, 1);
+        assert_eq!(settings.seed, 1);
+        assert_eq!(settings.palette.as_ref().map(Vec::len), Some(2), "the two colour wells travel as the palette");
+        assert_eq!((material, direction), (None, None), "attach starts off");
+        assert!(!window.generator_open(), "the form closes after Generate");
+
+        // With a Surface selected, ticking Attach as decor sends its id and the grain direction.
+        window.generator_open = true;
+        window.generator.family = TextureFamily::Wood;
+        window.generator.attach = true;
+        window.generator.direction_deg = 45.0;
+        let act = click_window_text(&context, &mut window, &library, Message::MaterialsGenerateConfirm.text(Lang::En));
+        let Some(Act::GenerateTexture { material, direction, settings, .. }) = act else {
+            panic!("Generate with attach emits the act: {act:?}");
+        };
+        assert_eq!(material, Some(id(1)));
+        assert_eq!(direction, Some(units::Degrees::from_millidegrees(45_000)));
+        assert_eq!(settings.family, TextureFamily::Wood);
+        let _ = store;
+    }
+
+    #[test]
+    fn assigning_a_material_arms_hides_the_window_and_cancels_without_a_write() {
+        let context = test_context(Lang::En);
+        let oak = material_with_group();
+        let library = Catalog::from(Library::new([oak]).expect("one record"));
+        let mut window = MaterialWindow::new();
+        window.open();
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(1200.0, 900.0));
+        for _ in 0..2 {
+            let _ = show_frame(&context, &mut window, &library, screen, Vec::new());
+        }
+        let id = window.editing().expect("a record is open");
+        let shot = show_frame(&context, &mut window, &library, screen, Vec::new());
+        assert!(shot.drew(Message::MaterialAssign.text(Lang::En)), "the action row offers Assign to object");
+
+        let _ = click_control_at(&context, &mut window, &library, screen, Message::MaterialAssign.text(Lang::En));
+        assert_eq!(window.assign_armed(), Some(id), "the press arms the pick for the open record");
+        assert_eq!(window.assign_material(&library), Some(id), "the shell may arm the record in the viewport");
+        let _ = show_frame(&context, &mut window, &library, screen, Vec::new());
+        let hint = show_frame(&context, &mut window, &library, screen, Vec::new());
+        assert!(
+            hint.drew(&Message::MaterialAssignArmed.with(Lang::En, ["Oak"])),
+            "the hidden window shows the pick hint: {:?}",
+            hint.texts
+        );
+        assert!(
+            !hint.drew(Message::MaterialAssign.text(Lang::En)),
+            "the material window itself is hidden while picking"
+        );
+
+        let _ = click_control_at(&context, &mut window, &library, screen, Message::Cancel.text(Lang::En));
+        assert_eq!(window.assign_armed(), None, "Cancel disarms the pick");
+        let back = show_frame(&context, &mut window, &library, screen, Vec::new());
+        assert!(back.drew(Message::MaterialAssign.text(Lang::En)), "the material window is back");
+
+        // A dirty draft cannot arm: the saved record would not be the one on screen.
+        window.dirty = true;
+        assert_eq!(window.assign_material(&library), None);
+        let dirty = show_frame(&context, &mut window, &library, screen, Vec::new());
+        assert!(dirty.drew(Message::MaterialAssign.text(Lang::En)), "the disabled button is still drawn");
+        assert_eq!(window.assign_armed(), None);
+        window.dirty = false;
+
+        // A standard or external record is read-only in the editor but assignable by id.
+        let standard = Catalog::standard().expect("the standard library");
+        let standard_id = standard.records().next().expect("a standard record").id();
+        window.select(standard.records().next().expect("a standard record"));
+        window.assign_pick = Some(standard_id);
+        assert_eq!(window.assign_material(&standard), Some(standard_id), "read-only records assign by id");
+    }
+
+    #[test]
+    fn scene_materials_filter_combines_with_search_and_explains_both_empty_cases() {
+        let context = test_context(Lang::En);
+        let oak = material_with_group();
+        let gold = Material::of_base(id(2), "Gold", Base::matte([1.0, 0.766, 0.336]).expect("a metal"))
+            .expect("a record")
+            .with_group("Metal")
+            .expect("a group");
+        let library = Catalog::from(Library::new([oak, gold]).expect("two records"));
+        let oak_id = id(1);
+        let gold_id = id(2);
+        let used = Use { scene: BTreeSet::from([oak_id]), ..Use::default() };
+        let mut window = MaterialWindow::new();
+        window.open();
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(1200.0, 900.0));
+
+        let frame = |context: &egui::Context, window: &mut MaterialWindow, events: Vec<egui::Event>| {
+            let mut act = None;
+            let output =
+                context.run_pass(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ctx| {
+                    act = show(ctx, window, &library, &used, None, None);
+                });
+            let texts = visible_text_rects(&output.shapes);
+            output.drop_without_applying_deltas();
+            (act, Shot { act: None, texts })
+        };
+        for _ in 0..2 {
+            let _ = frame(&context, &mut window, Vec::new());
+        }
+        let before = frame(&context, &mut window, Vec::new()).1;
+        assert!(before.drew("Oak") && before.drew("Gold"), "the unfiltered tree lists both: {:?}", before.texts);
+        assert!(before.drew("Wood (1)") && before.drew("Metal (1)"), "both folders are listed");
+
+        // Toggle the filter: only the scene's Oak remains, and the Metal folder is hidden.
+        let toggle = before
+            .rect(Message::MaterialsSceneFilter.text(Lang::En))
+            .expect("the tree offers the Scene materials filter")
+            .center();
+        for events in [
+            vec![egui::Event::PointerMoved(toggle)],
+            vec![egui::Event::PointerButton {
+                pos: toggle,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            vec![egui::Event::PointerButton {
+                pos: toggle,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        ] {
+            let _ = frame(&context, &mut window, events);
+        }
+        assert!(window.scene_only(), "the button toggles the scene filter");
+        let filtered = frame(&context, &mut window, Vec::new()).1;
+        assert!(filtered.drew("Oak"), "the scene's material is listed: {:?}", filtered.texts);
+        assert!(!filtered.drew("Gold"), "a record the scene does not use is hidden");
+        assert!(filtered.drew("Wood (1)"), "a folder with a used record stays");
+        assert!(!filtered.drew("Metal (1)"), "a folder with no used record is hidden");
+        assert!(filtered.drew("1 material"), "the count follows the filter: {:?}", filtered.texts);
+
+        // Search combines with the filter: a scene record matches, another record does not.
+        window.filter = "oak".to_owned();
+        let matched = frame(&context, &mut window, Vec::new()).1;
+        assert!(matched.drew("Oak"), "search and scene filter agree on Oak");
+        window.filter = "gold".to_owned();
+        let none = frame(&context, &mut window, Vec::new()).1;
+        assert!(!none.drew("Gold"), "Gold is outside the scene filter: {:?}", none.texts);
+        assert!(none.drew("0 materials"), "the filtered count is zero: {:?}", none.texts);
+        assert!(
+            none.drew(Message::MaterialsSceneNoMatch.text(Lang::En)),
+            "a search matching no scene record says so: {:?}",
+            none.texts
+        );
+
+        // An active scene that uses no material has its own sentence.
+        window.filter.clear();
+        window.scene_only = true;
+        let empty_used = Use::default();
+        let output = context.run_pass(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ctx| {
+            let _ = show(ctx, &mut window, &library, &empty_used, None, None);
+        });
+        let texts = visible_text_rects(&output.shapes);
+        output.drop_without_applying_deltas();
+        assert!(
+            texts.iter().any(|(_, text)| text == Message::MaterialsSceneEmpty.text(Lang::En)),
+            "an empty scene explains the filter: {:?}",
+            texts.iter().map(|(_, text)| text).collect::<Vec<_>>()
+        );
+        let _ = (oak_id, gold_id);
     }
 }

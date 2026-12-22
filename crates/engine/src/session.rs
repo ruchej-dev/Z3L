@@ -3,12 +3,13 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use catalog::Catalogue;
+use catalog::{Catalogue, InteriorLibrary};
 use geom::Contact;
 use materials::Catalog;
 use model::{
-    BandingSpec, ClassCode, DerivedHoles, EdgeBanding, EdgeBevel, Geometry, Id, ItemId, PanelGeometry,
-    PanelNominalSize, PanelOutline, PanelTrims, Placement, Project, ProjectError, WorkshopProfile,
+    BandingSpec, ClassCode, DerivedHoles, EdgeBanding, EdgeBevel, Geometry, Id, ItemId, MaterialRef, PanelGeometry,
+    PanelMaterialDefaults, PanelNominalSize, PanelOutline, PanelTrims, Placement, Project, ProjectError,
+    WorkshopProfile,
 };
 use param::EdgeBandProfile;
 use serde::Serialize;
@@ -20,6 +21,7 @@ use crate::batch::{self, BatchEffect, BatchOptions, BatchReport, BatchStep};
 use crate::commands::{CommandError, CommandOutcome, CommandRegistry};
 use crate::diagnostics::{PanelDiagnostic, RecordMaterialGap, diagnose_panel, record_material_gaps};
 use crate::no_contact::NoContact;
+use crate::no_shapes::NoShapes;
 use crate::panel_cmds::{CREATE_ID as PANEL_CREATE_ID, PanelCreate};
 use crate::parts::{InstanceResolve, PartSource, Resolve};
 use crate::preview::Preview;
@@ -152,6 +154,10 @@ pub struct Session {
     dirty: bool,
     /// The workshop's catalogue, shared with every tab of the window: a reload swaps one `Arc`.
     catalogue: Arc<Catalogue>,
+    /// The workspace's interior asset library, shared like the catalogue (N45).
+    interior: Arc<InteriorLibrary>,
+    /// How often the shell installed a newer interior asset library.
+    interior_version: u64,
     /// How often the shell installed a newer catalogue. The catalogue is not the document, so a
     /// reload moves no document revision; the frame follows this counter instead
     /// (`docs/domain/nomenclature.md` §13).
@@ -179,6 +185,8 @@ pub struct Session {
     /// installed keeps the world-box reading, which is what the document did before the port existed
     /// (ADR 0179).
     contact: Arc<dyn Contact>,
+    /// The provider that builds the real surface of a panel or constructive body (H4, ADR 0365).
+    shapes: Arc<dyn model::ShapeProvider>,
     /// The geometry kernel service, installed by the shell like the contact adapter.
     ///
     /// A baked mesh is cut through it, because applying a step to one is a kernel operation and no
@@ -192,6 +200,11 @@ pub struct Session {
     /// sheet. The shell seeds it from the workspace settings (J12); a session born without one uses
     /// the record's defaults.
     profile: WorkshopProfile,
+    /// The scene's factory material defaults for newly created panels (U225, ADR 0391).
+    ///
+    /// Seeded from the scene file's `settings.panel` by the shell; never a workspace setting, so two
+    /// scenes can be built from different boards. A session born without one selects nothing.
+    panel_defaults: PanelMaterialDefaults,
     /// The one product the user is working in, or `None` while every product is closed.
     ///
     /// Openness is view state per session (ADR 0098, ADR 0029): it is opened and closed by a view
@@ -256,6 +269,8 @@ impl Session {
             dirty: false,
             catalogue: catalogue.into(),
             directory_version: 0,
+            interior: Arc::new(InteriorLibrary::empty()),
+            interior_version: 0,
             materials: Arc::new(Catalog::default()),
             materials_version: 0,
             edit: None,
@@ -263,8 +278,10 @@ impl Session {
             preview: Preview::new(),
             instances: InstanceResolve::default(),
             contact: Arc::new(NoContact),
+            shapes: Arc::new(NoShapes),
             mesh_boolean: Arc::new(param::NoMeshBoolean),
             profile: WorkshopProfile::default(),
+            panel_defaults: PanelMaterialDefaults::default(),
             active_product: None,
             agent: AgentMode::Build,
         }
@@ -282,6 +299,17 @@ impl Session {
     /// The contact adapter this session measures a body with.
     pub fn contact(&self) -> &dyn Contact {
         &*self.contact
+    }
+
+    /// The same session, measuring panel and constructive bodies by their real surface.
+    pub fn with_shapes(mut self, shapes: Arc<dyn model::ShapeProvider>) -> Self {
+        self.shapes = shapes;
+        self
+    }
+
+    /// The shape provider this session measures a panel or constructive body with.
+    pub fn shapes(&self) -> &dyn model::ShapeProvider {
+        &*self.shapes
     }
 
     /// The same session, cutting baked bodies with the service the shell built.
@@ -327,7 +355,48 @@ impl Session {
     /// instance's contents calls it too. The walk is cached, so an untouched scene costs one
     /// comparison and no read (`docs/domain/document.md` §4 step 13).
     pub fn resolve_instances(&mut self) -> &Resolve {
-        self.instances.resolve(&self.project, &self.catalogue, self.directory_version)
+        self.instances.resolve_with_interior(
+            &self.project,
+            &self.catalogue,
+            &self.interior,
+            self.directory_version,
+            self.interior_version,
+        )
+    }
+
+    /// The contact plane set a catalogue record's part document root carries, or the one an interior
+    /// asset's record states, when it is readable.
+    pub fn part_contact_planes(&mut self, item: model::ItemId) -> Option<model::ContactPlanes> {
+        self.instances.contact_planes_of(item, &self.catalogue, &self.interior)
+    }
+
+    /// The workspace's interior asset library, as the last reload left it.
+    pub fn interior(&self) -> &InteriorLibrary {
+        &self.interior
+    }
+
+    /// The interior asset library as the one value every tab shares.
+    pub fn interior_shared(&self) -> Arc<InteriorLibrary> {
+        Arc::clone(&self.interior)
+    }
+
+    /// How often a newer interior asset library was installed.
+    pub const fn interior_version(&self) -> u64 {
+        self.interior_version
+    }
+
+    /// The same session reading `interior` instead of the empty library.
+    pub fn with_interior(mut self, interior: impl Into<Arc<InteriorLibrary>>) -> Self {
+        self.interior = interior.into();
+        self
+    }
+
+    /// Installs a newer snapshot of the interior asset library: workspace data, never a document
+    /// write, so no revision, no undo entry and no saved marker moves.
+    pub fn set_interior(&mut self, interior: Arc<InteriorLibrary>) {
+        self.interior = interior;
+        self.interior_version = self.interior_version.wrapping_add(1);
+        self.preview.clear();
     }
 
     /// What the last resolve answered, without resolving anything.
@@ -351,6 +420,33 @@ impl Session {
         self
     }
 
+    /// The scene's factory material defaults for newly created panels (U225, ADR 0391).
+    pub fn panel_defaults(&self) -> &PanelMaterialDefaults {
+        &self.panel_defaults
+    }
+
+    /// Replaces the scene's panel material defaults: a scene setting changes, no revision and no
+    /// undo entry.
+    pub fn set_panel_defaults(&mut self, defaults: PanelMaterialDefaults) {
+        self.panel_defaults = defaults;
+    }
+
+    /// The board a newly created panel takes: the scene's configured board when the catalogue still
+    /// holds it, otherwise the first board in catalogue id order, so creation is always deterministic.
+    pub fn default_panel_board(&self) -> Option<catalog::BoardView> {
+        crate::panel_cmds::default_panel_board(&self.catalogue, &self.panel_defaults)
+    }
+
+    /// The edge band a newly created rectangle panel takes, when the configured record still exists.
+    pub fn default_panel_edge(&self) -> Option<catalog::BandingView> {
+        crate::panel_cmds::default_panel_edge(&self.catalogue, &self.panel_defaults)
+    }
+
+    /// The render finish a newly created panel takes, when the configured record still exists.
+    pub fn default_panel_finish(&self) -> Option<MaterialRef> {
+        crate::panel_cmds::default_panel_finish(&self.materials, &self.panel_defaults)
+    }
+
     /// The mistakes the rules can prove, in the report's stable order, writing nothing.
     ///
     /// The pass reads the document, the catalogue, the profile and the contact adapter the session
@@ -358,7 +454,7 @@ impl Session {
     /// (ADR 0191). It is a derivation like [`Session::panel_diagnostics`]: no revision moves and the
     /// history never sees it.
     pub fn inspect(&self) -> Vec<crate::inspect::Finding> {
-        crate::inspect::inspect(&self.project, &self.catalogue, &self.profile, &*self.contact)
+        crate::inspect::inspect(&self.project, &self.catalogue, &self.profile, &*self.contact, &*self.shapes)
     }
 
     /// The one open product, or `None` when every product is closed (ADR 0098).
@@ -801,15 +897,20 @@ impl Session {
         if reads_instances {
             self.resolve_instances();
         }
-        let Session { project, catalogue, instances, contact, mesh_boolean, profile, .. } = self;
+        let Session { project, catalogue, interior, instances, contact, shapes, mesh_boolean, profile, .. } = self;
         let deps = crate::commands::Deps {
             catalogue,
+            interior,
             instances: reads_instances.then(|| instances.answer()),
             contact: &**contact,
+            shapes: &**shapes,
             mesh_boolean: &**mesh_boolean,
             profile,
+            panel_defaults: &self.panel_defaults,
+            materials: &self.materials,
         };
         let outcome = spec.run(project, &deps, params)?;
+        project.sync_arrays()?;
         self.follow_created_product(&outcome);
         Ok(outcome)
     }
@@ -951,6 +1052,9 @@ impl Session {
                 outline: outline.clone(),
                 bevels: bevels.clone(),
                 trims,
+                bend: None,
+                edge_band: None,
+                finish: None,
             };
             steps.push(BatchStep::new(PANEL_CREATE_ID, encoded(&create)?));
         }
@@ -987,14 +1091,18 @@ impl Session {
             dirty: self.dirty,
             catalogue: Arc::clone(&self.catalogue),
             directory_version: self.directory_version,
+            interior: Arc::clone(&self.interior),
+            interior_version: self.interior_version,
             materials: Arc::clone(&self.materials),
             materials_version: self.materials_version,
             edit: None,
             next_scope: self.next_scope,
             profile: WorkshopProfile::default(),
+            panel_defaults: self.panel_defaults,
             preview: Preview::new(),
             instances: InstanceResolve::with_source(self.instances.source_shared()),
             contact: Arc::clone(&self.contact),
+            shapes: Arc::clone(&self.shapes),
             mesh_boolean: Arc::clone(&self.mesh_boolean),
             active_product: self.active_product,
             agent: self.agent,
@@ -1054,12 +1162,17 @@ impl Session {
         let mut working = self.project.clone();
         let deps = crate::commands::Deps {
             catalogue: &self.catalogue,
+            interior: &self.interior,
             instances: reads_instances.then(|| self.instances.answer()),
             contact: &*self.contact,
+            shapes: &*self.shapes,
             mesh_boolean: &*self.mesh_boolean,
             profile: &self.profile,
+            panel_defaults: &self.panel_defaults,
+            materials: &self.materials,
         };
         let outcome = spec.run(&mut working, &deps, params)?;
+        working.sync_arrays()?;
         let previous = std::mem::replace(&mut self.project, working);
         self.follow_created_product(&outcome);
         Ok((outcome, previous))
@@ -1128,9 +1241,9 @@ mod tests {
     use model::{
         Appearance, ClassCode, Constructive, Contour, ContourSegmentId, CornerFeatureKind, Cutout, CutoutDepth,
         CutoutShape, DecorMapping, EdgeId, Envelope, FaceSide, FrameAnchor, Geometry, GeometryKind, Id, Level,
-        MachiningAnchor, MachiningParams, MaterialRef, Mesh, PanelBend, PanelContourError, PanelNominalSize,
-        PanelOutline, Path, PivotLocal, Placement, ProjectError, PropertyValue, RectCorner, RectEdge, Revision,
-        SYSTEM_CLASS, SegmentSource, StructuralKind, Turns, VertexId,
+        MachiningAnchor, MachiningParams, MaterialRef, Mesh, PanelContourError, PanelNominalSize, PanelOutline, Path,
+        PivotLocal, Placement, ProjectError, PropertyValue, RectCorner, RectEdge, Revision, SYSTEM_CLASS,
+        SegmentSource, StructuralKind, Turns, VertexId,
     };
     use testkit::{
         sample_band_thickness, sample_band_width, sample_blind_depth, sample_catalog, sample_cutout_rect,
@@ -1206,6 +1319,9 @@ mod tests {
             outline: None,
             bevels: Vec::new(),
             trims: model::PanelTrims::ZERO,
+            bend: None,
+            edge_band: None,
+            finish: None,
         }
     }
 
@@ -1435,6 +1551,9 @@ mod tests {
             outline: Some(PanelOutline::Contour { contour: ring.clone() }),
             bevels: Vec::new(),
             trims: model::PanelTrims::ZERO,
+            bend: None,
+            edge_band: None,
+            finish: None,
         };
         let params = json_params(&request);
         let before = session.project().revision();
@@ -1490,6 +1609,9 @@ mod tests {
             outline: Some(PanelOutline::Contour { contour: ring }),
             bevels: vec![bevel],
             trims: model::PanelTrims::ZERO,
+            bend: None,
+            edge_band: None,
+            finish: None,
         };
         let before = session.project().revision();
 
@@ -1531,6 +1653,9 @@ mod tests {
             outline: Some(PanelOutline::Rect { corner_features: vec![feature], edge_bows: Vec::new() }),
             bevels: Vec::new(),
             trims: model::PanelTrims::ZERO,
+            bend: None,
+            edge_band: None,
+            finish: None,
         };
         let before = session.project().revision();
         let id = session
@@ -1578,6 +1703,9 @@ mod tests {
             outline: Some(PanelOutline::Rect { corner_features: features, edge_bows: Vec::new() }),
             bevels: Vec::new(),
             trims: model::PanelTrims::ZERO,
+            bend: None,
+            edge_band: None,
+            finish: None,
         };
         let before = session.project().revision();
         assert!(session.dispatch("panel.create", &json_params(&request)).is_err(), "the cut leaves no edge");
@@ -3026,6 +3154,9 @@ mod tests {
             outline: Some(PanelOutline::Contour { contour: ring }),
             bevels: Vec::new(),
             trims: model::PanelTrims::ZERO,
+            bend: None,
+            edge_band: None,
+            finish: None,
         };
         let panel_id = session
             .dispatch("panel.create", &json_params(&create))
@@ -5326,74 +5457,99 @@ mod tests {
     }
 
     #[test]
-    fn the_panel_bend_commands_are_one_undo_each_and_keep_the_developed_size() {
-        let mut session = sample_session();
-        let panel_id = Id::new(2).expect("the shelf");
+    fn the_bend_operation_applies_edits_and_clears_on_a_panel_in_one_undo_each() {
+        let mut session = product_session();
+        let parent = session.active_product().expect("the open product");
         let millimetres = |value: i64| Length::from_millimetres(value).expect("a length");
-        let developed = session.project().panel(panel_id).expect("panel").nominal_size().length();
-        let wall =
-            PanelBend::wall(millimetres(200), Degrees::from_millidegrees(90_000), millimetres(150)).expect("wall");
+        let wall = model::BentForm::Wall {
+            leg_a: millimetres(200),
+            leg_b: millimetres(200),
+            angle: Degrees::from_millidegrees(90_000),
+            radius: millimetres(150),
+            width: millimetres(500),
+            symmetric: true,
+            axis: model::BendAxis::Y,
+            concave: false,
+        };
         let registry = CommandRegistry::new();
-        let spec = registry.get("panel.bend.set").expect("panel.bend.set is registered");
+        let create_spec = registry.get("panel.create").expect("panel.create is registered");
+        let create = PanelCreate {
+            parent,
+            name: "Bent side".to_owned(),
+            nominal_size: wall.nominal_size().expect("size"),
+            material: sample_material_id(),
+            kind: model::PanelType::Shelf,
+            placement: Placement::IDENTITY,
+            class: None,
+            outline: None,
+            bevels: Vec::new(),
+            trims: model::PanelTrims::ZERO,
+            bend: Some(wall),
+            edge_band: None,
+            finish: None,
+        };
         let before = session.project().revision();
-        assert!(spec.enabled(&session, &json_params(&PanelBendSet { panel: panel_id, bend: wall })));
-        let outcome = session
-            .dispatch("panel.bend.set", &json_params(&PanelBendSet { panel: panel_id, bend: wall }))
-            .expect("bend the shelf");
-        assert_eq!(outcome, CommandOutcome::changed());
-        assert_eq!(session.project().revision().get(), before.get() + 1, "one revision for the bend");
-        let panel = session.project().panel(panel_id).expect("panel");
+        assert!(create_spec.enabled(&session, &json_params(&create)));
+        let id = session
+            .dispatch("panel.create", &json_params(&create))
+            .expect("create the bent panel")
+            .created_id()
+            .expect("a created id");
+        assert_eq!(session.project().revision().get(), before.get() + 1, "one revision for the create");
+        let panel = session.project().panel(id).expect("the panel is one entity");
         assert_eq!(panel.bend(), Some(wall));
-        assert_eq!(panel.nominal_size().length(), developed, "the developed flat length is preserved");
-        assert_eq!(panel.geometry_with_fallbacks().expect("geometry").core_length(), developed);
+        assert_eq!(panel.nominal_size(), wall.nominal_size().expect("size"));
+        assert_eq!(session.project().class(id).and_then(|class| class.slug()), Some("bent-panel"));
 
-        // Editing the radius is one undo entry that restores the earlier wall.
-        let wider =
-            PanelBend::wall(millimetres(200), Degrees::from_millidegrees(90_000), millimetres(180)).expect("wall");
-        session
-            .dispatch("panel.bend.set", &json_params(&PanelBendSet { panel: panel_id, bend: wider }))
-            .expect("edit the radius");
-        assert_eq!(session.project().panel(panel_id).expect("panel").bend(), Some(wider));
+        // Editing the form is one undo entry that restores the earlier one.
+        let wider = match wall {
+            model::BentForm::Wall { leg_a, leg_b, angle, width, symmetric, axis, concave, .. } => {
+                model::BentForm::Wall { leg_a, leg_b, angle, radius: millimetres(180), width, symmetric, axis, concave }
+            }
+            other => other,
+        };
+        let set_spec = registry.get("panel.bend.set").expect("panel.bend.set is registered");
+        let edit = PanelBendSet { panel: id, form: wider };
+        assert!(set_spec.enabled(&session, &json_params(&edit)));
+        session.dispatch("panel.bend.set", &json_params(&edit)).expect("edit the radius");
+        assert_eq!(session.project().panel(id).expect("panel").bend(), Some(wider));
         session.undo().expect("one undo for the radius");
-        assert_eq!(session.project().panel(panel_id).expect("panel").bend(), Some(wall));
-        session.undo().expect("one undo for the first bend");
-        assert!(session.project().panel(panel_id).expect("panel").bend().is_none());
+        assert_eq!(session.project().panel(id).expect("panel").bend(), Some(wall));
 
-        // A wall arc takes the sagitta, and editing it is one undo entry too.
-        let arc = PanelBend::arc(millimetres(120)).expect("arc");
-        session
-            .dispatch("panel.bend.set", &json_params(&PanelBendSet { panel: panel_id, bend: arc }))
-            .expect("bend an arc");
-        let deeper = PanelBend::arc(millimetres(150)).expect("deeper arc");
-        session
-            .dispatch("panel.bend.set", &json_params(&PanelBendSet { panel: panel_id, bend: deeper }))
-            .expect("edit the sagitta");
-        assert_eq!(session.project().panel(panel_id).expect("panel").bend(), Some(deeper));
-        session.undo().expect("one undo for the sagitta");
-        assert_eq!(session.project().panel(panel_id).expect("panel").bend(), Some(arc));
+        // Clearing the bend leaves the developed straight panel and is its own undo entry.
+        let clear_spec = registry.get("panel.bend.clear").expect("panel.bend.clear is registered");
+        let clear = PanelBendClear { panel: id };
+        assert!(clear_spec.enabled(&session, &json_params(&clear)));
+        session.dispatch("panel.bend.clear", &json_params(&clear)).expect("clear the bend");
+        assert!(session.project().panel(id).expect("panel").bend().is_none());
+        assert_eq!(session.project().class(id).and_then(|class| class.slug()), None, "the bent class goes too");
+        session.undo().expect("one undo restores the bend");
+        assert_eq!(session.project().panel(id).expect("panel").bend(), Some(wall));
+        session.undo().expect("one undo removes the created panel");
+        assert!(session.project().panel(id).is_none());
 
-        // A sagitta deeper than a semicircle is a named refusal that writes nothing.
-        let too_deep = PanelBend::arc(millimetres(500)).expect("value");
+        // A hostile chord/sagitta is a named refusal that writes nothing.
+        let id = session
+            .dispatch("panel.create", &json_params(&create))
+            .expect("create again")
+            .created_id()
+            .expect("a created id");
+        let too_deep = model::BentForm::Arc {
+            chord: millimetres(200),
+            sagitta: millimetres(120),
+            width: millimetres(500),
+            shift: Length::ZERO,
+            axis: model::BendAxis::Y,
+            concave: false,
+        };
         let before = session.project().revision();
-        assert!(!spec.enabled(&session, &json_params(&PanelBendSet { panel: panel_id, bend: too_deep })));
-        let error = session
-            .dispatch("panel.bend.set", &json_params(&PanelBendSet { panel: panel_id, bend: too_deep }))
-            .expect_err("an impossible arc is refused");
+        let hostile = PanelBendSet { panel: id, form: too_deep };
+        assert!(!set_spec.enabled(&session, &json_params(&hostile)));
+        let error = session.dispatch("panel.bend.set", &json_params(&hostile)).expect_err("refused");
         let message = error.to_string();
-        assert!(message.contains("panel 2") && message.contains("too deep"), "{message}");
+        assert!(message.contains("too deep") && message.contains(&id.to_string()), "{message}");
         assert_eq!(session.project().revision(), before, "a refusal writes nothing");
-        assert_eq!(session.project().panel(panel_id).expect("panel").bend(), Some(arc));
-
-        // Clearing is its own command and one undo entry.
-        let clear = registry.get("panel.bend.clear").expect("panel.bend.clear is registered");
-        assert!(clear.enabled(&session, &json_params(&PanelBendClear { panel: panel_id })));
-        session
-            .dispatch("panel.bend.clear", &json_params(&PanelBendClear { panel: panel_id }))
-            .expect("clear the bend");
-        assert!(session.project().panel(panel_id).expect("panel").bend().is_none());
-        assert!(!clear.enabled(&session, &json_params(&PanelBendClear { panel: panel_id })));
-        session.undo().expect("one undo for the clear");
-        assert_eq!(session.project().panel(panel_id).expect("panel").bend(), Some(arc));
+        assert_eq!(session.project().panel(id).expect("panel").bend(), Some(wall));
     }
 
     #[test]

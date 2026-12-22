@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use geom::DVec3;
 use units::Length;
 
+use super::contact_cutline::{ContactCutoutPlan, strip_contact_cutout_links};
 use crate::frame::children_center;
 use crate::tree::{assign_new_ids, count_nodes, node_height, remap_references};
 use crate::*;
@@ -322,16 +323,7 @@ impl Project {
     /// The root container defines the world frame and cannot be moved. The placement stays relative to
     /// the parent container, so moving a container moves all of its leaves.
     pub fn set_node_placement(&mut self, id: Id, placement: Placement) -> Result<Revision, ProjectError> {
-        if id == self.root.id() {
-            return Err(ProjectError::RootImmutable { id });
-        }
-        let next_revision = self.next_revision()?;
-        let Some(node) = self.node_mut(id) else {
-            return Err(ProjectError::NodeNotFound { id });
-        };
-        node.set_placement(placement);
-        self.revision = next_revision;
-        Ok(next_revision)
+        self.set_node_placements(&[(id, placement)])
     }
 
     /// Replaces several node placements at once and bumps the revision once.
@@ -357,13 +349,47 @@ impl Project {
             }
         }
         let next_revision = self.next_revision()?;
+        // A bound item may slide on its host face or turn about its normal, never lift off it; a
+        // host move carries every attached item in the same revision (H3, ADR 0362). A cutline on
+        // the plane rewrites its derived cutout in that same revision (H4, ADR 0365).
+        let mut bindings: Vec<(Id, ContactHost)> = Vec::new();
+        let mut cutouts: Vec<(Id, ContactCutoutPlan)> = Vec::new();
+        for (id, placement) in placements {
+            if let Some(updated) = self.slide_contact_binding(*id, *placement, placements)? {
+                let plane = self
+                    .contact_plane(*id, updated.source_plane())
+                    .ok_or(ContactError::PlaneNotFound { node: *id, plane: updated.source_plane() })?;
+                let plan = self.plan_contact_cutout(&plane, &updated, self.contact_cutout(*id))?;
+                bindings.push((*id, updated));
+                cutouts.push((*id, plan));
+            }
+        }
+        if !cutouts.is_empty() {
+            let mut plans: Vec<ContactCutoutPlan> = cutouts.iter().map(|(_, plan)| plan.clone()).collect();
+            self.reserve_contact_cutout_ids(&mut plans)?;
+            for ((_, slot), reserved) in cutouts.iter_mut().zip(plans) {
+                *slot = reserved;
+            }
+        }
         for (id, placement) in placements {
             let Some(node) = self.node_mut(*id) else {
                 return Err(ProjectError::NodeNotFound { id: *id });
             };
             node.set_placement(*placement);
         }
+        for (id, binding) in bindings {
+            let value = serde_json::to_value(&binding).map_err(|_| ContactError::NonFinite)?;
+            let Some(node) = self.node_mut(id) else {
+                return Err(ProjectError::NodeNotFound { id });
+            };
+            node.properties_mut().insert(SYSTEM_CONTACT_HOST, PropertyValue::structured(value))?;
+        }
+        for (id, plan) in &cutouts {
+            self.apply_contact_cutout(*id, plan)?;
+        }
         self.revision = next_revision;
+        let explicit: Vec<Id> = placements.iter().map(|(id, _)| *id).collect();
+        self.propagate_contact_hosts(&explicit);
         Ok(next_revision)
     }
 
@@ -378,6 +404,8 @@ impl Project {
             return Err(ProjectError::NodeNotFound { id });
         }
         let next_revision = self.next_revision()?;
+        self.clean_removed_contact_cutouts(&[id]);
+        self.detach_hosts_leaving(&[id]);
         if self.detach(id).is_none() {
             return Err(ProjectError::NodeNotFound { id });
         }
@@ -407,6 +435,8 @@ impl Project {
             return Err(ProjectError::NoNodes);
         }
         let next_revision = self.next_revision()?;
+        self.clean_removed_contact_cutouts(&targets);
+        self.detach_hosts_leaving(&targets);
         for id in &targets {
             if self.detach(*id).is_none() {
                 return Err(ProjectError::NodeNotFound { id: *id });
@@ -441,6 +471,7 @@ impl Project {
         let mut map = BTreeMap::new();
         let new_id = assign_new_ids(&mut copy, &mut ids.into_iter(), &mut map)?;
         remap_references(&mut copy, &map);
+        strip_contact_cutout_links(&mut copy);
         // A copied pair carries its joints and a copied board does not: the joint joins the copy only
         // when every panel it names was copied with it (K13, `docs/domain/fasteners.md` §5).
         let drafts = self.copy_connections(&map);
@@ -459,6 +490,110 @@ impl Project {
         self.connections.extend(joints);
         self.revision = next_revision;
         Ok(new_id)
+    }
+
+    /// Checks that `nodes` can be moved into `parent` without changing the tree.
+    ///
+    /// Every listed id must be a node below the root, distinct and present; `parent` must be a
+    /// container and may not be one of the nodes or hang below one; the moved subtrees must stay
+    /// inside [`Project::MAX_ASSEMBLY_DEPTH`], and moving a product into another product is
+    /// refused. The optional index is clamped to the target's child count after the moved nodes
+    /// are taken out, so it needs no range check here.
+    pub fn validate_reparent(&self, nodes: &[Id], parent: Id, _index: Option<usize>) -> Result<(), ProjectError> {
+        if nodes.is_empty() {
+            return Err(ProjectError::NoNodesToReparent);
+        }
+        let root = self.root.id();
+        let mut seen = HashSet::new();
+        for id in nodes {
+            let id = *id;
+            if !seen.insert(id) {
+                return Err(ProjectError::DuplicateNode { id });
+            }
+            if id == root {
+                return Err(ProjectError::RootImmutable { id });
+            }
+            if !self.contains_node(id) {
+                return Err(ProjectError::NodeNotFound { id });
+            }
+        }
+        let targets = self.top_most_nodes(nodes);
+        let Some((parent_depth, _)) = self.container_with_depth(parent) else {
+            return Err(ProjectError::ContainerNotFound { id: parent });
+        };
+        let product_host = self.product_of(parent).is_some();
+        for id in &targets {
+            let id = *id;
+            if self.is_in_subtree(parent, id) {
+                return Err(ProjectError::ReparentIntoDescendant { node: id, parent });
+            }
+            let node = self.node(id).ok_or(ProjectError::NodeNotFound { id })?;
+            let deepest = parent_depth
+                .checked_add(node_height(node))
+                .ok_or(ProjectError::TooDeep { max: Project::MAX_ASSEMBLY_DEPTH })?;
+            if deepest > Project::MAX_ASSEMBLY_DEPTH {
+                return Err(ProjectError::TooDeep { max: Project::MAX_ASSEMBLY_DEPTH });
+            }
+            if product_host && let Some(product) = first_product_in(node) {
+                return Err(ProjectError::ProductInsideProduct { product });
+            }
+        }
+        Ok(())
+    }
+
+    /// Moves `nodes` into `parent` without moving them in the world and bumps the revision once.
+    ///
+    /// The whole batch is one document change: every node's placement is converted from its old
+    /// parent frame to the new one by composing the old parent's world transform and the inverse
+    /// of the new parent's, so no world point moves. Ancestors in the list win over their
+    /// descendants, as in removal; the remaining nodes keep the order they were listed in and are
+    /// inserted at `index` among the target's children after the moved nodes leave (clamped to the
+    /// end when past it). The root cannot move, a container cannot move into itself or a
+    /// descendant, the target must be a container, the depth limit and the product-inside-product
+    /// invariant hold.
+    pub fn reparent_nodes(&mut self, nodes: &[Id], parent: Id, index: Option<usize>) -> Result<Revision, ProjectError> {
+        self.validate_reparent(nodes, parent, index)?;
+        let targets = self.top_most_nodes(nodes);
+        let new_parent_world = self.world_placement(parent).ok_or(ProjectError::PlacementCompose { id: parent })?;
+        let inverse = new_parent_world.inverse().map_err(|_| ProjectError::PlacementCompose { id: parent })?;
+        let mut moved_placements: Vec<(Id, Placement)> = Vec::with_capacity(targets.len());
+        for id in &targets {
+            let id = *id;
+            let old_parent = self.parent_of(id).ok_or(ProjectError::NodeNotFound { id })?;
+            if old_parent == parent {
+                continue;
+            }
+            let old_local = self.node(id).ok_or(ProjectError::NodeNotFound { id })?.placement();
+            let old_parent_world =
+                self.world_placement(old_parent).ok_or(ProjectError::PlacementCompose { id: old_parent })?;
+            let world =
+                Placement::compose(old_parent_world, old_local).map_err(|_| ProjectError::PlacementCompose { id })?;
+            let local = Placement::compose(inverse, world).map_err(|_| ProjectError::PlacementCompose { id })?;
+            moved_placements.push((id, local));
+        }
+        let next_revision = self.next_revision()?;
+        let mut detached = Vec::with_capacity(targets.len());
+        for id in &targets {
+            let Some(mut node) = self.detach(*id) else {
+                return Err(ProjectError::NodeNotFound { id: *id });
+            };
+            if let Some((_, placement)) = moved_placements.iter().find(|(moved, _)| moved == id) {
+                node.set_placement(*placement);
+            }
+            detached.push(node);
+        }
+        let base = index.map(|index| {
+            let len = self.container(parent).map_or(0, |container| container.children().len());
+            index.min(len)
+        });
+        for (offset, node) in detached.into_iter().enumerate() {
+            let at = base.map(|base| base.saturating_add(offset));
+            if self.attach(parent, at, node).is_none() {
+                return Err(ProjectError::ContainerNotFound { id: parent });
+            }
+        }
+        self.revision = next_revision;
+        Ok(next_revision)
     }
 
     /// Wraps sibling nodes in one new group and returns the new group id.
@@ -551,7 +686,7 @@ impl Project {
     }
 
     /// Moves a container's children into its parent and removes the container.
-    fn flatten_container(&mut self, container: Container) -> Result<Revision, ProjectError> {
+    pub(crate) fn flatten_container(&mut self, container: Container) -> Result<Revision, ProjectError> {
         let id = container.id();
         let parent_id = self.parent_of(id).ok_or(ProjectError::NodeNotFound { id })?;
         let next_revision = self.next_revision()?;
@@ -579,6 +714,19 @@ impl Project {
         }
         self.revision = next_revision;
         Ok(next_revision)
+    }
+}
+
+/// The first product at or below `node`, when its subtree holds one.
+fn first_product_in(node: &Node) -> Option<Id> {
+    match node {
+        Node::Container(container) => {
+            if container.is_product() {
+                return Some(container.id());
+            }
+            container.children().iter().find_map(first_product_in)
+        }
+        _ => None,
     }
 }
 
@@ -1095,6 +1243,124 @@ mod tests {
         assert_eq!(project.ungroup_group(drawer), Err(ProjectError::NotAComponent { id: drawer }));
         assert_eq!(project.ungroup_group(panel), Err(ProjectError::NotAnOrdinaryContainer { id: panel }));
         assert_eq!(project.ungroup_group(root), Err(ProjectError::RootImmutable { id: root }));
+    }
+
+    #[test]
+    fn reparenting_keeps_world_placement_order_and_undo_state() {
+        let mut project = sample_project();
+        let root = project.root().id();
+        let panel = Id::new(2).expect("panel id");
+        // Give the panel a turned parent frame so converting its placement is not a translation only.
+        let source = project.add_component(root, "Source", Placement::IDENTITY).expect("add source");
+        let target_placement =
+            Placement::new(DVec3::new(100.0, 200.0, 300.0), DQuat::from_rotation_z(0.7)).expect("target placement");
+        let target = project.add_component(root, "Target", target_placement).expect("add target");
+        let panel_placement =
+            Placement::new(DVec3::new(30.0, 40.0, 50.0), DQuat::from_rotation_x(0.3)).expect("panel placement");
+        project.set_node_placement(panel, panel_placement).expect("place panel in source");
+        project.reparent_nodes(&[panel], source, None).expect("put panel in source");
+        let old_world = project.world_placement(panel).expect("panel world before");
+        let old_parent = project.parent_of(panel);
+
+        let moved_revision = project.reparent_nodes(&[panel], target, Some(0)).expect("move panel to target");
+        assert_eq!(moved_revision.get(), project.revision().get());
+        assert_eq!(project.parent_of(panel), Some(target));
+        let target_children = project.container(target).expect("target").children();
+        assert_eq!(target_children.first().map(Node::id), Some(panel), "the index places it first");
+        let new_world = project.world_placement(panel).expect("panel world after");
+        assert!(
+            new_world.same_transform(old_world),
+            "panel after reparent: world was {new_world:?}, expected {old_world:?}"
+        );
+        assert_ne!(old_parent, Some(target));
+
+        // Reordering inside the same parent does not compose a frame and keeps the stored placement.
+        let stored = project.panel(panel).expect("panel").placement();
+        project.reparent_nodes(&[panel], target, None).expect("append to the same parent");
+        assert_eq!(project.panel(panel).expect("panel").placement(), stored);
+        assert_eq!(project.container(target).expect("target").children().last().map(Node::id), Some(panel));
+
+        // Multi-selection keeps input order after the target's existing children.
+        let first = project.add_component(target, "First", Placement::IDENTITY).expect("first child");
+        let second = project.add_component(target, "Second", Placement::IDENTITY).expect("second child");
+        let third = project.add_component(source, "Third", Placement::IDENTITY).expect("third child");
+        project.reparent_nodes(&[second, third], target, Some(1)).expect("move two nodes in one revision");
+        let order: Vec<Id> = project.container(target).expect("target").children().iter().map(Node::id).collect();
+        assert_eq!(order.get(1..3), Some([second, third].as_slice()), "order follows the input list");
+        assert_eq!(order.len(), 4, "target keeps its remaining children");
+        assert_ne!(first, second);
+    }
+
+    #[test]
+    fn reparent_refuses_root_missing_duplicate_cycle_and_a_non_container() {
+        let mut project = sample_project();
+        let root = project.root().id();
+        let panel = Id::new(2).expect("panel id");
+        let drawer = Id::new(3).expect("drawer id");
+        let front = Id::new(4).expect("front id");
+        let nested = project.add_component(drawer, "Inner", Placement::IDENTITY).expect("nested group");
+        let missing = Id::new(99).expect("missing id");
+        let revision = project.revision();
+
+        assert_eq!(project.reparent_nodes(&[], root, None), Err(ProjectError::NoNodesToReparent));
+        assert_eq!(project.reparent_nodes(&[root], drawer, None), Err(ProjectError::RootImmutable { id: root }));
+        assert_eq!(project.reparent_nodes(&[missing], drawer, None), Err(ProjectError::NodeNotFound { id: missing }));
+        assert_eq!(
+            project.reparent_nodes(&[panel, panel], drawer, None),
+            Err(ProjectError::DuplicateNode { id: panel })
+        );
+        assert_eq!(project.reparent_nodes(&[panel], panel, None), Err(ProjectError::ContainerNotFound { id: panel }));
+        assert_eq!(
+            project.reparent_nodes(&[drawer], drawer, None),
+            Err(ProjectError::ReparentIntoDescendant { node: drawer, parent: drawer })
+        );
+        assert_eq!(
+            project.reparent_nodes(&[drawer], nested, None),
+            Err(ProjectError::ReparentIntoDescendant { node: drawer, parent: nested })
+        );
+        assert_eq!(project.reparent_nodes(&[drawer], front, None), Err(ProjectError::ContainerNotFound { id: front }));
+        assert_eq!(
+            project.reparent_nodes(&[drawer], Id::new(998).expect("missing leaf"), None),
+            Err(ProjectError::ContainerNotFound { id: Id::new(998).expect("missing leaf") })
+        );
+        assert_eq!(project.revision(), revision, "a refused reparent writes nothing");
+        assert_eq!(project.parent_of(front), Some(drawer));
+    }
+
+    #[test]
+    fn reparent_refuses_depth_overflow_and_a_product_inside_a_product() {
+        let mut project = sample_project();
+        let root = project.root().id();
+        let source = project.add_component(root, "Source", Placement::IDENTITY).expect("source group");
+        let panel = Id::new(2).expect("panel id");
+        project.reparent_nodes(&[panel], source, None).expect("panel into source");
+        let mut deep = root;
+        for index in 0..62 {
+            deep = project
+                .add_component(deep, format!("Level {index}"), Placement::IDENTITY)
+                .expect("a nested container inside the depth limit");
+        }
+        assert_eq!(
+            project.reparent_nodes(&[source], deep, None),
+            Err(ProjectError::TooDeep { max: Project::MAX_ASSEMBLY_DEPTH })
+        );
+
+        let envelope = || Envelope::new(millimetres(600), millimetres(500), millimetres(720)).expect("envelope");
+        let first = project
+            .add_product(root, "First product", class("10.01.02"), envelope(), Placement::IDENTITY)
+            .expect("first product");
+        let second = project
+            .add_product(root, "Second product", class("10.01.02"), envelope(), Placement::IDENTITY)
+            .expect("second product");
+        assert_eq!(
+            project.reparent_nodes(&[second], first, None),
+            Err(ProjectError::ProductInsideProduct { product: second })
+        );
+        let plain = project.add_component(first, "Inner group", Placement::IDENTITY).expect("inner group");
+        assert_eq!(
+            project.reparent_nodes(&[second], plain, None),
+            Err(ProjectError::ProductInsideProduct { product: second })
+        );
     }
 
     #[test]

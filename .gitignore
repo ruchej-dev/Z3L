@@ -2,3 +2,5 @@
 plan/.lock
 /local
 __pycache__/
+
+.orch/

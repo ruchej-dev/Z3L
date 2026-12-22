@@ -11,8 +11,12 @@ use serde::Serialize;
 
 use crate::tree::{Parents, attach, detach, find_container_mut, find_node_mut, forget_node, index_node};
 
+mod array_cmds;
+mod asset_part;
 mod camera_light_cmds;
 mod connection_cmds;
+mod contact_cmds;
+mod contact_cutline;
 mod contact_shape;
 mod drilling_cmds;
 mod error;
@@ -34,6 +38,7 @@ mod snap;
 mod surface;
 mod wire;
 
+pub use contact_shape::ShapeProvider;
 pub use drilling_cmds::{AxisPanel, DrillingAt};
 pub use error::ProjectError;
 pub use fill::{
@@ -99,7 +104,7 @@ impl Project {
     /// A file with any other number is refused with one readable sentence, older and newer alike:
     /// before the first release the format has no past, so there is no migration and no alias for a
     /// field an earlier layout used (ADR 0096). Bumping this number is the whole procedure.
-    pub const CURRENT_SCHEMA_VERSION: u32 = 58;
+    pub const CURRENT_SCHEMA_VERSION: u32 = 62;
 
     /// Maximum nesting depth of containers, including the root at depth one.
     pub const MAX_ASSEMBLY_DEPTH: u32 = 64;

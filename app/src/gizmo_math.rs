@@ -200,6 +200,8 @@ pub(crate) struct Target<'a> {
     /// The contact adapter the document's rule measures a body with, exactly as the write's guard
     /// asks it: one adapter, so a preview cannot show a place the release refuses (ADR 0179).
     pub(crate) contact: &'a dyn geom::Contact,
+    /// The provider that measures a panel or constructive body by its real face (H4, ADR 0365).
+    pub(crate) shapes: &'a dyn model::ShapeProvider,
     /// The selected nodes, oldest first; the last movable one anchors the gizmo.
     pub(crate) selection: &'a [Id],
     /// The movable nodes the selection grooms to, read once for the whole frame.
@@ -233,6 +235,10 @@ pub(crate) struct Target<'a> {
     /// It travels here rather than as another argument because the gizmo decides what the value
     /// reaches: the free tools read it and the object tools keep the world's frame, whatever it says.
     pub(crate) orientation: Orientation,
+    /// Whether the Move tools consider contact planes (U217).
+    pub(crate) contact_move: bool,
+    /// Whether the Rotate tools consider contact planes (U217).
+    pub(crate) contact_rotate: bool,
 }
 
 /// Which move a translate drag makes.
@@ -315,7 +321,10 @@ impl<'a> Target<'a> {
     /// It is read once, when the drag starts, exactly as the move rule is: the document does not
     /// change while the ring is held, so the preview and the release read one measurement (X88).
     pub(crate) fn rotate_rule(&self) -> Option<model::RotateRule> {
-        self.rotate_kind.measured().then(|| self.project.rotate_rule(self.selection, Some(self.contact))).flatten()
+        self.rotate_kind
+            .measured()
+            .then(|| self.project.rotate_rule_with(self.selection, Some(self.contact), Some(self.shapes)))
+            .flatten()
     }
 
     /// The frame a move handle of this kind draws in, and drags along.
@@ -375,6 +384,7 @@ impl<'a> Target<'a> {
     /// the drawables and the chain follows the drag like a solid does (U131). A light is drawn as its
     /// own glyph and, for a rectangle, as a face and an outline: its id travels too, so a window turns
     /// and moves under the hand instead of waiting for the command that lands on release (U162).
+    /// A camera is a depth-tested wireframe carrying its own id, so its chain travels too (U212).
     pub(crate) fn drawables(&self) -> Vec<Id> {
         let mut drawables = Vec::new();
         for target in self.targets {
@@ -384,6 +394,7 @@ impl<'a> Target<'a> {
             drawables.extend(self.project.geometry_ids_under(target.node).unwrap_or_default());
             drawables.extend(self.project.drilling_ids_under(target.node).unwrap_or_default());
             drawables.extend(self.project.light_ids_under(target.node).unwrap_or_default());
+            drawables.extend(self.project.camera_ids_under(target.node).unwrap_or_default());
         }
         drawables
     }
@@ -462,6 +473,16 @@ pub(crate) struct PlacementChange {
     pub(crate) placement: Placement,
 }
 
+/// A finished drag that jumps a bound item to another host face (H5).
+///
+/// The shell dispatches one `node.contact.place` from this, so the moved placement and the new
+/// binding are written in one revision and one undo entry.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ContactPlaceCommit {
+    /// The one contact-place request the release dispatches.
+    pub(crate) place: engine::NodeContactPlace,
+}
+
 /// The placements a finished drag asks the shell to dispatch.
 ///
 /// A drag on a multi-selection produces one commit with one change per moved node, so the shell
@@ -476,6 +497,9 @@ pub(crate) struct PlacementCommit {
     /// another; the free move and the rotation are the maker's own hand and write what they showed
     /// (ADR 0180).
     pub(crate) measured: bool,
+    /// A host change a carried bound item asked for; when present the shell dispatches this one
+    /// `node.contact.place` instead of the placement batch (H5).
+    pub(crate) contact: Option<ContactPlaceCommit>,
 }
 
 /// Converts a world-space shift into one placement per target, or `None` when nothing moved.
@@ -567,7 +591,7 @@ pub(crate) fn commit_rotation(
 
 /// Packs the changed nodes into a commit, or `None` when a drag ended where it started.
 fn unchanged_or(changes: Vec<PlacementChange>, measured: bool) -> Option<PlacementCommit> {
-    if changes.is_empty() { None } else { Some(PlacementCommit { changes, measured }) }
+    if changes.is_empty() { None } else { Some(PlacementCommit { changes, measured, contact: None }) }
 }
 
 /// Rounds a placement's translation to whole micrometres at the editing boundary.
@@ -597,13 +621,24 @@ pub(crate) enum Preview<'a> {
         /// World-space turn.
         rotation: DQuat,
     },
+    /// Move and turn the listed drawables from one world placement to another (a contact rehost).
+    Rigid {
+        /// Drawables to move.
+        drawables: &'a [Id],
+        /// The node's world placement before the gesture.
+        from: Placement,
+        /// The node's world placement the gesture would commit.
+        to: Placement,
+    },
 }
 
 impl Preview<'_> {
     /// The drawable ids the preview moves.
     pub(crate) fn drawables(&self) -> &[Id] {
         match self {
-            Self::Translation { drawables, .. } | Self::Rotation { drawables, .. } => drawables,
+            Self::Translation { drawables, .. } | Self::Rotation { drawables, .. } | Self::Rigid { drawables, .. } => {
+                drawables
+            }
         }
     }
 
@@ -616,6 +651,9 @@ impl Preview<'_> {
         match self {
             Self::Translation { delta, .. } => point + *delta,
             Self::Rotation { pivot, rotation, .. } => *pivot + *rotation * (point - *pivot),
+            Self::Rigid { from, to, .. } => {
+                from.inverse().map_or(point, |inverse| to.transform_point(inverse.transform_point(point)))
+            }
         }
     }
 
@@ -631,6 +669,11 @@ impl Preview<'_> {
             Self::Rotation { pivot, rotation, .. } => {
                 let translation = *pivot + *rotation * (world.translation() - *pivot);
                 Placement::new(translation, (*rotation * world.rotation()).normalize()).ok()
+            }
+            Self::Rigid { from, to, .. } => {
+                let inverse = from.inverse().ok()?;
+                let relative = Placement::compose(*to, inverse).ok()?;
+                Placement::compose(relative, world).ok()
             }
         }
     }
@@ -652,6 +695,15 @@ pub(crate) enum PreviewKey {
         node: Id,
         /// The accumulated local turn as raw bits.
         angle: u64,
+    },
+    /// A rigid placement preview: node, world translation and rotation bits of the target.
+    Rigid {
+        /// The node being dragged.
+        node: Id,
+        /// `x`, `y`, `z` of the new world translation as raw bits.
+        translation: [u64; 3],
+        /// `x`, `y`, `z`, `w` of the new world rotation as raw bits.
+        rotation: [u64; 4],
     },
     /// A vertex-move preview: the edited object and the local offset in micrometres.
     Vertex {
@@ -723,6 +775,8 @@ pub(crate) enum CarryPlane {
     /// The plane across the one axis the piece may not travel on — the floor for a floor-bound
     /// product, whose height its class keeps.
     Across(Axis),
+    /// A plane across an arbitrary world normal — a bound item's host face plane (H5).
+    Normal(DVec3),
 }
 
 impl CarryPlane {
@@ -743,6 +797,7 @@ impl CarryPlane {
         let normal = match self {
             Self::Camera => camera.forward(),
             Self::Across(axis) => axis.direction(),
+            Self::Normal(normal) => normal,
         };
         plane_point(pointer, viewport, camera, origin, normal)
     }
@@ -1549,6 +1604,7 @@ mod tests {
             camera: Camera::default(),
             project,
             contact: &engine::NoContact,
+            shapes: &engine::NoShapes,
             selection,
             targets: groomed,
             moves: MoveSettings::default(),
@@ -1558,6 +1614,8 @@ mod tests {
             step: Length::ZERO,
             turn: None,
             orientation: Orientation::Global,
+            contact_move: true,
+            contact_rotate: true,
         }
     }
 
@@ -1795,9 +1853,10 @@ mod tests {
         );
         let groomed = move_targets(&project, &[camera]);
         assert_eq!(target(&project, &[camera], &groomed).anchor(), Some(camera));
-        assert!(
-            target(&project, &[camera], &groomed).drawables().is_empty(),
-            "an icon stands for itself and has no geometry to preview"
+        assert_eq!(
+            target(&project, &[camera], &groomed).drawables(),
+            vec![camera],
+            "the camera's wireframe moves with the drag (U212)"
         );
     }
 
@@ -1899,6 +1958,24 @@ mod tests {
         );
         assert_eq!(project.light_ids_under(light), Some(vec![light]), "a light names itself");
         assert_eq!(project.light_ids_under(root), Some(vec![light]), "and a container names the lights below it");
+    }
+
+    #[test]
+    fn a_camera_travels_with_the_drawables_a_drag_moves() {
+        // The camera is a depth-tested wireframe in the frame, carrying its own id, so a drag
+        // preview moves its chain instead of leaving it behind until the release (U212).
+        let mut project = sample_project();
+        let root = project.root().id();
+        let camera =
+            project.add_camera(root, "Camera", Placement::IDENTITY, model::CameraProjection::DEFAULT).expect("camera");
+        let selection = [camera];
+        let groomed = move_targets(&project, &selection);
+        assert!(
+            target(&project, &selection, &groomed).drawables().contains(&camera),
+            "the camera's wireframe moves with the drag"
+        );
+        assert_eq!(project.camera_ids_under(camera), Some(vec![camera]), "a camera names itself");
+        assert_eq!(project.camera_ids_under(root), Some(vec![camera]), "and a container names the cameras below it");
     }
 
     #[test]

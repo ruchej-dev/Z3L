@@ -13,8 +13,9 @@
 
 use egui::Ui;
 
+use engine::node_cmds::{NODE_CONTACT_DETACH_ID, NODE_CONTACT_PLANE_CLEAR_ID};
 use engine::object_cmds::{OBJECT_EXTRUDE_HEIGHT_SET_ID, OBJECT_PATH_EXTRUDE_ID};
-use engine::{EditScope, ObjectExtrudeHeightSet, ObjectPathExtrude, Session};
+use engine::{EditScope, NodeContactDetach, NodeContactPlaneClear, ObjectExtrudeHeightSet, ObjectPathExtrude, Session};
 use model::{Id, Path, PathError, Project};
 use text::{Lang, Message};
 use units::Length;
@@ -72,6 +73,9 @@ impl Editor {
             points: self.points.as_ref().map(crate::panel_points::PointsDraft::method),
             drilling: self.drilling.is_some(),
             sweep: self.sweep_arm().is_some(),
+            loft: self.loft_arm().is_some(),
+            contact: self.contact_arm().map(|arm| arm.target),
+            array: self.array_arm().is_some(),
         });
         let draft = self.drawing.as_ref().map(|draft| (draft.tool(), draft.len(), draft.is_closed()));
         let context = toolbars::RibbonContext {
@@ -93,6 +97,16 @@ impl Editor {
             decor_grid: view.decor_grid,
             draft,
             build: self.panel_build(),
+            contact_eligible: selected
+                .is_some_and(|id| crate::contact_card::ContactCard::eligible(session.project(), id)),
+            contact_plane: selected
+                .and_then(|id| session.project().contact_planes(id))
+                .is_some_and(|set| !set.is_empty()),
+            contact_bound: selected.is_some_and(|id| session.project().contact_host(id).is_some()),
+            contact_single: self.selection.ids().len() == 1,
+            array_eligible: selected.is_some_and(|id| {
+                session.project().array_record(id).is_some() || session.project().can_create_array(id)
+            }),
         };
         let mut actions = Vec::new();
         let list_rect = toolbars::show(ui, &mut self.toolbars, context, &mut actions);
@@ -208,8 +222,53 @@ impl Editor {
                 ToolAction::CreateLight => self.create_light(session, target)?,
                 ToolAction::CreateProfile => self.create_profile(session, target, lang)?,
                 ToolAction::Sweep => self.start_sweep(session.project()),
+                ToolAction::Loft => self.start_loft(session.project()),
                 ToolAction::CreatePlinth => self.create_plinth(session, target, lang)?,
                 ToolAction::AreaPull { object } => self.arm_area_pull(object),
+                ToolAction::ContactPlane => {
+                    let Some(node) = self.selection.primary() else {
+                        return Err(Message::ContactNeedsSelection.text(lang).to_owned());
+                    };
+                    // The arm toggles itself: a second press on the same node ends the pick.
+                    self.arm_contact_plane(node);
+                }
+                ToolAction::ContactPlace => {
+                    let Some(node) = self.selection.primary() else {
+                        return Err(Message::ContactNeedsSelection.text(lang).to_owned());
+                    };
+                    self.arm_contact_host(node);
+                }
+                ToolAction::ContactClear => {
+                    let Some(node) = self.selection.primary() else {
+                        return Err(Message::ContactNeedsSelection.text(lang).to_owned());
+                    };
+                    let params = json(&NodeContactPlaneClear { node })?;
+                    dispatch(session, NODE_CONTACT_PLANE_CLEAR_ID, &params)?;
+                    self.cancel_contact_arm();
+                }
+                ToolAction::ContactDetach => {
+                    let Some(node) = self.selection.primary() else {
+                        return Err(Message::ContactNeedsSelection.text(lang).to_owned());
+                    };
+                    let params = json(&NodeContactDetach { node })?;
+                    dispatch(session, NODE_CONTACT_DETACH_ID, &params)?;
+                    self.cancel_contact_arm();
+                }
+                ToolAction::ContactMate => {
+                    let Some(node) = self.selection.primary() else {
+                        return Err(Message::ContactNeedsSelection.text(lang).to_owned());
+                    };
+                    if self.selection.ids().len() != 1 {
+                        return Err(Message::ContactMateSingle.text(lang).to_owned());
+                    }
+                    self.arm_contact_mate(node);
+                }
+                ToolAction::Array => {
+                    let Some(node) = self.selection.primary() else {
+                        return Err(Message::ArrayNeedsSource.text(lang).to_owned());
+                    };
+                    self.toggle_array(session.project(), node).map_err(|message| message.text(lang).to_owned())?;
+                }
                 ToolAction::Extrude { object, height } => {
                     self.extrude(session, object, height, lang)?;
                     outcome.extruded = Some((object, height));

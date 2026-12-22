@@ -22,8 +22,8 @@ use thiserror::Error;
 use units::{Degrees, Length};
 
 use crate::{
-    ClassCode, Id, ItemId, Mount, Node, Opening, Panel, PanelBend, PanelNominalSize, Path, Placement, ProfileEnds,
-    ProfileGuide, ProfileMember, Project, PropertyValue, SYSTEM_CLASS, SectionPlacement,
+    BendAxis, BentForm, ClassCode, Id, ItemId, Mount, Node, Opening, Panel, PanelNominalSize, Path, Placement,
+    ProfileEnds, ProfileGuide, ProfileMember, Project, PropertyValue, SYSTEM_CLASS, SectionPlacement,
 };
 
 /// The class code every plinth carries: `20.02`, K3's plinth.
@@ -220,7 +220,7 @@ fn run_frame(origin: DVec3, direction: DVec3) -> Result<Placement, PlinthError> 
 
 /// The raw lower edge of one facade panel in world space: its two endpoints and the panel's id.
 fn facade_edge(project: &Project, id: Id) -> Result<(DVec3, DVec3), PlinthError> {
-    let Some(Node::Panel(panel)) = project.node(id) else {
+    let Some(panel) = project.panel(id) else {
         if project.node(id).is_none() {
             return Err(PlinthError::NodeNotFound { id });
         }
@@ -523,14 +523,20 @@ pub fn panel_placement_of(run: &PlinthRun) -> Result<Placement, PlinthError> {
 ///
 /// K3's wall bend's positive angle turns toward the panel's local `+Z`, which is the run's local
 /// `-X`; the run's positive radius turns toward `+X`, so the panel's angle carries the opposite sign.
-pub fn panel_bend_of(run: &PlinthRun) -> Option<PanelBend> {
+pub fn panel_bend_of(run: &PlinthRun, height: Length) -> Option<BentForm> {
     let bend = run.bend?;
     let sign: i64 = if bend.radius.micrometres() < 0 { -1 } else { 1 };
-    let angle = Degrees::from_millidegrees(-sign.saturating_mul(90_000));
-    Some(PanelBend::Wall {
-        start: bend.first_run,
-        angle,
-        radius: Length::from_micrometres(bend.radius.micrometres().saturating_abs()),
+    let positive = Length::from_micrometres(bend.radius.micrometres().saturating_abs());
+    Some(BentForm::Wall {
+        leg_a: bend.first_run,
+        leg_b: bend.second_run,
+        angle: Degrees::from_millidegrees(90_000),
+        radius: positive,
+        width: height,
+        symmetric: false,
+        axis: BendAxis::Y,
+        // A positive run radius turns toward the run's +X, the panel's -Z thickness normal.
+        concave: sign > 0,
     })
 }
 
@@ -557,41 +563,33 @@ pub fn default_plinth_section() -> Option<Path> {
 
 /// The run a stored panel-type plinth stands on, decoded from its placement, size and bend.
 pub fn run_of_panel(panel: &Panel) -> Result<PlinthRun, PlinthError> {
-    let placement = panel.placement();
-    let rotation = placement.rotation();
-    let x = rotation * DVec3::X;
-    let y = rotation * DVec3::Y;
-    let z_run = x.try_normalize().ok_or(PlinthError::UnsupportedEntity { id: panel.id() })?;
-    let y_up = y.try_normalize().ok_or(PlinthError::UnsupportedEntity { id: panel.id() })?;
-    let x_run = y_up.cross(z_run).try_normalize().ok_or(PlinthError::UnsupportedEntity { id: panel.id() })?;
-    let rotation = DQuat::from_mat3(&DMat3::from_cols(x_run, y_up, z_run)).normalize();
-    let frame = Placement::new(placement.translation(), rotation)
-        .map_err(|_| PlinthError::UnsupportedEntity { id: panel.id() })?;
+    let frame = panel_run_frame(panel.placement(), panel.id())?;
     let length = panel.nominal_size().length();
     let bend = match panel.bend() {
         None => None,
-        Some(PanelBend::Wall { start, angle: _, radius }) => {
-            // The decoded turn follows the panel's own sense: an angle around local Y positively
-            // turns toward the panel's +Z, which is the run's -X.
-            let direction = panel.bend().and_then(|bend| match bend {
-                PanelBend::Wall { angle, .. } => Some(angle.millidegrees()),
-                PanelBend::Arc { .. } => None,
-            });
-            let sign: i64 = direction.map_or(1, |angle| if angle < 0 { 1 } else { -1 });
-            let arc = length_of(radius.millimetres_f64() * std::f64::consts::FRAC_PI_2)?;
-            let second = length
-                .checked_sub(start)
-                .and_then(|rest| rest.checked_sub(arc))
-                .ok_or(PlinthError::UnsupportedEntity { id: panel.id() })?;
+        Some(BentForm::Wall { leg_a, leg_b, radius, axis: BendAxis::Y, concave, .. }) => {
+            let sign: i64 = if concave { 1 } else { -1 };
             Some(PlinthBend {
-                first_run: start,
-                second_run: second,
+                first_run: leg_a,
+                second_run: leg_b,
                 radius: Length::from_micrometres(sign.saturating_mul(radius.micrometres())),
             })
         }
-        Some(PanelBend::Arc { .. }) => return Err(PlinthError::UnsupportedEntity { id: panel.id() }),
+        Some(_) => return Err(PlinthError::UnsupportedEntity { id: panel.id() }),
     };
     Ok(PlinthRun { frame, length, bend })
+}
+
+/// The frame of a panel-type plinth's panel from its placement.
+fn panel_run_frame(placement: Placement, id: Id) -> Result<Placement, PlinthError> {
+    let rotation = placement.rotation();
+    let x = rotation * DVec3::X;
+    let y = rotation * DVec3::Y;
+    let z_run = x.try_normalize().ok_or(PlinthError::UnsupportedEntity { id })?;
+    let y_up = y.try_normalize().ok_or(PlinthError::UnsupportedEntity { id })?;
+    let x_run = y_up.cross(z_run).try_normalize().ok_or(PlinthError::UnsupportedEntity { id })?;
+    let rotation = DQuat::from_mat3(&DMat3::from_cols(x_run, y_up, z_run)).normalize();
+    Placement::new(placement.translation(), rotation).map_err(|_| PlinthError::UnsupportedEntity { id })
 }
 
 /// The run a stored profile-type plinth stands on, decoded from its placement and guide.
@@ -621,27 +619,34 @@ pub fn build_plinth_panel(
     height: Length,
     material: Option<ItemId>,
     thickness: Length,
-) -> Result<Panel, PlinthError> {
+) -> Result<Node, PlinthError> {
     if !PLINTH_HEIGHTS_MM.iter().any(|&mm| height == Length::from_micrometres(mm.saturating_mul(1_000))) {
         return Err(PlinthError::InvalidHeight { height });
     }
-    let nominal = PanelNominalSize::new(run.length, height).map_err(|_| PlinthError::InvalidHeight { height })?;
     let placement = panel_placement_of(run)?;
-    let mut panel = Panel::new(id, name, nominal, material, thickness, placement)
-        .map_err(|_| PlinthError::UnsupportedEntity { id })?;
-    if let Some(bend) = panel_bend_of(run) {
-        if bend.shape(run.length).is_err() {
+    if let Some(form) = panel_bend_of(run, height) {
+        if form.shape().is_err() {
             return Err(PlinthError::BendDoesNotFit {
                 radius: run.bend.map_or(Length::ZERO, |bend| bend.radius),
                 leg: "second",
             });
         }
-        panel.set_bend(Some(bend));
+        let nominal = form.nominal_size().map_err(|_| PlinthError::UnsupportedEntity { id })?;
+        let mut panel = Panel::new(id, name, nominal, material, thickness, placement)
+            .map_err(|_| PlinthError::UnsupportedEntity { id })?;
+        panel.apply_bend(form).map_err(|_| PlinthError::UnsupportedEntity { id })?;
+        if let Some(class) = plinth_class() {
+            let _ = panel.set_property(SYSTEM_CLASS, PropertyValue::class(class));
+        }
+        return Ok(Node::Panel(panel));
     }
+    let nominal = PanelNominalSize::new(run.length, height).map_err(|_| PlinthError::InvalidHeight { height })?;
+    let mut panel = Panel::new(id, name, nominal, material, thickness, placement)
+        .map_err(|_| PlinthError::UnsupportedEntity { id })?;
     if let Some(class) = plinth_class() {
         let _ = panel.set_property(SYSTEM_CLASS, PropertyValue::class(class));
     }
-    Ok(panel)
+    Ok(Node::Panel(panel))
 }
 
 /// Builds one profile-type plinth's member for `run` from its section contour and record.

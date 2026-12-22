@@ -25,30 +25,36 @@ use eframe::egui;
 use eframe::egui_wgpu;
 use eframe::wgpu;
 use engine::mesh_cmds::MESH_VERTICES_MOVE_ID;
-use engine::node_cmds::{NODE_DELETE_MANY_ID, NODE_PLACEMENT_SET_MANY_ID};
+use engine::node_cmds::{
+    NODE_CONTACT_PLACE_ID, NODE_CONTACT_PLANE_SET_ID, NODE_DELETE_MANY_ID, NODE_MATERIAL_SET_ID,
+    NODE_PLACEMENT_SET_MANY_ID,
+};
+use engine::scene_cmds::CAMERA_LENS_SET_ID;
 use engine::{
-    CATALOGUE_INSERT_ID, CatalogueInsert, MeshVertexMove, MeshVerticesMove, NodeDeleteMany, NodePlacement,
-    NodePlacementSetMany, OnMissingModel, Session,
+    CATALOGUE_INSERT_ID, CameraLensSet, CatalogueInsert, MeshVertexMove, MeshVerticesMove, NODE_ARRAY_BAKE_ID,
+    NODE_ARRAY_CREATE_ID, NODE_ARRAY_SET_ID, NodeArrayBake, NodeArrayCreate, NodeArraySet, NodeContactPlaneSet,
+    NodeDeleteMany, NodeMaterialSet, NodePlacement, NodePlacementSetMany, OnMissingModel, Session,
 };
 use geom::{DMat4, DQuat, DVec2, DVec3, MeshData};
 use kernel_truck::TruckKernel;
 use mesh::{EvaluationCache, object_mesh};
-use model::{ClassCode, CornerMove, Geometry, Id, NodeQuery, Placement, Project, Revision, StructuralKind};
+use model::{ArrayMode, ClassCode, CornerMove, Geometry, Id, NodeQuery, Placement, Project, Revision, StructuralKind};
 use render::{ViewSpec, ViewportRenderer};
 use scene::decor::Decors;
 use scene::{Camera, Lighting, Polyline, Projection, SceneColors, SceneFrame};
 use text::Lang;
 use ui::settings::{SelectionSettings, Settings, ViewportSettings};
 use ui::{
-    ContourGrip, DistanceFields, Distances, DrawDraft, Editor, FieldPlacement, GripValue, MeshElement, Message,
-    Orientation, PaletteContext, Pick, Side, ToolAction, ToolOutcome, ToolParam, ToolView, TransformMode,
-    ViewCameraRequest, ViewFlags, tool_card,
+    CameraFocusRequest, ContourGrip, DistanceFields, Distances, DrawDraft, Editor, FieldPlacement, GripValue,
+    MeshElement, Message, Orientation, PaletteContext, Pick, Side, ToolAction, ToolOutcome, ToolParam, ToolView,
+    TransformMode, ViewCameraRequest, ViewFlags, tool_card,
 };
 use units::Length;
 
 use crate::area_gizmo;
 use crate::box_gizmo::{self, BoxGrips, GripUpdate};
 use crate::chat::Chat;
+use crate::contact_gizmo::{ContactGizmo, ContactInks, ContactPick, plane_overlay, styled_plane_overlay};
 use crate::contour_gizmo;
 use crate::contour_gizmo::ContourGizmo;
 use crate::draw_gizmo::{DrawAction, DrawGizmo, DrawInput, DrawModifiers};
@@ -57,6 +63,7 @@ use crate::drilling_gizmo::{DrillingAction, DrillingGizmo, DrillingInput};
 use crate::extrude_gizmo::{ExtrudeEvent, ExtrudeGizmo};
 use crate::file_menu::{FileAction, FileMenu, PreservedSections};
 use crate::fill_gizmo::{self, FillAsk, FillGhost, FillGizmo};
+use crate::focus_gizmo::{self, FocusGizmo, FocusUpdate};
 use crate::gizmo;
 use crate::gizmo_math;
 use crate::gizmo_math::{MoveKind, PlacementCommit, Preview, PreviewKey, RotateKind, WorkPlane};
@@ -78,7 +85,7 @@ use crate::vertex_gizmo;
 use crate::vertex_gizmo::{MeshVertexCommit, VertexGizmo, VertexPreview};
 use crate::view_cluster;
 use crate::view_cluster::{ClusterAction, ClusterView, NavigationMode, ViewCluster};
-use crate::view_layout::{CameraMode, Layout, LayoutKind, LeafId};
+use crate::view_layout::{CameraMode, Layout, LayoutKind, LeafContent, LeafId, PaneKey};
 use crate::void_gizmo::{self, VoidGizmo};
 use crate::{Shell, Transform, theme};
 
@@ -91,10 +98,14 @@ use crate::{Shell, Transform, theme};
 pub(crate) struct Workspace {
     /// The directory snapshot every tab shares.
     pub(crate) directory: Arc<catalog::Catalogue>,
+    /// The workspace's interior asset library every tab shares (N45).
+    pub(crate) interior: Arc<catalog::InteriorLibrary>,
     /// The render's material libraries every tab shares.
     pub(crate) library: Arc<materials::Catalog>,
-    /// The reader for the part documents the directory's records carry (O13).
+    /// The reader for the part documents the directory's records and interior assets carry (O13).
     pub(crate) parts: Option<Arc<dyn engine::PartSource>>,
+    /// The workspace's fixed world size for the drawn camera figure, in millimetres (U212).
+    pub(crate) camera_size_mm: f32,
 }
 
 /// Orbit sensitivity in radians per point dragged.
@@ -432,6 +443,13 @@ impl Target {
             .map_err(|error| error.to_string())
     }
 
+    /// Replaces the selected body's contact-plane overlay without rebuilding the scene.
+    fn planes(&mut self, planes: &[scene::Drawable]) -> Result<(), String> {
+        self.renderer
+            .upload_planes(&self.render_state.device, &self.render_state.queue, planes)
+            .map_err(|error| error.to_string())
+    }
+
     /// Follows the viewport's pixel size; a size the target already has costs nothing.
     fn resize(&mut self, width: u32, height: u32) {
         let device = self.render_state.device.clone();
@@ -474,6 +492,18 @@ struct PanelPlan<'a> {
     /// The texture direction the file states for the board, when it states one.
     decor_direction: Option<model::DecorDirection>,
     banding: Option<u32>,
+}
+
+/// The page arguments of one render place, owned so the page can borrow them for a frame (U219).
+struct RenderPageArgs {
+    cameras: Vec<ui::render_page::CameraOption>,
+    lights: Vec<ui::render_page::LightOption>,
+    regions: Vec<ui::render_page::RegionOption>,
+    region_frame: Option<ui::render_page::FrameRect>,
+    camera_selected: ui::render_page::CameraChoice,
+    camera_size: Option<model::CameraSize>,
+    camera_free: bool,
+    environment: model::Environment,
 }
 
 /// One open scene and everything derived from it.
@@ -627,6 +657,21 @@ fn envelope_lines(outline: &[DVec2], corners: &[DVec2], height: f64) -> Vec<Vec<
     lines
 }
 
+/// The document facts a cached render frame is valid for (Y43).
+///
+/// The render frame is the tracer's input: geometry, materials, lights and the cutaway mark. Display
+/// style and theme colours are applied when it is built, but the tracer does not read them, so a
+/// camera move or a view style change does not rebuild the frame `Document::render_frame` hands out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RenderFrameKey {
+    revision: Revision,
+    visibility: u64,
+    product: Option<Id>,
+    directory: u64,
+    materials: u64,
+    interior: u64,
+}
+
 pub(crate) struct Document {
     pub(crate) session: Session,
     pub(crate) editor: Editor,
@@ -637,7 +682,7 @@ pub(crate) struct Document {
     scene: SceneFrame,
     /// This scene's views: their cameras, presets and the tree that lays them out. View state in
     /// the tab; the document never sees it (ADR 0029).
-    layout: Layout,
+    pub(crate) layout: Layout,
     /// World-space bounds of the latest evaluation, so *Frame all* fits the objects the scene has
     /// now instead of the ones it had when the file opened.
     scene_bounds: Bounds,
@@ -656,6 +701,9 @@ pub(crate) struct Document {
     /// this count travels beside it and the bar's sentence adds it to the reader's own (X154).
     import_dropped: usize,
     scene_revision: Revision,
+    /// The camera figure size the frame was built from, so a slider change rebuilds the figure
+    /// without touching the document revision (U212).
+    scene_camera_size_mm: f32,
     /// The editor's visibility revision the frame was built from. A hidden subtree changes the
     /// frame without touching the document revision, so the rebuild watches both (ADR 0065).
     scene_visibility: u64,
@@ -678,6 +726,8 @@ pub(crate) struct Document {
     /// rebuild watches the session's own counter, and a picture a shop replaced reaches the frame
     /// without a restart (Y8).
     scene_materials: u64,
+    /// The session's interior asset library version the frame was built from (N45).
+    scene_interior: u64,
     /// The nodes carrying the saved cutaway flag, in tree order, refreshed with the frame (U184).
     cutaway_nodes: Vec<Id>,
     /// The cutaway nodes the current frame omits for the active view's eye (U184).
@@ -748,13 +798,17 @@ pub(crate) struct Document {
     /// Top-level sections of the loaded file that this build does not understand; written back on
     /// save so an older build never silently destroys a newer build's data.
     extra: PreservedSections,
-    /// The factory's numbers the scene was built with: the lap a front takes past the opening, and
-    /// later the rest of the workshop's defaults (ADR 0240).
+    /// The factory's numbers the scene was built with: the lap a front takes past the opening and
+    /// the material defaults a new panel takes (ADR 0240, ADR 0391).
     settings: project::SceneSettings,
-    translate_gizmo: TranslateGizmo,
+    /// The factory numbers as last opened or saved, so an unsaved settings edit makes the tab dirty.
+    settings_saved: project::SceneSettings,
+    /// The camera figure's fixed world size, in millimetres, from the workspace settings (U212).
+    camera_size_mm: f32,
+    pub(crate) translate_gizmo: TranslateGizmo,
     /// Whether the window is currently hiding the pointer for the carry (ADR 0156).
     cursor_hidden: bool,
-    rotate_gizmo: RotateGizmo,
+    pub(crate) rotate_gizmo: RotateGizmo,
     vertex_gizmo: VertexGizmo,
     pub(crate) contour_gizmo: ContourGizmo,
     pub(crate) draw_gizmo: DrawGizmo,
@@ -763,6 +817,8 @@ pub(crate) struct Document {
     pub(crate) fill_gizmo: FillGizmo,
     /// The insertion tool's ghost: the box of the catalogue record the next click places (O14).
     pub(crate) insert_gizmo: InsertGizmo,
+    /// The contact gesture's preview: the plane or host face the next click writes (H5).
+    pub(crate) contact_gizmo: ContactGizmo,
     /// The ruler's snapped point; the measurement itself lives in the editor (ADR 0118).
     pub(crate) measure_gizmo: MeasureGizmo,
     /// The by-points tool's snapped place; the points themselves live in the editor (U126).
@@ -780,6 +836,12 @@ pub(crate) struct Document {
     boolean_preview: Option<model::Id>,
     /// The grips of the selected box: four base corners and six faces, one drag each.
     pub(crate) box_grips: BoxGrips,
+    /// The camera focus cube and its live drag (U227).
+    pub(crate) focus_gizmo: FocusGizmo,
+    /// The camera whose next viewport click picks the focus distance (U227), when armed.
+    ///
+    /// View state: it moves no revision and dies with the tab.
+    pub(crate) focus_pick: Option<Id>,
     /// The rubber band a primary drag on empty space draws, between its press and its release (U103).
     ///
     /// Only work-area paint and the selection read it: no mode owns the rectangle, and the document
@@ -854,19 +916,32 @@ pub(crate) struct Document {
     k3_banding: std::collections::BTreeMap<u32, model::ItemId>,
     /// Whether the kinds or the mode changed since the shell last wrote the workspace settings.
     snaps_changed: bool,
+    /// Whether a view-cluster toggle changed the workspace's gizmo settings this frame (U217).
+    gizmo_changed: bool,
     /// This tab's assistant: the conversation, the backend that answers it and the turn in flight.
     ///
     /// It sits in the payload because it is the tab's, not the window's: two open scenes hold two
     /// conversations, and a turn paused by switching tabs resumes where it stopped when the tab is
     /// in front again (J24). The panel itself — whether it is up and where it sits — is the shell's.
     pub(crate) chat: Chat,
+    /// The render frame of the last `Document::render_frame` call and the document facts it was
+    /// built from (Y43): camera moves, drags and draft passes reuse the tracer's input instead of
+    /// evaluating the scene on every pointer frame.
+    render_cache: Option<(RenderFrameKey, Arc<SceneFrame>)>,
     /// This tab's final render: its numbers, its run, its picture and the image a save writes.
     ///
     /// It lives in the tab and not in the window: a render is a mode of one scene, so switching
     /// documents must not show the plate of the cabinet that was in front a moment ago (U161).
     pub(crate) render_place: crate::render_place::RenderPlace,
+    /// Each viewport leaf's live render pane, keyed by layout and leaf so switching layouts and
+    /// switching a leaf back to the scene keeps the pane's numbers and picture (U219).
+    render_panes: std::collections::HashMap<PaneKey, crate::render_place::RenderPlace>,
+    /// Actions the render panes asked the shell to perform this frame (U219).
+    render_pane_actions: Vec<(crate::render_place::RenderSlot, ui::render_page::Action)>,
     /// Whether this tab shows its render place instead of its scene (U161).
     pub(crate) render_open: bool,
+    /// Whether the status bar should report the render save path was copied (Y50).
+    pub(crate) render_copied: bool,
     /// How many times this tab has evaluated a new scene, for the X158 kitchen probes: a gesture
     /// that previews in view state moves no revision and evaluates nothing.
     #[cfg(test)]
@@ -904,6 +979,7 @@ pub(crate) struct Prepared {
     drilling_shapes: Vec<crate::drilling_paint::DrillingShape>,
     extra: PreservedSections,
     scene_settings: project::SceneSettings,
+    camera_size_mm: f32,
     path: Option<std::path::PathBuf>,
 }
 
@@ -923,7 +999,7 @@ impl Document {
         extra: PreservedSections,
         parts: Option<Arc<dyn engine::PartSource>>,
     ) -> Result<Self, String> {
-        let prepared = Self::prepare(session, extra, parts)?;
+        let prepared = Self::prepare(session, extra, parts, settings.viewport.camera_size_mm)?;
         Self::finish(prepared, render_state, settings, shell.colors)
     }
 
@@ -957,10 +1033,12 @@ impl Document {
         let scene_settings = scene.settings();
         let project = scene.into_document();
         let session = Session::with_directory(project, workspace.directory)
+            .with_interior(workspace.interior)
             .with_materials(workspace.library)
             .with_contact(crate::scene_build::contact_engine())
+            .with_shapes(crate::contact_shapes::contact_shapes_engine())
             .with_mesh_boolean(crate::mesh_boolean::mesh_boolean_engine());
-        let mut prepared = Self::prepare(session, extra, workspace.parts)?;
+        let mut prepared = Self::prepare(session, extra, workspace.parts, workspace.camera_size_mm)?;
         prepared.scene_settings = scene_settings;
         prepared.path = Some(path.to_path_buf());
         Ok(prepared)
@@ -972,6 +1050,7 @@ impl Document {
         session: Session,
         extra: PreservedSections,
         parts: Option<Arc<dyn engine::PartSource>>,
+        camera_size_mm: f32,
     ) -> Result<Prepared, String> {
         // The workshop's part documents are read before the first frame, so a hinge is drawn where
         // its record puts it instead of appearing a frame later (O13).
@@ -987,13 +1066,14 @@ impl Document {
         let mut decors = Decors::new();
         let source: &dyn materials::PictureSource = session.materials();
         let materials = crate::scene_build::FrameMaterials::new(session.materials(), Some(source), &mut decors);
-        let evaluated = crate::scene_build::evaluate_with(
+        let evaluated = crate::scene_build::evaluate_initial_with(
             &mut cache,
             &mut kernel,
             &session,
             &ViewFlags::default(),
             session.active_product(),
             materials,
+            Some(camera_size_mm),
         )?;
         // The drillings the file already holds are drawn from the first frame, exactly as a rebuild
         // draws them: a hole the document keeps must not wait for the first edit to appear (ADR 0272).
@@ -1007,6 +1087,7 @@ impl Document {
             scene_bounds: evaluated.bounds,
             level_bounds: evaluated.levels,
             scene_failures: evaluated.failures,
+            camera_size_mm,
             drilling_shapes,
             extra,
             scene_settings: project::SceneSettings::default(),
@@ -1023,7 +1104,7 @@ impl Document {
         colors: SceneColors,
     ) -> Result<Self, String> {
         let Prepared {
-            session,
+            mut session,
             kernel,
             cache,
             decors,
@@ -1032,6 +1113,7 @@ impl Document {
             level_bounds,
             scene_failures,
             drilling_shapes,
+            camera_size_mm,
             extra,
             scene_settings,
             path,
@@ -1058,14 +1140,17 @@ impl Document {
         }
         let mut file = FileMenu::new();
         file.set_path(path);
+        session.set_panel_defaults(scene_settings.panel);
 
         let mut document = Self {
             scene_revision: session.project().revision(),
+            scene_camera_size_mm: camera_size_mm,
             scene_visibility: 0,
             scene_preview: session.preview_version(),
             scene_product: session.active_product(),
             scene_directory: session.directory_version(),
             scene_materials: session.materials_version(),
+            scene_interior: session.interior_version(),
             cutaway_nodes: cutaway_nodes(session.project()),
             scene_cutaway_omitted: render_eye(session.project())
                 .map(|eye| cutaway_omitted(session.project(), &cutaway_nodes(session.project()), eye))
@@ -1098,6 +1183,8 @@ impl Document {
             file,
             extra,
             settings: scene_settings,
+            settings_saved: scene_settings,
+            camera_size_mm,
             translate_gizmo: TranslateGizmo::default(),
             cursor_hidden: false,
             rotate_gizmo: RotateGizmo::default(),
@@ -1107,6 +1194,7 @@ impl Document {
             extrude_gizmo: ExtrudeGizmo::default(),
             fill_gizmo: FillGizmo::default(),
             insert_gizmo: InsertGizmo::default(),
+            contact_gizmo: ContactGizmo::default(),
             measure_gizmo: MeasureGizmo::default(),
             points_gizmo: PointsGizmo::new(),
             drilling_gizmo: DrillingGizmo::new(),
@@ -1114,6 +1202,8 @@ impl Document {
             void_gizmo: VoidGizmo,
             boolean_preview: None,
             box_grips: BoxGrips::default(),
+            focus_gizmo: FocusGizmo::default(),
+            focus_pick: None,
             band: None,
             distance_fields: DistanceFields::default(),
             distances: None,
@@ -1139,6 +1229,7 @@ impl Document {
             #[cfg(test)]
             target_steps: (settings.snaps.move_step(), settings.snaps.turn_step()),
             snaps_changed: false,
+            gizmo_changed: false,
             weld: settings.files.weld(),
             k3_banding: settings
                 .files
@@ -1147,8 +1238,12 @@ impl Document {
                 .filter_map(|(number, text)| Some((*number, text.parse::<model::ItemId>().ok()?)))
                 .collect(),
             chat: Chat::new(),
+            render_cache: None,
             render_place: crate::render_place::RenderPlace::new(),
+            render_panes: std::collections::HashMap::new(),
+            render_pane_actions: Vec::new(),
             render_open: false,
+            render_copied: false,
             #[cfg(test)]
             refreshes: 0,
         };
@@ -1157,6 +1252,10 @@ impl Document {
         if document.cutaway_omitted_now() != document.scene_cutaway_omitted {
             document.refresh()?;
         }
+        // Compiling the final render's shader is deferred to a background thread at open, so the
+        // first render starts with the tracer ready instead of paying the driver's compile on the
+        // start frame (Y43).
+        document.render_place.warm(render_state);
         Ok(document)
     }
 
@@ -1172,7 +1271,7 @@ impl Document {
     /// Writes the scene and marks the document as saved.
     pub(crate) fn save(&mut self, path: &Path) -> Result<(), String> {
         SceneWriter::new(path, self.extra.clone()).with_settings(self.settings).write(self.session.project())?;
-        self.session.mark_saved();
+        self.mark_saved();
         self.file.set_path(Some(path.to_owned()));
         Ok(())
     }
@@ -1913,6 +2012,9 @@ impl Document {
             outline: outline.cloned(),
             bevels: Vec::new(),
             trims: model::PanelTrims::ZERO,
+            bend: None,
+            edge_band: None,
+            finish: None,
         };
         let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
         let outcome = self
@@ -2298,6 +2400,7 @@ impl Document {
     /// from, and the dirty marker is the one fact the person's tab row and the close question read.
     pub(crate) fn mark_saved(&mut self) {
         self.session.mark_saved();
+        self.settings_saved = self.settings;
     }
 
     /// The file the scene came from, if it has one.
@@ -2312,7 +2415,22 @@ impl Document {
 
     /// Whether the document differs from what was last saved.
     pub(crate) fn is_dirty(&self) -> bool {
-        self.session.is_dirty()
+        self.session.is_dirty() || self.settings != self.settings_saved
+    }
+
+    /// The factory numbers the scene was built with (ADR 0240, ADR 0391).
+    pub(crate) fn scene_settings(&self) -> project::SceneSettings {
+        self.settings
+    }
+
+    /// Replaces the scene's factory numbers, marking the tab dirty and seeding the next panel's
+    /// material defaults; no document revision or undo entry moves (ADR 0391).
+    pub(crate) fn set_scene_settings(&mut self, settings: project::SceneSettings) {
+        if self.settings == settings {
+            return;
+        }
+        self.settings = settings;
+        self.session.set_panel_defaults(settings.panel);
     }
 
     /// How many full scene evaluations this tab has run, for the X158 kitchen probes.
@@ -2383,8 +2501,8 @@ impl Document {
     /// The tree writes the session's hidden and locked flags directly, so the frame it just changed
     /// is rebuilt here instead of waiting a frame: `refresh` returns at once when neither the
     /// document nor the visible set moved.
-    pub(crate) fn show_scene_tree(&mut self, ui: &mut egui::Ui, orientation: Orientation) {
-        self.editor.show_scene_tree(ui, &mut self.session, orientation);
+    pub(crate) fn show_scene_tree(&mut self, ui: &mut egui::Ui, orientation: Orientation, packages: &[String]) {
+        self.editor.show_scene_tree(ui, &mut self.session, orientation, packages);
         if let Err(error) = self.refresh() {
             self.last_error = Some(error);
         }
@@ -2406,6 +2524,7 @@ impl Document {
     /// the piece's coordinates and angles follow the hand, not the document the carry leaves alone
     /// (U137).
     pub(crate) fn show_card(&mut self, ui: &mut egui::Ui, panel: egui::Rect) {
+        self.editor.retain_array(self.session.project());
         let mut tool = self.tool_view(ui::language(ui.ctx()));
         // A drag previews and writes nothing, so the card is handed the placement the release would
         // dispatch — from whichever gizmo is in flight (U137, ADR 0278).
@@ -2422,6 +2541,11 @@ impl Document {
         let reported = self.editor.show_card(ui, &mut self.session, tool.as_mut(), live, panel);
         if let Some(request) = self.editor.take_view_camera_request() {
             self.apply_view_camera_request(request);
+            ui.ctx().request_repaint();
+        }
+        if let Some(request) = self.editor.take_focus_request() {
+            let lang = ui::language(ui.ctx());
+            self.apply_camera_focus_request(request, lang);
             ui.ctx().request_repaint();
         }
         self.apply_tool_outcome(ui.ctx(), reported);
@@ -2661,14 +2785,60 @@ impl Document {
         }
     }
 
-    /// The frame the viewport draws, for a surface that needs the scene as data rather than as
-    /// pixels.
+    /// The frame the viewport draws, for a test that needs the scene as data rather than as pixels.
     ///
-    /// The render place takes exactly what the viewport shows — the same triangles, the same lights
-    /// and the same camera — so it reads the frame here instead of evaluating a second one
-    /// (`AGENTS.md` §4.2, ADR 0210).
+    /// A surface that draws a picture reads [`Document::render_frame`] instead: the viewport's frame
+    /// omits a cutaway branch, while the final render keeps it and marks it (U211).
+    #[cfg(test)]
     pub(crate) fn drawn_frame(&self) -> &SceneFrame {
         &self.scene
+    }
+
+    /// The frame the final render traces (U211).
+    ///
+    /// A marked wall omits its branch from the viewport frame; the render keeps every face for
+    /// shadows and secondary rays and marks the branch drawables for the camera ray alone. It builds
+    /// on the same handles a rebuild does, so a render starts at its own frame.
+    pub(crate) fn render_frame(&mut self) -> Result<Arc<SceneFrame>, String> {
+        let key = RenderFrameKey {
+            revision: self.session.project().revision(),
+            visibility: self.editor.visibility_revision(),
+            product: self.session.active_product(),
+            directory: self.session.directory_version(),
+            materials: self.session.materials_version(),
+            interior: self.session.interior_version(),
+        };
+        if let Some((cached, frame)) = &self.render_cache
+            && *cached == key
+        {
+            return Ok(Arc::clone(frame));
+        }
+        self.session.resolve_instances();
+        let source: &dyn materials::PictureSource = self.session.materials();
+        let materials =
+            crate::scene_build::FrameMaterials::new(self.session.materials(), Some(source), &mut self.decors);
+        let evaluated = crate::scene_build::evaluate_render_with(
+            &mut self.cache,
+            &mut self.kernel,
+            &self.session,
+            self.editor.flags(),
+            self.session.active_product(),
+            materials,
+            None,
+        )?;
+        let mut scene = evaluated.frame;
+        self.layout.apply_frame_display(&mut scene);
+        self.display.apply(&mut scene);
+        scene.camera = self.active_view_camera();
+        let frame = Arc::new(scene);
+        self.render_cache = Some((key, Arc::clone(&frame)));
+        Ok(frame)
+    }
+
+    /// Drops the cached render frame when the Render place closes (Y43), so a scene being edited
+    /// does not keep a second copy of its geometry until the next render is asked for.
+    pub(crate) fn forget_render_frame(&mut self) {
+        self.render_cache = None;
     }
 
     /// Applies the viewport section of the workspace settings to this scene.
@@ -2684,6 +2854,8 @@ impl Document {
     ) {
         let previous = self.display;
         self.display = Display::of(settings, shell.colors);
+        self.camera_size_mm =
+            settings.camera_size_mm.clamp(ui::settings::MIN_CAMERA_SIZE_MM, ui::settings::MAX_CAMERA_SIZE_MM);
         self.layout.set_active_style(settings.style);
         self.layout.apply_frame_display(&mut self.scene);
         self.display.apply(&mut self.scene);
@@ -2781,6 +2953,11 @@ impl Document {
         changed.then_some(SnapChoice { kinds: self.snaps, mode: self.snap_mode })
     }
 
+    /// Takes whether the cluster changed a workspace gizmo setting this frame (U217).
+    pub(crate) fn take_gizmo_change(&mut self) -> bool {
+        core::mem::take(&mut self.gizmo_changed)
+    }
+
     /// Installs the workspace's snap choice: a settings section that changed under this tab.
     pub(crate) fn set_snaps(&mut self, choice: SnapChoice) {
         self.snaps = choice.kinds;
@@ -2836,6 +3013,19 @@ impl Document {
         self.layout.leaf(leaf).map(|leaf| leaf.effective_camera(self.session.project())).unwrap_or(self.scene.camera)
     }
 
+    /// The camera a leaf draws with, letting an authored camera whose placement the active drag
+    /// previews move the view through it live instead of waiting for the placement command to land
+    /// on release (U213).
+    fn leaf_camera_with_preview(&self, leaf: LeafId, previewed: &[(Id, Placement)]) -> Camera {
+        let base = self.leaf_camera(leaf);
+        let Some(leaf) = self.layout.leaf(leaf) else { return base };
+        let Some(id) = leaf.camera_mode().camera() else { return base };
+        let Some((_, placement)) = previewed.iter().find(|(node, _)| *node == id) else {
+            return base;
+        };
+        crate::scene_build::camera_at(self.session.project(), id, *placement).unwrap_or(base)
+    }
+
     /// Whether navigation may move `leaf`: a pinned view ignores it (U184).
     fn navigation_allowed(&self, leaf: LeafId) -> bool {
         self.layout.leaf(leaf).is_some_and(|leaf| !leaf.camera_mode().is_pinned())
@@ -2854,6 +3044,76 @@ impl Document {
             CameraMode::Authored(id) => self.editor.set_view_camera(Some(id), false),
             CameraMode::Pinned(id) => self.editor.set_view_camera(Some(id), true),
         }
+        self.editor.set_focus_pick(self.focus_pick);
+    }
+
+    /// Applies an auto-focus or pick request from the camera card (U227).
+    pub(crate) fn apply_camera_focus_request(&mut self, request: CameraFocusRequest, lang: Lang) {
+        match request {
+            CameraFocusRequest::Pick { camera } => {
+                if self.session.project().camera(camera).is_none() {
+                    return;
+                }
+                self.focus_pick = if self.focus_pick == Some(camera) { None } else { Some(camera) };
+            }
+            CameraFocusRequest::Auto { camera } => {
+                if let Err(error) = self.auto_focus(camera, lang) {
+                    self.last_error = Some(error);
+                } else {
+                    self.last_error = None;
+                }
+            }
+        }
+    }
+
+    /// Writes one camera's focus distance through `camera.lens.set`, keeping its other lens fields.
+    fn write_camera_focus(
+        &mut self,
+        camera: Id,
+        focus: Length,
+        scope: Option<engine::EditScope>,
+        lang: Lang,
+    ) -> Result<(), String> {
+        let lens =
+            self.session.project().camera(camera).ok_or_else(|| Message::FocusNoSurface.text(lang).to_owned())?.lens();
+        let next = focus_gizmo::lens_with_focus(lens, focus).ok_or_else(|| Message::LensRange.text(lang).to_owned())?;
+        let params = serde_json::to_value(CameraLensSet { camera, lens: next })
+            .map_err(|error| format!("could not encode the camera lens: {error}"))?;
+        let outcome = match scope {
+            Some(scope) => self.session.dispatch_in(scope, CAMERA_LENS_SET_ID, &params),
+            None => self.session.dispatch(CAMERA_LENS_SET_ID, &params),
+        };
+        outcome.map(|_| ()).map_err(|error| error.to_string())
+    }
+
+    /// Focuses the camera on the nearest solid surface along its aim ray (U227).
+    pub(crate) fn auto_focus(&mut self, camera: Id, lang: Lang) -> Result<(), String> {
+        let scene_camera = crate::scene_build::camera_by_id(self.session.project(), camera)
+            .ok_or_else(|| Message::FocusNoSurface.text(lang).to_owned())?;
+        let focus = focus_gizmo::nearest_focus(scene_camera, &self.scene)
+            .ok_or_else(|| Message::FocusNoSurface.text(lang).to_owned())?;
+        self.write_camera_focus(camera, focus, None, lang)
+    }
+
+    /// Picks the focus depth from the solid surface under `pointer` through the view ray.
+    ///
+    /// Returns `true` when a surface was hit and the focus was written; a miss answers `false`
+    /// without touching the document, so the caller keeps the pick armed and prints the sentence.
+    pub(crate) fn pick_focus_in_view(
+        &mut self,
+        camera: Id,
+        rect: egui::Rect,
+        pointer: egui::Pos2,
+        lang: Lang,
+    ) -> Result<bool, String> {
+        let scene_camera = crate::scene_build::camera_by_id(self.session.project(), camera)
+            .ok_or_else(|| Message::FocusNoSurface.text(lang).to_owned())?;
+        let ray = gizmo_math::ray_to(pointer, rect, self.scene.camera);
+        let Some(focus) = focus_gizmo::focus_from_ray_hit(scene_camera, ray, &self.scene) else {
+            return Ok(false);
+        };
+        self.write_camera_focus(camera, focus, None, lang)?;
+        Ok(true)
     }
 
     /// Applies a view-camera request from the camera card to the active leaf (U184).
@@ -2889,6 +3149,37 @@ impl Document {
         self.scene.camera = self.active_view_camera();
     }
 
+    /// The selected body's contact planes whose origin a body hides from the active camera (U216).
+    ///
+    /// The viewport depth-tests the drawn planes, so this is the same answer the eye gets, named in
+    /// the status bar: a ray from the camera eye to the plane's origin meets a solid surface before
+    /// the plane's own depth. It reads the last uploaded frame and writes nothing.
+    pub(crate) fn occluded_contact_planes(&self, lang: ui::Lang) -> Vec<String> {
+        if !self.editor.contact_highlight() {
+            return Vec::new();
+        }
+        let Some(node) = self.editor.selected_node() else { return Vec::new() };
+        let project = self.session.project();
+        let Some(planes) = project.contact_planes(node) else { return Vec::new() };
+        let Some(world) = project.world_placement(node) else { return Vec::new() };
+        let eye = self.scene.camera.eye();
+        let mut hidden = Vec::new();
+        for plane in planes.planes() {
+            let origin = world.transform_point(plane.origin_mm());
+            let offset = origin - eye;
+            let distance = offset.length();
+            if !distance.is_finite() || distance <= 1.0 {
+                continue;
+            }
+            let Some(ray) = scene::Ray::new(eye, offset) else { continue };
+            let Some(hit) = self.scene.solid_hit_distance(ray) else { continue };
+            if hit + 0.5 < distance {
+                hidden.push(ui::Message::ContactPlaneLabel.with(lang, [&plane.id().get().to_string()]));
+            }
+        }
+        hidden
+    }
+
     /// The scene rectangle the last drawn frame gave the split views, or `None` before the first
     /// frame.
     ///
@@ -2904,6 +3195,18 @@ impl Document {
     #[cfg(test)]
     pub(crate) fn layout(&self) -> &Layout {
         &self.layout
+    }
+
+    /// Clears the stale error and notices when a new action starts (U224).
+    ///
+    /// The status bar reports one state at a time: when the person presses a pointer button or a
+    /// key, the result of the previous action is no longer what the bar should say. A failure of
+    /// this action lands in the same fields later in the frame, so it is never hidden.
+    pub(crate) fn begin_action(&mut self) {
+        self.last_error = None;
+        self.fit_notice = None;
+        self.import_notice = None;
+        self.render_copied = false;
     }
 
     /// The sentence a view that moved under no hand still owes the bar, if it owes one.
@@ -2939,12 +3242,14 @@ impl Document {
     /// Whether the next [`Document::sync_scene`] will evaluate the scene.
     fn rebuild_pending(&self, viewport: &ViewportSettings, colors: SceneColors) -> bool {
         Display::of(viewport, colors).colors != self.display.colors
+            || self.camera_size_mm.to_bits() != self.scene_camera_size_mm.to_bits()
             || self.session.project().revision() != self.scene_revision
             || self.editor.visibility_revision() != self.scene_visibility
             || self.session.preview_version() != self.scene_preview
             || self.session.active_product() != self.scene_product
             || self.session.directory_version() != self.scene_directory
             || self.session.materials_version() != self.scene_materials
+            || self.session.interior_version() != self.scene_interior
             || self.cutaway_omitted_now() != self.scene_cutaway_omitted
     }
 
@@ -2957,6 +3262,66 @@ impl Document {
     /// touches (ADR 0148, `docs/domain/nomenclature.md` §13).
     pub(crate) fn set_catalogue(&mut self, directory: Arc<catalog::Catalogue>) {
         self.session.set_catalogue(directory);
+    }
+
+    /// Installs a newer snapshot of the workspace's interior asset library in this tab's session.
+    pub(crate) fn set_interior(&mut self, library: Arc<catalog::InteriorLibrary>) {
+        self.session.set_interior(library);
+    }
+
+    /// The workshop's directory snapshot this tab shares.
+    pub(crate) fn catalogue_shared(&self) -> Arc<catalog::Catalogue> {
+        self.session.catalogue_shared()
+    }
+
+    /// The workspace's interior asset library snapshot this tab shares.
+    pub(crate) fn interior_shared(&self) -> Arc<catalog::InteriorLibrary> {
+        self.session.interior_shared()
+    }
+
+    /// Takes the interior asset request the scene tree asked for, leaving none behind (N45).
+    pub(crate) fn take_asset_request(&mut self) -> Option<ui::AssetAction> {
+        self.editor.take_asset_request()
+    }
+
+    /// Saves the current selection as one origin-zero asset in the workspace library (N45).
+    pub(crate) fn save_selection_as_asset(
+        &mut self,
+        name: &str,
+        folder: &str,
+        store: &catalog::InteriorStore,
+    ) -> Result<model::ItemId, String> {
+        let ids = self.editor.selected_nodes().to_vec();
+        let (library, id) = crate::interior_assets::save_selection(self.session.project(), &ids, name, folder, store)?;
+        self.session.set_interior(Arc::new(library));
+        Ok(id)
+    }
+
+    /// Promotes an asset to a nomenclature item, reloads the catalogue snapshot and relinks the
+    /// scene's instances of the asset in one undo entry (N45).
+    pub(crate) fn promote_asset(
+        &mut self,
+        request: catalog::PromoteRequest,
+        store: &catalog::InteriorStore,
+        catalogue_root: &Path,
+    ) -> Result<catalog::Promoted, String> {
+        let promoted =
+            crate::interior_assets::promote(store, catalogue_root, self.session.interior(), request.clone())?;
+        let catalogue = crate::interior_assets::reload_catalogue(catalogue_root)?;
+        self.set_catalogue(catalogue);
+        self.session.set_interior(Arc::new(promoted.library.clone()));
+        let placed = self
+            .session
+            .project()
+            .node_entries()
+            .iter()
+            .any(|entry| self.session.project().instance(entry.id).is_some_and(|i| i.item() == request.asset));
+        if placed {
+            let params = engine::CatalogueRelink { from: request.asset, to: promoted.item };
+            let value = serde_json::to_value(&params).map_err(|error| error.to_string())?;
+            self.session.dispatch(engine::CATALOGUE_RELINK_ID, &value).map_err(|error| error.to_string())?;
+        }
+        Ok(promoted)
     }
 
     /// Installs a newer snapshot of the workshop's render material library in this tab's session.
@@ -3048,6 +3413,7 @@ impl Document {
             || editor.contour_edit().is_some()
             || editor.box_draft().is_some()
             || editor.sweep_arm().is_some()
+            || editor.loft_arm().is_some()
             || editor.fill_arm().is_some()
             || editor.measure().is_some()
             || editor.void_armed()
@@ -3092,18 +3458,22 @@ impl Document {
     /// display state are composed into one frame. The evaluation is timed, so the next rebuild of a
     /// scene that takes longer than a frame is announced before it runs (M71).
     fn refresh(&mut self) -> Result<(), String> {
+        self.editor.retain_array(self.session.project());
         let revision = self.session.project().revision();
         let visibility = self.editor.visibility_revision();
         let preview = self.session.preview_version();
         let product = self.session.active_product();
         let directory = self.session.directory_version();
         let materials = self.session.materials_version();
+        let interior = self.session.interior_version();
         if revision == self.scene_revision
+            && self.camera_size_mm.to_bits() == self.scene_camera_size_mm.to_bits()
             && visibility == self.scene_visibility
             && preview == self.scene_preview
             && product == self.scene_product
             && directory == self.scene_directory
             && materials == self.scene_materials
+            && interior == self.scene_interior
             && self.cutaway_omitted_now() == self.scene_cutaway_omitted
         {
             return Ok(());
@@ -3136,6 +3506,7 @@ impl Document {
             product,
             view_eye,
             materials_source,
+            Some(self.camera_size_mm),
         )?;
         self.scene_bounds = evaluated.bounds;
         self.level_bounds = evaluated.levels;
@@ -3152,11 +3523,13 @@ impl Document {
         // own holes are derived from (ADR 0272).
         self.drilling_shapes = crate::drilling_paint::shapes_of(&self.session, self.editor.flags());
         self.scene_revision = revision;
+        self.scene_camera_size_mm = self.camera_size_mm;
         self.scene_visibility = visibility;
         self.scene_preview = preview;
         self.scene_product = product;
         self.scene_directory = directory;
         self.scene_materials = materials;
+        self.scene_interior = interior;
         let uploaded = self.upload_scene();
         let elapsed = started.elapsed();
         self.rebuild.record(elapsed);
@@ -3192,6 +3565,11 @@ impl Document {
         {
             self.editor.refuse_sweep(failure.message.clone());
         }
+        if let Some(node) = self.editor.loft_arm().and_then(ui::LoftArm::preview_node)
+            && let Some(failure) = failures.iter().find(|failure| failure.id == node)
+        {
+            self.editor.refuse_loft(failure.message.clone());
+        }
         self.scene_failures = failures;
     }
 
@@ -3224,6 +3602,9 @@ impl Document {
             Some(Preview::Translation { drawables, delta }) => frame.apply_world_translation(drawables, delta),
             Some(Preview::Rotation { drawables, pivot, rotation }) => {
                 frame.apply_world_rotation(drawables, pivot, rotation);
+            }
+            Some(Preview::Rigid { drawables, from, to }) => {
+                frame.apply_world_placement(drawables, from, to);
             }
             None => {}
         }
@@ -3575,8 +3956,9 @@ impl Document {
     ///
     /// A finished or cancelled drag also lands here with no preview, which restores the base
     /// upload. The key comparison keeps a still pointer from rebuilding the geometry every frame.
-    /// A camera or light drag moves no drawable, so it only updates the lighting uniform and the
-    /// glyphs; uploading the unchanged geometry again would cost a full vertex pass per frame.
+    /// A light drag moves no drawable, so it only updates the lighting uniform and the glyphs;
+    /// uploading the unchanged geometry again would cost a full vertex pass per frame. A camera's
+    /// wireframe is a polyline chain and moves through the drawables list (U212).
     fn sync_preview(&mut self) -> Result<(), String> {
         if self.preview_key() == self.uploaded_preview {
             return Ok(());
@@ -3621,6 +4003,22 @@ impl Document {
         match event {
             ExtrudeEvent::Preview { object, height, top } => self.preview_extrude(object, height, top),
             ExtrudeEvent::Finish { object, height, top } => self.finish_extrude(object, height, top, lang),
+        }
+    }
+
+    /// Enter or the ✓ of a pull: a cone's first step advances to its top-radius step, and every
+    /// other pull (or a cone already on its top radius) commits once (ADR 0141).
+    fn advance_or_finish_extrude(
+        &mut self,
+        object: Id,
+        height: Length,
+        top: Option<Length>,
+        lang: text::Lang,
+    ) -> Result<(), String> {
+        if self.extrude_gizmo.advance_cone_step() {
+            self.preview_extrude(object, height, top)
+        } else {
+            self.finish_extrude(object, height, top, lang)
         }
     }
 
@@ -3729,13 +4127,64 @@ impl Document {
         hit
     }
 
-    /// The node an overlay glyph under `pointer` names: a camera, a light or a drilling's line.
+    /// The node an overlay glyph under `pointer` names: a light or a drilling's line.
     ///
-    /// The three have no body to ray-pick, so their picture is the target: a glyph within its own
-    /// radius and a drilling's line within the polyline's, whichever is nearer the hand (U131).
+    /// An authored camera is a solid scene object now, so the mesh ray picks it like any other body;
+    /// only lights and drilling lines have no body and are hit through their picture: a glyph
+    /// within its own radius and a drilling's line within the polyline's, whichever is nearer the
+    /// hand (U131).
     fn pick_overlay(&self, rect: egui::Rect, pointer: egui::Pos2, previewed: &[(Id, Placement)]) -> Option<Id> {
         scene_gizmo::pick(self.scene.camera, rect, self.session.project(), pointer, previewed, self.editor.flags())
             .or_else(|| crate::drilling_paint::pick(&self.drilling_shapes, &self.scene, rect, pointer))
+    }
+
+    /// Assigns `material` to the node the viewport click named, answering for the material window (U229).
+    ///
+    /// Only a panel or a mesh object wears a render material (the `node.material.set` contract); a
+    /// catalogue instance and the other node kinds answer their own sentence, and a miss or a
+    /// vanished record writes nothing.
+    fn assign_material_to_pick(
+        &mut self,
+        hit: Option<Id>,
+        material: materials::MaterialId,
+        lang: Lang,
+    ) -> crate::MaterialPickOutcome {
+        let Some(node) = hit else {
+            return crate::MaterialPickOutcome::Refused(Message::MaterialAssignNoNode.text(lang).to_owned());
+        };
+        if self.session.project().node(node).is_none() {
+            return crate::MaterialPickOutcome::Refused(Message::MaterialAssignNoNode.text(lang).to_owned());
+        }
+        if self.session.project().instance(node).is_some() {
+            return crate::MaterialPickOutcome::Refused(Message::MaterialAssignInstance.text(lang).to_owned());
+        }
+        if self.session.project().panel(node).is_none() && self.session.project().object(node).is_none() {
+            return crate::MaterialPickOutcome::Refused(Message::MaterialAssignUnsupported.text(lang).to_owned());
+        }
+        let Some(reference) = model::MaterialRef::new(material.get()) else {
+            return crate::MaterialPickOutcome::Refused(Message::MaterialAssignMissing.text(lang).to_owned());
+        };
+        if self.session.materials().get(material).is_none() {
+            return crate::MaterialPickOutcome::Refused(Message::MaterialAssignMissing.text(lang).to_owned());
+        }
+        let params = match serde_json::to_value(NodeMaterialSet { node, material: Some(reference), finish: None }) {
+            Ok(params) => params,
+            Err(error) => {
+                return crate::MaterialPickOutcome::Refused(format!(
+                    "could not encode the material assignment: {error}"
+                ));
+            }
+        };
+        match self.session.dispatch(NODE_MATERIAL_SET_ID, &params) {
+            Ok(_) => {
+                self.editor.select_node(Some(node));
+                if let Err(error) = self.refresh() {
+                    self.last_error = Some(error);
+                }
+                crate::MaterialPickOutcome::Assigned { node, material }
+            }
+            Err(error) => crate::MaterialPickOutcome::Refused(error.to_string()),
+        }
     }
 
     /// Whether `pointer` rests on empty space: no scene glyph, no shape and no product envelope.
@@ -3831,6 +4280,16 @@ impl Document {
     /// Drops the sweep arm and the preview it drew; nothing was written, so no undo entry is spent.
     pub(crate) fn cancel_sweep(&mut self) {
         self.editor.cancel_sweep(&mut self.session);
+    }
+
+    /// Commits the loft the preview shows and selects the created body (F2, ADR 0360).
+    pub(crate) fn finish_loft(&mut self, lang: text::Lang) -> Result<(), String> {
+        self.editor.commit_loft(&mut self.session, lang).map(|_| ())
+    }
+
+    /// Drops the loft arm and the preview it drew; nothing was written, so no undo entry is spent.
+    pub(crate) fn cancel_loft(&mut self) {
+        self.editor.cancel_loft(&mut self.session);
     }
 
     /// Reads one frame of the box grips and writes the sides they reach.
@@ -4468,21 +4927,29 @@ impl Document {
         opacity: u32,
     ) {
         let _ = opacity;
-        let Some(arm) = self.editor.insert_arm() else {
+        let Some(arm) = self.editor.insert_arm().cloned() else {
             self.insert_gizmo.reset();
             return;
         };
         let parent = self.editor.creation_target(self.session.project());
         let record = arm.item.and_then(|item| self.session.catalogue().item(item));
-        let bounds = record.and_then(|record| record.part().and_then(|part| part.bounds()));
-        // The class names the surface a fitting clings to (O31); a record with no class stays free.
-        let attach =
-            record.and_then(|record| record.class()).map(|class| class.attach()).unwrap_or(model::Attach::Free);
-        self.editor.set_insert_attach(attach);
+        let asset = arm.item.and_then(|item| self.session.interior().asset(item));
+        let bounds = asset
+            .and_then(|asset| asset.part().bounds())
+            .or_else(|| record.and_then(|record| record.part().and_then(|part| part.bounds())));
+        // The class names the contact surfaces and allowed hosts a record takes (T22, ADR 0361);
+        // a record with no class stays free.
+        let class = asset.and_then(|asset| asset.class()).or_else(|| record.and_then(|record| record.class()));
+        let missing_model =
+            arm.item.is_some() && asset.is_none() && record.is_some_and(|record| record.part().is_none());
+        // The part document's contact plane set, when it carries one, decides the opposing face (H3, U215).
+        let contact_planes = arm.item.and_then(|item| self.session.part_contact_planes(item));
+        let plane = contact_planes.as_ref().and_then(|set| set.primary_or_first().cloned());
+        self.editor.set_insert_class(class);
+        self.editor.set_insert_plane(plane);
         // A record whose library holds no model warns before the click (O33).
-        self.editor
-            .set_insert_missing_model(arm.item.is_some() && record.is_some_and(|record| record.part().is_none()));
-        let Some(mut arm_copy) = self.editor.insert_arm() else {
+        self.editor.set_insert_missing_model(missing_model);
+        let Some(mut arm_copy) = self.editor.insert_arm().cloned() else {
             self.insert_gizmo.reset();
             return;
         };
@@ -4515,12 +4982,19 @@ impl Document {
         }
         // A record whose model the library does not hold is stood in for by the box its own numbers
         // describe: a workshop hangs the hinge it bought and says so when the model is missing.
+        let contact_host = ghost.contact.and_then(|(host, point, normal)| {
+            let source_plane = self.editor.insert_plane()?.id();
+            let (target_plane, slide) = self.session.project().face_target(host, point, normal)?;
+            Some(engine::CatalogueContact { host, source_plane, target_plane, slide, spin: units::Degrees::default() })
+        });
         let params = CatalogueInsert {
             parent,
             item: ghost.item,
             placement: ghost.placement,
             on_missing_model: arm.on_missing_model,
             name: None,
+            contact_planes,
+            contact_host,
         };
         let Ok(params) = serde_json::to_value(&params) else {
             return;
@@ -4551,6 +5025,92 @@ impl Document {
     pub(crate) fn cancel_insert(&mut self) {
         self.editor.cancel_insertion();
         self.insert_gizmo.reset();
+    }
+
+    /// Leaves the armed contact gesture and drops its preview; nothing was written.
+    pub(crate) fn cancel_contact(&mut self) {
+        self.editor.cancel_contact_arm();
+        self.contact_gizmo.reset();
+    }
+
+    /// Follows the pointer with the armed contact gesture and writes the one command a click asks for.
+    fn update_contact(
+        &mut self,
+        ui: &egui::Ui,
+        response: &egui::Response,
+        rect: egui::Rect,
+        pointer_over_widget: bool,
+    ) {
+        let Some(arm) = self.editor.contact_arm() else {
+            self.contact_gizmo.reset();
+            return;
+        };
+        let lang = ui::language(ui.ctx());
+        let sight = self.editor.flags().sight();
+        let source = self.editor.contact_selected_plane(self.session.project(), arm.node);
+        let outcome = self.contact_gizmo.update(
+            response,
+            rect,
+            self.scene.camera,
+            self.session.project(),
+            self.session.contact(),
+            sight,
+            arm,
+            source,
+            pointer_over_widget,
+            lang,
+        );
+        let pick = match outcome {
+            Ok(Some(pick)) => pick,
+            Ok(None) => return,
+            Err(error) => {
+                self.last_error = Some(error);
+                return;
+            }
+        };
+        if let ContactPick::MateSource { node, plane } = &pick {
+            self.editor.set_contact_mate_source(*node, *plane);
+            self.contact_gizmo.reset();
+            ui.ctx().request_repaint();
+            return;
+        }
+        let result = match pick {
+            ContactPick::MateSource { .. } => Ok(()),
+            ContactPick::Plane { node, plane } => {
+                if self.session.project().contact_plane(node, plane.id()).is_some() {
+                    serde_json::to_value(NodeContactPlaneSet { node, plane })
+                        .map_err(|error| error.to_string())
+                        .and_then(|params| {
+                            self.session
+                                .dispatch(NODE_CONTACT_PLANE_SET_ID, &params)
+                                .map(|_| ())
+                                .map_err(|e| e.to_string())
+                        })
+                } else {
+                    serde_json::to_value(engine::NodeContactPlaneAdd { node, plane })
+                        .map_err(|error| error.to_string())
+                        .and_then(|params| {
+                            self.session
+                                .dispatch(engine::NODE_CONTACT_PLANE_ADD_ID, &params)
+                                .map(|_| ())
+                                .map_err(|e| e.to_string())
+                        })
+                }
+            }
+            ContactPick::Host { place } => {
+                serde_json::to_value(place).map_err(|error| error.to_string()).and_then(|params| {
+                    self.session.dispatch(NODE_CONTACT_PLACE_ID, &params).map(|_| ()).map_err(|e| e.to_string())
+                })
+            }
+        };
+        match result {
+            Ok(()) => {
+                self.editor.cancel_contact_arm();
+                self.contact_gizmo.reset();
+                ui.ctx().request_repaint();
+            }
+            Err(error) => self.last_error = Some(error),
+        }
     }
 
     fn reset_fill(&mut self, ctx: &egui::Context) {
@@ -4684,6 +5244,17 @@ impl Document {
         }
         if self.editor.update_sweep(&mut self.session) {
             self.last_error = self.editor.sweep_arm().and_then(|arm| arm.refusal().map(str::to_owned));
+            ctx.request_repaint();
+        }
+    }
+
+    /// Rebuilds the loft's preview from the ordered picks and the document (F2, ADR 0360).
+    fn sync_loft(&mut self, ctx: &egui::Context) {
+        if self.editor.loft_arm().is_none() {
+            return;
+        }
+        if self.editor.update_loft(&mut self.session) {
+            self.last_error = self.editor.loft_arm().and_then(|arm| arm.refusal().map(str::to_owned));
             ctx.request_repaint();
         }
     }
@@ -4910,9 +5481,9 @@ impl Document {
         }
     }
 
-    /// The thickness a filled part takes: the catalogue's first panel material.
+    /// The thickness a filled part takes: the scene's default board, or the first catalogue board.
     fn fill_thickness(&self) -> Option<Length> {
-        self.session.catalogue().boards().next().map(|board| board.thickness)
+        self.session.default_panel_board().map(|board| board.thickness)
     }
 
     /// Creates the ghost's part through one `panel.create`, class included.
@@ -4939,6 +5510,7 @@ impl Document {
                     outline: Some(ghost.outline.clone()),
                     bevels: ghost.bevels.clone(),
                     trims: ghost.trims,
+                    bend: None,
                 },
                 ghost.placement,
                 Some(arm.class),
@@ -4954,6 +5526,7 @@ impl Document {
     /// keeps the last height the document could hold. A niche's two gaps draw the same card from
     /// `update_fill`, and the inspector draws the same rows from the same draft.
     fn show_tool_card(&mut self, ui: &mut egui::Ui, viewport: egui::Rect, pointer: Option<egui::Pos2>, opacity: u32) {
+        self.editor.retain_array(self.session.project());
         let Some(mut view) = self.card_view(ui::language(ui.ctx())) else {
             // Another mode owns the card this frame — a niche's two gaps were drawn by `update_fill`
             // — and the rectangle is not this path's to clear.
@@ -4964,8 +5537,15 @@ impl Document {
         // a click; the flag is cleared by the read so the field never holds the focus against the
         // next press. A frame's pull does not: its height is what the hand pulls, and a focused field
         // owns the number instead of the pointer (`update_box`, ADR 0119).
-        let focus = self.extrude_gizmo.take_focus().then_some(ToolParam::Height);
-        let (reported, rect) = tool_card::show(ui, viewport, anchor, &mut view, focus, opacity);
+        let focus = self.extrude_gizmo.take_focus().then(|| {
+            if self.extrude_gizmo.cone_step() == Some(crate::extrude_gizmo::ConeStep::TopRadius) {
+                ToolParam::TopRadius
+            } else {
+                ToolParam::Height
+            }
+        });
+        let edit = self.session.edit_scope();
+        let (reported, rect) = tool_card::show_with_edit(ui, viewport, anchor, &mut view, focus, opacity, Some(edit));
         // A press on the card is chrome, exactly like a press on a panel: the card floats over the
         // scene, so its rectangle is handed to the viewport's own hit test next frame.
         self.tool_card_rect = Some(rect);
@@ -4999,16 +5579,21 @@ impl Document {
             // is the pull's own: `H`, no unit, no button pair, Enter and Escape the commit and the
             // cancel — one plate for the frame and the solid it is drawn with (N19, U104).
             let range = box_gizmo::MIN_SIDE_MM as f64..=maximum;
-            return Some(ToolView::pull(draft.height().millimetres_f64(), None, range, 3));
+            return Some(ToolView::pull(draft.height().millimetres_f64(), range, 3));
         }
         self.extrude_gizmo.object()?;
         let height = self.extrude_gizmo.height()?;
-        let top = self.extrude_gizmo.top();
         let maximum = (model::MAX_CONTOUR_COORDINATE.micrometres() / 1_000) as f64;
+        // A cone walks one number at a time: H for the height, then R for the top radius, with zero
+        // reaching the sharp apex as the bottom of R's range (ADR 0141). Every other pull draws H.
+        if self.extrude_gizmo.cone_step() == Some(crate::extrude_gizmo::ConeStep::TopRadius) {
+            let top = self.extrude_gizmo.top().unwrap_or(Length::ZERO);
+            return Some(ToolView::lettered(ToolParam::TopRadius, "R", top.millimetres_f64(), 0.0..=maximum, 3));
+        }
         let range = crate::extrude_gizmo::MIN_HEIGHT_MM..=maximum;
         // A pull's card is a number, not a dialog: `H` names it, no unit repeats it and the gesture's
         // own Enter and Escape commit and cancel, so the field is the only control it draws (U104).
-        Some(ToolView::pull(height.millimetres_f64(), top.map(Length::millimetres_f64), range, 3))
+        Some(ToolView::pull(height.millimetres_f64(), range, 3))
     }
 
     /// The view the card at the pointer draws: a tool's numbers, or a draft's or a contour edit's own
@@ -5023,7 +5608,7 @@ impl Document {
     /// base its result is born in under the operation's name (X99).
     /// The insertion tool's card: the record, its warning when the library holds no model, the
     /// phantom/wait choice and any surface refusal.
-    fn insert_view(&self, arm: ui::InsertArm, options: Vec<(model::ItemId, String)>, lang: ui::Lang) -> ToolView {
+    fn insert_view(&self, arm: &ui::InsertArm, options: Vec<(model::ItemId, String)>, lang: ui::Lang) -> ToolView {
         let name = arm.item.and_then(|item| options.iter().find(|(id, _)| *id == item).map(|(_, name)| name.clone()));
         let choices = if arm.missing_model {
             vec![ui::ToolChoice {
@@ -5057,8 +5642,32 @@ impl Document {
     }
 
     pub(crate) fn card_view(&self, lang: ui::Lang) -> Option<ToolView> {
+        if let Some(arm) = self.editor.array_arm() {
+            return Some(Self::array_view(arm));
+        }
         if let Some(view) = self.height_view() {
             return Some(view);
+        }
+        if let Some(arm) = self.editor.loft_arm() {
+            // The loft card lists the sections in order and the two end closures, and draws only
+            // once a body is on screen (a check that would store nothing is worse than no check,
+            // ADR 0077).
+            if !arm.is_ready() {
+                return None;
+            }
+            let ends = arm.ends();
+            let choices = vec![
+                Self::loft_end_choice(Message::ProfileStart, ends.start),
+                Self::loft_end_choice(Message::ProfileEnd, ends.end),
+            ];
+            return Some(
+                ToolView::actions(
+                    Some(Message::ToolLoft),
+                    ui::ToolCommit::Pair { apply: Message::ApplyEnter, cancel: Message::CancelEsc },
+                )
+                .with_choices(choices)
+                .with_note(arm.note(self.session.project(), lang)),
+            );
         }
         if let Some(arm) = self.editor.sweep_arm() {
             // A sweep asks for no number before its commit: its card is the tool's word, the two
@@ -5090,8 +5699,9 @@ impl Document {
             // The insertion's card is the record it places: chosen once, the click places it, and the
             // arm keeps it for the next one (O14). A record whose box the directory never measured is
             // still a record, so the row draws and the ghost is the point alone.
-            let options: Vec<(model::ItemId, String)> =
+            let mut options: Vec<(model::ItemId, String)> =
                 self.session.catalogue().items().map(|item| (item.id(), item.name().to_owned())).collect();
+            options.extend(self.session.interior().assets().map(|asset| (asset.id(), asset.name().to_owned())));
             return Some(self.insert_view(arm, options, lang));
         }
         if let Some(draft) = self.editor.drawing() {
@@ -5139,6 +5749,168 @@ impl Document {
         })
     }
 
+    /// The standalone array tool's card: counts, spacing, mode and the one action (U222).
+    fn array_view(arm: &ui::ArrayArm) -> ToolView {
+        let count_max = model::MAX_ARRAY_MEMBERS as f64;
+        let spacing_max = model::MAX_ARRAY_SPACING.micrometres() as f64 / 1_000.0;
+        let counts = arm.counts();
+        let spacing = arm.spacing_mm();
+        let count_row = |label: Message, param: ToolParam, value: u32| ui::ToolRow {
+            param,
+            label: Some(ui::FieldLabel::Word(label)),
+            value: f64::from(value),
+            unit: "",
+            range: 1.0..=count_max,
+            decimals: 0,
+            locked: false,
+            disabled: false,
+            centre: false,
+        };
+        let spacing_row = |label: Message, param: ToolParam, value: f64| ui::ToolRow {
+            param,
+            label: Some(ui::FieldLabel::Word(label)),
+            value,
+            unit: "mm",
+            range: -spacing_max..=spacing_max,
+            decimals: 3,
+            locked: false,
+            disabled: false,
+            centre: false,
+        };
+        let rows = vec![
+            count_row(Message::ArrayCountX, ToolParam::ArrayCountX, counts.first().copied().unwrap_or(1)),
+            count_row(Message::ArrayCountY, ToolParam::ArrayCountY, counts.get(1).copied().unwrap_or(1)),
+            count_row(Message::ArrayCountZ, ToolParam::ArrayCountZ, counts.get(2).copied().unwrap_or(1)),
+            spacing_row(Message::ArraySpacingX, ToolParam::ArraySpacingX, spacing.first().copied().unwrap_or(0.0)),
+            spacing_row(Message::ArraySpacingY, ToolParam::ArraySpacingY, spacing.get(1).copied().unwrap_or(0.0)),
+            spacing_row(Message::ArraySpacingZ, ToolParam::ArraySpacingZ, spacing.get(2).copied().unwrap_or(0.0)),
+        ];
+        let chosen = match arm.mode() {
+            ArrayMode::Copies => 0,
+            ArrayMode::Linked => 1,
+        };
+        let choices = vec![ui::ToolChoice {
+            label: Some(Message::ArrayMode),
+            options: vec![Message::ArrayModeCopies, Message::ArrayModeLinked],
+            chosen,
+        }];
+        let apply = if arm.is_editing() { Message::CmdBakeArray } else { Message::CmdCreateArray };
+        ToolView {
+            title: Some(Message::ToolArray),
+            choices,
+            records: None,
+            rows,
+            toggle: None,
+            commit: ui::ToolCommit::Action { apply, cancel: Message::Close },
+            note: None,
+        }
+    }
+
+    /// Runs the array tool's action: create on a source or bake on a controller, in one command.
+    fn commit_array_tool(&mut self, lang: ui::Lang) -> Result<(), String> {
+        let Some(arm) = self.editor.array_arm().cloned() else {
+            return Ok(());
+        };
+        if let Some(controller) = arm.controller() {
+            let params = serde_json::to_value(NodeArrayBake { node: controller })
+                .map_err(|error| format!("could not encode the array bake: {error}"))?;
+            self.session.dispatch(NODE_ARRAY_BAKE_ID, &params).map_err(|error| error.to_string())?;
+            let source = arm.source();
+            self.editor.cancel_array();
+            if self.session.project().contains_node(source) {
+                self.editor.select_node(Some(source));
+            }
+            return self.refresh();
+        }
+        let params = serde_json::to_value(NodeArrayCreate {
+            node: arm.source(),
+            counts: arm.counts(),
+            spacing: arm.spacing(),
+            mode: arm.mode(),
+        })
+        .map_err(|error| format!("could not encode the array: {error}"))?;
+        let outcome = self.session.dispatch(NODE_ARRAY_CREATE_ID, &params).map_err(|error| error.to_string())?;
+        let Some(controller) = outcome.created_id() else {
+            return Ok(());
+        };
+        self.editor.select_node(Some(controller));
+        self.editor.arm_array(self.session.project(), controller).map_err(|message| message.text(lang).to_owned())?;
+        self.refresh()
+    }
+
+    /// Applies one array tool frame's edits, mode pick and action to the arm or the document.
+    fn apply_array_outcome(&mut self, ctx: &egui::Context, reported: &ToolOutcome) -> Result<(), String> {
+        let Some(mut arm) = self.editor.array_arm().cloned() else {
+            return Ok(());
+        };
+        let lang = ui::language(ctx);
+        let mut edited = false;
+        for edit in &reported.edits {
+            match edit.param {
+                ToolParam::ArrayCountX | ToolParam::ArrayCountY | ToolParam::ArrayCountZ => {
+                    let axis = match edit.param {
+                        ToolParam::ArrayCountX => 0,
+                        ToolParam::ArrayCountY => 1,
+                        _ => 2,
+                    };
+                    let value = edit.value.round().clamp(1.0, model::MAX_ARRAY_MEMBERS as f64) as u32;
+                    arm.set_count(axis, value);
+                    edited = true;
+                }
+                ToolParam::ArraySpacingX | ToolParam::ArraySpacingY | ToolParam::ArraySpacingZ => {
+                    let axis = match edit.param {
+                        ToolParam::ArraySpacingX => 0,
+                        ToolParam::ArraySpacingY => 1,
+                        _ => 2,
+                    };
+                    let Some(length) = Length::from_millimetres_f64(edit.value) else {
+                        return Err(Message::LengthErrorOutOfRange.text(lang).to_owned());
+                    };
+                    arm.set_spacing(axis, length);
+                    edited = true;
+                }
+                _ => {}
+            }
+        }
+        let mut picked = false;
+        if let Some(pick) = reported.pick
+            && pick.row == 0
+        {
+            arm.set_mode(if pick.option == 1 { ArrayMode::Linked } else { ArrayMode::Copies });
+            picked = true;
+        }
+        if edited || picked {
+            if let Some(controller) = arm.controller() {
+                let params = serde_json::to_value(NodeArraySet {
+                    node: controller,
+                    counts: arm.counts(),
+                    spacing: arm.spacing(),
+                    mode: arm.mode(),
+                })
+                .map_err(|error| format!("could not encode the array: {error}"))?;
+                let scope = reported.edits.iter().find_map(|edit| edit.scope);
+                if let Some(scope) = scope {
+                    self.session.dispatch_in(scope, NODE_ARRAY_SET_ID, &params).map_err(|error| error.to_string())?;
+                } else {
+                    self.session.dispatch(NODE_ARRAY_SET_ID, &params).map_err(|error| error.to_string())?;
+                }
+                self.refresh()?;
+            } else {
+                self.editor.set_array_arm(arm);
+            }
+            ctx.request_repaint();
+        }
+        match reported.action {
+            Some(ToolAction::Apply) => self.commit_array_tool(lang)?,
+            Some(ToolAction::Cancel) => {
+                self.editor.cancel_array();
+                ctx.request_repaint();
+            }
+            None => {}
+        }
+        Ok(())
+    }
+
     /// The by-points card: the class the board will carry and, for a ring, its finish.
     ///
     /// The three-point method builds its board on the third click, so its card asks for nothing but
@@ -5147,10 +5919,11 @@ impl Document {
     /// U126). The class row is a menu the maker reads before the click: the plane's own role, or one
     /// of the three roles by name (ADR 0239).
     fn points_view(draft: &ui::PointsDraft, lang: ui::Lang) -> ToolView {
+        let bent = draft.method() == ui::PanelPoints::Bent;
         let finish = !draft.method().commits_on_click() && draft.is_finished();
         ToolView {
-            title: Some(Message::ToolPanelPoints),
-            choices: vec![Self::points_class_row(draft)],
+            title: Some(if bent { Message::ToolBentPanel } else { Message::ToolPanelPoints }),
+            choices: if bent { Vec::new() } else { vec![Self::points_class_row(draft)] },
             records: None,
             rows: Vec::new(),
             toggle: None,
@@ -5159,7 +5932,10 @@ impl Document {
             } else {
                 ui::ToolCommit::Gesture
             },
-            note: draft.refusal().map(|message| message.text(lang).to_owned()),
+            note: draft
+                .refusal()
+                .map(|message| message.text(lang).to_owned())
+                .or_else(|| bent.then(|| Message::BentPointsHint.text(lang).to_owned())),
         }
     }
 
@@ -5175,6 +5951,15 @@ impl Document {
             locked: false,
             disabled: false,
             centre: false,
+        }
+    }
+
+    /// One end-closure row of the loft card: capped (the default) or collapsed to the centroid.
+    fn loft_end_choice(caption: Message, end: model::SweepEnd) -> ui::ToolChoice {
+        ui::ToolChoice {
+            label: Some(caption),
+            options: vec![Message::SweepEndCap, Message::SweepEndCollapse],
+            chosen: if end == model::SweepEnd::Collapse { 1 } else { 0 },
         }
     }
 
@@ -5205,6 +5990,9 @@ impl Document {
     /// tool that types a number and not a hand carrying a piece — while a piece is in hand the
     /// inspector shows the piece's own placement, live (U137).
     pub(crate) fn tool_view(&self, lang: ui::Lang) -> Option<ToolView> {
+        if let Some(arm) = self.editor.array_arm() {
+            return Some(Self::array_view(arm));
+        }
         if let Some(height) = self.height_view() {
             return Some(height);
         }
@@ -5218,8 +6006,9 @@ impl Document {
         if let Some(arm) = self.editor.insert_arm() {
             // The record in hand is the card's own question: the catalogue is the list, and the
             // chosen one is what the click places (O14). No number: a record knows its own size.
-            let options: Vec<(model::ItemId, String)> =
+            let mut options: Vec<(model::ItemId, String)> =
                 self.session.catalogue().items().map(|item| (item.id(), item.name().to_owned())).collect();
+            options.extend(self.session.interior().assets().map(|asset| (asset.id(), asset.name().to_owned())));
             return Some(self.insert_view(arm, options, lang));
         }
         if self.editor.fill_arm().is_some() {
@@ -5291,7 +6080,16 @@ impl Document {
     /// has one refusal whichever surface the maker typed it into. The ✓ and the ✕ are the shell's
     /// own `finish_*`/`cancel_*` paths, so the commit is one command either way.
     pub(crate) fn apply_tool_outcome(&mut self, ctx: &egui::Context, reported: ToolOutcome) {
+        for scope in &reported.cancelled {
+            self.session.cancel_edit(*scope);
+        }
         let mut repull = false;
+        if self.editor.array_arm().is_some() {
+            if let Err(error) = self.apply_array_outcome(ctx, &reported) {
+                self.last_error = Some(error);
+            }
+            return;
+        }
         // The insertion card's record row is the tool's own question: the next click places the record
         // the person chose, and the arm keeps it until another one is picked (O14).
         if let Some(item) = reported.record
@@ -5301,6 +6099,22 @@ impl Document {
             let missing = self.session.catalogue().item(item).is_some_and(|record| record.part().is_none());
             self.editor.set_insert_missing_model(missing);
             ctx.request_repaint();
+        }
+        if let Some(pick) = reported.pick
+            && let Some(arm) = self.editor.loft_arm()
+        {
+            let current = arm.ends();
+            let mut ends = current;
+            let end = if pick.option == 1 { model::SweepEnd::Collapse } else { model::SweepEnd::Cap };
+            match pick.row {
+                0 => ends.start = end,
+                1 => ends.end = end,
+                _ => {}
+            }
+            if ends != current {
+                self.editor.set_loft_ends(ends);
+                ctx.request_repaint();
+            }
         }
         if let Some(pick) = reported.pick
             && pick.row == 0
@@ -5453,7 +6267,13 @@ impl Document {
         }
         match reported.action {
             Some(ToolAction::Apply) => {
-                if self.editor.sweep_arm().is_some() {
+                if self.editor.loft_arm().is_some() {
+                    // The loft card's ✓ is its one command: the body the preview showed lands in
+                    // the document and its section drawings are consumed, in one undo entry (F2).
+                    if let Err(error) = self.finish_loft(ui::language(ctx)) {
+                        self.last_error = Some(error);
+                    }
+                } else if self.editor.sweep_arm().is_some() {
                     // The sweep card's ✓ is its one command: the body the preview showed lands in
                     // the document and both source drawings are consumed, in one undo entry (F3).
                     if let Err(error) = self.finish_sweep(ui::language(ctx)) {
@@ -5489,13 +6309,16 @@ impl Document {
                     }
                 } else if let (Some(object), Some(height), top) =
                     (self.extrude_gizmo.object(), self.extrude_gizmo.height(), self.extrude_gizmo.top())
-                    && let Err(error) = self.finish_extrude(object, height, top, ui::language(ctx))
+                    && let Err(error) = self.advance_or_finish_extrude(object, height, top, ui::language(ctx))
                 {
                     self.last_error = Some(error);
                 }
             }
             Some(ToolAction::Cancel) => {
-                if self.editor.sweep_arm().is_some() {
+                if self.editor.loft_arm().is_some() {
+                    // The loft card's ✕ drops the arm and its preview; nothing reached the document.
+                    self.cancel_loft();
+                } else if self.editor.sweep_arm().is_some() {
                     // The sweep card's ✕ drops the arm and its preview; nothing reached the document.
                     self.cancel_sweep();
                 } else if self.editor.boolean_arm().is_some() {
@@ -5526,6 +6349,13 @@ impl Document {
         // commit refuses it again, so no other path can move a locked node either.
         if let Some(name) = locked_change(self.session.project(), &commit, &self.editor) {
             return Err(format!("{name} is locked. Unlock it in the scene tree to move it."));
+        }
+        if let Some(contact) = commit.contact {
+            let request = contact.place;
+            let params = serde_json::to_value(request)
+                .map_err(|error| format!("could not encode the contact placement: {error}"))?;
+            self.session.dispatch(NODE_CONTACT_PLACE_ID, &params).map_err(|error| error.to_string())?;
+            return self.refresh();
         }
         let request = NodePlacementSetMany {
             // A gesture the document did not measure — the free move and the rotation — writes what
@@ -5821,11 +6651,13 @@ impl Document {
         // The active view is the only target: orbit, pan, zoom, the presets, selection, the gizmos
         // and the cluster all act on it. A press is how the user points them at a neighbour.
         let target_leaf = self.layout.active();
+        let active_leaf_render =
+            self.layout.leaf(target_leaf).is_some_and(|leaf| leaf.content() == LeafContent::Render);
         let target_rect =
             regions.iter().find(|(leaf, _)| *leaf == target_leaf).map(|(_, rect)| *rect).unwrap_or(content);
         let target_camera = self.leaf_camera(target_leaf);
-        let pointer_over_active =
-            pointer.is_some_and(|pointer| !chrome.covers(pointer) && target_rect.contains(pointer));
+        let pointer_over_active = !active_leaf_render
+            && pointer.is_some_and(|pointer| !chrome.covers(pointer) && target_rect.contains(pointer));
         // The scene's camera is the active view's effective camera (U184).
         self.scene.camera = target_camera;
         let rect = target_rect;
@@ -5833,7 +6665,7 @@ impl Document {
         // clear of both floating panels, mirrored to the left when the inspector leaves no room
         // (U73). The display-settings popover can turn it off, and a hidden widget draws nothing and
         // takes no click.
-        let gizmo_rect = widget_placement(&shell.cluster, rect, chrome);
+        let gizmo_rect = (!active_leaf_render).then(|| widget_placement(&shell.cluster, rect, chrome)).flatten();
         // The shell's cursor keeps the corner widget on the system arrow: it is drawn on the scene
         // layer and is a widget, not the work area (X41).
         shell.orientation_rect = gizmo_rect.filter(|_| shell.cluster.widget_visible());
@@ -5859,11 +6691,12 @@ impl Document {
         let capturing = self.translate_gizmo.is_dragging()
             || self.rotate_gizmo.is_dragging()
             || self.box_grips.is_dragging()
+            || self.focus_gizmo.is_dragging()
             || self.vertex_gizmo.is_dragging()
             || self.contour_gizmo.is_dragging()
             || self.extrude_gizmo.is_dragging()
             || self.gizmo.is_dragging();
-        let interactive = !shell.divider_dragging && (!pointer_on_chrome || capturing);
+        let interactive = !active_leaf_render && !shell.divider_dragging && (!pointer_on_chrome || capturing);
         // A contour edit owns the pointer: the object gizmo and picking would fight the corner drag.
         let contour_editing = interactive && self.editor.contour_edit().is_some();
         // A drawing tool owns it too: the left button places points, not selections. A click on the
@@ -5906,6 +6739,14 @@ impl Document {
             && self.editor.insert_arm().is_some()
             && self.editor.contour_edit().is_none()
             && self.editor.mesh_edit().is_none();
+        // The contact gestures own the next click the same way: the plane or host face the preview
+        // names is what the click writes, never a selection (H5). They yield to a live contour or
+        // sub-object edit, as the insertion arm does.
+        let contacting = interactive
+            && !pointer_on_chrome
+            && self.editor.contact_arm().is_some()
+            && self.editor.contour_edit().is_none()
+            && self.editor.mesh_edit().is_none();
         // The ruler owns the next click without creating anything: two clicks set a length and the
         // document is never touched (ADR 0118). It yields to no other mode, because arming it left
         // them all.
@@ -5930,6 +6771,7 @@ impl Document {
             && !pulling
             && !filling
             && !inserting
+            && !contacting
             && !measuring
             && !voiding
             && !area_pulling;
@@ -5940,6 +6782,7 @@ impl Document {
             || drilling
             || pulling
             || filling
+            || contacting
             || measuring
             || voiding
             || area_pulling
@@ -5949,6 +6792,70 @@ impl Document {
             self.editor.mesh_edit().map(|edit| edit.object())
         };
         let navigating = navigating && mesh_object.is_none();
+        // Camera focus (U227): the overlay belongs to the active view only while it looks through
+        // an authored camera. Pick mode owns the next viewport click; the cube owns a primary press
+        // on its handle and opens one edit scope for the whole drag.
+        let tool_owns_pointer = contour_editing
+            || drawing
+            || pointing
+            || drilling
+            || boxing
+            || pulling
+            || filling
+            || inserting
+            || contacting
+            || measuring
+            || voiding
+            || area_pulling;
+        let look_through_camera = self.layout.leaf(target_leaf).and_then(|leaf| leaf.camera_mode().camera());
+        let focus_picking = interactive
+            && !pointer_on_chrome
+            && self.focus_pick.is_some()
+            && !tool_owns_pointer
+            && mesh_object.is_none()
+            && navigation.is_none();
+        let material_picking = interactive
+            && !pointer_on_chrome
+            && shell.material_pick.is_some()
+            && !focus_picking
+            && !tool_owns_pointer
+            && mesh_object.is_none()
+            && navigation.is_none();
+        let focus_editable = interactive
+            && !focus_picking
+            && !material_picking
+            && !tool_owns_pointer
+            && mesh_object.is_none()
+            && navigation.is_none();
+        let focus_camera = look_through_camera.filter(|id| self.session.project().camera(*id).is_some());
+        let focus_update = if focus_editable || self.focus_gizmo.is_dragging() {
+            self.focus_gizmo.update(focus_gizmo::FocusInput {
+                ui,
+                response: &response,
+                viewport: rect,
+                camera: target_camera,
+                project: self.session.project(),
+                look_through: focus_camera,
+                pointer_over_widget,
+            })
+        } else {
+            FocusUpdate::Idle
+        };
+        match focus_update {
+            FocusUpdate::Idle => {}
+            FocusUpdate::Press { camera, focus_mm, pointer } => {
+                let scope = self.session.edit_scope();
+                self.focus_gizmo.begin(camera, scope, focus_mm, pointer);
+            }
+            FocusUpdate::Edit { camera, focus, scope } => {
+                let lang = ui::language(ui.ctx());
+                if let Err(error) = self.write_camera_focus(camera, focus, Some(scope), lang) {
+                    self.last_error = Some(error);
+                }
+            }
+            FocusUpdate::Release => self.session.end_edit(),
+        }
+        let focus_dragging = self.focus_gizmo.is_dragging();
         // Face mode moves the union of the selected faces, so both sub-object modes feed the same
         // vertex gizmo and dispatch the same vertex command.
         let mesh_vertices = mesh_object.map(|object| self.mesh_selection_vertices(object)).unwrap_or_default();
@@ -6155,6 +7062,9 @@ impl Document {
         // An armed sweep shows the body its two picked drawings build, in place of the profile
         // drawing; the picks are the selection and the bar reads the step from the arm (F3).
         self.sync_sweep(ui.ctx());
+        // An armed loft shows the body its ordered sections build, in place of the first section
+        // drawing; the picks are the selection and the bar reads the step from the arm (F2).
+        self.sync_loft(ui.ctx());
 
         if pulling {
             // The pull reads the pointer itself: a press on the arrow starts a drag, the release
@@ -6182,13 +7092,19 @@ impl Document {
         let gripping = interactive
             && !contour_editing
             && !drawing
+            && !pointing
+            && !drilling
             && !boxing
             && !pulling
             && !filling
             && !inserting
+            && !contacting
             && !measuring
             && !voiding
             && !area_pulling
+            && !focus_dragging
+            && !focus_picking
+            && !material_picking
             && !self.translate_gizmo.is_following()
             && self.grip_target().is_some();
         if gripping {
@@ -6232,6 +7148,11 @@ impl Document {
         } else if self.editor.insert_arm().is_none() {
             self.insert_gizmo.reset();
         }
+        if contacting {
+            self.update_contact(ui, &response, rect, pointer_over_widget);
+        } else {
+            self.contact_gizmo.reset();
+        }
 
         // The selection is groomed once per frame: the interaction, the overlay and the gizmos all
         // act on the same movable nodes, so a selection of thousands is walked once instead of once
@@ -6248,6 +7169,7 @@ impl Document {
             camera: self.scene.camera,
             project: self.session.project(),
             contact: self.session.contact(),
+            shapes: self.session.shapes(),
             selection: self.editor.selected_nodes(),
             targets: &targets,
             moves: settings.snaps.move_settings(),
@@ -6256,6 +7178,8 @@ impl Document {
             step,
             turn,
             orientation: shell.orientation,
+            contact_move: settings.gizmo.contact_move,
+            contact_rotate: settings.gizmo.contact_rotate,
         };
         // The two steps the drag reads are the workspace's, and the cluster's popover edits them; a
         // headless test reads here what this frame handed the gesture, so the row it typed into is
@@ -6273,9 +7197,13 @@ impl Document {
         if self.translate_gizmo.is_following()
             && (contour_editing
                 || drawing
+                || pointing
+                || drilling
                 || boxing
                 || pulling
                 || filling
+                || contacting
+                || self.editor.contact_arm().is_some()
                 || measuring
                 || voiding
                 || area_pulling
@@ -6287,13 +7215,19 @@ impl Document {
         let update: Result<Option<PlacementCommit>, String> = if !interactive
             || contour_editing
             || drawing
+            || pointing
+            || drilling
             || boxing
             || pulling
             || filling
+            || contacting
             || measuring
             || voiding
             || area_pulling
             || self.box_grips.is_dragging()
+            || focus_dragging
+            || focus_picking
+            || material_picking
             || navigating
             || mesh_object.is_some()
             || locked_selection.is_some()
@@ -6305,7 +7239,17 @@ impl Document {
                 None => Ok(None),
                 Some(Transform::Move | Transform::Object) => {
                     let pinned = self.move_pinned();
-                    self.translate_gizmo.update(ui, &response, rect, target, pointer_over_widget, pinned, handle_length)
+                    let lang = ui::language(ui.ctx());
+                    self.translate_gizmo.update(
+                        ui,
+                        &response,
+                        rect,
+                        target,
+                        pointer_over_widget,
+                        pinned,
+                        handle_length,
+                        lang,
+                    )
                 }
                 Some(Transform::Rotate | Transform::ObjectRotate) => {
                     self.rotate_gizmo.update(ui, &response, rect, target, pointer_over_widget, ring_factor)
@@ -6329,6 +7273,9 @@ impl Document {
                 || input.smooth_scroll_delta != egui::Vec2::ZERO
         });
         self.carry_cursor(ui.ctx(), gesture || navigating);
+        if focus_picking || material_picking {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+        }
         if matches!(Transform::of(shell.mode), Some(Transform::Move | Transform::Object))
             && self.translate_gizmo.is_dragging()
         {
@@ -6352,18 +7299,25 @@ impl Document {
         } else if mesh_object.is_some() {
             self.vertex_gizmo.is_dragging()
         } else {
-            self.translate_gizmo.is_held() || self.rotate_gizmo.is_dragging()
+            focus_dragging || self.translate_gizmo.is_held() || self.rotate_gizmo.is_dragging()
         };
         let consumed_click = if contour_editing
             || drawing
+            || pointing
+            || drilling
             || boxing
             || pulling
             || filling
             || inserting
+            || contacting
             || measuring
             || voiding
             || area_pulling
             || self.box_grips.is_dragging()
+            || focus_dragging
+            || focus_picking
+            || material_picking
+            || self.focus_gizmo.consumed_click()
         {
             true
         } else if mesh_object.is_some() {
@@ -6448,8 +7402,10 @@ impl Document {
         {
             leaf.pan_pixels(f64::from(drag.x), f64::from(drag.y), f64::from(navigation_rect.height()));
         }
-        // The composite camera follows the navigated view's effective camera (U184).
-        self.scene.camera = self.leaf_camera(target_leaf);
+        // The composite camera follows the navigated view's effective camera (U184), and while an
+        // authored camera is dragged the view through it moves live with the previewed placement
+        // instead of waiting for the command to land (U213).
+        self.scene.camera = self.leaf_camera_with_preview(target_leaf, &previewed);
 
         let pointer_over_gizmo = response
             .interact_pointer_pos()
@@ -6464,6 +7420,8 @@ impl Document {
             && !pointer_over_gizmo
             && !contour_editing
             && !drawing
+            && !pointing
+            && !drilling
             && !boxing
             && !pulling
             && !filling
@@ -6486,6 +7444,41 @@ impl Document {
         // A tool that owns the pointer owns the click too: the by-points tool's click names a place
         // and the drill's names a hole, so neither may also select the node under the hand (U126,
         // K10). A fill and an insertion consume their own press in the same way (U128, O14).
+        if material_picking
+            && response.clicked_by(egui::PointerButton::Primary)
+            && !pointer_over_widget
+            && let (Some(material), Some(pointer)) = (shell.material_pick, response.interact_pointer_pos())
+        {
+            let lang = ui::language(ui.ctx());
+            let hit = self.pick_overlay(rect, pointer, &previewed).or_else(|| self.pick_scene(rect, pointer));
+            let outcome = self.assign_material_to_pick(hit, material, lang);
+            match outcome {
+                crate::MaterialPickOutcome::Assigned { node, .. } => {
+                    shell.material_pick = None;
+                    shell.material_pick_outcome = Some(crate::MaterialPickOutcome::Assigned { node, material });
+                }
+                crate::MaterialPickOutcome::Refused(sentence) => {
+                    shell.material_pick_outcome = Some(crate::MaterialPickOutcome::Refused(sentence));
+                }
+            }
+            ui.ctx().request_repaint();
+        }
+        if focus_picking
+            && response.clicked_by(egui::PointerButton::Primary)
+            && !pointer_over_widget
+            && let (Some(camera), Some(pointer)) = (self.focus_pick, response.interact_pointer_pos())
+        {
+            let lang = ui::language(ui.ctx());
+            match self.pick_focus_in_view(camera, rect, pointer, lang) {
+                Ok(true) => {
+                    self.focus_pick = None;
+                    self.last_error = None;
+                }
+                Ok(false) => self.last_error = Some(Message::FocusNoSurface.text(lang).to_owned()),
+                Err(error) => self.last_error = Some(error),
+            }
+            ui.ctx().request_repaint();
+        }
         let clicked = interactive
             && !pointer_on_chrome
             && !pointing
@@ -6709,7 +7702,53 @@ impl Document {
         // One pass per view into the same target: the camera comes from the view, the region from its
         // rectangle, and the aspect ratio from the region, so a narrow view is not stretched by the
         // workspace's shape.
-        let views = self.view_specs(area, &regions, points_per_pixel, settings.viewport.shadow_strength);
+        let views = self.view_specs(area, &regions, points_per_pixel, settings.viewport.shadow_strength, &previewed);
+        // The selected body's contact planes are quiet source-shaded geometry, not an always-on-top
+        // overlay: the same pass that draws a light's pane tests depth, writes none, casts no shadow
+        // and is ignored by picking, so a plane behind geometry stays hidden (U216, ADR 0384).
+        let highlight = self.editor.contact_highlight();
+        let selected = self
+            .editor
+            .selected_node()
+            .and_then(|node| self.editor.contact_selected_plane(self.session.project(), node));
+        let hovered = self.editor.selected_node().and_then(|node| self.editor.contact_hovered_plane(node));
+        let bound = self.editor.selected_node().and_then(|node| {
+            let binding = self.session.project().contact_host(node)?;
+            Some(binding.target_plane())
+        });
+        let role_ink = |role, fill| ui::theme::contact_plane_role_ink(ui.ctx(), role, fill);
+        let inks = ContactInks {
+            muted_fill: role_ink(ui::theme::ContactPlaneRole::Muted, true),
+            muted_stroke: role_ink(ui::theme::ContactPlaneRole::Muted, false),
+            active_fill: role_ink(ui::theme::ContactPlaneRole::Active, true),
+            active_stroke: role_ink(ui::theme::ContactPlaneRole::Active, false),
+            source_fill: role_ink(ui::theme::ContactPlaneRole::Source, true),
+            source_stroke: role_ink(ui::theme::ContactPlaneRole::Source, false),
+            candidate_stroke: role_ink(ui::theme::ContactPlaneRole::Candidate, false),
+        };
+        let mut planes: Vec<_> = self
+            .editor
+            .selected_nodes()
+            .iter()
+            .flat_map(|node| plane_overlay(self.session.project(), *node, highlight, selected, hovered, bound, inks))
+            .collect();
+        // The active mate pair and the other candidates are depth-tested source geometry, never an
+        // always-on-top face wash (U217).
+        for (node, plane, style) in self
+            .contact_gizmo
+            .overlay_specs()
+            .iter()
+            .copied()
+            .chain(self.translate_gizmo.contact_overlays())
+            .chain(self.rotate_gizmo.contact_overlays())
+        {
+            planes.extend(styled_plane_overlay(self.session.project(), node, plane, style, inks));
+        }
+        if let Some(target) = self.target.as_mut()
+            && let Err(error) = target.planes(&planes)
+        {
+            self.last_error = Some(error);
+        }
         //
         // The passes and the image are the only part of the frame that needs a GPU. A headless
         // application draws the window's own background in their place, so the scene rectangle, the
@@ -6734,6 +7773,7 @@ impl Document {
                 ui.painter().with_clip_rect(area).rect_filled(area, 0.0, ui.visuals().extreme_bg_color);
             }
         }
+        self.paint_render_panes(ui, &regions, target_leaf);
         self.paint_view_camera_modes(ui, &regions);
         // The overlaid feedback is drawn per view, with that view's camera and rectangle, so a
         // camera glyph or a selection outline lands where its own pass drew the model. A piece in
@@ -6747,19 +7787,33 @@ impl Document {
         );
         self.brackets.clear();
         for (leaf, view_rect) in &regions {
+            if self.layout.leaf(*leaf).is_some_and(|leaf| leaf.content() == LeafContent::Render) {
+                continue;
+            }
             let active = *leaf == self.layout.active();
-            let camera = self.leaf_camera(*leaf);
+            // A dragged camera moves the view through it live, so the overlays project from the
+            // previewed placement too (U213).
+            let camera = self.leaf_camera_with_preview(*leaf, &previewed);
+            // The camera this leaf looks through, if any: its render field is drawn as a frame.
+            let look_through = self.layout.leaf(*leaf).and_then(|leaf| leaf.camera_mode().camera());
             // The brackets come first: they mark the level the next click works in, and a gizmo over
             // them is a handle of the object that level holds (U89).
             self.brackets.extend(open_frame::show(ui, *view_rect, camera, &open_boxes));
             scene_gizmo::paint(
                 ui,
-                *view_rect,
-                camera,
                 self.session.project(),
                 self.editor.selected_nodes(),
                 &previewed,
                 self.editor.flags(),
+                scene_gizmo::GizmoView { viewport: *view_rect, camera, look_through },
+            );
+            let _ = focus_gizmo::paint(
+                ui,
+                self.session.project(),
+                look_through,
+                camera,
+                *view_rect,
+                active && self.focus_gizmo.hovered(),
             );
             // A drilling's picture is the frame's own: its axis and its bores are chains of the
             // depth-tested line pass, built with the scene and drawn in one call, so the shell paints
@@ -6774,10 +7828,14 @@ impl Document {
         // image painted above everything `update_fill` did, so a run drawn there would be covered by
         // the model it measures (U128).
         self.paint_dimensions(ui, rect);
+        self.contact_gizmo.paint(ui, rect, self.scene.camera, self.session.project());
+        // A contact face under a move or turn is shown by its depth-tested plane geometry in the
+        // source pass; no always-on-top face wash is painted over the model (U217).
         let paint_target = gizmo_math::Target {
             camera: self.scene.camera,
             project: self.session.project(),
             contact: self.session.contact(),
+            shapes: self.session.shapes(),
             selection: self.editor.selected_nodes(),
             targets: &targets,
             moves: settings.snaps.move_settings(),
@@ -6789,6 +7847,8 @@ impl Document {
             turn: None,
             // The handles lean with the frame the window chose, which is what the drawing shows (U152).
             orientation: shell.orientation,
+            contact_move: settings.gizmo.contact_move,
+            contact_rotate: settings.gizmo.contact_rotate,
         };
         // The object gizmo is hidden in mesh mode: it acts on the whole selection, not on vertices.
         if let Some(edit) = self.editor.contour_edit() {
@@ -6798,7 +7858,7 @@ impl Document {
             }
         } else if self.editor.drawing().is_some() {
             if let Some(draft) = self.editor.drawing() {
-                self.draw_gizmo.paint(ui, rect, self.scene.camera, draft);
+                self.draw_gizmo.paint(ui, rect, self.scene.camera, draft, self.editor.extrude_height());
             }
             // The plates are drawn whatever the pointer rests on, so the numbers stay beside the
             // point they belong to and a typed value costs no second move of the hand (ADR 0126).
@@ -6948,37 +8008,53 @@ impl Document {
         // The cluster floats over the drawn viewport, so it is the last thing painted inside it. The
         // tool card follows the pointer rather than the bottom centre, so the cluster never moves for
         // it (ADR 0119).
-        let view = ClusterView {
-            owns_view: !self.layout.active_camera_mode().is_pinned(),
-            // The gesture the band in that row arms: window view state, so the shell holds it and
-            // the cluster only reads it back (ADR 0113, U153).
-            mode: shell.mode,
-            projection: self.scene.camera.projection(),
-            work_plane: WorkPlane::from_camera(target_camera).label(),
-            layout: self.layout.kind(),
-            maximized: self.layout.maximized(),
-            preset: self.layout.preset(target_leaf),
-            style: self.layout.active_style(),
-            // The picker reaches the two free gestures only: the object tools keep the world's axes
-            // their rule answers in (U152, ADR 0280).
-            orientation: view_cluster::picker_offered(shell.mode).then_some(shell.orientation),
-        };
-        match view_cluster::show(ui, content, &mut shell.cluster, view, &mut settings.snaps, opacity, 0.0) {
-            Some(ClusterAction::SetMode(mode)) => shell.mode = mode,
-            Some(ClusterAction::FrameAll) => self.frame_all(),
-            Some(ClusterAction::Home) => self.home_view(),
-            Some(ClusterAction::ToggleProjection) => self.toggle_view_projection(),
-            Some(ClusterAction::SetLayout(kind)) => self.set_layout(kind),
-            Some(ClusterAction::ToggleMaximize) => self.layout.toggle_maximized(),
-            Some(ClusterAction::SetPreset(preset)) => self.apply_view_preset(preset),
-            Some(ClusterAction::SetStyle(style)) => {
-                self.layout.set_active_style(style);
-                // The style is frame data the renderer reads per view at draw time, so no upload.
-                self.layout.apply_frame_display(&mut self.scene);
+        if !active_leaf_render {
+            let view = ClusterView {
+                owns_view: !self.layout.active_camera_mode().is_pinned(),
+                // The gesture the band in that row arms: window view state, so the shell holds it and
+                // the cluster only reads it back (ADR 0113, U153).
+                mode: shell.mode,
+                projection: self.scene.camera.projection(),
+                work_plane: WorkPlane::from_camera(target_camera).label(),
+                layout: self.layout.kind(),
+                maximized: self.layout.maximized(),
+                preset: self.layout.preset(target_leaf),
+                style: self.layout.active_style(),
+                // The picker reaches the two free gestures only: the object tools keep the world's axes
+                // their rule answers in (U152, ADR 0280).
+                orientation: view_cluster::picker_offered(shell.mode).then_some(shell.orientation),
+                contact_planes: view_cluster::contact_toggle_offered(shell.mode).then_some(match shell.mode {
+                    TransformMode::Rotate | TransformMode::ObjectRotate => settings.gizmo.contact_rotate,
+                    _ => settings.gizmo.contact_move,
+                }),
+                content: self.layout.active_content(),
+            };
+            match view_cluster::show(ui, content, &mut shell.cluster, view, &mut settings.snaps, opacity, 0.0) {
+                Some(ClusterAction::SetMode(mode)) => shell.mode = mode,
+                Some(ClusterAction::FrameAll) => self.frame_all(),
+                Some(ClusterAction::Home) => self.home_view(),
+                Some(ClusterAction::ToggleProjection) => self.toggle_view_projection(),
+                Some(ClusterAction::SetLayout(kind)) => self.set_layout(kind),
+                Some(ClusterAction::ToggleMaximize) => self.layout.toggle_maximized(),
+                Some(ClusterAction::SetPreset(preset)) => self.apply_view_preset(preset),
+                Some(ClusterAction::SetStyle(style)) => {
+                    self.layout.set_active_style(style);
+                    // The style is frame data the renderer reads per view at draw time, so no upload.
+                    self.layout.apply_frame_display(&mut self.scene);
+                }
+                Some(ClusterAction::SetOrientation(orientation)) => shell.orientation = orientation,
+                Some(ClusterAction::SetContactPlanes(on)) => {
+                    match shell.mode {
+                        TransformMode::Rotate | TransformMode::ObjectRotate => settings.gizmo.contact_rotate = on,
+                        TransformMode::Move | TransformMode::Object => settings.gizmo.contact_move = on,
+                        TransformMode::Select => {}
+                    }
+                    self.gizmo_changed = true;
+                }
+                Some(ClusterAction::OpenSettings) => shell.open_settings = true,
+                Some(ClusterAction::SetContent(content)) => self.set_active_content(content),
+                None => {}
             }
-            Some(ClusterAction::SetOrientation(orientation)) => shell.orientation = orientation,
-            Some(ClusterAction::OpenSettings) => shell.open_settings = true,
-            None => {}
         }
         self.show_tool_card(ui, content, pointer, opacity);
         self.show_draft_menu(ui, content, opacity);
@@ -7131,6 +8207,302 @@ impl Document {
         self.context_menu.rect()
     }
 
+    /// Switches what the active viewport leaf shows (U219): scene editing or a live render pane.
+    pub(crate) fn set_active_content(&mut self, content: LeafContent) {
+        self.layout.set_active_content(content);
+    }
+
+    /// Switches one leaf of a pane key back or into a live render pane (U219).
+    pub(crate) fn set_pane_content(&mut self, key: PaneKey, content: LeafContent) {
+        if key.layout == self.layout.kind()
+            && let Some(leaf) = self.layout.leaf_mut(key.leaf)
+        {
+            leaf.set_content(content);
+        }
+    }
+
+    /// The render slot's place, creating a live pane on first use in Camera mode so its first drag
+    /// asks for a draft (U219).
+    pub(crate) fn render_slot_mut(
+        &mut self,
+        slot: crate::render_place::RenderSlot,
+    ) -> &mut crate::render_place::RenderPlace {
+        match slot {
+            crate::render_place::RenderSlot::Place => &mut self.render_place,
+            crate::render_place::RenderSlot::Pane(key) => self.render_panes.entry(key).or_insert_with(|| {
+                let mut place = crate::render_place::RenderPlace::new();
+                place.set_mode(ui::render_page::PictureMode::Camera);
+                place
+            }),
+        }
+    }
+
+    /// The render slot's place without creating one.
+    pub(crate) fn render_slot(
+        &self,
+        slot: crate::render_place::RenderSlot,
+    ) -> Option<&crate::render_place::RenderPlace> {
+        match slot {
+            crate::render_place::RenderSlot::Place => Some(&self.render_place),
+            crate::render_place::RenderSlot::Pane(key) => self.render_panes.get(&key),
+        }
+    }
+
+    /// The live render slots of the current layout, creating each pane's place on first use (U219).
+    pub(crate) fn render_pane_slots(&mut self) -> Vec<crate::render_place::RenderSlot> {
+        let layout = self.layout.kind();
+        let leaves: Vec<LeafId> = self
+            .layout
+            .regions(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1.0, 1.0)))
+            .into_iter()
+            .map(|(leaf, _)| leaf)
+            .filter(|leaf| self.layout.leaf(*leaf).is_some_and(|leaf| leaf.content() == LeafContent::Render))
+            .collect();
+        leaves
+            .into_iter()
+            .map(|leaf| {
+                let slot = crate::render_place::RenderSlot::Pane(PaneKey { layout, leaf });
+                let _ = self.render_slot_mut(slot);
+                slot
+            })
+            .collect()
+    }
+
+    /// Polls every live render pane's worker, returning whether any changed or is still running
+    /// (U219).
+    pub(crate) fn poll_render_panes(
+        &mut self,
+        ctx: &egui::Context,
+        render_state: Option<&eframe::egui_wgpu::RenderState>,
+    ) -> bool {
+        let mut changed = false;
+        for place in self.render_panes.values_mut() {
+            changed |= place.poll(ctx, render_state);
+            changed |= place.is_running();
+        }
+        changed
+    }
+
+    /// Takes the actions the live render panes asked for this frame (U219).
+    pub(crate) fn take_render_pane_actions(
+        &mut self,
+    ) -> Vec<(crate::render_place::RenderSlot, ui::render_page::Action)> {
+        std::mem::take(&mut self.render_pane_actions)
+    }
+
+    /// Starts the full render a slot asks for, from this document's frame and chosen camera (U219).
+    pub(crate) fn start_render_on(
+        &mut self,
+        slot: crate::render_place::RenderSlot,
+        ctx: &egui::Context,
+        render_state: Option<&eframe::egui_wgpu::RenderState>,
+    ) -> Result<(), String> {
+        let frame = self.render_frame()?;
+        let (camera, revision, light_ids, light_bases, plan) = {
+            let project = self.session.project();
+            let choice = self
+                .render_slot(slot)
+                .map(|place| place.effective_camera_choice(project.active_camera(), |id| project.camera(id).is_some()))
+                .unwrap_or(ui::render_page::CameraChoice::View);
+            let camera = self
+                .render_slot(slot)
+                .map(|place| place.camera_for(crate::render_camera_base(project, self.camera(), choice)))
+                .unwrap_or_else(|| self.camera());
+            let flags = self.editor.flags();
+            let light_ids = crate::scene_build::authored_lighting_slots(project, flags, None)
+                .map(|(_, slots)| slots.to_final())
+                .unwrap_or_default();
+            let light_bases: Vec<(u64, [f32; 3])> = project
+                .query(&model::NodeQuery::any().with_kind(model::StructuralKind::Light))
+                .into_iter()
+                .filter_map(|id| project.light(id).map(|light| (id.get(), light.color())))
+                .collect();
+            let Some(place) = self.render_slot(slot) else {
+                return Err("the render pane has no place to start".to_owned());
+            };
+            let plan = place.plan(camera, Some(project));
+            (camera, project.revision().get(), light_ids, light_bases, plan)
+        };
+        let scene_path = self.path().map(std::path::Path::to_path_buf);
+        let environment = self.session.project().environment().clone();
+        {
+            let place = self.render_slot_mut(slot);
+            place.set_light_ids(light_ids);
+            place.set_light_bases(light_bases);
+            place.set_plan(plan);
+            place.prepare_environment(scene_path.as_deref(), &environment)?;
+        }
+        self.render_slot_mut(slot).start(ctx, render_state, frame, camera, revision)
+    }
+
+    /// Starts the interactive camera draft a slot asks for (U219).
+    pub(crate) fn start_draft_on(
+        &mut self,
+        slot: crate::render_place::RenderSlot,
+        ctx: &egui::Context,
+        render_state: Option<&eframe::egui_wgpu::RenderState>,
+    ) -> Result<(), String> {
+        let frame = self.render_frame()?;
+        let (camera, revision) = {
+            let project = self.session.project();
+            let choice = self
+                .render_slot(slot)
+                .map(|place| place.effective_camera_choice(project.active_camera(), |id| project.camera(id).is_some()))
+                .unwrap_or(ui::render_page::CameraChoice::View);
+            let camera = self
+                .render_slot(slot)
+                .map(|place| place.camera_for(crate::render_camera_base(project, self.camera(), choice)))
+                .unwrap_or_else(|| self.camera());
+            (camera, project.revision().get())
+        };
+        let scene_path = self.path().map(std::path::Path::to_path_buf);
+        let environment = self.session.project().environment().clone();
+        self.render_slot_mut(slot).prepare_environment(scene_path.as_deref(), &environment)?;
+        self.render_slot_mut(slot).start_draft(ctx, render_state, frame, camera, revision)
+    }
+
+    /// Paints every live render pane of the current layout into its leaf's region (U219).
+    fn paint_render_panes(&mut self, ui: &mut egui::Ui, regions: &[(LeafId, egui::Rect)], active: LeafId) {
+        let lang = ui::language(ui.ctx());
+        let layout = self.layout.kind();
+        let panes: Vec<(LeafId, egui::Rect, PaneKey)> = regions
+            .iter()
+            .filter_map(|(leaf, rect)| {
+                let content = self.layout.leaf(*leaf)?.content();
+                (content == LeafContent::Render).then_some((*leaf, *rect, PaneKey { layout, leaf: *leaf }))
+            })
+            .collect();
+        if panes.is_empty() {
+            return;
+        }
+        let mut places = std::mem::take(&mut self.render_panes);
+        let mut actions = Vec::new();
+        for (leaf_id, rect, key) in panes {
+            let place = places.entry(key).or_insert_with(|| {
+                let mut place = crate::render_place::RenderPlace::new();
+                place.set_mode(ui::render_page::PictureMode::Camera);
+                place
+            });
+            place.warm(self.target.as_ref().map(|target| &target.render_state));
+            let args = self.render_page_args(place, lang);
+            let scene_name = self.file_name(lang);
+            let stage = place.stage();
+            let picture = place.picture();
+            let mode = place.mode();
+            let draft = place.is_draft_shown();
+            let (settings, has_image, saved, view) = place.page_parts();
+            let page = ui::render_page::Page {
+                scene: &scene_name,
+                cameras: &args.cameras,
+                lights: &args.lights,
+                regions: &args.regions,
+                camera_settings: None,
+                region_frame: args.region_frame,
+                camera_selected: args.camera_selected,
+                camera_size: args.camera_size,
+                camera_free: args.camera_free,
+                environment: &args.environment,
+                settings,
+                bounds: crate::render_place::RenderPlace::bounds(),
+                stage: &stage,
+                picture,
+                has_image,
+                saved,
+                mode,
+                view,
+                draft,
+            };
+            let id = ui.make_persistent_id(("render.pane", key));
+            if let Some(action) = ui::render_page::pane_show(ui, rect, id, leaf_id == active, page) {
+                actions.push((crate::render_place::RenderSlot::Pane(key), action));
+            }
+        }
+        self.render_panes = places;
+        self.render_pane_actions.extend(actions);
+    }
+
+    /// The page arguments of one render place: cameras, lights, regions and environment (U219).
+    fn render_page_args(&self, place: &crate::render_place::RenderPlace, lang: text::Lang) -> RenderPageArgs {
+        let project = self.session.project();
+        let mut cameras: Vec<ui::render_page::CameraOption> = project
+            .camera_ids()
+            .into_iter()
+            .filter_map(|id| {
+                project.camera(id).map(|camera| ui::render_page::CameraOption {
+                    choice: ui::render_page::CameraChoice::Camera(id),
+                    name: camera.name().to_owned(),
+                })
+            })
+            .collect();
+        cameras.push(ui::render_page::CameraOption {
+            choice: ui::render_page::CameraChoice::View,
+            name: text::Message::RenderViewCameraName.text(lang).to_owned(),
+        });
+        let camera_selected = place.effective_camera_choice(project.active_camera(), |id| project.camera(id).is_some());
+        let camera_size = match camera_selected {
+            ui::render_page::CameraChoice::Camera(id) => project.camera(id).map(model::CameraNode::size),
+            ui::render_page::CameraChoice::View => None,
+        };
+        let camera_base = crate::render_camera_base(project, self.camera(), camera_selected);
+        let region_camera = place.camera_for(camera_base);
+        let region_frame = place.region_frame(region_camera, Some(project));
+        let flags = self.editor.flags();
+        let lights: Vec<ui::render_page::LightOption> = project
+            .query(&model::NodeQuery::any().with_kind(model::StructuralKind::Light))
+            .into_iter()
+            .filter_map(|id| {
+                let light = project.light(id)?;
+                let on = !flags.hides(project, id);
+                let mut blocked = false;
+                let mut parent = project.parent_of(id);
+                while let Some(ancestor) = parent {
+                    if flags.is_hidden(ancestor) {
+                        blocked = true;
+                        break;
+                    }
+                    parent = project.parent_of(ancestor);
+                }
+                let mix = place.mix_option(id);
+                Some(ui::render_page::LightOption {
+                    id,
+                    name: light.name().to_owned(),
+                    kind: light.kind(),
+                    on,
+                    blocked,
+                    mix,
+                })
+            })
+            .collect();
+        let regions: Vec<ui::render_page::RegionOption> = project
+            .query(&model::NodeQuery::any())
+            .into_iter()
+            .filter(|id| *id != project.root().id())
+            .filter_map(|id| {
+                project.bounds_world(id)?;
+                let node = project.node(id)?;
+                match node {
+                    model::Node::Container(_)
+                    | model::Node::Panel(_)
+                    | model::Node::Object(_)
+                    | model::Node::Instance(_) => {
+                        Some(ui::render_page::RegionOption { id, name: node.name().to_owned() })
+                    }
+                    _ => None,
+                }
+            })
+            .collect();
+        RenderPageArgs {
+            cameras,
+            lights,
+            regions,
+            region_frame,
+            camera_selected,
+            camera_size,
+            camera_free: place.is_free_camera(),
+            environment: project.environment().clone(),
+        }
+    }
+
     /// Divides the workspace into `kind`, keeping the cameras the views already have.
     pub(crate) fn set_layout(&mut self, kind: LayoutKind) {
         self.layout.set_kind(kind);
@@ -7149,6 +8521,9 @@ impl Document {
     fn paint_view_camera_modes(&self, ui: &egui::Ui, regions: &[(LeafId, egui::Rect)]) {
         for (leaf_id, view_rect) in regions {
             let Some(leaf) = self.layout.leaf(*leaf_id) else { continue };
+            if leaf.content() == LeafContent::Render {
+                continue;
+            }
             let mode = leaf.camera_mode();
             if mode.is_free() {
                 continue;
@@ -7418,6 +8793,7 @@ impl Document {
         let was_void = self.editor.void_armed();
         let was_boolean = self.editor.boolean_arm().is_some();
         let was_sweep = self.editor.sweep_arm().is_some();
+        let was_loft = self.editor.loft_arm().is_some();
         // The ribbon is its own chrome surface — one step above the window's surface and distinct
         // from the panel fill the side panels use behind their content. The Appearance slider scales
         // that fill's alpha, letting the scene it covers show through without changing any other
@@ -7496,6 +8872,19 @@ impl Document {
                 // Another cell replaced it; the preview it drew goes with the mode.
                 self.cancel_sweep();
             }
+            if self.editor.loft_arm().is_some() && !was_loft {
+                // The Loft cell armed the mode: leave the shell state of the tool it replaced and
+                // the navigation mode that would take the next press for an orbit (F2).
+                self.draw_gizmo.reset();
+                self.cancel_extrude();
+                self.reset_fill(ui.ctx());
+                self.measure_gizmo.reset();
+                self.void_gizmo.reset();
+                shell.cluster.navigation = None;
+            } else if was_loft && self.editor.loft_arm().is_none() {
+                // Another cell replaced it; the preview it drew goes with the mode.
+                self.cancel_loft();
+            }
             if let Some((object, height)) = outcome.extruded {
                 // The body exists at the height the field named; the arrow lets the user pull it
                 // from there, and the ribbon keeps that height for the next extrusion.
@@ -7558,12 +8947,18 @@ impl Document {
         regions: &[(crate::view_layout::LeafId, egui::Rect)],
         points_per_pixel: f32,
         shadow_strength: u32,
+        previewed: &[(Id, Placement)],
     ) -> Vec<ViewSpec> {
         regions
             .iter()
-            .filter_map(|(leaf, view_rect)| {
-                let leaf = self.layout.leaf(*leaf)?;
-                let camera = leaf.effective_camera(self.session.project());
+            .filter_map(|(leaf_id, view_rect)| {
+                let leaf = self.layout.leaf(*leaf_id)?;
+                if leaf.content() == LeafContent::Render {
+                    return None;
+                }
+                // A drag that moves the authored camera this leaf looks through updates the view
+                // live: build the camera from the previewed placement, not the document's (U213).
+                let camera = self.leaf_camera_with_preview(*leaf_id, previewed);
                 Some(ViewSpec {
                     camera,
                     region: view_region(area, *view_rect, points_per_pixel),
@@ -7597,7 +8992,18 @@ impl Document {
         let card = self.editor.operation_card_is_open();
         let escape = !list && !card && ui.input(|input| input.key_pressed(egui::Key::Escape));
         let enter = !list && !card && ui.input(|input| input.key_pressed(egui::Key::Enter));
-        if self.editor.contour_edit().is_some() {
+        if self.focus_gizmo.is_dragging() {
+            // Escape rolls a live focus drag back to the distance it started from (U227).
+            if escape {
+                if let Some(scope) = self.focus_gizmo.scope() {
+                    self.session.cancel_edit(scope);
+                }
+                self.focus_gizmo.cancel();
+                if let Err(error) = self.refresh() {
+                    self.last_error = Some(error);
+                }
+            }
+        } else if self.editor.contour_edit().is_some() {
             // The working copy is dropped by Escape and applied by Enter; typing in a field keeps
             // both keys for the field, and a corner drag keeps them for the drag. A latched move is
             // the first thing Escape gives up, so the corner returns to where it was latched and
@@ -7678,6 +9084,27 @@ impl Document {
             {
                 self.last_error = Some(error);
             }
+        } else if self.editor.loft_arm().is_some() {
+            // Escape drops the loft arm and its preview; Enter stores the body it shows (F2, ADR 0360).
+            if escape {
+                self.cancel_loft();
+            } else if enter
+                && !ui.ctx().text_edit_focused()
+                && let Err(error) = self.finish_loft(ui::language(ui.ctx()))
+            {
+                self.last_error = Some(error);
+            }
+        } else if self.editor.array_arm().is_some() {
+            // The array tool's Escape closes it without writing; Enter outside a field creates or
+            // bakes the array it shows (U222).
+            if escape && !ui.ctx().text_edit_focused() {
+                self.editor.cancel_array();
+            } else if enter
+                && !ui.ctx().text_edit_focused()
+                && let Err(error) = self.commit_array_tool(ui::language(ui.ctx()))
+            {
+                self.last_error = Some(error);
+            }
         } else if self.editor.box_draft().is_some() || self.box_grips.is_dragging() {
             // Escape drops the base, the pull or the grip drag; the grip's edit scope is rolled
             // back, so a cancelled resize leaves no trace at all.
@@ -7701,7 +9128,7 @@ impl Document {
                 && !ui.ctx().text_edit_focused()
                 && let (Some(object), Some(height), top) =
                     (self.extrude_gizmo.object(), self.extrude_gizmo.height(), self.extrude_gizmo.top())
-                && let Err(error) = self.finish_extrude(object, height, top, ui::language(ui.ctx()))
+                && let Err(error) = self.advance_or_finish_extrude(object, height, top, ui::language(ui.ctx()))
             {
                 self.last_error = Some(error);
             }
@@ -7738,6 +9165,9 @@ impl Document {
                 // The popover owns Escape for this frame and closes itself.
             } else if shell.cluster.navigation.is_some() {
                 shell.cluster.navigation = None;
+            } else if self.focus_pick.is_some() {
+                // Escape disarms the focus pick before it leaves a container level (U227).
+                self.focus_pick = None;
             } else if self.editor.mesh_edit().is_some() {
                 self.editor.end_mesh_edit();
             } else if self.editor.measure().is_some() {
@@ -7762,6 +9192,10 @@ impl Document {
                 // Escape leaves the insertion before it leaves a container level: the record in hand
                 // and the ghost are view state, so nothing was written and nothing is undone (O14).
                 self.cancel_insert();
+            } else if self.editor.contact_arm().is_some() {
+                // Escape leaves the armed contact gesture before it leaves a container level: the
+                // arm and its preview are view state, so nothing was written (H5).
+                self.cancel_contact();
             } else if self.editor.creation_parent().is_some() {
                 // The arm outranks leaving a container level: it is the mode the next creation uses,
                 // and the chip names it until Escape or ✕ clears it (ADR 0056).
@@ -8432,6 +9866,89 @@ mod tests {
     }
 
     #[test]
+    fn a_render_pane_gets_its_own_place_and_switching_back_leaves_the_scene_view() {
+        // U219: a leaf switched to Render gets an independent render place in Camera mode with its
+        // own numbers, while the full Render place keeps its own; switching back to Scene drops
+        // the leaf from the render pane slots but keeps the scene camera and layout.
+        let session = crate::scene_build::demo_session().expect("the sample scene");
+        let settings = Settings::default();
+        let shell = Shell::default();
+        let mut document =
+            Document::new(None, &settings, &shell, session, PreservedSections::new(), None).expect("a document");
+        let revision = document.session.project().revision();
+        document.set_layout(LayoutKind::TwoColumns);
+        let area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let ids: Vec<LeafId> = document.layout.regions(area).into_iter().map(|(leaf, _)| leaf).collect();
+        let first = ids[0];
+        document.layout.set_active(first);
+        let camera_before = document.layout.active_leaf().camera();
+        document.set_active_content(LeafContent::Render);
+        let slots = document.render_pane_slots();
+        assert_eq!(slots.len(), 1, "one leaf is a live render pane");
+        let crate::render_place::RenderSlot::Pane(key) = slots[0] else { panic!("a pane slot") };
+        assert_eq!(key.leaf, first);
+        {
+            let place = document.render_slot_mut(slots[0]);
+            assert_eq!(place.mode(), ui::render_page::PictureMode::Camera, "a pane opens in camera mode");
+            place.set_save_path("/tmp/only-pane.png");
+        }
+        assert!(
+            document.render_place.page_parts().0.save_path.is_empty(),
+            "the pane's numbers are not the full Render place's"
+        );
+        assert_eq!(document.session.project().revision(), revision, "content mode is view state");
+        document.set_active_content(LeafContent::Scene);
+        assert!(document.render_pane_slots().is_empty(), "switching back removes the pane from the scene");
+        assert_eq!(document.layout.active_leaf().camera(), camera_before, "the scene camera is kept");
+        assert_eq!(document.layout.kind(), LayoutKind::TwoColumns, "the split layout is kept");
+    }
+
+    #[test]
+    fn a_live_render_pane_runs_its_own_picture_and_asks_for_a_draft_on_a_camera_move() {
+        // U219: a leaf's live render pane has its own stage and picture; rendering it leaves the
+        // full Render place untouched, and a camera drag asks the shell for an interactive draft.
+        let Ok(state) = crate::ui_shots::render_state() else {
+            println!("this machine has no GPU adapter to render a live pane");
+            return;
+        };
+        let session = crate::scene_build::demo_session().expect("the sample scene");
+        let settings = Settings::default();
+        let shell = Shell::default();
+        let mut document =
+            Document::new(None, &settings, &shell, session, PreservedSections::new(), None).expect("a document");
+        document.set_layout(LayoutKind::TwoColumns);
+        let area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let first = document.layout.regions(area).into_iter().next().expect("a leaf").0;
+        document.layout.set_active(first);
+        document.set_active_content(LeafContent::Render);
+        let slot = document.render_pane_slots()[0];
+        let revision = document.session.project().revision();
+        {
+            let place = document.render_slot_mut(slot);
+            let (settings, _, _, _) = place.page_parts();
+            settings.width = 32;
+            settings.height = 24;
+            settings.samples = 1;
+            settings.auto_size = false;
+            settings.denoise = false;
+        }
+        let ctx = eframe::egui::Context::default();
+        document.start_render_on(slot, &ctx, Some(&state)).expect("the pane render starts");
+        document.render_slot_mut(slot).wait(&ctx, Some(&state));
+        assert!(matches!(document.render_slot_mut(slot).stage(), ui::render_page::Stage::Done(_)));
+        assert!(document.render_slot_mut(slot).picture().is_some(), "the pane keeps its picture");
+        assert!(matches!(document.render_place.stage(), ui::render_page::Stage::Idle), "the full place stays idle");
+        assert!(document.render_place.picture().is_none());
+        assert_eq!(document.session.project().revision(), revision, "a pane render writes no document");
+
+        let camera = document.camera();
+        let place = document.render_slot_mut(slot);
+        place.orbit(camera, 12.0, 5.0);
+        assert!(place.take_due_draft(std::time::Instant::now()), "the camera move asks for a draft");
+        place.release(&state);
+    }
+
+    #[test]
     fn a_light_mix_switch_keeps_the_documents_lights_and_session_visibility() {
         // Y27: the mix lives in the render place. Switching a light off in the kept mix recomposes
         // the kept picture only: the document's light records, its revision and the session's
@@ -8821,7 +10338,7 @@ mod tests {
         assert_eq!(tabs.active().session.project().revision(), revision, "a view switch is never an edit");
         // The spec the renderer receives is per view: the one leaf that asked for the grid carries
         // the theme's weight in the screen's own pixels, and the other carries nothing at all.
-        let specs = tabs.active().view_specs(area, &regions, 2.0, settings.viewport.shadow_strength);
+        let specs = tabs.active().view_specs(area, &regions, 2.0, settings.viewport.shadow_strength, &[]);
         assert_eq!(specs.len(), 2);
         let grid = specs[0].decor_grid.expect("the active view hands the renderer a grid");
         assert_eq!(grid.half_width(), ui::theme::DECOR_GRID_STROKE, "one and a half points at two pixels a point");
@@ -8833,6 +10350,73 @@ mod tests {
         assert!(!tabs.active().layout.active_decor_grid(), "a new document starts with the guide off");
         tabs.activate(first_tab);
         assert!(tabs.active().layout.leaf(left).expect("left").decor_grid(), "the tab kept its answer");
+    }
+
+    /// A view looking through an authored camera follows the camera live while it is dragged: the
+    /// view is built from the previewed placement, not the placement the document still holds
+    /// (U213).
+    #[test]
+    fn a_view_looking_through_a_dragged_camera_follows_the_preview_live() {
+        let settings = Settings::default();
+        let shell = Shell::default();
+        let mut project = sample_project();
+        let root = project.root().id();
+        let camera =
+            project.add_camera(root, "Camera", Placement::IDENTITY, CameraProjection::DEFAULT).expect("camera");
+        let session = engine::Session::new(project);
+        let mut document = Document::new(None, &settings, &shell, session, PreservedSections::new(), None)
+            .expect("a headless document");
+
+        let active = document.layout.active();
+        document.layout.leaf_mut(active).expect("the active leaf exists").set_camera_mode(CameraMode::Authored(camera));
+
+        let moved = Placement::new(DVec3::new(1000.0, 200.0, 300.0), DQuat::IDENTITY).expect("placement");
+        let previewed = [(camera, moved)];
+
+        // The view through the dragged camera follows the previewed placement in the same gesture.
+        let live = document.leaf_camera_with_preview(active, &previewed);
+        assert_eq!(live.eye(), moved.translation(), "the live camera eye is the previewed placement");
+
+        // Without a preview the view keeps the document's placement.
+        let stale = document.leaf_camera(active);
+        assert_eq!(stale.eye(), DVec3::ZERO, "the document's camera still sits at the origin");
+
+        // A free view follows nothing: a preview of another node does not move it.
+        document.layout.leaf_mut(active).expect("the active leaf exists").set_camera_mode(CameraMode::Free);
+        let without_preview = document.leaf_camera(active);
+        let free = document.leaf_camera_with_preview(active, &previewed);
+        assert_eq!(free, without_preview, "a free view keeps its own camera and ignores the preview");
+    }
+
+    /// The renderer's per-view spec builds the camera from the previewed placement, so the frame a
+    /// drag draws follows the camera node live in the same gesture (U213).
+    #[test]
+    fn view_specs_renders_through_a_dragged_camera_live() {
+        let settings = Settings::default();
+        let shell = Shell::default();
+        let mut project = sample_project();
+        let root = project.root().id();
+        let camera =
+            project.add_camera(root, "Camera", Placement::IDENTITY, CameraProjection::DEFAULT).expect("camera");
+        let session = engine::Session::new(project);
+        let mut document = Document::new(None, &settings, &shell, session, PreservedSections::new(), None)
+            .expect("a headless document");
+
+        let active = document.layout.active();
+        document.layout.leaf_mut(active).expect("the active leaf exists").set_camera_mode(CameraMode::Authored(camera));
+
+        let moved = Placement::new(DVec3::new(1000.0, 200.0, 300.0), DQuat::IDENTITY).expect("placement");
+        let previewed = [(camera, moved)];
+
+        let area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let regions = document.layout.regions(area);
+        let specs = document.view_specs(area, &regions, 2.0, 0, &previewed);
+        assert_eq!(specs.len(), 1);
+        assert_eq!(specs[0].camera.eye(), moved.translation(), "the rendered view follows the previewed camera");
+
+        // No preview: the spec keeps the document's placement.
+        let still = document.view_specs(area, &regions, 2.0, 0, &[]);
+        assert_eq!(still[0].camera.eye(), DVec3::ZERO, "the rendered view keeps the document's camera");
     }
 
     #[test]
@@ -9246,8 +10830,11 @@ mod tests {
         let shelf = Id::new(2).expect("shelf id");
         let mut editor = Editor::new();
         let placement = Placement::IDENTITY;
-        let commit =
-            PlacementCommit { changes: vec![gizmo_math::PlacementChange { node: shelf, placement }], measured: true };
+        let commit = PlacementCommit {
+            changes: vec![gizmo_math::PlacementChange { node: shelf, placement }],
+            measured: true,
+            contact: None,
+        };
 
         assert_eq!(locked_change(&project, &commit, &editor), None, "an unlocked node moves");
         editor.set_locked(shelf, true);
@@ -9523,6 +11110,188 @@ mod tests {
             document.layout.leaf(right).expect("right").effective_camera(document.session.project()),
             right_before
         );
+    }
+
+    /// A document with one camera above the origin looking down `-Z` at a 100 mm cube.
+    fn focus_fixture() -> (Document, Id, Id) {
+        let mut project = sample_project();
+        let root = project.root().id();
+        let cube_mesh = testkit::cube_mesh(testkit::millimetres(100));
+        let cube = project.add_object(root, "Cube", Placement::IDENTITY, Geometry::mesh(cube_mesh)).expect("cube");
+        let placement =
+            Placement::new(DVec3::new(0.0, 0.0, 1_000.0), DQuat::IDENTITY).expect("camera above the origin");
+        let camera = project.add_camera(root, "Camera", placement, CameraProjection::DEFAULT).expect("camera");
+        let lens = model::CameraLens::new(testkit::millimetres(45), testkit::millimetres(1_200)).expect("a lens");
+        project.set_camera_lens(camera, lens).expect("lens set");
+        let session = engine::Session::with_directory(project, testkit::sample_catalog());
+        let settings = Settings::default();
+        let shell = Shell::default();
+        let mut document =
+            Document::new(None, &settings, &shell, session, PreservedSections::new(), None).expect("a document");
+        document.apply_view_camera_request(ViewCameraRequest::LookFrom { camera, pinned: false });
+        document.refresh().expect("the frame builds");
+        (document, camera, cube)
+    }
+
+    #[test]
+    fn autofocus_finds_the_nearest_surface_and_writes_one_undo_entry() {
+        let (mut document, camera, _) = focus_fixture();
+        let before = document.session.project().revision();
+        document.auto_focus(camera, Lang::En).expect("the cube is on the aim ray");
+        let lens = document.session.project().camera(camera).expect("camera").lens();
+        assert_eq!(lens.focus(), testkit::millimetres(950), "the eye at z=1000 m meets the cube face at z=50 m");
+        assert_eq!(lens.aperture(), testkit::millimetres(45), "auto-focus keeps the aperture");
+        assert_eq!(lens.sensor_height(), testkit::millimetres(24), "and the film height");
+        assert_eq!(document.session.project().revision().get(), before.get() + 1, "one command, one revision");
+        document.session.undo().expect("undo the auto-focus");
+        assert_eq!(
+            document.session.project().camera(camera).expect("camera").lens().focus(),
+            testkit::millimetres(1_200),
+            "undo restores the previous focus"
+        );
+
+        // A ray that meets nothing answers a sentence and writes nothing.
+        let aim = serde_json::to_value(engine::CameraAimSet {
+            camera,
+            target: [Length::ZERO, Length::ZERO, testkit::millimetres(2_000)],
+        })
+        .expect("aim parameters");
+        document.session.dispatch(engine::scene_cmds::CAMERA_AIM_SET_ID, &aim).expect("aim away");
+        document.refresh().expect("the frame follows the camera");
+        let revision = document.session.project().revision();
+        let error = document.auto_focus(camera, Lang::En).expect_err("nothing lies along -Z below the cube");
+        assert!(error.contains("surface"), "the refusal names the missing surface: {error}");
+        assert_eq!(document.session.project().revision(), revision, "a miss writes nothing");
+    }
+
+    #[test]
+    fn manual_pick_sets_focus_from_the_surface_depth_under_the_pointer() {
+        let (mut document, camera, _) = focus_fixture();
+        let area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let centre = area.center();
+        // The cube face is at z=50, 950 mm along the camera's forward axis, at the centre and off it.
+        let written = document.pick_focus_in_view(camera, area, centre, Lang::En).expect("the pick succeeds");
+        assert!(written, "the centre ray meets the cube");
+        assert_eq!(
+            document.session.project().camera(camera).expect("camera").lens().focus(),
+            testkit::millimetres(950)
+        );
+        // Off-axis through the same face: the focus plane is perpendicular to the aim axis, so the
+        // depth stays 950 mm even though the ray is longer.
+        let off_centre = centre + egui::vec2(20.0, -10.0);
+        document.write_camera_focus(camera, testkit::millimetres(1_200), None, Lang::En).expect("reset focus");
+        let written = document.pick_focus_in_view(camera, area, off_centre, Lang::En).expect("the pick succeeds");
+        assert!(written, "an off-axis ray through the cube still lands on it");
+        assert_eq!(
+            document.session.project().camera(camera).expect("camera").lens().focus(),
+            testkit::millimetres(950)
+        );
+        // A corner misses the cube: no write, and the pick can stay armed for another click.
+        let revision = document.session.project().revision();
+        let missed = document
+            .pick_focus_in_view(camera, area, egui::pos2(area.left() + 5.0, area.top() + 5.0), Lang::En)
+            .expect("a miss is not a command error");
+        assert!(!missed, "empty space does not move the focus");
+        assert_eq!(document.session.project().revision(), revision, "a miss writes nothing");
+    }
+
+    #[test]
+    fn a_focus_drag_writes_inside_one_scope_and_clamps_to_the_lens_range() {
+        let (mut document, camera, _) = focus_fixture();
+        let before = document.session.project().revision();
+        let scope = document.session.edit_scope();
+        for delta_up in [40.0_f32, 90.0_f32, 150.0_f32] {
+            let focus = focus_gizmo::focus_from_drag(1_200.0, 300.0, 300.0 - delta_up).expect("a drag value");
+            document.write_camera_focus(camera, focus, Some(scope), Lang::En).expect("the drag writes");
+        }
+        document.session.end_edit();
+        let lens = document.session.project().camera(camera).expect("camera").lens();
+        assert!(lens.focus().millimetres_f64() > 1_200.0, "dragging upward pushed the focus away");
+        assert!(document.session.project().revision().get() > before.get(), "the scope wrote commands");
+        document.session.undo().expect("one undo returns the whole drag");
+        assert_eq!(
+            document.session.project().camera(camera).expect("camera").lens().focus(),
+            testkit::millimetres(1_200),
+            "the whole drag is one undo entry"
+        );
+        // The same drag arithmetic never leaves the lens range, however far the hand travels.
+        let far = focus_gizmo::focus_from_drag(1_200.0, 100.0, -100_000.0).expect("a far drag");
+        assert_eq!(far, model::CameraNode::MAX_FOCUS, "the far end clamps to 1 km");
+        let near = focus_gizmo::focus_from_drag(1_200.0, -100_000.0, 100_000.0).expect("a near drag");
+        assert_eq!(near, model::CameraNode::MIN_FOCUS, "the near end clamps to 1 mm");
+    }
+
+    #[test]
+    fn a_material_pick_assigns_panel_and_object_and_refuses_other_kinds_without_writing() {
+        let material_id = materials::MaterialId::new(1).expect("a material id");
+        let base = materials::Base::matte([0.5, 0.4, 0.3]).expect("a matte base");
+        let oak = materials::Material::of_base(material_id, "Oak", base).expect("a record");
+        let catalogue = materials::Library::new([oak]).expect("one record");
+        let library = materials::Catalog::from(catalogue);
+        let mut project = sample_project();
+        let root = project.root().id();
+        let panel = Id::new(2).expect("the sample shelf");
+        let cube = project
+            .add_object(
+                root,
+                "Cube",
+                Placement::IDENTITY,
+                Geometry::mesh(testkit::cube_mesh(testkit::millimetres(100))),
+            )
+            .expect("a cube object");
+        let instance = project
+            .add_instance(root, "Hinge", model::ItemId::new(2, 7).expect("a catalogue item"), Placement::IDENTITY, None)
+            .expect("an instance");
+        let drawer = Id::new(3).expect("the sample drawer container");
+        let session = engine::Session::with_directory(project, testkit::sample_catalog()).with_materials(library);
+        let settings = Settings::default();
+        let shell = Shell::default();
+        let mut document =
+            Document::new(None, &settings, &shell, session, PreservedSections::new(), None).expect("a document");
+
+        let outcome = document.assign_material_to_pick(Some(panel), material_id, Lang::En);
+        assert_eq!(outcome, crate::MaterialPickOutcome::Assigned { node: panel, material: material_id });
+        let reference = model::MaterialRef::new(1).expect("a material reference");
+        assert_eq!(
+            document.session.project().panel(panel).expect("panel").render_material(),
+            Some(reference),
+            "the panel wears the selected material"
+        );
+        assert_eq!(document.editor.selected_node(), Some(panel), "the assigned node is selected");
+
+        let outcome = document.assign_material_to_pick(Some(cube), material_id, Lang::En);
+        assert_eq!(outcome, crate::MaterialPickOutcome::Assigned { node: cube, material: material_id });
+        assert_eq!(
+            document.session.project().object(cube).expect("object").render_material(),
+            Some(reference),
+            "a mesh object wears the material too"
+        );
+
+        // Refusals write nothing and explain what was clicked.
+        let revision = document.session.project().revision();
+        let container = document.assign_material_to_pick(Some(drawer), material_id, Lang::En);
+        assert!(
+            matches!(&container, crate::MaterialPickOutcome::Refused(s) if s.contains("panel or object")),
+            "{container:?}"
+        );
+        let instance_outcome = document.assign_material_to_pick(Some(instance), material_id, Lang::En);
+        assert!(
+            matches!(&instance_outcome, crate::MaterialPickOutcome::Refused(s) if s.contains("instance") || s.contains("model")),
+            "{instance_outcome:?}"
+        );
+        let miss = document.assign_material_to_pick(None, material_id, Lang::En);
+        assert!(matches!(&miss, crate::MaterialPickOutcome::Refused(s) if s.contains("viewport")), "{miss:?}");
+        let missing = document.assign_material_to_pick(
+            Some(panel),
+            materials::MaterialId::new(99).expect("an absent id"),
+            Lang::En,
+        );
+        assert!(matches!(&missing, crate::MaterialPickOutcome::Refused(s) if s.contains("library")), "{missing:?}");
+        assert_eq!(document.session.project().revision(), revision, "a refused pick writes nothing");
+
+        // One undo restores the last successful assignment.
+        document.session.undo().expect("undo the object assignment");
+        assert_eq!(document.session.project().object(cube).expect("object").render_material(), None);
     }
 }
 
@@ -10678,5 +12447,108 @@ mod import_tests {
             best * 1000.0
         );
         assert_eq!(shapes, lines.len(), "the shell keeps one line per drilling and no bores");
+    }
+
+    #[test]
+    fn the_standalone_array_tool_creates_edits_and_bakes_in_one_undo_entry_per_edit() {
+        // U222: the array tool's card owns counts, spacing, mode, create and bake; the node card no
+        // longer draws an Array section. The arm creates a controller, edits it through the field's
+        // scope, and bakes it back to ordinary siblings.
+        let mut document = self::document();
+        let ctx = egui::Context::default();
+        let base_revision = document.session.project().revision().get();
+        let panel = model::Id::new(2).expect("the sample shelf");
+        document.editor.select_node(Some(panel));
+        document.editor.arm_array(document.session.project(), panel).expect("a panel seeds an array");
+        let view = document.card_view(ui::Lang::En).expect("the array tool card is up");
+        assert_eq!(view.title, Some(ui::Message::ToolArray));
+        assert_eq!(view.rows.len(), 6, "three counts and three spacings");
+        assert_eq!(view.rows[0].param, ui::ToolParam::ArrayCountX);
+        assert_eq!(view.rows[2].param, ui::ToolParam::ArrayCountZ);
+        assert_eq!(view.rows[3].param, ui::ToolParam::ArraySpacingX);
+        assert!(matches!(view.commit, ui::ToolCommit::Action { apply: ui::Message::CmdCreateArray, .. }));
+        assert_eq!(document.session.project().revision().get(), base_revision, "arming writes nothing");
+
+        // A draft field changes only the arm until Create.
+        document.apply_tool_outcome(
+            &ctx,
+            ui::ToolOutcome {
+                edits: vec![ui::ToolEdit { param: ui::ToolParam::ArrayCountX, value: 3.0, scope: None }],
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            document.editor.array_arm().expect("still creating").counts(),
+            [3, 1, 1],
+            "the draft took the typed count"
+        );
+        assert_eq!(document.session.project().revision().get(), base_revision, "the draft wrote nothing");
+
+        // Create wraps the panel and keeps the tool editing the new controller.
+        document
+            .apply_tool_outcome(&ctx, ui::ToolOutcome { action: Some(ui::ToolAction::Apply), ..Default::default() });
+        let controller = document.editor.array_arm().and_then(|arm| arm.controller()).expect("editing the controller");
+        assert_eq!(document.session.project().revision().get(), base_revision + 1, "creation is one undo entry");
+        let record = document.session.project().array_record(controller).expect("controller record");
+        assert_eq!(record.counts(), [3, 1, 1]);
+        assert_eq!(document.session.project().container(controller).expect("controller").children().len(), 3);
+        assert_eq!(document.editor.selected_node(), Some(controller), "the new controller is selected");
+        let edit_view = document.card_view(ui::Lang::En).expect("editing card");
+        assert!(matches!(edit_view.commit, ui::ToolCommit::Action { apply: ui::Message::CmdBakeArray, .. }));
+
+        // One field drag with a scope is one undo entry, whatever commands it merged.
+        let scope = document.session.edit_scope();
+        document.apply_tool_outcome(
+            &ctx,
+            ui::ToolOutcome {
+                edits: vec![
+                    ui::ToolEdit { param: ui::ToolParam::ArrayCountX, value: 4.0, scope: Some(scope) },
+                    ui::ToolEdit { param: ui::ToolParam::ArraySpacingY, value: 500.0, scope: Some(scope) },
+                ],
+                ..Default::default()
+            },
+        );
+        document.session.end_edit();
+        assert_eq!(document.session.project().revision().get(), base_revision + 2, "one field gesture is one revision");
+        let record = document.session.project().array_record(controller).expect("controller record");
+        assert_eq!(record.counts(), [4, 1, 1]);
+        assert_eq!(record.spacing()[1].millimetres_f64(), 500.0);
+
+        // The mode row dispatches one set command and one undo entry.
+        document.apply_tool_outcome(
+            &ctx,
+            ui::ToolOutcome { pick: Some(ui::ToolPick { row: 0, option: 1 }), ..Default::default() },
+        );
+        assert_eq!(
+            document.session.project().array_record(controller).expect("controller record").mode(),
+            model::ArrayMode::Linked
+        );
+        assert_eq!(document.session.project().revision().get(), base_revision + 3);
+
+        document.session.undo().expect("undo the mode");
+        assert_eq!(
+            document.session.project().array_record(controller).expect("controller record").mode(),
+            model::ArrayMode::Copies
+        );
+        document.session.undo().expect("undo the field gesture");
+        let record = document.session.project().array_record(controller).expect("controller record");
+        assert_eq!(record.counts(), [3, 1, 1], "the whole field gesture came back");
+        assert_eq!(record.spacing()[1].millimetres_f64(), 600.0);
+        document.session.undo().expect("undo creation");
+        assert!(document.session.project().array_record(controller).is_none());
+        for _ in 0..3 {
+            document.session.redo().expect("redo back to the controller");
+        }
+        document.editor.retain_array(document.session.project());
+
+        // Bake flattens the controller in one command and undo brings it back.
+        document
+            .apply_tool_outcome(&ctx, ui::ToolOutcome { action: Some(ui::ToolAction::Apply), ..Default::default() });
+        assert!(document.session.project().array_record(controller).is_none(), "Bake removes the record");
+        assert!(document.session.project().container(controller).is_none(), "and the controller");
+        assert!(document.editor.array_arm().is_none(), "Bake leaves the tool");
+        assert_eq!(document.editor.selected_node(), Some(panel), "the source stays selected");
+        document.session.undo().expect("one undo restores the controller");
+        assert!(document.session.project().array_record(controller).is_some());
     }
 }

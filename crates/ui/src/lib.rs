@@ -21,9 +21,11 @@ mod camera_card;
 mod catalogue;
 mod class_picker;
 mod command;
+mod contact_card;
 mod container_card;
 mod contour_edit;
 mod contour_grips;
+mod cutaway_row;
 mod decor_mapping;
 pub mod display;
 mod distance;
@@ -79,7 +81,7 @@ mod void;
 
 pub use area::{Area, AreaRefusal};
 pub use box_tool::{BoxBase, BoxDraft, BoxDraftError, MIN_BOX_HEIGHT_MM};
-pub use camera_card::{ViewCameraRequest, ViewCameraState};
+pub use camera_card::{CameraCard, CameraCardOutcome, CameraFocusRequest, ViewCameraRequest, ViewCameraState};
 pub use catalogue::CatalogueEditor;
 pub use contour_edit::{ContourDraft, ContourEdit, ContourTarget};
 pub use contour_grips::{ContourGrip, GripNumber, GripValue};
@@ -89,18 +91,19 @@ pub use draw_fields::{PointRow, PointState, Reference, SketchAngle, XEnd, field_
 pub use draw_menu::{DraftMenu, DraftMenuChoice};
 pub use drilling::{BoreDraft, BoreKind, DrillPlane, DrillingDraft, DrillingDraftError, EDGE_STEP, EDGE_STEP_LARGE};
 pub use editor::{
-    BandRule, BandView, BooleanArm, Editor, FILL_CLASSES, FillArm, FillSpread, InsertArm, InsertPreview, InsertRefusal,
-    InsertSurface, PanelBuild, PanelShape, SelectionBand, SweepArm,
+    ArrayArm, BandRule, BandView, BooleanArm, ContactArm, ContactTarget, Editor, FILL_CLASSES, FillArm, FillSpread,
+    InsertArm, InsertPreview, InsertRefusal, InsertSurface, LoftArm, PanelBuild, PanelShape, SelectionBand, SweepArm,
 };
 pub use inventory::{ActsOn, Applies, NodeKind, Place, Row};
 pub use measure::{Measure, MeasureClick, MeasureStage};
 pub use mesh_edit::{MeshEdit, MeshElement};
 pub use node_actions::{MenuSource, NodeAction, Subject, ViewportMenu};
+pub use object_card::alias_label;
 pub use palette::{Palette, PaletteContext, PaletteKey};
 pub use panel_card::{CATEGORY_STRIP_WIDTH, PanelCategory};
 pub use panel_points::{PanelPoints, PointsDraft, PointsDraftError, PointsFigure};
 pub use point_fields::{CURSOR_CLEARANCE, FieldAction, FieldEdit, FieldLabel, FieldParam, FieldRow, FieldSet};
-pub use scene_tree::Pick;
+pub use scene_tree::{AssetAction, AssetPanel, Pick, TREE_SEARCH_ID};
 pub use text::{Counted, Lang, Message};
 pub use tool_card::{
     ToolAction, ToolChoice, ToolCommit, ToolEdit, ToolOutcome, ToolParam, ToolPick, ToolRecordRow, ToolRow, ToolToggle,

@@ -28,6 +28,7 @@ impl Editor {
     /// tool wrote nothing, so leaving a draft costs no undo entry (ADR 0076, 0122).
     pub fn start_points(&mut self, method: PanelPoints) {
         self.leave_pointer_modes();
+        self.clear_selection_for_fresh_tool();
         self.points = Some(PointsDraft::new(method));
     }
 
@@ -78,17 +79,39 @@ impl Editor {
         }
         let figure = draft.figure().map_err(|error| error.message().text(lang).to_owned())?;
         let parent = self.creation_target(session.project());
-        let (frame, size, outline) = match figure {
-            PointsFigure::Rect { plane, size } => (plane.placement().map_err(|error| error.to_string())?, size, None),
+        let (frame, size, outline, bend) = match figure {
+            PointsFigure::Rect { plane, size } => {
+                (plane.placement().map_err(|error| error.to_string())?, size, None, None)
+            }
             PointsFigure::Ring { plane, contour } => {
                 let anchored = Panel::anchored_contour(&contour)
                     .map_err(|_| Message::PanelPointsUnusable.text(lang).to_owned())?;
                 let size =
                     Panel::contour_size(&anchored).map_err(|_| Message::PanelPointsUnusable.text(lang).to_owned())?;
-                (plane.placement().map_err(|error| error.to_string())?, size, Some(PanelOutline::Contour { contour }))
+                (
+                    plane.placement().map_err(|error| error.to_string())?,
+                    size,
+                    Some(PanelOutline::Contour { contour }),
+                    None,
+                )
             }
+            PointsFigure::Bent { frame, size, form } => (frame, size, None, Some(form)),
         };
         let effective = session.project().placement_in_parent(parent, frame).map_err(|error| error.to_string())?;
+        if let Some(form) = bend {
+            let placement = effective;
+            let id = self.create_panel_sized(
+                session,
+                parent,
+                Message::ToolBentPanel.text(lang).to_owned(),
+                size,
+                PanelShape { bend: Some(form), ..Default::default() },
+                placement,
+                None,
+            )?;
+            self.points = None;
+            return Ok(id);
+        }
         // The role is measured in the parent's frame, because that is the frame the class rules
         // speak about; a maker's choice wins over the plane's own answer. The plane's own role also
         // picks the standard type whose stance is composed after the stored placement (U139).

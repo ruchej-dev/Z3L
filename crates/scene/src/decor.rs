@@ -463,6 +463,30 @@ impl Decor {
         self
     }
 
+    /// The local direction the board's fibre runs on a face with `local_normal`, in the drawable's
+    /// own frame (Y34).
+    ///
+    /// It is the gradient of the coordinate the picture's fibre follows under the same direction,
+    /// fibre-axis and projection rules as [`Self::uv3_with`]: the grain runs along the local
+    /// direction a `0°` direction names (`local +X` for a panel face) and turns by the direction
+    /// angle or the record's quarter turns. The result is not yet projected onto the face plane.
+    pub fn grain_axis(
+        &self,
+        local_normal: DVec3,
+        mapping: Option<DecorMapping>,
+        direction: Option<DecorDirection>,
+    ) -> DVec3 {
+        let turns = match mapping {
+            Some(mapping) => Turns::new(self.turns.get().wrapping_add(mapping.turns.get())),
+            None => self.turns,
+        };
+        let theta = match direction.or(self.direction) {
+            Some(direction) => direction.radians(),
+            None => f64::from(turns.get()) * std::f64::consts::FRAC_PI_2,
+        };
+        grain_axis_of(local_normal, self.projection, theta)
+    }
+
     /// The texture coordinate of `local`, a point in the drawable's own frame in millimetres.
     ///
     /// The picture is projected flat onto the drawable's own `XY` plane, which is the panel's frame
@@ -563,6 +587,47 @@ impl Decor {
             }
         };
         [(x / across) as f32, (y / down) as f32]
+    }
+}
+
+impl NormalMap {
+    /// The local direction the map's grain runs on a face with `local_normal` (Y34).
+    ///
+    /// A normal map has a direction and projection of its own; its fibre is the picture's width,
+    /// matching the default a decor without a fibre axis carries.
+    pub fn grain_axis(&self, local_normal: DVec3) -> DVec3 {
+        grain_axis_of(local_normal, self.projection, self.direction.radians())
+    }
+}
+
+/// The local gradient of the grain coordinate on a face with `local_normal` for `projection` and
+/// grain angle `theta` in radians anticlockwise from local `+X`.
+fn grain_axis_of(local_normal: DVec3, projection: DecorProjection, theta: f64) -> DVec3 {
+    let (gu, gv) = (theta.cos(), theta.sin());
+    let n = if local_normal.is_finite() && local_normal.length() > 1.0e-9 { local_normal } else { DVec3::Z };
+    let (ax, ay, az) = (n.x.abs(), n.y.abs(), n.z.abs());
+    match projection {
+        DecorProjection::Planar => {
+            if az >= ax && az >= ay {
+                DVec3::new(gu, gv, 0.0)
+            } else {
+                let horizontal = ax + ay;
+                if horizontal <= 1.0e-9 {
+                    DVec3::new(gu, 0.0, gv)
+                } else {
+                    DVec3::new(gu * ay / horizontal, gu * ax / horizontal, gv)
+                }
+            }
+        }
+        DecorProjection::Box => {
+            if ax >= ay && ax >= az {
+                DVec3::new(0.0, gu, gv)
+            } else if ay >= ax && ay >= az {
+                DVec3::new(gu, 0.0, gv)
+            } else {
+                DVec3::new(gu, gv, 0.0)
+            }
+        }
     }
 }
 
@@ -1281,6 +1346,40 @@ mod tests {
         let chosen = defaulted.uv_with(DVec2::new(0.0, 100.0), None, Some(DecorDirection::AlongLength));
         assert!((chosen[0] + 100.0 / 600.0).abs() < 1e-5, "the panel direction overrides it: {chosen:?}");
     }
+    #[test]
+    fn the_grain_axis_of_a_decor_is_the_gradient_of_its_fibre_direction() {
+        let whole = DVec3::Z;
+        let decor = portrait(FibreAxis::Width);
+        let along_length = decor.clone().with_direction(DecorDirection::AlongLength);
+        let axis = along_length.grain_axis(whole, None, None);
+        assert!((axis - DVec3::X).length() < 1.0e-9, "{axis:?}");
+        let along_width = decor.clone().with_direction(DecorDirection::AlongWidth);
+        let axis = along_width.grain_axis(whole, None, None);
+        assert!((axis - DVec3::Y).length() < 1.0e-9, "{axis:?}");
+        let angled = decor.with_direction(DecorDirection::Angle(units::Degrees::from_millidegrees(45_000)));
+        let axis = angled.grain_axis(whole, None, None);
+        let expected = DVec3::new(0.5f64.sqrt(), 0.5f64.sqrt(), 0.0);
+        assert!((axis - expected).length() < 1.0e-9, "{axis:?}");
+        // The fibre axis does not flip the direction the record names: Height and Width agree.
+        let height = portrait(FibreAxis::Height).with_direction(DecorDirection::AlongLength);
+        assert!((height.grain_axis(whole, None, None) - DVec3::X).length() < 1.0e-9);
+        // A quarter turn without a direction turns the grain from X to Y, and a side face projects
+        // the planar gradient onto the face's own axes.
+        let turned = Decor::sized(
+            DecorId::new(11).expect("eleven"),
+            image(1, 2),
+            Length::from_millimetres(600).expect("600 mm"),
+            Length::from_millimetres(1200).expect("1200 mm"),
+            [Length::ZERO; 2],
+            Turns::ACROSS,
+            DecorProjection::Planar,
+        )
+        .expect("a turned decor");
+        assert!((turned.grain_axis(whole, None, None) - DVec3::Y).length() < 1.0e-9);
+        let side = along_length.grain_axis(DVec3::X, None, None);
+        assert!((side - DVec3::Y).length() < 1.0e-9, "on an X-normal side face planar U runs along local Y: {side:?}");
+    }
+
     #[test]
     fn a_normal_map_has_its_own_placement_even_with_no_decor() {
         let width = Length::from_millimetres(300).expect("300 mm");

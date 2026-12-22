@@ -216,11 +216,227 @@ fn valid_sensor(sensor_height: Length) -> bool {
     (CameraNode::MIN_SENSOR_HEIGHT..=CameraNode::MAX_SENSOR_HEIGHT).contains(&sensor_height)
 }
 
+/// A named camera or phone lens preset: the photographic numbers a maker starts from.
+///
+/// The table is plain data, not document state: applying a preset writes the camera's own
+/// projection, lens and frame size through the existing commands, and a different manual value
+/// simply stops matching any row. The numbers are rounded public photographic facts (full-frame,
+/// APS-C, phone-class sensors and their common focal lengths), written here rather than copied from
+/// any catalogue or asset (U228).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CameraPreset {
+    /// Stable slug used by tests and search keywords, never shown as a label.
+    pub id: &'static str,
+    /// The user-visible model and lens name (a product noun, kept in its own spelling).
+    pub name: &'static str,
+    /// Extra search words: format, lens and brand family.
+    pub keywords: &'static str,
+    /// The vertical film height in the document's units.
+    pub sensor_height: Length,
+    /// The lens focal length in the document's units.
+    pub focal_length: Length,
+    /// The aperture f-number (`N = f / (2a)`), dimensionless and positive.
+    pub fstop: f64,
+    /// The default subject distance the preset focuses at, in the document's units.
+    pub focus: Length,
+    /// The frame width in pixels, validated by [`CameraSize`].
+    pub width: u32,
+    /// The frame height in pixels, validated by [`CameraSize`].
+    pub height: u32,
+}
+
+impl CameraPreset {
+    /// The perspective projection this preset's focal length and sensor form.
+    pub fn projection(&self) -> Result<CameraProjection, CameraError> {
+        let sensor = self.sensor_height.millimetres_f64();
+        let focal = self.focal_length.millimetres_f64();
+        if !focal.is_finite() || focal <= 0.0 || !sensor.is_finite() || sensor <= 0.0 {
+            return Err(CameraError::InvalidProjection);
+        }
+        let degrees = 2.0 * (sensor * 0.5 / focal).atan().to_degrees();
+        if !degrees.is_finite() || !(1.0..=179.0).contains(&degrees) {
+            return Err(CameraError::InvalidProjection);
+        }
+        let projection =
+            CameraProjection::Perspective { fov_y: Degrees::from_millidegrees((degrees * 1_000.0).round() as i64) };
+        projection.is_valid().then_some(projection).ok_or(CameraError::InvalidProjection)
+    }
+
+    /// The lens this preset's f-stop, focal length, sensor and focus form.
+    pub fn lens(&self) -> Result<CameraLens, CameraError> {
+        if !self.fstop.is_finite() || self.fstop <= 0.0 {
+            return Err(CameraError::InvalidLens);
+        }
+        let aperture = Length::from_millimetres_f64(self.focal_length.millimetres_f64() / (2.0 * self.fstop))
+            .ok_or(CameraError::InvalidLens)?;
+        CameraLens::with_sensor_height(aperture, self.focus, self.sensor_height)
+    }
+
+    /// The pixel frame the preset renders at.
+    pub fn size(&self) -> Result<CameraSize, CameraError> {
+        CameraSize::new(self.width, self.height)
+    }
+}
+
+/// Builds a length in whole millimetres for the preset table.
+const fn preset_mm(millimetres: i64) -> Length {
+    Length::from_micrometres(millimetres * 1_000)
+}
+
+/// The built-in camera and phone lens presets, in the order the card lists them.
+///
+/// The values are rounded to the nearest whole millimetre for lengths and one decimal for the
+/// f-number; each is checked by [`CameraPreset::projection`], [`CameraPreset::lens`] and
+/// [`CameraPreset::size`] in the tests below, so a preset never leaves the model's bounds.
+pub const PRESETS: &[CameraPreset] = &[
+    CameraPreset {
+        id: "sony-a7-iv-50",
+        name: "Sony A7 IV · 50 mm f/1.8",
+        keywords: "sony full frame mirrorless standard",
+        sensor_height: preset_mm(24),
+        focal_length: preset_mm(50),
+        fstop: 1.8,
+        focus: preset_mm(1_200),
+        width: 4_500,
+        height: 3_000,
+    },
+    CameraPreset {
+        id: "sony-a7-iv-85",
+        name: "Sony A7 IV · 85 mm f/1.8",
+        keywords: "sony full frame mirrorless portrait",
+        sensor_height: preset_mm(24),
+        focal_length: preset_mm(85),
+        fstop: 1.8,
+        focus: preset_mm(1_500),
+        width: 4_500,
+        height: 3_000,
+    },
+    CameraPreset {
+        id: "canon-r6-24",
+        name: "Canon EOS R6 · 24 mm f/2.8",
+        keywords: "canon full frame mirrorless wide",
+        sensor_height: preset_mm(24),
+        focal_length: preset_mm(24),
+        fstop: 2.8,
+        focus: preset_mm(1_200),
+        width: 4_500,
+        height: 3_000,
+    },
+    CameraPreset {
+        id: "nikon-z7-35",
+        name: "Nikon Z7 II · 35 mm f/1.8",
+        keywords: "nikon full frame mirrorless reportage",
+        sensor_height: preset_mm(24),
+        focal_length: preset_mm(35),
+        fstop: 1.8,
+        focus: preset_mm(1_200),
+        width: 4_500,
+        height: 3_000,
+    },
+    CameraPreset {
+        id: "fujifilm-xt5-35",
+        name: "Fujifilm X-T5 · 35 mm f/1.4",
+        keywords: "fujifilm aps-c mirrorless",
+        sensor_height: preset_mm(16),
+        focal_length: preset_mm(35),
+        fstop: 1.4,
+        focus: preset_mm(1_200),
+        width: 4_500,
+        height: 3_000,
+    },
+    CameraPreset {
+        id: "micro-four-thirds-25",
+        name: "Micro Four Thirds · 25 mm f/1.8",
+        keywords: "m43 micro four thirds mirrorless",
+        sensor_height: preset_mm(13),
+        focal_length: preset_mm(25),
+        fstop: 1.8,
+        focus: preset_mm(1_200),
+        width: 4_500,
+        height: 3_375,
+    },
+    CameraPreset {
+        id: "medium-format-80",
+        name: "Medium format · 80 mm f/2.8",
+        keywords: "medium format studio portrait",
+        sensor_height: preset_mm(33),
+        focal_length: preset_mm(80),
+        fstop: 2.8,
+        focus: preset_mm(1_200),
+        width: 4_500,
+        height: 3_375,
+    },
+    CameraPreset {
+        id: "iphone-15-main-26",
+        name: "iPhone 15 · 26 mm f/1.6",
+        keywords: "phone apple iphone main wide",
+        sensor_height: preset_mm(10),
+        focal_length: preset_mm(7),
+        fstop: 1.6,
+        focus: preset_mm(1_000),
+        width: 4_000,
+        height: 3_000,
+    },
+    CameraPreset {
+        id: "iphone-15-ultrawide-13",
+        name: "iPhone 15 · 13 mm f/2.4",
+        keywords: "phone apple iphone ultra wide ultrawide",
+        sensor_height: preset_mm(10),
+        focal_length: preset_mm(2),
+        fstop: 2.4,
+        focus: preset_mm(1_000),
+        width: 4_000,
+        height: 3_000,
+    },
+    CameraPreset {
+        id: "iphone-15-tele-77",
+        name: "iPhone 15 · 77 mm f/2.8",
+        keywords: "phone apple iphone telephoto zoom",
+        sensor_height: preset_mm(10),
+        focal_length: preset_mm(21),
+        fstop: 2.8,
+        focus: preset_mm(1_500),
+        width: 4_000,
+        height: 3_000,
+    },
+    CameraPreset {
+        id: "pixel-8-main-25",
+        name: "Google Pixel 8 · 25 mm f/1.7",
+        keywords: "phone google pixel main wide",
+        sensor_height: preset_mm(10),
+        focal_length: preset_mm(10),
+        fstop: 1.7,
+        focus: preset_mm(1_000),
+        width: 4_000,
+        height: 3_000,
+    },
+    CameraPreset {
+        id: "gopro-hero-12",
+        name: "GoPro HERO12 · 12 mm f/2.8",
+        keywords: "action camera gopro wide sport",
+        sensor_height: preset_mm(5),
+        focal_length: preset_mm(3),
+        fstop: 2.8,
+        focus: preset_mm(1_000),
+        width: 4_000,
+        height: 2_250,
+    },
+];
+
+/// The preset with `id`, or `None` when no row carries that slug.
+pub fn preset(id: &str) -> Option<&'static CameraPreset> {
+    PRESETS.iter().find(|preset| preset.id == id)
+}
+
 /// A camera the user authored.
 ///
 /// The built-in viewport camera is a default, not a node. An authored camera is a scene object:
 /// it has a parent, a placement, typed properties, selection and undo, and the document may name
 /// one of them as its active camera ([ADR 0036]).
+///
+/// The camera's local frame is `+X` right, `+Y` up and `-Z` the direction it looks; its placement
+/// orients that frame in the parent. The viewport draws the camera as a depth-tested wireframe in
+/// that frame, and an active authored camera renders along the same view direction.
 ///
 /// [ADR 0036]: ../docs/decisions/0036-cameras-and-lights-are-scene-objects.md
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -474,6 +690,26 @@ mod tests {
 
     use crate::fixtures::*;
     use geom::{DQuat, DVec3};
+
+    #[test]
+    fn every_camera_preset_is_inside_the_camera_bounds_and_has_a_unique_id() {
+        use std::collections::BTreeSet;
+        let mut ids = BTreeSet::new();
+        for preset in PRESETS {
+            assert!(ids.insert(preset.id), "the preset id {} is repeated", preset.id);
+            assert!(!preset.name.trim().is_empty(), "a preset has no name");
+            let projection = preset.projection().expect("a preset projection");
+            assert!(projection.is_valid(), "{} projection is valid", preset.id);
+            let lens = preset.lens().expect("a preset lens");
+            assert!(!lens.is_pinhole(), "{} opens the aperture", preset.id);
+            assert!(lens.sensor_height() == preset.sensor_height, "{} keeps its sensor", preset.id);
+            let size = preset.size().expect("a preset frame");
+            assert!(size.is_valid(), "{} frame is valid", preset.id);
+        }
+        assert_eq!(preset("sony-a7-iv-50").map(|p| p.name), Some("Sony A7 IV · 50 mm f/1.8"));
+        assert_eq!(preset("unknown-camera"), None, "an unknown slug answers None");
+        assert!(!PRESETS.is_empty());
+    }
 
     #[test]
     fn camera_and_light_nodes_round_trip_in_the_document() {

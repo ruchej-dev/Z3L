@@ -153,6 +153,16 @@ impl BandView<'_> {
 }
 
 impl Editor {
+    /// Clears the object selection when a tool that takes a fresh scene pick is chosen (U224).
+    ///
+    /// A tool whose gesture ignores the current selection must not leave the previous node
+    /// highlighted as if the next click edited it; tools that act on the selection (booleans,
+    /// contact, array, sweep/loft picks) keep it.
+    pub(crate) fn clear_selection_for_fresh_tool(&mut self) {
+        self.selection.clear();
+        self.array = None;
+    }
+
     /// The primary selected node, if any.
     pub fn selected_node(&self) -> Option<Id> {
         self.selection.primary()
@@ -172,6 +182,9 @@ impl Editor {
     /// the first panel afterwards.
     pub fn select_node(&mut self, node: Option<Id>) {
         self.initialized = true;
+        if self.array.as_ref().is_some_and(|arm| Some(arm.node()) != node) {
+            self.array = None;
+        }
         match node {
             Some(node) => self.selection.replace(node),
             None => self.selection.clear(),
@@ -184,6 +197,10 @@ impl Editor {
     /// front — a test, and later a marquee or the assistant — sets it here.
     pub fn select_nodes(&mut self, nodes: Vec<Id>) {
         self.initialized = true;
+        let primary = nodes.last().copied();
+        if self.array.as_ref().is_some_and(|arm| Some(arm.node()) != primary) {
+            self.array = None;
+        }
         self.selection.replace_all(nodes);
     }
 

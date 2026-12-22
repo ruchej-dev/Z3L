@@ -208,20 +208,7 @@ pub(crate) fn panel_bounds(children: &[Node], parent: Placement, depth: u32) -> 
         };
         match child {
             Node::Panel(panel) => {
-                let Ok(frame) = Placement::compose(relative, panel.kind().stance()) else {
-                    continue;
-                };
-                let size = panel.nominal_size();
-                let length = size.length().millimetres_f64();
-                let width = size.width().millimetres_f64();
-                let thickness = panel.last_known_thickness().millimetres_f64();
-                for x in [0.0, length] {
-                    for y in [0.0, width] {
-                        for z in [0.0, thickness] {
-                            include(frame.transform_point(DVec3::new(x, y, z)));
-                        }
-                    }
-                }
+                panel_corner_box(panel, relative, &mut include);
             }
             Node::Object(object) => {
                 if let Some((min, max)) = object_bounds_mm(object.geometry()) {
@@ -264,6 +251,24 @@ pub(crate) fn panel_bounds(children: &[Node], parent: Placement, depth: u32) -> 
     bounds
 }
 
+/// Includes the eight nominal corners of one panel into a bounds collector.
+fn panel_corner_box(panel: &crate::Panel, relative: Placement, include: &mut impl FnMut(DVec3)) {
+    let Ok(frame) = Placement::compose(relative, panel.kind().stance()) else {
+        return;
+    };
+    let size = panel.nominal_size();
+    let length = size.length().millimetres_f64();
+    let width = size.width().millimetres_f64();
+    let thickness = panel.last_known_thickness().millimetres_f64();
+    for x in [0.0, length] {
+        for y in [0.0, width] {
+            for z in [0.0, thickness] {
+                include(frame.transform_point(DVec3::new(x, y, z)));
+            }
+        }
+    }
+}
+
 /// The local bounding box of an object's geometry, in millimetres.
 pub(crate) fn object_bounds_mm(geometry: &Geometry) -> Option<(DVec3, DVec3)> {
     match geometry {
@@ -275,6 +280,9 @@ pub(crate) fn object_bounds_mm(geometry: &Geometry) -> Option<(DVec3, DVec3)> {
             Some((to_point(min), to_point(max)))
         }
         Geometry::Constructive(constructive) => {
+            if let Some(loft) = constructive.loft_feature() {
+                return loft.bounds_mm();
+            }
             if let Some(sweep) = constructive.sweep_feature() {
                 return sweep.bounds_mm(constructive.path());
             }

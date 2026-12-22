@@ -19,7 +19,7 @@
 //! allocation; a mesh that indexes a vertex it does not have, or whose index list is not a whole
 //! number of triangles, is an error naming the index rather than a silently missing face.
 
-use geom::{DVec3, MeshData};
+use geom::{DMat4, DVec3, MeshData};
 use scene::{Decor, Drawable, FaceShading, SceneFrame, Surface};
 
 use crate::FinalError;
@@ -66,6 +66,17 @@ pub struct Face {
     /// makes its shading smooth; a flat mesh carries the face's own. Zero means "the mesh had no
     /// normal" and the tracer falls back to the geometric one (U165).
     pub normals: [[f32; 3]; 3],
+    /// The unit world-space direction of the surface's grain in the face's tangent plane (Y34).
+    ///
+    /// It is the tangent anisotropy stretches along: the drawable's decor direction/fibre axis or
+    /// normal-map direction, or its local `+X` when it names neither, projected onto the face.
+    pub grain_axis: [f32; 3],
+    /// True when a primary camera ray of the final render passes straight through this shell face.
+    ///
+    /// A room shell surface the viewport hides from its outer side keeps its faces for shadows and
+    /// secondary bounces; only the tracer's own camera rays decline them (U211). The viewport frame
+    /// never carries it: a viewport cut omits the branch from the frame entirely.
+    pub hidden_from_camera: bool,
 }
 
 impl Face {
@@ -84,21 +95,57 @@ impl Face {
             normal_uv: [[0.0; 2]; 3],
             normal_strength: 0.0,
             normals: [[0.0; 3]; 3],
+            grain_axis: [1.0, 0.0, 0.0],
+            hidden_from_camera: false,
         }
     }
 }
 
-/// A frame flattened for the tracer: its faces and the pictures they are faced with.
+/// One unique geometry template in a [`Soup`]: a range of [`Soup::faces`] in the template's own
+/// coordinate frame, shared by every structural instance that names it (Y48).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Template {
+    /// The template's faces in [`Soup::faces`], in template frame.
+    pub faces: std::ops::Range<usize>,
+}
+
+/// One rigid instance of a [`Soup`] template: the transform maps the template's frame to world
+/// space, and every instance shares the template's faces rather than copying their vertices (Y48).
+///
+/// Ordinary frames and copies-mode arrays carry no instances: their faces are already world-space
+/// drawables and the expanded path is the fallback. A linked array member from U226 becomes one
+/// instance per member drawable group, with the source's own drawables the identity instance.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Instance {
+    /// The index into [`Soup::templates`].
+    pub template: u32,
+    /// The rigid transform from the template's frame to world space.
+    pub transform: DMat4,
+}
+
+/// A frame flattened for the tracer: its faces, the pictures they are faced with, and the shared
+/// geometry templates and instances when the frame carries linked array members (Y48).
 ///
 /// The pictures travel beside the faces and are named by index, because a decor is one image however
 /// many panels are cut from it: three hundred boards of one oak are three hundred faces and one
 /// texel buffer, and a face that copied its picture would copy it a million times over.
+///
+/// For an ordinary frame `templates` and `instances` are empty and `faces` are world-space faces in
+/// frame order. For a frame with shared geometry, `faces` holds each source geometry once in its
+/// template frame, `templates` names the ranges, and `instances` places every instance (including
+/// each source's identity placement) into world space. Grouping also happens when two instances of
+/// one source carry different materials: the differing member falls back to its own template rather
+/// than sharing a material it does not have.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Soup {
-    /// Every face, in frame order.
+    /// The unique template faces (expanded frames: every world-space face in frame order).
     pub faces: Vec<Face>,
     /// The decors the faces name, each once, in the order the frame first names them.
     pub decors: Vec<Decor>,
+    /// The unique geometry templates when the frame carries structural instances.
+    pub templates: Vec<Template>,
+    /// The rigid instances of those templates when the frame carries structural instances.
+    pub instances: Vec<Instance>,
 }
 
 impl Soup {
@@ -109,6 +156,10 @@ impl Soup {
 }
 
 /// The frame's drawables as world-space faces, in frame order, and the pictures they name.
+///
+/// A frame that carries linked array members keeps each shared source geometry once as a template
+/// and places it by rigid instances (`Soup::templates`, `Soup::instances`); a frame without them
+/// takes the expanded path unchanged.
 pub fn faces_of(frame: &SceneFrame) -> Result<Soup, FinalError> {
     flatten(frame, MAX_TRIANGLES)
 }
@@ -116,112 +167,280 @@ pub fn faces_of(frame: &SceneFrame) -> Result<Soup, FinalError> {
 /// The same flattening under a caller's ceiling, which is how the cap is tested without a million
 /// triangles.
 fn flatten(frame: &SceneFrame, max: usize) -> Result<Soup, FinalError> {
-    // A source is not geometry: a window's pane is the frame's picture of a rectangle the tracer
-    // samples from `Lighting::areas`, and a shadow ray must pass through it instead of stopping on
-    // the face that gives the light (L2).
-    let bodies = frame.drawables().iter().filter(|drawable| drawable.faces == FaceShading::Lit);
+    // The triangle cap counts the logical faces the frame draws, even when members share geometry:
+    // memory scales with unique geometry and instance count, but one render still refuses a frame
+    // that would cost a million triangles of tracing work.
     let mut count = 0usize;
-    for drawable in bodies {
+    for drawable in frame.drawables().iter().filter(|drawable| drawable.faces == FaceShading::Lit) {
         count = count.saturating_add(drawable.mesh.triangle_count());
     }
     if count > max {
         return Err(FinalError::TooManyTriangles { count, max });
     }
-    let mut triangles = Vec::with_capacity(count);
+    if frame.drawables().iter().any(|drawable| drawable.geometry_source.is_some()) {
+        return flatten_instanced(frame);
+    }
+    let mut faces = Vec::with_capacity(count);
     let mut decors: Vec<Decor> = Vec::new();
     for drawable in frame.drawables() {
         if drawable.faces == FaceShading::Source {
             continue;
         }
-        let mesh: &MeshData = &drawable.mesh;
-        let transform = drawable.world_transform;
-        // The index the faces of this drawable name, added once for the whole picture.
-        let decor = decor_index(&mut decors, drawable.decor.as_ref());
-        let normal_map = normal_index(&mut decors, drawable.normal_map.as_ref());
-        let emission_mask = mask_index(&mut decors, drawable.emission_mask.as_ref());
-        let emboss = emboss_index(&mut decors, drawable.emboss.as_ref());
-        let normal_strength = drawable.normal_map.as_ref().map_or(0.0, scene::NormalMap::strength);
-        let remainder = mesh.indices.len() % 3;
-        if remainder != 0 {
-            return Err(FinalError::MalformedMesh { index: mesh.indices.len() - remainder });
-        }
-        for corner in (0..mesh.indices.len()).step_by(3) {
-            let mut points = [DVec3::ZERO; 3];
-            let mut locals = [DVec3::ZERO; 3];
-            let mut local_normals = [DVec3::Z; 3];
-            let mut uv = [[0.0f32; 2]; 3];
-            let mut emboss_uv = [[0.0f32; 2]; 3];
-            let mut normal_uv = [[0.0f32; 2]; 3];
-            let mut normals = [[0.0f32; 3]; 3];
-            for (offset, point) in points.iter_mut().enumerate() {
-                let Some(index) = mesh.indices.get(corner.saturating_add(offset)).copied() else {
-                    return Err(FinalError::MalformedMesh { index: corner.saturating_add(offset) });
-                };
-                let Ok(index) = usize::try_from(index) else {
-                    return Err(FinalError::MalformedMesh { index: corner.saturating_add(offset) });
-                };
-                let Some(position) = mesh.positions.get(index) else {
-                    return Err(FinalError::MalformedMesh { index });
-                };
-                // The one place a mesh's `f32` millimetres become the tracer's `f64` ones.
-                let local = DVec3::new(f64::from(position[0]), f64::from(position[1]), f64::from(position[2]));
-                locals[offset] = local;
-                *point = transform.transform_point3(local);
-                // A placement is rigid, so the normal turns by its rotation and needs no inverse
-                // transpose; a mesh with no normals leaves zero and the shader uses the face's own.
-                if let Some(slot) = normals.get_mut(offset)
-                    && let Some(normal) = mesh.normals.get(index)
-                {
-                    local_normals[offset] =
-                        DVec3::new(f64::from(normal[0]), f64::from(normal[1]), f64::from(normal[2]));
-                    let turned = transform.transform_vector3(local_normals[offset]);
-                    *slot = [turned.x as f32, turned.y as f32, turned.z as f32];
-                }
-            }
-            let fallback = (locals[1] - locals[0]).cross(locals[2] - locals[0]).try_normalize().unwrap_or(DVec3::Z);
-            for (offset, slot) in uv.iter_mut().enumerate() {
-                let local_normal = local_normals[offset].try_normalize().unwrap_or(fallback);
-                // The coordinate is the panel's own: the same two numbers the viewport bakes into
-                // the vertex, projected by the same function (`scene::Decor::uv3`) and from the same
-                // pair of picture and placement — the record's numbers, or the node's own (Y15).
-                *slot = if decor.is_some() {
-                    drawable.uv3(locals[offset], local_normal)
-                } else if emission_mask.is_some() {
-                    // A mask on a surface with no decor reads the metre tile of its own frame.
-                    drawable.mask_uv3(locals[offset], local_normal)
-                } else {
-                    [0.0, 0.0]
-                };
-                // The emboss map has its own tile size and its own coordinate (Y19).
-                if let Some(emboss) = drawable.emboss.as_ref()
-                    && let Some(slot) = emboss_uv.get_mut(offset)
-                {
-                    *slot = emboss.uv(locals[offset], local_normal);
-                }
-                // The normal map has its own placement as well (U205).
-                if let Some(slot) = normal_uv.get_mut(offset)
-                    && drawable.normal_map.is_some()
-                {
-                    *slot = drawable.normal_uv3(locals[offset], local_normal);
-                }
-            }
-            triangles.push(Face {
-                triangle: Triangle::new(points[0], points[1], points[2]),
-                colour: albedo(drawable),
-                surface: drawable.surface,
-                uv,
-                decor,
-                normal_map,
-                emission_mask,
-                emboss,
-                emboss_uv,
-                normal_uv,
-                normal_strength,
-                normals,
-            });
+        append_drawable_faces(drawable, &mut decors, &mut faces)?;
+    }
+    Ok(Soup { faces, decors, templates: Vec::new(), instances: Vec::new() })
+}
+
+/// Flattens a frame with shared-geometry instances into unique templates plus rigid instances.
+///
+/// The source group is every drawable sharing one source id (a panelled source emits its board and
+/// bands under one id), flattened once; each member group with the same material becomes one
+/// instance whose transform is `member * source^-1`. A member with a different material, transform
+/// or drawable count falls back to its own template so the picture stays identical to the expanded
+/// path, and copies-mode / non-instanced drawables are ordinary templates with identity instances.
+fn flatten_instanced(frame: &SceneFrame) -> Result<Soup, FinalError> {
+    let mut soup = Soup::default();
+    // Source ids referenced by a member drawable, and the source drawables that own each id.
+    let mut referenced: Vec<u64> = Vec::new();
+    for drawable in frame.drawables() {
+        if let Some(source) = drawable.geometry_source
+            && !referenced.contains(&source.get())
+        {
+            referenced.push(source.get());
         }
     }
-    Ok(Soup { faces: triangles, decors })
+    // Template index by source id, and the source drawables' material fingerprint/transform.
+    let mut source_templates: Vec<(u64, usize, Vec<MaterialKey>, DMat4)> = Vec::new();
+    for id in &referenced {
+        let sources: Vec<&Drawable> = frame
+            .drawables()
+            .iter()
+            .filter(|drawable| {
+                drawable.faces == FaceShading::Lit && drawable.geometry_source.is_none() && drawable.id.get() == *id
+            })
+            .collect();
+        let Some(first) = sources.first() else { continue };
+        let world = first.world_transform;
+        if sources.iter().any(|drawable| drawable.world_transform != world) {
+            continue;
+        }
+        let keys: Vec<MaterialKey> = sources.iter().map(|drawable| MaterialKey::of(drawable)).collect();
+        let start = soup.faces.len();
+        for drawable in &sources {
+            append_drawable_faces(drawable, &mut soup.decors, &mut soup.faces)?;
+        }
+        let template = u32::try_from(soup.templates.len()).unwrap_or(u32::MAX);
+        soup.templates.push(Template { faces: start..soup.faces.len() });
+        soup.instances.push(Instance { template, transform: DMat4::IDENTITY });
+        let index = soup.templates.len() - 1;
+        source_templates.push((*id, index, keys, world));
+    }
+    // Member groups keyed by (source id, member id), in first-seen frame order.
+    let mut groups: Vec<(u64, u64)> = Vec::new();
+    for drawable in frame.drawables() {
+        let Some(source) = drawable.geometry_source else { continue };
+        if drawable.faces != FaceShading::Lit {
+            continue;
+        }
+        let key = (source.get(), drawable.id.get());
+        if !groups.contains(&key) {
+            groups.push(key);
+        }
+    }
+    let mut ordinary: Vec<&Drawable> = Vec::new();
+    for (source, member) in groups {
+        let members: Vec<&Drawable> = frame
+            .drawables()
+            .iter()
+            .filter(|drawable| {
+                drawable.faces == FaceShading::Lit
+                    && drawable.geometry_source.is_some_and(|value| value.get() == source)
+                    && drawable.id.get() == member
+            })
+            .collect();
+        let Some(&(_, template, ref keys, source_world)) = source_templates.iter().find(|(id, ..)| *id == source)
+        else {
+            ordinary.extend(members);
+            continue;
+        };
+        let member_world = members.first().map(|drawable| drawable.world_transform);
+        let same_transform =
+            member_world.is_some_and(|world| members.iter().all(|drawable| drawable.world_transform == world));
+        let same_material = members.len() == keys.len()
+            && members.iter().zip(keys).all(|(drawable, key)| *key == MaterialKey::of(drawable));
+        let Some(world) = member_world.filter(|_| same_transform && same_material) else {
+            ordinary.extend(members);
+            continue;
+        };
+        let source_inverse = source_world.inverse();
+        if let Ok(template) = u32::try_from(template) {
+            soup.instances.push(Instance { template, transform: world * source_inverse });
+        } else {
+            ordinary.extend(members);
+        }
+    }
+    // Drawables that are not members: ordinary sources already emitted, other drawables get their
+    // own template with an identity instance; member groups that fell back emit expanded here.
+    for drawable in frame.drawables() {
+        if drawable.faces != FaceShading::Lit || drawable.geometry_source.is_some() {
+            continue;
+        }
+        if referenced.contains(&drawable.id.get()) {
+            continue;
+        }
+        append_template_drawable(&mut soup, &[drawable])?;
+    }
+    for drawable in ordinary {
+        append_template_drawable(&mut soup, &[drawable])?;
+    }
+    Ok(soup)
+}
+
+/// Appends one fallback template for `drawables`, whose faces are already in world space.
+fn append_template_drawable(soup: &mut Soup, drawables: &[&Drawable]) -> Result<(), FinalError> {
+    let start = soup.faces.len();
+    for drawable in drawables {
+        append_drawable_faces(drawable, &mut soup.decors, &mut soup.faces)?;
+    }
+    let template = u32::try_from(soup.templates.len()).unwrap_or(u32::MAX);
+    soup.templates.push(Template { faces: start..soup.faces.len() });
+    soup.instances.push(Instance { template, transform: DMat4::IDENTITY });
+    Ok(())
+}
+
+/// The material signature that must match for a member to share its source template.
+#[derive(Clone, Debug, PartialEq)]
+struct MaterialKey {
+    color: [f32; 4],
+    surface: Surface,
+    decor: Option<Decor>,
+    normal_map: Option<scene::NormalMap>,
+    emission_mask: Option<scene::EmissionMask>,
+    emboss: Option<scene::EmbossMap>,
+    decor_mapping: Option<scene::DecorMapping>,
+    decor_direction: Option<scene::DecorDirection>,
+    faces: FaceShading,
+    hidden_from_camera: bool,
+}
+
+impl MaterialKey {
+    fn of(drawable: &Drawable) -> Self {
+        Self {
+            color: drawable.color,
+            surface: drawable.surface,
+            decor: drawable.decor.clone(),
+            normal_map: drawable.normal_map.clone(),
+            emission_mask: drawable.emission_mask.clone(),
+            emboss: drawable.emboss.clone(),
+            decor_mapping: drawable.decor_mapping,
+            decor_direction: drawable.decor_direction,
+            faces: drawable.faces,
+            hidden_from_camera: drawable.hidden_from_camera,
+        }
+    }
+}
+
+/// Flattens one drawable into world-space faces and shared decor pictures.
+fn append_drawable_faces(
+    drawable: &Drawable,
+    decors: &mut Vec<Decor>,
+    triangles: &mut Vec<Face>,
+) -> Result<(), FinalError> {
+    let mesh: &MeshData = &drawable.mesh;
+    let transform = drawable.world_transform;
+    // The index the faces of this drawable name, added once for the whole picture.
+    let decor = decor_index(decors, drawable.decor.as_ref());
+    let normal_map = normal_index(decors, drawable.normal_map.as_ref());
+    let emission_mask = mask_index(decors, drawable.emission_mask.as_ref());
+    let emboss = emboss_index(decors, drawable.emboss.as_ref());
+    let normal_strength = drawable.normal_map.as_ref().map_or(0.0, scene::NormalMap::strength);
+    let remainder = mesh.indices.len() % 3;
+    if remainder != 0 {
+        return Err(FinalError::MalformedMesh { index: mesh.indices.len() - remainder });
+    }
+    for corner in (0..mesh.indices.len()).step_by(3) {
+        let mut points = [DVec3::ZERO; 3];
+        let mut locals = [DVec3::ZERO; 3];
+        let mut local_normals = [DVec3::Z; 3];
+        let mut uv = [[0.0f32; 2]; 3];
+        let mut emboss_uv = [[0.0f32; 2]; 3];
+        let mut normal_uv = [[0.0f32; 2]; 3];
+        let mut normals = [[0.0f32; 3]; 3];
+        for (offset, point) in points.iter_mut().enumerate() {
+            let Some(index) = mesh.indices.get(corner.saturating_add(offset)).copied() else {
+                return Err(FinalError::MalformedMesh { index: corner.saturating_add(offset) });
+            };
+            let Ok(index) = usize::try_from(index) else {
+                return Err(FinalError::MalformedMesh { index: corner.saturating_add(offset) });
+            };
+            let Some(position) = mesh.positions.get(index) else {
+                return Err(FinalError::MalformedMesh { index });
+            };
+            // The one place a mesh's `f32` millimetres become the tracer's `f64` ones.
+            let local = DVec3::new(f64::from(position[0]), f64::from(position[1]), f64::from(position[2]));
+            locals[offset] = local;
+            *point = transform.transform_point3(local);
+            // A placement is rigid, so the normal turns by its rotation and needs no inverse
+            // transpose; a mesh with no normals leaves zero and the shader uses the face's own.
+            if let Some(slot) = normals.get_mut(offset)
+                && let Some(normal) = mesh.normals.get(index)
+            {
+                local_normals[offset] = DVec3::new(f64::from(normal[0]), f64::from(normal[1]), f64::from(normal[2]));
+                let turned = transform.transform_vector3(local_normals[offset]);
+                *slot = [turned.x as f32, turned.y as f32, turned.z as f32];
+            }
+        }
+        let fallback = (locals[1] - locals[0]).cross(locals[2] - locals[0]).try_normalize().unwrap_or(DVec3::Z);
+        let local_grain = drawable.grain_axis(fallback);
+        let world_grain = transform.transform_vector3(local_grain);
+        let world_normal = transform.transform_vector3(fallback);
+        let tangent_grain =
+            (world_grain - world_normal * world_grain.dot(world_normal)).try_normalize().unwrap_or(DVec3::X);
+        let grain_axis = [tangent_grain.x as f32, tangent_grain.y as f32, tangent_grain.z as f32];
+        for (offset, slot) in uv.iter_mut().enumerate() {
+            let local_normal = local_normals[offset].try_normalize().unwrap_or(fallback);
+            // The coordinate is the panel's own: the same two numbers the viewport bakes into
+            // the vertex, projected by the same function (`scene::Decor::uv3`) and from the same
+            // pair of picture and placement — the record's numbers, or the node's own (Y15).
+            *slot = if decor.is_some() {
+                drawable.uv3(locals[offset], local_normal)
+            } else if emission_mask.is_some() {
+                // A mask on a surface with no decor reads the metre tile of its own frame.
+                drawable.mask_uv3(locals[offset], local_normal)
+            } else {
+                [0.0, 0.0]
+            };
+            // The emboss map has its own tile size and its own coordinate (Y19).
+            if let Some(emboss) = drawable.emboss.as_ref()
+                && let Some(slot) = emboss_uv.get_mut(offset)
+            {
+                *slot = emboss.uv(locals[offset], local_normal);
+            }
+            // The normal map has its own placement as well (U205).
+            if let Some(slot) = normal_uv.get_mut(offset)
+                && drawable.normal_map.is_some()
+            {
+                *slot = drawable.normal_uv3(locals[offset], local_normal);
+            }
+        }
+        triangles.push(Face {
+            triangle: Triangle::new(points[0], points[1], points[2]),
+            colour: albedo(drawable),
+            surface: drawable.surface,
+            uv,
+            decor,
+            normal_map,
+            emission_mask,
+            emboss,
+            emboss_uv,
+            normal_uv,
+            normal_strength,
+            normals,
+            grain_axis,
+            hidden_from_camera: drawable.hidden_from_camera,
+        });
+    }
+    Ok(())
 }
 
 /// The index of `decor`'s picture in `decors`, adding it the first time the frame names it.
@@ -343,6 +562,22 @@ mod tests {
         assert_eq!(faces[0].colour, [0.5, 0.5, 0.5], "the surface's colour travels with its triangle");
         // The mesh itself is untouched: the placement is applied to the output, never stored back.
         assert_eq!(mesh.positions[1], [200.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn a_hidden_from_camera_drawable_keeps_its_faces_and_carries_the_flag() {
+        // U211: the shell keeps its triangles in the soup, for shadows and secondary bounces, and
+        // each face says the camera declines it.
+        let mesh = quad(100.0);
+        let mut frame = SceneFrame::default();
+        frame.push(Drawable::new(id(1), Arc::clone(&mesh), DMat4::IDENTITY, [1.0; 4]));
+        frame.push(Drawable::new(id(2), Arc::clone(&mesh), DMat4::IDENTITY, [1.0; 4]).with_hidden_from_camera());
+        let soup = faces_of(&frame).expect("the frame flattens");
+        assert_eq!(soup.faces.len(), 4, "the hidden shell keeps its two triangles");
+        assert!(!soup.faces[0].hidden_from_camera, "an ordinary face is shaded by the camera");
+        assert!(!soup.faces[1].hidden_from_camera);
+        assert!(soup.faces[2].hidden_from_camera, "the shell's faces are marked");
+        assert!(soup.faces[3].hidden_from_camera);
     }
 
     #[test]
@@ -473,5 +708,101 @@ mod tests {
             "the normal map's own coordinate is built even with no decor: {:?}",
             soup.faces[0].normal_uv
         );
+    }
+    #[test]
+    fn a_linked_array_frame_keeps_one_template_and_an_instance_per_member() {
+        // Y48: the source geometry is flattened once and every member is a rigid instance; the
+        // expanded path (no geometry_source) still flattens each member as before.
+        let mesh = quad(100.0);
+        let mut instanced = SceneFrame::default();
+        instanced.push(Drawable::new(id_of(1), Arc::clone(&mesh), DMat4::IDENTITY, [0.5, 0.5, 0.5, 1.0]));
+        for member in 2..=4u64 {
+            let transform = DMat4::from_translation(DVec3::new((member - 1) as f64 * 150.0, 0.0, 0.0));
+            instanced.push(
+                Drawable::new(id_of(member), Arc::clone(&mesh), transform, [0.5, 0.5, 0.5, 1.0])
+                    .with_geometry_source(id_of(1)),
+            );
+        }
+        let soup = faces_of(&instanced).expect("the instanced frame flattens");
+        assert_eq!(soup.faces.len(), 2, "one source geometry is flattened once");
+        assert_eq!(soup.templates.len(), 1, "one template for the source group");
+        assert_eq!(soup.instances.len(), 4, "the source and three members are four instances");
+        assert_eq!(soup.instances[0].transform, DMat4::IDENTITY, "the source is the identity instance");
+        for (index, instance) in soup.instances.iter().enumerate().skip(1) {
+            let origin = instance.transform.transform_point3(DVec3::ZERO);
+            assert!((origin.x - index as f64 * 150.0).abs() < 1e-9, "instance {index} keeps its offset: {origin:?}");
+        }
+        // The cap still counts the logical triangles the render traces, not the unique templates.
+        let error = flatten(&instanced, 6).expect_err("four quads are eight triangles of work");
+        assert!(matches!(error, FinalError::TooManyTriangles { count: 8, max: 6 }), "{error}");
+
+        let mut expanded = SceneFrame::default();
+        expanded.push(Drawable::new(id_of(1), Arc::clone(&mesh), DMat4::IDENTITY, [0.5, 0.5, 0.5, 1.0]));
+        for member in 2..=4u64 {
+            let transform = DMat4::from_translation(DVec3::new((member - 1) as f64 * 150.0, 0.0, 0.0));
+            expanded.push(Drawable::new(id_of(member), Arc::clone(&mesh), transform, [0.5, 0.5, 0.5, 1.0]));
+        }
+        let flat = faces_of(&expanded).expect("the expanded frame flattens");
+        assert_eq!(flat.faces.len(), 8, "the fallback expands every member");
+        assert!(flat.instances.is_empty() && flat.templates.is_empty());
+    }
+
+    #[test]
+    fn an_instanced_tree_hits_every_member_like_the_expanded_tree() {
+        let mesh = quad(100.0);
+        let mut instanced = SceneFrame::default();
+        let source = Drawable::new(id_of(1), Arc::clone(&mesh), DMat4::IDENTITY, [0.5, 0.5, 0.5, 1.0]);
+        instanced.push(source);
+        for member in 2..=5u64 {
+            let transform = DMat4::from_translation(DVec3::new((member - 1) as f64 * 150.0, 0.0, 0.0));
+            instanced.push(
+                Drawable::new(id_of(member), Arc::clone(&mesh), transform, [0.5, 0.5, 0.5, 1.0])
+                    .with_geometry_source(id_of(1)),
+            );
+        }
+        let mut expanded = SceneFrame::default();
+        expanded.push(Drawable::new(id_of(1), Arc::clone(&mesh), DMat4::IDENTITY, [0.5, 0.5, 0.5, 1.0]));
+        for member in 2..=5u64 {
+            let transform = DMat4::from_translation(DVec3::new((member - 1) as f64 * 150.0, 0.0, 0.0));
+            expanded.push(Drawable::new(id_of(member), Arc::clone(&mesh), transform, [0.5, 0.5, 0.5, 1.0]));
+        }
+        let instanced_soup = faces_of(&instanced).expect("instanced soup");
+        let expanded_soup = faces_of(&expanded).expect("expanded soup");
+        let instanced_tree = crate::Bvh::from_soup(&instanced_soup);
+        let expanded_tree = crate::Bvh::build(expanded_soup.faces.clone());
+        assert!(instanced_tree.is_instanced());
+        assert_eq!(instanced_tree.template_count(), 1);
+        assert_eq!(instanced_tree.instance_count(), 5);
+        assert_eq!(instanced_tree.face_count(), 2, "the template's faces are stored once");
+        assert_eq!(expanded_tree.face_count(), 10);
+        for x in [50.0, 200.0, 350.0, 500.0, 650.0] {
+            let ray = crate::Ray::new(DVec3::new(x, 50.0, 500.0), -DVec3::Z).expect("a ray");
+            let instanced_hit = instanced_tree.intersect(ray, 0.0, 1.0e9).expect("instanced hit");
+            let expanded_hit = expanded_tree.intersect(ray, 0.0, 1.0e9).expect("expanded hit");
+            assert!((instanced_hit.1.t - expanded_hit.1.t).abs() < 1e-9, "same distance at x={x}");
+            assert_eq!(instanced_hit.1.normal, expanded_hit.1.normal, "same normal at x={x}");
+        }
+        let miss = crate::Ray::new(DVec3::new(720.0, 50.0, 500.0), -DVec3::Z).expect("a ray");
+        assert!(instanced_tree.intersect(miss, 0.0, 1.0e9).is_none());
+    }
+
+    #[test]
+    fn a_member_with_a_different_material_falls_back_to_its_own_template() {
+        let mesh = quad(100.0);
+        let mut frame = SceneFrame::default();
+        frame.push(Drawable::new(id_of(1), Arc::clone(&mesh), DMat4::IDENTITY, [0.5, 0.5, 0.5, 1.0]));
+        frame.push(
+            Drawable::new(
+                id_of(2),
+                Arc::clone(&mesh),
+                DMat4::from_translation(DVec3::new(200.0, 0.0, 0.0)),
+                [0.9, 0.1, 0.1, 1.0],
+            )
+            .with_geometry_source(id_of(1)),
+        );
+        let soup = faces_of(&frame).expect("the frame flattens");
+        assert_eq!(soup.faces.len(), 4, "the overridden member keeps its own material geometry");
+        assert_eq!(soup.templates.len(), 2);
+        assert_eq!(soup.instances.len(), 2);
     }
 }

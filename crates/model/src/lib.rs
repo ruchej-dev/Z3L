@@ -19,10 +19,12 @@ use std::collections::HashSet;
 use units::Length;
 
 mod appearance;
+mod array;
 mod asset;
 mod camera;
 mod class;
 mod connection;
+mod contact;
 mod container;
 mod contour;
 mod contour_edit;
@@ -38,6 +40,8 @@ mod ids;
 mod ies;
 mod instance;
 mod light;
+mod loft;
+mod material_defaults;
 mod mesh;
 pub mod naming;
 mod node;
@@ -60,15 +64,23 @@ pub mod testing;
 mod tree;
 
 pub use appearance::Appearance;
+pub use array::{ArrayError, ArrayMode, ArrayRecord, MAX_ARRAY_MEMBERS, MAX_ARRAY_SPACING};
 pub use asset::{ASSET_HASH_BYTES, ASSET_HASH_CHARS, AssetHash, AssetHashError};
-pub use camera::{CameraError, CameraLens, CameraNode, CameraProjection, CameraSize};
+pub use camera::{
+    CameraError, CameraLens, CameraNode, CameraPreset, CameraProjection, CameraSize, PRESETS as CAMERA_PRESETS,
+    preset as camera_preset,
+};
 pub use class::{
-    Attach, CLASS_MAX_CODE, ClassCode, ClassCodeError, ClassPrefix, ClassRow, Extent, Fill, Level, Measure, Mount,
-    Nesting, Opening, Operation, OperationSet, Supply, TraitSet, registry,
+    Attach, CLASS_MAX_CODE, ClassCode, ClassCodeError, ClassPrefix, ClassRow, Contact, ContactSet, Extent, Fill, Level,
+    Measure, Mount, Nesting, Opening, Operation, OperationSet, Supply, TraitSet, registry,
 };
 pub use connection::{
     Connection, ConnectionDraft, ConnectionError, Joint, MAX_JOINTS, MAX_RULE_CHARS, MIN_JOINTS, Plug, RuleName,
     check_joints,
+};
+pub use contact::{
+    CONTACT_PLANE_TOLERANCE_MM, ContactAttachment, ContactError, ContactHost, ContactPlane, ContactPlanes,
+    DerivedCutout, MAX_CONTACT_PLANES, MAX_CONTACT_TILT_MILLIDEGREES, mate_planes, world_normal, world_point_mm,
 };
 pub use container::{Container, Envelope, EnvelopeError};
 pub use contour::{
@@ -85,18 +97,23 @@ pub use drilling::{
     Bore, BoreDepth, DrillingError, DrillingSegment, DrillingSpec, MAX_BORE_DEPTH, MAX_BORE_DIAMETER, MAX_LINE_LENGTH,
 };
 pub use environment::{
-    Environment, EnvironmentError, HdriEnvironment, MAX_ENVIRONMENT_INTENSITY, MAX_HDRI_PATH,
-    MAX_SUN_ELEVATION_MILLIDEGREES, MAX_TURBIDITY, MIN_SUN_ELEVATION_MILLIDEGREES, MIN_TURBIDITY, SkyEnvironment,
+    BUILTIN_HDRI_PREFIX, BuiltinHdri, BuiltinHdriSet, Environment, EnvironmentError, HdriEnvironment,
+    MAX_ENVIRONMENT_INTENSITY, MAX_HDRI_PATH, MAX_SUN_ELEVATION_MILLIDEGREES, MAX_TURBIDITY,
+    MIN_SUN_ELEVATION_MILLIDEGREES, MIN_TURBIDITY, SkyEnvironment,
 };
 pub use footprint::{Footprint, FootprintError};
 pub use frame::{Anchored, FrameAnchor, FrameError, Rebased, rebase_origin_at};
-pub use ids::{ContourSegmentId, EdgeId, Id, ItemId, ItemIdError, MachiningId, MaterialRef, Revision, VertexId};
+pub use ids::{
+    ContactPlaneId, ContourSegmentId, EdgeId, Id, ItemId, ItemIdError, MachiningId, MaterialRef, Revision, VertexId,
+};
 pub use ies::{
     IesError, IesProfile, MAX_IES_BYTES, MAX_IES_CANDELA, MAX_IES_HORIZONTAL_ANGLES, MAX_IES_VALUES,
     MAX_IES_VERTICAL_ANGLES,
 };
 pub use instance::{Bounds, BoundsError, Instance, MAX_BOUNDS_COORDINATE};
 pub use light::{LightDraft, LightError, LightKind, LightNode, LightSize, LightSpec};
+pub use loft::{LOFT_SECTION_TOLERANCE_UM, Loft, LoftError, LoftSection, MAX_LOFT_SECTIONS, MIN_LOFT_SECTIONS};
+pub use material_defaults::PanelMaterialDefaults;
 pub use mesh::{
     MAX_FACE_VERTICES, MAX_MESH_FACES, MAX_MESH_VERTICES, MAX_SNAP_PLACES, Mesh, MeshAsset, MeshError, MeshPlaces,
 };
@@ -104,17 +121,18 @@ pub use node::Node;
 pub use object::{
     AreaError, Boolean, BooleanError, BooleanOp, BooleanTool, Constructive, ConstructiveError, Contours, ContoursError,
     Extrude, Feature, Geometry, GeometryKind, MAX_BOOLEAN_DEPTH, MAX_CONTOURS, MAX_OBJECT_FEATURES, MAX_TOOL_NAME,
-    Object, ToolBody,
+    Object, ObjectDraft, ToolBody,
 };
 pub use panel::{
-    BakedOutline, BandingSpec, BendError, BendShape, ContourPath, CoreViolation, CornerBanding, Cutout, CutoutDepth,
-    CutoutShape, DerivedHoles, Drilling, EdgeBanding, EdgeRef, EntryFace, FaceSide, FastenEnd, FastenSpan, Fastening,
-    Groove, GrooveSpan, Hole, HoleDiagnostic, HoleError, MACHINING_DESCRIPTORS, MAX_BEND_MILLIDEGREES, Machining,
-    MachiningAnchor, MachiningCapabilities, MachiningCategory, MachiningDescriptor, MachiningKind, MachiningParams,
-    MachiningStage, Milling, Panel, PanelBend, PanelContourError, PanelDimensionError, PanelDraft, PanelError,
-    PanelGeometry, PanelGeometryError, PanelNominalSize, PanelOutline, PanelRect, PanelRectError, PointsBoard,
-    PointsError, PointsPlane, PointsRing, RING_TOLERANCE_MM, RectCorner, RectEdge, RingBanding, SegmentSource,
-    board_from_three, classify_outline, derive_holes, ring_from_points, role_of_plane,
+    BakedOutline, BandingSpec, BendAxis, BendError, BendKind, BendShape, BentBoard, BentForm, ContourPath,
+    CoreViolation, CornerBanding, Cutout, CutoutDepth, CutoutShape, DerivedHoles, Drilling, EdgeBanding, EdgeRef,
+    EntryFace, FaceSide, FastenEnd, FastenSpan, Fastening, Groove, GrooveSpan, Hole, HoleDiagnostic, HoleError,
+    MACHINING_DESCRIPTORS, MAX_BEND_MILLIDEGREES, Machining, MachiningAnchor, MachiningCapabilities, MachiningCategory,
+    MachiningDescriptor, MachiningKind, MachiningParams, MachiningStage, Milling, Panel, PanelContourError,
+    PanelDimensionError, PanelError, PanelGeometry, PanelGeometryError, PanelNominalSize, PanelOutline, PanelRect,
+    PanelRectError, PointsBoard, PointsError, PointsPlane, PointsRing, RING_TOLERANCE_MM, RectCorner, RectEdge,
+    RingBanding, SegmentSource, bent_board_from_ends, board_from_three, classify_outline, derive_holes,
+    ring_from_points, role_of_plane,
 };
 pub use panel_features::{
     BevelError, CornerFeature, CornerFeatureKind, EdgeBevel, EdgeBow, EdgeProfile, EdgeProfileKind, FinishSection,
@@ -146,13 +164,15 @@ pub use project::{
     FLAT_FRAGMENT_MAX_SIDE_MM, FLAT_FRAGMENT_THICKNESS_MM, FillMode, FillMount, FillPlan, FillRefusal, FillRequest,
     FillRowAsk, FillRowPlan, FillRowRefusal, Leftover, MoveAxes, MoveAxis, MoveLimit, MoveRule, MoveSettings, Niche,
     NichePlane, NicheRefusal, NicheShape, NodeEntry, PanelBandingSet, Probe, ProbeFace, ProbeHit, Project,
-    ProjectError, Resting, RotateLimit, RotateRule, SMALL_MESH_MM, SMALL_MESH_VERTICES, SNAP_GRID_MM, SceneMark, Sight,
-    SnapAnswer, SnapAxis, SnapEnd, SnapKind, SnapKinds, SnapMode, SnapPlane, SnapRequest, SnapSettings, SnapSurface,
-    SnapTarget, Stop, SurfaceKind, fill_row, free_axis, round_free_coordinate, snap_axis, snap_grid,
+    ProjectError, Resting, RotateLimit, RotateRule, SMALL_MESH_MM, SMALL_MESH_VERTICES, SNAP_GRID_MM, SceneMark,
+    ShapeProvider, Sight, SnapAnswer, SnapAxis, SnapEnd, SnapKind, SnapKinds, SnapMode, SnapPlane, SnapRequest,
+    SnapSettings, SnapSurface, SnapTarget, Stop, SurfaceKind, fill_row, free_axis, round_free_coordinate, snap_axis,
+    snap_grid,
 };
 pub use properties::{
-    K3_ELEMENTS, Properties, PropertyChange, PropertyError, PropertyValue, PrototypeKind, SOURCE_NAME, SYSTEM_CLASS,
-    SYSTEM_COMPARTMENT, SYSTEM_COMPONENT, SYSTEM_CUTAWAY, SYSTEM_MANUAL, SYSTEM_MATERIAL_NAME, SYSTEM_PROTOTYPE_ID,
+    K3_ELEMENTS, Properties, PropertyChange, PropertyError, PropertyValue, PrototypeKind, SOURCE_NAME, SYSTEM_ARRAY,
+    SYSTEM_CLASS, SYSTEM_COMPARTMENT, SYSTEM_COMPONENT, SYSTEM_CONTACT_CUTOUT, SYSTEM_CONTACT_HOST,
+    SYSTEM_CONTACT_PLANES, SYSTEM_CUTAWAY, SYSTEM_MANUAL, SYSTEM_MATERIAL_NAME, SYSTEM_PROTOTYPE_ID,
     SYSTEM_PROTOTYPE_KIND, SYSTEM_PROTOTYPE_PARAMETERS, SYSTEM_PROTOTYPE_VERSION,
 };
 pub use query::{NodeQuery, PropertyPredicate, StructuralKind};

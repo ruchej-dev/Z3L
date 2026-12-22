@@ -20,6 +20,8 @@
 )]
 
 mod area_gizmo;
+/// The assistant's visible interface actions and highlight overlay (J37).
+mod assistant_ui;
 mod box_gizmo;
 /// Which build is running: version, commit and file format, printed by the log and `--version` (K6).
 mod build_info;
@@ -30,6 +32,9 @@ mod catalogue_watch;
 mod chat;
 /// The command line: `z3l export` runs before the window exists (K3).
 mod cli;
+mod contact_gizmo;
+mod contact_mate;
+mod contact_shapes;
 mod contour_gizmo;
 mod document;
 mod draw_gizmo;
@@ -42,6 +47,7 @@ mod file_menu;
 /// The system file manager: *Open* and *Save as* ask the operating system for a path (X91).
 mod file_picker;
 mod fill_gizmo;
+mod focus_gizmo;
 /// The shell's frame, asserted without a window (U78).
 #[cfg(test)]
 mod frame_tests;
@@ -50,6 +56,7 @@ mod gizmo_math;
 mod hardware_set;
 mod header;
 mod insert_gizmo;
+mod interior_assets;
 mod logging;
 mod material_preview;
 mod materials_watch;
@@ -179,6 +186,20 @@ fn plan_mode(mut session: engine::Session) -> engine::Session {
     session
 }
 
+/// What the viewport's armed material pick answered, for the material window (U229).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum MaterialPickOutcome {
+    /// The material landed on a panel or object; the active document selected it.
+    Assigned {
+        /// The node that now wears the material.
+        node: Id,
+        /// The render material record assigned.
+        material: materials::MaterialId,
+    },
+    /// The pick was refused or missed; the sentence is already in the user's language.
+    Refused(String),
+}
+
 /// The window's own view state: what every tab shares and no document owns.
 ///
 /// The folds, the floating cluster, the transform mode, the pointer, the measured ribbon band and
@@ -232,6 +253,10 @@ pub(crate) struct Shell {
     /// The viewport is a `wgpu` surface, so it cannot read the `egui` palette at draw time; the
     /// shell resolves the variant once per frame and every tab paints its frame with it (X8).
     pub(crate) colors: SceneColors,
+    /// The material record the material window armed for the next viewport pick (U229).
+    pub(crate) material_pick: Option<materials::MaterialId>,
+    /// What the armed pick answered this frame, for the material window to show (U229).
+    pub(crate) material_pick_outcome: Option<MaterialPickOutcome>,
 }
 
 impl Default for Shell {
@@ -251,6 +276,8 @@ impl Default for Shell {
             #[cfg(test)]
             work_cursor: None,
             colors: SceneColors::DARK,
+            material_pick: None,
+            material_pick_outcome: None,
         }
     }
 }
@@ -329,6 +356,9 @@ struct App {
     /// The frame only takes what a worker finished: polling a folder's revision and validating its
     /// packages or materials both happen off the frame path (`docs/domain/nomenclature.md` §13).
     watching: Watching,
+    /// The connected nomenclature package folders, read when the directory loads, for the interior
+    /// asset promotion form (N45).
+    asset_packages: Vec<String>,
     /// The section the Settings window was last left on.
     settings_section: SettingsSection,
     /// The model list the *Assistant* page asked its endpoint for, and the last answer (ADR 0234).
@@ -344,6 +374,8 @@ struct App {
     palette: Palette,
     /// The product-frame card: window chrome, like the File dialogs, so it outlives a tab switch.
     product_card: ProductCard,
+    /// The camera card the Render settings edit the selected authored camera with (Y50).
+    render_camera_card: ui::CameraCard,
     /// Why the defaults were used instead of the saved workspace, shown in the status bar.
     settings_notice: Option<crate::settings_store::Notice>,
     /// The workshop's own numbers, as `standards.json` holds them (O2).
@@ -394,6 +426,11 @@ struct App {
     /// it is are the shell's; what it says is the active tab's ([`Document::chat`]). The header's
     /// cell and `Ctrl+J` are one act and both write this flag (X106, ADR 0222, J24).
     assistant_open: bool,
+    /// The assistant's last interface action: its live highlight, event log and target rectangles
+    /// (J37). Window view state: never a document field and never an undo entry.
+    assistant_ui: assistant_ui::AssistantUi,
+    /// A field whose keyboard focus waits for the next frame's widgets to be drawn (J37).
+    pending_focus: Option<mcp::UiField>,
     /// The material window: the workshop's render materials and the one record it edits (Y14).
     ///
     /// It is a floating tool of the shell, opened from the render place, so it outlives a tab switch
@@ -470,7 +507,15 @@ impl App {
         let store = settings_store.materials();
         let materials = materials_watch::open(store.as_ref());
         let materials_watch = materials_watch::Watch::start(store, materials.revision);
+        let (interior, interior_refusal) = match settings_store.interior() {
+            Some(store) => match store.read() {
+                Ok(library) => (Arc::new(library), None),
+                Err(error) => (Arc::new(catalog::InteriorLibrary::empty()), Some(error.to_string())),
+            },
+            None => (Arc::new(catalog::InteriorLibrary::empty()), None),
+        };
         let session = empty_session_with(start.catalogue)?
+            .with_interior(interior)
             .with_materials(materials.library)
             .with_profile(standards.standards.profile.clone());
         let watching = Watching { catalogue: catalogue_watch, materials: materials_watch };
@@ -482,6 +527,10 @@ impl App {
         }
         if let Some(refusal) = materials.refusal {
             app.apply_library_refusal(Some(refusal));
+        }
+        if let Some(refusal) = interior_refusal {
+            log::warn!("the interior asset library could not be read; it opens empty: {refusal}");
+            app.failed(refusal);
         }
         Ok(app)
     }
@@ -552,6 +601,11 @@ impl App {
         let standards_store = StandardsStore::beside(&settings_store);
         let standards = standards_store.load();
         let session = session.with_profile(standards.standards.profile.clone());
+        let interior = match settings_store.interior() {
+            Some(store) => store.read().map(Arc::new).unwrap_or_else(|_| Arc::new(catalog::InteriorLibrary::empty())),
+            None => Arc::new(catalog::InteriorLibrary::empty()),
+        };
+        let session = if session.interior().is_empty() { session.with_interior(interior) } else { session };
         // A test drives the same worker the window drives, over the folder beside its own settings
         // file. The stamp is taken now, so the folder the test wrote before it built the shell is
         // the state the shell starts from and only a later write is a reload (O5).
@@ -607,6 +661,10 @@ impl App {
             PreservedSections::new(),
             settings_store.parts(),
         )?;
+        let asset_packages = settings_store
+            .catalogue_root()
+            .map(|root| catalog::FolderSource::at(root).packages().unwrap_or_default())
+            .unwrap_or_default();
         Ok(Self {
             tabs: Tabs::new(document),
             render_state,
@@ -614,12 +672,14 @@ impl App {
             settings,
             settings_store,
             watching,
+            asset_packages,
             settings_section: SettingsSection::default(),
             assistant_models: model_list::Models::default(),
             settings_open: false,
             home_open: false,
             palette: Palette::new(),
             product_card: ProductCard::new(),
+            render_camera_card: ui::CameraCard::default(),
             settings_notice: standards.notice.or(loaded.notice),
             standards: standards.standards,
             picker: Picker::new(),
@@ -634,6 +694,8 @@ impl App {
             queued: Vec::new(),
             frames: 0,
             assistant_open: false,
+            assistant_ui: assistant_ui::AssistantUi::default(),
+            pending_focus: None,
             material_window: ui::material_window::MaterialWindow::new(),
             material_use: ui::material_window::Use::default(),
             material_use_key: Vec::new(),
@@ -692,7 +754,9 @@ impl App {
     /// external library is a folder the file manager chose and a connection written beside
     /// `library.json`; a standard record is read-only until it is copied into the workspace.
     fn material_window_frame(&mut self, ctx: &egui::Context) {
+        let outcome = self.shell.material_pick_outcome.take();
         if !self.material_window.is_open() {
+            self.shell.material_pick = None;
             return;
         }
         let repainted = self.material_preview_3d.poll();
@@ -701,6 +765,25 @@ impl App {
         }
         let _ = repainted;
         let library = self.tabs.active().session.materials_shared();
+        if let Some(outcome) = outcome {
+            let lang = self.settings.appearance.language.lang();
+            match outcome {
+                MaterialPickOutcome::Assigned { node, material } => {
+                    let material_name =
+                        library.get(material).map(|record| record.name().to_owned()).unwrap_or_default();
+                    let node_name = self
+                        .tabs
+                        .active()
+                        .session
+                        .project()
+                        .node(node)
+                        .map(|node| node.name().to_owned())
+                        .unwrap_or_default();
+                    self.material_window.assigned(&material_name, &node_name, lang);
+                }
+                MaterialPickOutcome::Refused(sentence) => self.material_window.refused(sentence),
+            }
+        }
         self.refresh_material_use(&library);
         self.refresh_material_thumbnails(&library);
         self.refresh_texture_thumbnails(&library);
@@ -737,6 +820,13 @@ impl App {
             preview,
             texture,
         );
+        if self.material_window.is_open() {
+            if let Some(rect) = self.material_window.last_rect() {
+                self.assistant_ui.remember_rect("ui.surface.materials", rect);
+            }
+        } else {
+            self.assistant_ui.remember_rect("ui.surface.materials", egui::Rect::NOTHING);
+        }
         match act {
             Some(ui::material_window::Act::Set(material)) => self.file_material(*material),
             Some(ui::material_window::Act::Remove(material)) => self.remove_material(material),
@@ -744,6 +834,9 @@ impl App {
             Some(ui::material_window::Act::PickNormal(_)) => self.ask_for_picture(ctx, true),
             Some(ui::material_window::Act::PickMask(_)) => self.ask_for_mask(ctx),
             Some(ui::material_window::Act::ImportTexture) => self.ask_for_texture(ctx),
+            Some(ui::material_window::Act::GenerateTexture { target, settings, material, direction }) => {
+                self.generate_material_texture(&target, settings, material, direction);
+            }
             Some(ui::material_window::Act::ReplaceTexture { path }) => self.ask_for_texture_replace(ctx, &path),
             Some(ui::material_window::Act::DuplicateTexture { path }) => self.duplicate_material_texture(&path),
             Some(ui::material_window::Act::DeleteTexture { path }) => self.delete_material_texture(&path),
@@ -901,11 +994,12 @@ impl App {
     /// The map is the window's list of users and of ids that are gone; it is derived, so it is rebuilt
     /// only when something it is derived from changed, and never on a frame that changed nothing.
     fn refresh_material_use(&mut self, library: &materials::Catalog) {
-        let key: Vec<(u64, u64)> = self
-            .tabs
-            .iter()
-            .map(|(_, document)| (document.session.project().revision().get(), document.session.materials_version()))
-            .collect();
+        let mut key: Vec<(u64, u64)> = vec![(self.tabs.active_id().0, 0)];
+        key.extend(
+            self.tabs.iter().map(|(_, document)| {
+                (document.session.project().revision().get(), document.session.materials_version())
+            }),
+        );
         if key == self.material_use_key {
             return;
         }
@@ -920,6 +1014,20 @@ impl App {
             }
         }
         used.missing = used.named.keys().copied().filter(|id| library.get(*id).is_none()).collect();
+        let active = self.tabs.active();
+        let mut collect = |project: &model::Project| {
+            for (reference, _) in project.nodes_by_material() {
+                if let Some(material) = materials::MaterialId::new(reference.get()) {
+                    used.scene.insert(material);
+                }
+            }
+        };
+        collect(active.session.project());
+        for id in active.session.project().query(&model::NodeQuery::any().with_kind(model::StructuralKind::Instance)) {
+            if let Some(document) = active.session.instances().document(id) {
+                collect(document);
+            }
+        }
         self.material_use = used;
         self.material_use_key = key;
     }
@@ -968,6 +1076,35 @@ impl App {
                 self.material_window.refused(refusal.to_string());
             }
         }
+    }
+
+    /// Generates one procedural texture through the shared material operation and refreshes the
+    /// window: the new file is selected and an attached decor refreshes the editing Surface (Y30).
+    fn generate_material_texture(
+        &mut self,
+        target: &str,
+        settings: materials::TextureSettings,
+        material: Option<materials::MaterialId>,
+        direction: Option<units::Degrees>,
+    ) {
+        let workshop = self.material_workshop();
+        let outcome = workshop.execute(&materials::MaterialRequest::TextureGenerate {
+            target: Some(target.to_owned()),
+            settings,
+            material: material.map(materials::MaterialId::get),
+            direction,
+            replace: false,
+            dry_run: false,
+        });
+        let Some(outcome) = self.material_outcome(outcome) else { return };
+        let sentence = outcome.sentence.clone();
+        if let Some(record) = outcome.material.as_ref() {
+            self.material_window.record_attached(record);
+        }
+        if let Some(path) = outcome.texture.clone() {
+            self.material_window.texture_added(path);
+        }
+        self.material_window.informed(sentence);
     }
 
     /// The workshop material layer, over the folder beside the settings file (J34).
@@ -1562,6 +1699,11 @@ impl App {
                     for (_, document) in self.tabs.iter_mut() {
                         document.set_catalogue(Arc::clone(&directory));
                     }
+                    self.asset_packages = self
+                        .settings_store
+                        .catalogue_root()
+                        .map(|root| catalog::FolderSource::at(root).packages().unwrap_or_default())
+                        .unwrap_or_default();
                 }
                 catalogue_watch::Reload::Refused(refusal) => {
                     log::warn!("the workshop directory could not be read; the rows in use stay: {refusal}");
@@ -1610,11 +1752,50 @@ impl App {
             }
             return;
         }
+        if order.mode == PickMode::ImagePath {
+            if let Some(path) = answer {
+                self.tabs.active_mut().render_place.set_save_path(path.display().to_string());
+            }
+            return;
+        }
+        if order.mode == PickMode::Environment {
+            if let Some(path) = answer {
+                self.tabs.active_mut().render_place.set_environment_path(path.display().to_string());
+            }
+            return;
+        }
         // The viewport picture is the File menu's save of what the scene in front draws, written
         // straight to the path the person picked (U180).
         if order.mode == PickMode::ViewportImage {
             if let Some(path) = answer {
                 self.save_viewport_picture(&path);
+            }
+            return;
+        }
+        // A chat image belongs to the tab that asked for it, and never to a document (J38).
+        if order.mode == PickMode::ChatImage {
+            let asking = self.pick_tab.take().unwrap_or_else(|| self.tabs.active_id());
+            if let Some(path) = answer {
+                match crate::chat::load_attachment(&path) {
+                    Ok(image) => {
+                        if let Some(document) = self.tabs.document_mut(asking)
+                            && let Err(error) = document.chat.attach(image)
+                        {
+                            let lang = self.settings.appearance.language.lang();
+                            let sentence = if error == mcp::AttachmentError::TooMany {
+                                text::Message::AssistantAttachmentLimit.with(lang, [mcp::MAX_ATTACHMENTS.to_string()])
+                            } else {
+                                error.to_string()
+                            };
+                            document.chat.refuse_attachment(sentence);
+                        }
+                    }
+                    Err(sentence) => {
+                        if let Some(document) = self.tabs.document_mut(asking) {
+                            document.chat.refuse_attachment(sentence);
+                        }
+                    }
+                }
             }
             return;
         }
@@ -1689,8 +1870,11 @@ impl App {
             // The editor never asks for a price list: that pick belongs to the directory application.
             PickMode::Prices
             | PickMode::Image
+            | PickMode::ImagePath
+            | PickMode::Environment
             | PickMode::ViewportImage
             | PickMode::Picture
+            | PickMode::ChatImage
             | PickMode::CatalogueModel
             | PickMode::CatalogueSet
             | PickMode::MaterialLibrary
@@ -1751,6 +1935,9 @@ impl App {
             HeaderAction::Render => {
                 let document = self.tabs.active_mut();
                 document.render_open = !document.render_open;
+                if !document.render_open {
+                    document.forget_render_frame();
+                }
             }
             HeaderAction::CloseTab(id) => self.close_tab(id, lang),
         }
@@ -1833,8 +2020,10 @@ impl App {
         self.cancel_opening();
         let workspace = crate::document::Workspace {
             directory: self.tabs.active().session.catalogue_shared(),
+            interior: self.tabs.active().session.interior_shared(),
             library: self.tabs.active().session.materials_shared(),
             parts: self.settings_store.parts(),
+            camera_size_mm: self.settings.viewport.camera_size_mm,
         };
         self.opening = Some(crate::opening::Opening::start(path, workspace, Arc::clone(&self.scene_reader)));
         Ok(())
@@ -2191,6 +2380,8 @@ impl App {
                 let previewer = self.render_state.clone().map(preview::ScenePreview::new);
                 mcp::material_request(request, &workshop, previewer.as_ref().map(|p| p as &dyn mcp::Previewer))
             }
+            mcp::Call::Open(request) => self.open_surface(request.surface),
+            mcp::Call::Ui(request) => self.apply_ui_action(request.clone()),
             mcp::Call::Dispatch(request) => {
                 // A batch that arrives while a chat turn is open lands in the turn's own edit scope,
                 // so a process that edits in several calls of one message leaves one undo entry
@@ -2207,6 +2398,338 @@ impl App {
                     document.mark_saved();
                 }
                 answer
+            }
+        }
+    }
+
+    /// Opens or focuses one user-interface surface as view state (J36).
+    ///
+    /// The same view state the interface's own controls write: the Materials window, the active
+    /// tab's Render place, Settings and the assistant panel. Nothing here touches the document, its
+    /// revision or its undo history; the answer says so in the same words the `ui_open` tool
+    /// publishes, and the action is named and highlighted on screen (J37).
+    fn open_surface(&mut self, surface: mcp::Surface) -> mcp::Answer {
+        match surface {
+            mcp::Surface::Materials => self.material_window.open(),
+            mcp::Surface::Render => self.tabs.active_mut().render_open = true,
+            mcp::Surface::Settings => {
+                self.settings_open = true;
+                self.settings_notice = None;
+            }
+            mcp::Surface::Assistant => {
+                self.assistant_open = true;
+                self.chat_mut().focus_field();
+            }
+        }
+        let sentence = self.announce_ui_action(
+            format!("open {}", surface.word()),
+            assistant_ui::FeedbackKind::Surface,
+            surface_target(surface),
+            None,
+        );
+        mcp::Answer::ok(serde_json::json!({
+            "surface": surface.word(),
+            "open": true,
+            "view_state": true,
+            "revision_moved": false,
+            "highlighted": true,
+            "action": sentence,
+        }))
+    }
+
+    /// Closes one user-interface surface as view state (J37).
+    fn close_surface(&mut self, surface: mcp::Surface) -> mcp::Answer {
+        match surface {
+            mcp::Surface::Materials => self.material_window.close(),
+            mcp::Surface::Render => self.tabs.active_mut().render_open = false,
+            mcp::Surface::Settings => self.settings_open = false,
+            mcp::Surface::Assistant => self.assistant_open = false,
+        }
+        let sentence = self.announce_ui_action(
+            format!("close {}", surface.word()),
+            assistant_ui::FeedbackKind::Surface,
+            surface_target(surface),
+            None,
+        );
+        mcp::Answer::ok(serde_json::json!({
+            "surface": surface.word(),
+            "open": false,
+            "view_state": true,
+            "revision_moved": false,
+            "highlighted": true,
+            "action": sentence,
+        }))
+    }
+
+    /// Records one assistant view action for the visible feedback and names it in the panel.
+    fn announce_ui_action(
+        &mut self,
+        action: String,
+        kind: assistant_ui::FeedbackKind,
+        target: String,
+        typed: Option<String>,
+    ) -> String {
+        let sentence = self.assistant_ui.record(action, kind, target, typed);
+        for (_, document) in self.tabs.iter_mut() {
+            document.chat.set_activity(None);
+        }
+        self.tabs.active_mut().chat.set_activity(Some(sentence.clone()));
+        sentence
+    }
+
+    /// Performs one `ui_action` on the window's view state (J37).
+    ///
+    /// Every branch changes only what the window shows: tabs, panel visibility and fold, selection,
+    /// tree reveal/filter, field focus/text and named controls. None touches the document, its
+    /// revision or its undo history, so every branch is allowed in plan mode. The answer names the
+    /// action and says the revision did not move, and the action is recorded for the visible
+    /// highlight and the status/panel sentence.
+    fn apply_ui_action(&mut self, request: mcp::UiRequest) -> mcp::Answer {
+        use mcp::UiRequest;
+        match request {
+            UiRequest::Open { surface } => self.open_surface(surface),
+            UiRequest::Close { surface } => self.close_surface(surface),
+            UiRequest::SwitchTab { index } => {
+                let ids: Vec<TabId> = self.tabs.iter().map(|(id, _)| id).collect();
+                let Some(id) = ids.get(index).copied() else {
+                    return mcp::Answer::refused(format!(
+                        "there is no tab at index {index}: the window has {} open tab(s), 0 to {}",
+                        ids.len(),
+                        ids.len().saturating_sub(1)
+                    ));
+                };
+                if self.tabs.activate(id) {
+                    let sentence = self.announce_ui_action(
+                        format!("switch to tab {index}"),
+                        assistant_ui::FeedbackKind::Tab,
+                        "ui.header".to_owned(),
+                        None,
+                    );
+                    let title = self.tabs.active().file_name(text::Lang::En);
+                    return mcp::Answer::ok(serde_json::json!({
+                        "action": sentence,
+                        "tab": index,
+                        "title": title,
+                        "view_state": true,
+                        "revision_moved": false,
+                        "highlighted": true,
+                    }));
+                }
+                mcp::Answer::refused(format!("tab {index} could not be activated"))
+            }
+            UiRequest::Panel { panel, state } => {
+                use mcp::{UiPanel, UiPanelState};
+                let target = match panel {
+                    UiPanel::Scene => "ui.panel.scene",
+                    UiPanel::Inspector => "ui.panel.inspector",
+                };
+                match (panel, state) {
+                    (UiPanel::Scene, UiPanelState::Show) => self.shell.panels.reveal_scene(),
+                    (UiPanel::Scene, UiPanelState::Hide) => self.shell.panels.scene.visible = false,
+                    (UiPanel::Scene, UiPanelState::Fold) => self.shell.panels.scene.expanded = false,
+                    (UiPanel::Scene, UiPanelState::Unfold) => self.shell.panels.unfold_scene(),
+                    (UiPanel::Inspector, UiPanelState::Show) => {
+                        self.shell.panels.inspector.visible = true;
+                        self.shell.panels.inspector.expanded = true;
+                    }
+                    (UiPanel::Inspector, UiPanelState::Hide) => self.shell.panels.inspector.visible = false,
+                    (UiPanel::Inspector, UiPanelState::Fold) => self.shell.panels.inspector.expanded = false,
+                    (UiPanel::Inspector, UiPanelState::Unfold) => self.shell.panels.inspector.expanded = true,
+                }
+                self.sync_panels();
+                let sentence = self.announce_ui_action(
+                    format!("{} panel {}", state.word(), panel.word()),
+                    assistant_ui::FeedbackKind::Panel,
+                    target.to_owned(),
+                    None,
+                );
+                mcp::Answer::ok(serde_json::json!({
+                    "action": sentence,
+                    "panel": panel.word(),
+                    "state": state.word(),
+                    "view_state": true,
+                    "revision_moved": false,
+                    "highlighted": true,
+                }))
+            }
+            UiRequest::Select { nodes } => {
+                let project = self.tabs.active().session.project();
+                for node in &nodes {
+                    if node.get() == project.root().id().get() || !project.contains_node(*node) {
+                        return mcp::Answer::refused(format!(
+                            "node {} is not in the active scene's tree: `query` reports the ids that exist",
+                            node.get()
+                        ));
+                    }
+                }
+                let count = nodes.len();
+                let document = self.tabs.active_mut();
+                document.editor.select_nodes(nodes);
+                if let Err(error) = document.sync_selection() {
+                    return mcp::Answer::refused(error);
+                }
+                let target = if count == 0 { "ui.viewport" } else { "ui.panel.scene" };
+                let sentence = self.announce_ui_action(
+                    format!("select {count} node(s)"),
+                    assistant_ui::FeedbackKind::Navigate,
+                    target.to_owned(),
+                    None,
+                );
+                let selected: Vec<u64> = self.tabs.active().editor.selected_nodes().iter().map(|id| id.get()).collect();
+                mcp::Answer::ok(serde_json::json!({
+                    "action": sentence,
+                    "selection": selected,
+                    "view_state": true,
+                    "revision_moved": false,
+                    "highlighted": true,
+                }))
+            }
+            UiRequest::FindInTree { node, text } => {
+                let document = self.tabs.active_mut();
+                if let Some(node) = node {
+                    let project = document.session.project();
+                    if node.get() == project.root().id().get() || !project.contains_node(node) {
+                        return mcp::Answer::refused(format!(
+                            "node {} has no scene-tree row to reveal: `query` reports the ids that exist",
+                            node.get()
+                        ));
+                    }
+                    document.editor.select_node(Some(node));
+                    document.editor.find_in_tree(project);
+                }
+                if let Some(text) = text {
+                    document.editor.tree_filter_mut().search = text;
+                }
+                self.shell.panels.reveal_scene();
+                let sentence = self.announce_ui_action(
+                    "find in tree".to_owned(),
+                    assistant_ui::FeedbackKind::Navigate,
+                    "ui.panel.scene".to_owned(),
+                    None,
+                );
+                let selected: Vec<u64> = self.tabs.active().editor.selected_nodes().iter().map(|id| id.get()).collect();
+                mcp::Answer::ok(serde_json::json!({
+                    "action": sentence,
+                    "selection": selected,
+                    "view_state": true,
+                    "revision_moved": false,
+                    "highlighted": true,
+                }))
+            }
+            UiRequest::Focus { field } => {
+                match field {
+                    mcp::UiField::AssistantInput => {
+                        self.assistant_open = true;
+                        self.chat_mut().focus_field();
+                    }
+                    mcp::UiField::TreeFilter => {
+                        self.shell.panels.reveal_scene();
+                        self.pending_focus = Some(field);
+                    }
+                }
+                let target = field_target(field);
+                let sentence = self.announce_ui_action(
+                    format!("focus {}", field.word()),
+                    assistant_ui::FeedbackKind::Focus,
+                    target.to_owned(),
+                    None,
+                );
+                mcp::Answer::ok(serde_json::json!({
+                    "action": sentence,
+                    "field": field.word(),
+                    "view_state": true,
+                    "revision_moved": false,
+                    "highlighted": true,
+                }))
+            }
+            UiRequest::Type { field, text } => {
+                match field {
+                    mcp::UiField::AssistantInput => {
+                        self.assistant_open = true;
+                        let chat = self.chat_mut();
+                        chat.set_input(text.clone());
+                        chat.focus_field();
+                    }
+                    mcp::UiField::TreeFilter => {
+                        self.shell.panels.reveal_scene();
+                        self.tabs.active_mut().editor.tree_filter_mut().search = text.clone();
+                        self.pending_focus = Some(field);
+                    }
+                }
+                let target = field_target(field);
+                let sentence = self.announce_ui_action(
+                    format!("type into {}", field.word()),
+                    assistant_ui::FeedbackKind::Type,
+                    target.to_owned(),
+                    Some(text.clone()),
+                );
+                mcp::Answer::ok(serde_json::json!({
+                    "action": sentence,
+                    "field": field.word(),
+                    "text": text,
+                    "view_state": true,
+                    "revision_moved": false,
+                    "highlighted": true,
+                }))
+            }
+            UiRequest::Click { control } => {
+                use mcp::UiControl;
+                let target = match control {
+                    UiControl::AssistantToggle => "ui.assistant",
+                    UiControl::AssistantStop => "ui.assistant.field",
+                    UiControl::FindInTree => "ui.panel.scene",
+                };
+                match control {
+                    UiControl::AssistantToggle => self.toggle_assistant(),
+                    UiControl::AssistantStop => {
+                        self.chat_mut().stop();
+                        self.assistant_ui.clear();
+                    }
+                    UiControl::FindInTree => {
+                        let found = self.tabs.active_mut().find_in_tree();
+                        if !found {
+                            return mcp::Answer::refused(
+                                "no node is selected to find in the tree: select a node first",
+                            );
+                        }
+                        self.shell.panels.reveal_scene();
+                    }
+                }
+                let sentence = self.announce_ui_action(
+                    format!("click {}", control.word()),
+                    assistant_ui::FeedbackKind::Click,
+                    target.to_owned(),
+                    None,
+                );
+                let stopping = matches!(control, UiControl::AssistantStop);
+                if stopping {
+                    // Stopping clears the highlight and the panel's activity line (J37), while the
+                    // action log still records that Stop was pressed.
+                    self.assistant_ui.clear();
+                    for (_, document) in self.tabs.iter_mut() {
+                        document.chat.set_activity(None);
+                    }
+                }
+                mcp::Answer::ok(serde_json::json!({
+                    "action": sentence,
+                    "control": control.word(),
+                    "view_state": true,
+                    "revision_moved": false,
+                    "highlighted": !stopping,
+                }))
+            }
+        }
+    }
+
+    /// Gives a pending keyboard focus to the named field after the widgets have drawn (J37).
+    fn apply_pending_focus(&mut self, ctx: &egui::Context) {
+        let Some(field) = self.pending_focus.take() else {
+            return;
+        };
+        match field {
+            mcp::UiField::AssistantInput => self.chat_mut().focus_field(),
+            mcp::UiField::TreeFilter => {
+                ctx.memory_mut(|memory| memory.request_focus(egui::Id::unique(ui::TREE_SEARCH_ID)));
             }
         }
     }
@@ -2271,8 +2794,19 @@ impl App {
         if self.gesture_in_flight() {
             return;
         }
-        let document = self.tabs.active_mut();
-        document.chat.serve(&mut document.session, lang);
+        let workshop = materials::Workshop::new(self.settings_store.materials());
+        let mut surfaces = Vec::new();
+        let mut actions = Vec::new();
+        {
+            let document = self.tabs.active_mut();
+            document.chat.serve(&mut document.session, lang, &workshop, &mut surfaces, &mut actions);
+        }
+        for surface in surfaces {
+            let _ = self.open_surface(surface);
+        }
+        for action in actions {
+            let _ = self.apply_ui_action(action);
+        }
     }
 
     /// Draws the assistant panel and performs the one action it asked for.
@@ -2300,14 +2834,64 @@ impl App {
                 let text = self.chat().input.trim().to_owned();
                 self.send_chat(text, lang);
             }
-            ChatAction::Stop => self.chat_mut().stop(),
+            ChatAction::Stop => {
+                self.chat_mut().stop();
+                self.assistant_ui.clear();
+                for (_, document) in self.tabs.iter_mut() {
+                    document.chat.set_activity(None);
+                }
+            }
             ChatAction::AllowEndpoint => self.allow_endpoint(lang),
             ChatAction::DenyEndpoint => self.chat_mut().clear_consent(),
             ChatAction::Mode(mode) => {
                 self.chat_mut().stop();
                 self.tabs.active_mut().session.set_agent_mode(mode);
             }
-            ChatAction::Close => self.assistant_open = false,
+            ChatAction::AttachImage => self.ask_chat_image(ctx),
+            ChatAction::Retry => {
+                let document = self.tabs.active_mut();
+                let _ = document.chat.retry(&mut document.session, lang);
+            }
+            ChatAction::OpenSettings => {
+                self.settings_open = true;
+                self.settings_section = SettingsSection::Assistant;
+                self.settings_notice = None;
+            }
+            ChatAction::Close => {
+                self.assistant_open = false;
+                self.chat_mut().forget_attachments();
+            }
+        }
+    }
+
+    /// Asks the file manager for an image to attach to the active tab's next message (J38).
+    fn ask_chat_image(&mut self, ctx: &egui::Context) {
+        let lang = ui::language(ctx);
+        let document = self.tabs.active();
+        let folder = file_picker::folder_of(document.path());
+        let order = file_picker::Order { mode: PickMode::ChatImage, folder, name: None, lang };
+        self.pick_tab = Some(self.tabs.active_id());
+        if let Err(error) = self.picker.start(ctx, order) {
+            self.chat_mut().refuse_attachment(error);
+        }
+    }
+
+    /// Reads one image path and attaches it to the active tab's chat, refusing readably on failure.
+    fn attach_chat_path(&mut self, path: &Path) {
+        match crate::chat::load_attachment(path) {
+            Ok(image) => {
+                let document = self.tabs.active_mut();
+                if let Err(error) = document.chat.attach(image) {
+                    let lang = self.settings.appearance.language.lang();
+                    let sentence = if error == mcp::AttachmentError::TooMany {
+                        text::Message::AssistantAttachmentLimit.with(lang, [mcp::MAX_ATTACHMENTS.to_string()])
+                    } else {
+                        error.to_string()
+                    };
+                    document.chat.refuse_attachment(sentence);
+                }
+            }
+            Err(sentence) => self.chat_mut().refuse_attachment(sentence),
         }
     }
 
@@ -2491,18 +3075,95 @@ impl App {
     /// the body is only the tree. Grouping survives in the row context menu. The body scrolls through
     /// the same [`crate::side_panels::scroll_body`] the inspector uses, so both panels keep one inset and one route (X39).
     fn scene_tree(&mut self, ctx: &egui::Context, rect: egui::Rect) {
-        let Self { shell, tabs, settings, .. } = self;
-        let head = PanelHead { title: text::Message::PanelScene, icon: icons::scene::ASSEMBLY };
-        let slot = PanelSlot { side: PanelSide::Left, id: "scene_tree", rect, state: shell.panels.scene, head };
-        // The list scrolls sideways, so it names the list it scrolls: another root, another tab or
-        // another unfolding is another offset, and the tree opens at its leftmost level (U157).
-        let list = (tabs.active_id(), tabs.active().session.project().root().id(), shell.panels.tree_openings());
-        match show_panel(ctx, slot, settings.appearance.panel_opacity, |ui| {
-            scroll_wide_body(ui, list, |ui| tabs.active_mut().show_scene_tree(ui, shell.orientation));
-        }) {
-            PanelEvent::Fold => shell.panels.fold_scene(),
-            PanelEvent::Restore => shell.panels.unfold_scene(),
-            PanelEvent::None => {}
+        let request = {
+            let Self { shell, tabs, settings, asset_packages, .. } = self;
+            let head = PanelHead { title: text::Message::PanelScene, icon: icons::scene::ASSEMBLY };
+            let slot = PanelSlot { side: PanelSide::Left, id: "scene_tree", rect, state: shell.panels.scene, head };
+            // The list scrolls sideways, so it names the list it scrolls: another root, another tab or
+            // another unfolding is another offset, and the tree opens at its leftmost level (U157).
+            let list = (tabs.active_id(), tabs.active().session.project().root().id(), shell.panels.tree_openings());
+            match show_panel(ctx, slot, settings.appearance.panel_opacity, |ui| {
+                scroll_wide_body(ui, list, |ui| {
+                    tabs.active_mut().show_scene_tree(ui, shell.orientation, asset_packages);
+                });
+            }) {
+                PanelEvent::Fold => shell.panels.fold_scene(),
+                PanelEvent::Restore => shell.panels.unfold_scene(),
+                PanelEvent::None => {}
+            }
+            tabs.active_mut().take_asset_request()
+        };
+        if let Some(action) = request {
+            self.apply_asset_request(ctx, action);
+        }
+    }
+
+    /// Performs the interior asset section's request: saving a selection or promoting an asset to a
+    /// nomenclature item, then swapping the new snapshots into every tab (N45).
+    fn apply_asset_request(&mut self, ctx: &egui::Context, action: ui::AssetAction) {
+        let lang = self.settings.appearance.language.lang();
+        match action {
+            ui::AssetAction::Insert { .. } => {}
+            ui::AssetAction::Save { name, folder } => {
+                let Some(store) = self.settings_store.interior() else {
+                    let sentence =
+                        text::Message::AssetSaveFailed.with(lang, [text::Message::NoticeNoSettingsLocation.text(lang)]);
+                    self.failed(sentence);
+                    return;
+                };
+                match self.tabs.active_mut().save_selection_as_asset(&name, &folder, &store) {
+                    Ok(_) => {
+                        let library = self.tabs.active().interior_shared();
+                        for (_, document) in self.tabs.iter_mut() {
+                            document.set_interior(Arc::clone(&library));
+                        }
+                        self.tabs.active_mut().last_error = None;
+                    }
+                    Err(error) => {
+                        let sentence = text::Message::AssetSaveFailed.with(lang, [error]);
+                        self.failed(sentence);
+                    }
+                }
+            }
+            ui::AssetAction::Promote { asset, package, kind, name, slug } => {
+                let Some(store) = self.settings_store.interior() else {
+                    let sentence = text::Message::AssetPromoteFailed
+                        .with(lang, [text::Message::NoticeNoSettingsLocation.text(lang)]);
+                    self.failed(sentence);
+                    return;
+                };
+                let Some(root) = self.settings_store.catalogue_root() else {
+                    let sentence = text::Message::AssetPromoteFailed
+                        .with(lang, [text::Message::NoticeNoSettingsLocation.text(lang)]);
+                    self.failed(sentence);
+                    return;
+                };
+                let request = catalog::PromoteRequest {
+                    asset,
+                    item: None,
+                    package: Some(package),
+                    kind: Some(kind),
+                    name: Some(name),
+                    slug: Some(slug),
+                    props: Default::default(),
+                };
+                match self.tabs.active_mut().promote_asset(request, &store, &root) {
+                    Ok(promoted) => {
+                        let library = self.tabs.active().interior_shared();
+                        let catalogue = self.tabs.active().catalogue_shared();
+                        for (_, document) in self.tabs.iter_mut() {
+                            document.set_interior(Arc::clone(&library));
+                            document.set_catalogue(Arc::clone(&catalogue));
+                        }
+                        let _ = (promoted, ctx);
+                        self.tabs.active_mut().last_error = None;
+                    }
+                    Err(error) => {
+                        let sentence = text::Message::AssetPromoteFailed.with(lang, [error]);
+                        self.failed(sentence);
+                    }
+                }
+            }
         }
     }
 
@@ -2532,6 +3193,9 @@ impl App {
             let opacity = settings.appearance.panel_opacity;
             tabs.active_mut().viewport(ui, shell, settings, chrome, opacity);
         });
+        if self.tabs.active_mut().take_gizmo_change() {
+            self.persist_settings();
+        }
         if popover && !self.shell.cluster.settings_open {
             self.persist_settings();
         }
@@ -2601,8 +3265,29 @@ impl App {
         }
         let before = self.settings.clone();
         self.assistant_models.poll();
-        let outcome =
-            ui::settings::show(ctx, &mut self.settings, &mut self.settings_section, self.assistant_models.listed());
+        let mut scene = self.tabs.active().scene_settings();
+        let before_scene = scene;
+        let (catalogue, materials) = {
+            let active = self.tabs.active();
+            (active.session.catalogue_shared(), active.session.materials_shared())
+        };
+        let outcome = ui::settings::show(
+            ctx,
+            &mut self.settings,
+            &mut self.settings_section,
+            self.assistant_models.listed(),
+            Some(ui::settings::SceneMaterialDefaults {
+                panel: &mut scene.panel,
+                catalogue: &catalogue,
+                materials: &materials,
+            }),
+        );
+        if let Some(rect) = outcome.rect {
+            self.assistant_ui.remember_rect("ui.surface.settings", rect);
+        }
+        if outcome.scene_changed || scene != before_scene {
+            self.tabs.active_mut().set_scene_settings(scene);
+        }
         if outcome.changed {
             self.apply_settings(&before, ctx);
         }
@@ -2734,6 +3419,126 @@ impl App {
     /// [`egui::Context`] and no window at all (U77), and the chrome the frame gave the window comes
     /// back, so the presses it keeps and the rectangles it hands out are asserted without pixels
     /// (U78).
+    /// Performs the actions the live render panes asked for this frame (U219).
+    fn handle_render_pane_actions(&mut self, ctx: &egui::Context) {
+        let actions = self.tabs.active_mut().take_render_pane_actions();
+        if actions.is_empty() {
+            return;
+        }
+        let state = self.render_state.clone();
+        for (slot, action) in actions {
+            match action {
+                ui::render_page::Action::Render => {
+                    let result = self.tabs.active_mut().start_render_on(slot, ctx, state.as_ref());
+                    if let Err(reason) = result {
+                        self.tabs.active_mut().render_slot_mut(slot).failed(reason);
+                    }
+                }
+                ui::render_page::Action::Cancel => {
+                    if let Some(place) = self.tabs.active_mut().render_slot(slot) {
+                        let _ = place;
+                    }
+                    // Cancellation is a method on the place, which creates it if missing; the key
+                    // always exists while a pane is drawn.
+                    self.tabs.active_mut().render_slot_mut(slot).cancel();
+                }
+                ui::render_page::Action::Camera(movement) => {
+                    let camera_base = {
+                        let document = self.tabs.active();
+                        let project = document.session.project();
+                        let choice = document
+                            .render_slot(slot)
+                            .map(|place| {
+                                place
+                                    .effective_camera_choice(project.active_camera(), |id| project.camera(id).is_some())
+                            })
+                            .unwrap_or(ui::render_page::CameraChoice::View);
+                        render_camera_base(project, document.camera(), choice)
+                    };
+                    let place = self.tabs.active_mut().render_slot_mut(slot);
+                    match movement {
+                        ui::render_page::CameraMove::Orbit { dx, dy } => place.orbit(camera_base, dx, dy),
+                        ui::render_page::CameraMove::Pan { dx, dy, height } => {
+                            place.pan(camera_base, dx, dy, height);
+                        }
+                        ui::render_page::CameraMove::Zoom { points } => {
+                            place.zoom(camera_base, points);
+                            place.settle_zoom();
+                        }
+                        ui::render_page::CameraMove::Settled => place.settle_camera(),
+                    }
+                }
+                ui::render_page::Action::ChooseCamera(choice) => {
+                    self.tabs.active_mut().render_slot_mut(slot).set_camera_choice(choice);
+                }
+                ui::render_page::Action::Focus(request) => {
+                    let lang = ui::language(ctx);
+                    self.tabs.active_mut().apply_camera_focus_request(request, lang);
+                }
+                ui::render_page::Action::PathCopied => {
+                    self.tabs.active_mut().render_copied = true;
+                    self.tabs.active_mut().last_error = None;
+                }
+                ui::render_page::Action::SetEnvironment(environment) => {
+                    let params = serde_json::json!({ "environment": environment });
+                    if let Err(error) =
+                        self.tabs.active_mut().session.dispatch(engine::SCENE_ENVIRONMENT_SET_ID, &params)
+                    {
+                        self.failed(error.to_string());
+                    }
+                }
+                ui::render_page::Action::SetLight { id, on } => {
+                    self.tabs.active_mut().set_light_visible(id, on);
+                }
+                ui::render_page::Action::SetMixLight { id, on } => {
+                    self.tabs
+                        .active_mut()
+                        .render_slot_mut(slot)
+                        .edit_mix(state.as_ref(), render_place::MixEdit::Switch { id, on });
+                }
+                ui::render_page::Action::SetMixStrength { id, percent } => {
+                    self.tabs
+                        .active_mut()
+                        .render_slot_mut(slot)
+                        .edit_mix(state.as_ref(), render_place::MixEdit::Strength { id, percent });
+                }
+                ui::render_page::Action::SetMixColour { id, colour } => {
+                    self.tabs
+                        .active_mut()
+                        .render_slot_mut(slot)
+                        .edit_mix(state.as_ref(), render_place::MixEdit::Colour { id, colour });
+                }
+                ui::render_page::Action::UseCameraSize(size) => {
+                    self.tabs.active_mut().render_slot_mut(slot).use_camera_size(size);
+                }
+                ui::render_page::Action::SetMode(mode) => {
+                    self.tabs.active_mut().render_slot_mut(slot).set_mode(mode);
+                }
+                ui::render_page::Action::ResetCamera => {
+                    self.tabs.active_mut().render_slot_mut(slot).reset_camera();
+                }
+                ui::render_page::Action::LeavePane => {
+                    if let render_place::RenderSlot::Pane(key) = slot {
+                        self.tabs.active_mut().set_pane_content(key, view_layout::LeafContent::Scene);
+                    }
+                }
+                ui::render_page::Action::OpenSettings => {
+                    self.tabs.active_mut().render_open = true;
+                }
+                ui::render_page::Action::Save => self.save_render_image(ctx),
+                ui::render_page::Action::BrowseSave => self.browse_render_path(ctx),
+                ui::render_page::Action::OpenSaveFolder => self.open_render_folder(ctx),
+                ui::render_page::Action::BrowseEnvironment => self.ask_for_environment(ctx),
+                ui::render_page::Action::Materials => self.material_window.open(),
+                ui::render_page::Action::Close => {
+                    if let render_place::RenderSlot::Pane(key) = slot {
+                        self.tabs.active_mut().set_pane_content(key, view_layout::LeafContent::Scene);
+                    }
+                }
+            }
+        }
+    }
+
     /// Draws the render place in the workspace and performs the one action it asked for.
     ///
     /// The page edits the place's own numbers and draws its own report; the shell starts the run,
@@ -2742,8 +3547,20 @@ impl App {
     /// button is pressed and cloned into the worker, so an edit made while it runs does not change the
     /// image under it (ADR 0210, ADR 0211).
     fn render_page(&mut self, ui: &mut egui::Ui) {
+        self.tabs.active_mut().render_place.warm(self.render_state.as_ref());
         let lang = ui::language(ui.ctx());
-        let (scene, camera_free, cameras, camera_selected, camera_size, camera_base, lights, regions, environment) = {
+        let (
+            scene,
+            camera_free,
+            cameras,
+            camera_selected,
+            camera_size,
+            camera_base,
+            lights,
+            regions,
+            region_frame,
+            environment,
+        ) = {
             let document = self.tabs.active();
             let project = document.session.project();
             let mut cameras: Vec<ui::render_page::CameraOption> = project
@@ -2768,6 +3585,10 @@ impl App {
                 ui::render_page::CameraChoice::View => None,
             };
             let camera_base = render_camera_base(project, document.camera(), camera_selected);
+            // Y44: the Region area's box projected by the camera the render uses, for the frame the
+            // Render place draws around the chosen node.
+            let region_camera = document.render_place.camera_for(camera_base);
+            let region_frame = document.render_place.region_frame(region_camera, Some(project));
             let flags = document.editor.flags();
             let lights: Vec<ui::render_page::LightOption> = project
                 .query(&model::NodeQuery::any().with_kind(model::StructuralKind::Light))
@@ -2824,6 +3645,7 @@ impl App {
                 camera_base,
                 lights,
                 regions,
+                region_frame,
                 project.environment().clone(),
             )
         };
@@ -2842,6 +3664,12 @@ impl App {
                 cameras: &cameras,
                 lights: &lights,
                 regions: &regions,
+                camera_settings: Some(ui::render_page::CameraSettings {
+                    session: &mut document.session,
+                    card: &mut self.render_camera_card,
+                    focus_pick: document.focus_pick,
+                }),
+                region_frame,
                 camera_selected,
                 camera_size,
                 camera_free,
@@ -2860,7 +3688,12 @@ impl App {
         match action {
             Some(ui::render_page::Action::Render) => self.start_render(ui.ctx()),
             Some(ui::render_page::Action::Cancel) => self.tabs.active_mut().render_place.cancel(),
-            Some(ui::render_page::Action::Save) => self.ask_for_image(ui.ctx()),
+            Some(ui::render_page::Action::Save) => self.save_render_image(ui.ctx()),
+            Some(ui::render_page::Action::BrowseSave) => self.browse_render_path(ui.ctx()),
+            Some(ui::render_page::Action::OpenSaveFolder) => self.open_render_folder(ui.ctx()),
+            Some(ui::render_page::Action::BrowseEnvironment) => self.ask_for_environment(ui.ctx()),
+            Some(ui::render_page::Action::LeavePane) => {}
+            Some(ui::render_page::Action::OpenSettings) => {}
             Some(ui::render_page::Action::Materials) => self.material_window.open(),
             Some(ui::render_page::Action::Camera(movement)) => {
                 let place = &mut self.tabs.active_mut().render_place;
@@ -2878,6 +3711,15 @@ impl App {
             }
             Some(ui::render_page::Action::ChooseCamera(choice)) => {
                 self.tabs.active_mut().render_place.set_camera_choice(choice);
+            }
+            Some(ui::render_page::Action::Focus(request)) => {
+                let lang = ui::language(ui.ctx());
+                self.tabs.active_mut().apply_camera_focus_request(request, lang);
+            }
+            Some(ui::render_page::Action::PathCopied) => {
+                let document = self.tabs.active_mut();
+                document.render_copied = true;
+                document.last_error = None;
             }
             Some(ui::render_page::Action::SetEnvironment(environment)) => {
                 let document = self.tabs.active_mut();
@@ -2912,46 +3754,22 @@ impl App {
             }
             Some(ui::render_page::Action::SetMode(mode)) => self.tabs.active_mut().render_place.set_mode(mode),
             Some(ui::render_page::Action::ResetCamera) => self.tabs.active_mut().render_place.reset_camera(),
-            Some(ui::render_page::Action::Close) => self.tabs.active_mut().render_open = false,
+            Some(ui::render_page::Action::Close) => {
+                let document = self.tabs.active_mut();
+                document.render_open = false;
+                document.forget_render_frame();
+            }
             None => {}
         }
     }
 
     /// Starts the run the page asked for, or reports on the place why it could not.
     fn start_render(&mut self, ctx: &egui::Context) {
-        let (frame, camera, revision, light_ids, light_bases, plan) = {
-            let document = self.tabs.active();
-            let project = document.session.project();
-            let choice = document
-                .render_place
-                .effective_camera_choice(project.active_camera(), |id| project.camera(id).is_some());
-            let camera = document.render_place.camera_for(render_camera_base(project, document.camera(), choice));
-            let flags = document.editor.flags();
-            let light_ids = crate::scene_build::authored_lighting_slots(project, flags, None)
-                .map(|(_, slots)| slots.to_final())
-                .unwrap_or_default();
-            let light_bases: Vec<(u64, [f32; 3])> = project
-                .query(&model::NodeQuery::any().with_kind(model::StructuralKind::Light))
-                .into_iter()
-                .filter_map(|id| project.light(id).map(|light| (id.get(), light.color())))
-                .collect();
-            let plan = document.render_place.plan(camera, Some(project));
-            (document.drawn_frame().clone(), camera, project.revision().get(), light_ids, light_bases, plan)
-        };
-        let document = self.tabs.active_mut();
-        document.render_place.set_light_ids(light_ids);
-        document.render_place.set_light_bases(light_bases);
-        document.render_place.set_plan(plan);
         let state = self.render_state.clone();
-        match crate::environment_load::load_environment_map(document.path(), document.session.project().environment()) {
-            Ok(map) => document.render_place.set_environment_map(map),
-            Err(reason) => {
-                document.render_place.failed(reason);
-                return;
-            }
-        }
-        if let Err(reason) = document.render_place.start(ctx, state.as_ref(), frame, camera, revision) {
-            document.render_place.failed(reason);
+        if let Err(reason) =
+            self.tabs.active_mut().start_render_on(render_place::RenderSlot::Place, ctx, state.as_ref())
+        {
+            self.tabs.active_mut().render_place.failed(reason);
         }
     }
 
@@ -2966,25 +3784,9 @@ impl App {
 
     /// Starts the short camera draft preview the place asked for, if one is due (U167).
     fn start_draft(&mut self, ctx: &egui::Context) {
-        let (frame, camera, revision) = {
-            let document = self.tabs.active();
-            let project = document.session.project();
-            let choice = document
-                .render_place
-                .effective_camera_choice(project.active_camera(), |id| project.camera(id).is_some());
-            let camera = document.render_place.camera_for(render_camera_base(project, document.camera(), choice));
-            (document.drawn_frame().clone(), camera, project.revision().get())
-        };
-        let document = self.tabs.active_mut();
         let state = self.render_state.clone();
-        match crate::environment_load::load_environment_map(document.path(), document.session.project().environment()) {
-            Ok(map) => document.render_place.set_environment_map(map),
-            Err(reason) => {
-                log::warn!(target: "z3l::shell", "the camera draft has no environment map: {reason}");
-                return;
-            }
-        }
-        if let Err(error) = document.render_place.start_draft(ctx, state.as_ref(), frame, camera, revision) {
+        if let Err(error) = self.tabs.active_mut().start_draft_on(render_place::RenderSlot::Place, ctx, state.as_ref())
+        {
             log::warn!(target: "z3l::shell", "the camera draft did not start: {error}");
         }
     }
@@ -3016,16 +3818,72 @@ impl App {
         }
     }
 
-    /// Saves the render place's picture where the person says, in the folder the scene lives in.
-    fn ask_for_image(&mut self, ctx: &egui::Context) {
+    /// Saves the render place's picture: to the path the Save section names when one is set, else
+    /// by asking the system file manager (U219).
+    fn save_render_image(&mut self, ctx: &egui::Context) {
+        let path = {
+            let (settings, _, _, _) = self.tabs.active_mut().render_place.page_parts();
+            let text = settings.save_path.trim();
+            (!text.is_empty()).then(|| std::path::PathBuf::from(text))
+        };
+        if let Some(path) = path {
+            self.tabs.active_mut().render_place.save(path);
+        } else {
+            self.ask_for_image(ctx, PickMode::Image);
+        }
+    }
+
+    /// Asks the file manager for the path Save should write to without writing the picture yet.
+    fn browse_render_path(&mut self, ctx: &egui::Context) {
+        self.ask_for_image(ctx, PickMode::ImagePath);
+    }
+
+    /// Opens the folder of the saved picture or the chosen save path in the system file manager.
+    fn open_render_folder(&mut self, ctx: &egui::Context) {
+        let lang = ui::language(ctx);
+        let Some(folder) = self.tabs.active().render_place.save_folder() else {
+            self.tabs.active_mut().render_place.failed(text::Message::RenderSaveNoPath.text(lang));
+            return;
+        };
+        let folder =
+            if folder.is_dir() { folder } else { folder.parent().map(std::path::Path::to_path_buf).unwrap_or(folder) };
+        let program = if cfg!(target_os = "windows") {
+            "explorer"
+        } else if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        };
+        if let Err(error) = std::process::Command::new(program).arg(&folder).spawn() {
+            log::warn!(target: "z3l::shell", "the system file manager could not open {}: {error}", folder.display());
+        }
+    }
+
+    /// Asks the system file manager for an HDRI environment map (U219).
+    fn ask_for_environment(&mut self, ctx: &egui::Context) {
         let lang = ui::language(ctx);
         let document = self.tabs.active();
         let folder = file_picker::folder_of(document.path());
-        let name = match document.path().and_then(|path| path.file_stem()) {
-            Some(stem) => format!("{}.{}", stem.to_string_lossy(), file_picker::IMAGE_EXTENSION),
-            None => format!("render.{}", file_picker::IMAGE_EXTENSION),
+        let order = file_picker::Order { mode: PickMode::Environment, folder, name: None, lang };
+        if let Err(error) = self.picker.start(ctx, order) {
+            self.tabs.active_mut().render_place.failed(error);
+        }
+    }
+
+    /// Saves the render place's picture where the person says, in the folder the scene lives in.
+    fn ask_for_image(&mut self, ctx: &egui::Context, mode: PickMode) {
+        let lang = ui::language(ctx);
+        let document = self.tabs.active();
+        let folder = file_picker::folder_of(document.path());
+        let stem = document.path().and_then(|path| path.file_stem()).map(|stem| stem.to_string_lossy().into_owned());
+        let name = match mode {
+            PickMode::Image => Some(match stem {
+                Some(stem) => format!("{stem}.{}", file_picker::IMAGE_EXTENSION),
+                None => format!("render.{}", file_picker::IMAGE_EXTENSION),
+            }),
+            _ => stem.map(|stem| format!("{stem}.{}", file_picker::IMAGE_EXTENSION)),
         };
-        let order = file_picker::Order { mode: PickMode::Image, folder, name: Some(name), lang };
+        let order = file_picker::Order { mode, folder, name, lang };
         if let Err(error) = self.picker.start(ctx, order) {
             self.tabs.active_mut().render_place.failed(error);
         }
@@ -3044,6 +3902,7 @@ impl App {
     fn design_area(&mut self, ui: &mut egui::Ui) -> Chrome {
         let design = ui.available_rect_before_wrap();
         if self.tabs.active().render_open {
+            self.assistant_ui.remember_rect("ui.surface.render", design);
             self.render_page(ui);
             self.status_bar(ui);
             return Chrome::empty();
@@ -3083,7 +3942,18 @@ impl App {
             picker: self.tabs.active().material_picker_rect(),
             product: self.product_card.rect(),
         };
+        if let Some(rect) = rects.left {
+            self.assistant_ui.remember_rect("ui.panel.scene", rect);
+        } else {
+            self.assistant_ui.remember_rect("ui.panel.scene", egui::Rect::NOTHING);
+        }
+        if let Some(rect) = rects.right {
+            self.assistant_ui.remember_rect("ui.panel.inspector", rect);
+        } else {
+            self.assistant_ui.remember_rect("ui.panel.inspector", egui::Rect::NOTHING);
+        }
         self.workspace(ui, &chrome);
+        self.handle_render_pane_actions(&ctx);
         if let Some(rect) = rects.left {
             self.scene_tree(&ctx, rect);
         }
@@ -3115,7 +3985,21 @@ impl App {
         // A scene open answers at the frame boundary, before anything this frame derives: the tab
         // lands ready to draw, or its refusal takes the opening surface's sentence (X156).
         self.poll_opening();
-        if self.opening.as_ref().is_some_and(crate::opening::Opening::is_loading) {
+        // A pointer press or a key starts a new action: the status bar drops the previous action's
+        // error and notices now, so a successful action replaces them instead of keeping a stale
+        // sentence on the row (U224).
+        let new_action = ui.input(|input| {
+            input.events.iter().any(|event| {
+                matches!(
+                    event,
+                    egui::Event::PointerButton { pressed: true, .. } | egui::Event::Key { pressed: true, .. }
+                )
+            })
+        });
+        if new_action {
+            self.tabs.active_mut().begin_action();
+        }
+        if self.opening.as_ref().is_some_and(|opening| opening.is_loading()) {
             ui.ctx().request_repaint();
         }
         // An agent's call is answered here, between frames, before anything this frame derives: a
@@ -3138,6 +4022,14 @@ impl App {
         // panel's own state and not a failure.
         self.apply_assistant();
         self.serve_chat(lang);
+        // An image dropped on the window attaches to the open assistant's next message (J38).
+        if self.assistant_open {
+            let dropped: Vec<std::path::PathBuf> =
+                ui.ctx().input(|input| input.raw.dropped_files.iter().map(|file| file.path().to_path_buf()).collect());
+            for path in dropped {
+                self.attach_chat_path(&path);
+            }
+        }
         // A directory another application finished writing is swapped in here, at the frame
         // boundary, before anything this frame derives from it: the tree, the cards, the meshes and
         // the diagnostics all read the one snapshot, and the undo history never sees it (O5).
@@ -3153,6 +4045,7 @@ impl App {
         let mut animating = false;
         for (_, document) in self.tabs.iter_mut() {
             animating |= document.render_place.poll(ui.ctx(), state.as_ref()) || document.render_place.is_running();
+            animating |= document.poll_render_panes(ui.ctx(), state.as_ref());
         }
         // A camera gesture in the place asks for its own redraw: a drag at once when it lets go, the
         // wheel after its notches pause. A run of the old camera is cancelled first and the new one
@@ -3169,6 +4062,40 @@ impl App {
             || self.tabs.active().render_place.has_pending_draft()
         {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
+        }
+        // The live render panes of the visible layout advance on the same boundary: a due draft or
+        // settled run starts here, and a fresh pane asks for its first render once (U219).
+        let pane_slots = self.tabs.active_mut().render_pane_slots();
+        for slot in pane_slots {
+            let now = std::time::Instant::now();
+            let (due_render, due_draft, first) = {
+                let place = self.tabs.active_mut().render_slot_mut(slot);
+                (
+                    place.take_due_re_render(now),
+                    place.take_due_draft(now),
+                    place.needs_first_render() && !place.is_running(),
+                )
+            };
+            if due_render || first {
+                let result = self.tabs.active_mut().start_render_on(slot, ui.ctx(), state.as_ref());
+                if let Err(reason) = result {
+                    self.tabs.active_mut().render_slot_mut(slot).failed(reason);
+                }
+            }
+            if due_draft {
+                let result = self.tabs.active_mut().start_draft_on(slot, ui.ctx(), state.as_ref());
+                if let Err(error) = result {
+                    log::warn!(target: "z3l::shell", "the pane draft did not start: {error}");
+                }
+            }
+            if self
+                .tabs
+                .active()
+                .render_slot(slot)
+                .is_some_and(|place| place.has_pending_re_render() || place.has_pending_draft())
+            {
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
+            }
         }
         if animating {
             ui.ctx().request_repaint();
@@ -3314,7 +4241,7 @@ impl App {
         {
             let Self { tabs, .. } = self;
             let lang = ui::language(ui.ctx());
-            egui::Panel::top("header").show(ui, |ui| {
+            let header = egui::Panel::top("header").show(ui, |ui| {
                 header_action = header::show(ui, &header_state, |ui| {
                     file_action = tabs.active_mut().show_file_menu(ui);
                     if let Some(action) = crate::render_menu::show(ui, lang) {
@@ -3322,6 +4249,7 @@ impl App {
                     }
                 });
             });
+            self.assistant_ui.remember_rect("ui.header", header.response.rect);
         }
         if let Some(action) = file_action {
             self.handle_file_action(action, ui.ctx());
@@ -3341,8 +4269,18 @@ impl App {
             self.handle_header_action(action, ui.ctx());
         }
         self.answer_question(ui.ctx());
+        {
+            let library = self.tabs.active().session.materials_shared();
+            self.shell.material_pick = self.material_window.assign_material(library.as_ref());
+        }
 
         let chrome = self.design_area(ui);
+        if let Some(rect) = self.tabs.active().scene_rect() {
+            self.assistant_ui.remember_rect("ui.viewport", rect);
+        } else {
+            self.assistant_ui.remember_rect("ui.viewport", egui::Rect::NOTHING);
+        }
+        self.apply_pending_focus(ui.ctx());
         if std::mem::take(&mut self.pending_render) {
             self.start_render(ui.ctx());
         }
@@ -3367,14 +4305,37 @@ impl App {
         if self.material_window.is_open()
             && ui.ctx().input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
         {
-            if self.material_window.has_filter() {
+            if self.material_window.assign_armed().is_some() {
+                // Escape cancels the armed viewport pick first, returning to the journal window (U229).
+                self.material_window.cancel_assign();
+                self.shell.material_pick = None;
+            } else if self.material_window.has_filter() {
                 self.material_window.clear_filter();
             } else {
                 self.material_window.close();
+                self.shell.material_pick = None;
             }
         }
         self.material_window_frame(ui.ctx());
         self.assistant(ui.ctx());
+        if self.assistant_open {
+            if let Some(rect) = self.chat().last_window_rect() {
+                self.assistant_ui.remember_rect("ui.assistant", rect);
+            }
+            if let Some(rect) = self.chat().last_field_rect() {
+                self.assistant_ui.remember_rect("ui.assistant.field", rect);
+            }
+        } else {
+            self.assistant_ui.remember_rect("ui.assistant", egui::Rect::NOTHING);
+            self.assistant_ui.remember_rect("ui.assistant.field", egui::Rect::NOTHING);
+        }
+        let now = std::time::Instant::now();
+        self.assistant_ui.paint(ui, now);
+        if !self.assistant_ui.is_live(now) {
+            for (_, document) in self.tabs.iter_mut() {
+                document.chat.set_activity(None);
+            }
+        }
         self.take_snaps();
         self.product_frame_card(ui.ctx());
         self.home_surface(ui.ctx());
@@ -3387,6 +4348,25 @@ impl App {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }
         chrome
+    }
+}
+
+/// The rect key an assistant `ui_open` or `ui_action` highlights for a surface (J37).
+fn surface_target(surface: mcp::Surface) -> String {
+    match surface {
+        mcp::Surface::Materials => "ui.surface.materials",
+        mcp::Surface::Render => "ui.surface.render",
+        mcp::Surface::Settings => "ui.surface.settings",
+        mcp::Surface::Assistant => "ui.assistant",
+    }
+    .to_owned()
+}
+
+/// The rect key an assistant `ui_action` highlights for a named field (J37).
+fn field_target(field: mcp::UiField) -> &'static str {
+    match field {
+        mcp::UiField::AssistantInput => "ui.assistant.field",
+        mcp::UiField::TreeFilter => "ui.panel.scene",
     }
 }
 

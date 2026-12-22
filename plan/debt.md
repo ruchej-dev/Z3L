@@ -1,3 +1,4 @@
+removing 330 333
 # Known debt
 
 Gaps accepted for now. Read the entries whose tag matches the area of the task in hand; the whole file
@@ -214,9 +215,6 @@ module size, layer arrows and duplicated knowledge, `[plan]` the plan tool and i
   segment in the viewport, so the user has to count segments to band the one they mean.
 - `[panel]` Command validation (`panel.resize`, `panel.edge_banding.set`) still uses stored fallbacks
   for some checks; rendering and diagnostics use the catalogue.
-- `[panel]` A bent panel is not implemented. The agreed construction is a flat panel with all its
-  machining, then a bend applied to the finished body; the operation pipeline needs a post/deform
-  stage and the panel card a bend section. No geometry is stored until that stage exists.
 - `[panel]` The saw rules an order package declares — a 4 mm kerf and a 10 mm trim per side — are
   constants in `crates/export/src/manifest.rs`, not workshop data. A shop with another blade gets the
   default in its package until a workspace setting (or the catalogue) carries the rule; the contract
@@ -327,10 +325,6 @@ module size, layer arrows and duplicated knowledge, `[plan]` the plan tool and i
 
 · `[ui]` The inspector's widest rows — the name field beside its *Rename* button and the property rows — need about 355 pt, so a 226 pt floating panel draws them clipped or scrolled sideways (`side_panels::scroll_body`). The rows should reflow to the panel width (a wrapping label, a narrower field) so the horizontal scrollbar goes away; the panel keeps its rectangle either way (U73).
 
-- `[engine]` The mounting gate checks `host` when a class is assigned, but no command reparents a
-  classed node: `node.group`, `node.ungroup` and a future move can put a hinge under a host its row
-  does not name. The same check belongs on the reparent once one exists, or the gate is half a rule
-  (T4).
 - `[engine]` Holes, grooves, cup bores and mounting patterns have no machining kind yet, so
   `Operation::Holes`, `Grooves`, `CupBore` and `MountPattern` have no command to refuse. The hardware
   commands must read `NodeRules::admits` when they land, as T4 did for contour, edge banding and
@@ -481,12 +475,6 @@ module size, layer arrows and duplicated knowledge, `[plan]` the plan tool and i
   clear pane is exact and a matched-index slab reproduces Beer-Lambert to five decimals. The
   discrepancy grows with the tint, so it points at a further internal path or a path length the series
   does not model rather than at the absorption law (Y2, `plan/notes/Y2.md`).
-
-- `[render]` Glass casts a black shadow: a pane is a geometric occluder for every shadow ray, so a
-  floor lit through a window is in shadow rather than lit by the window. L2 gave the frame a
-  rectangular emitter sampled by solid angle, so half the shape is there; closing the rest needs a
-  shadow ray that knows what it crossed and an emitter that transmits, which is a decision of its own
-  and not a field on the one L2 landed.
 
 - `[scene]` The authored camera of `crates/project/tests/golden/scene.z3l` sits at the origin looking
   along `-Z` while the model it is meant to see stands in `+Z`, so a render from the scene's own camera
@@ -847,3 +835,5 @@ module size, layer arrows and duplicated knowledge, `[plan]` the plan tool and i
   writes (K29).
 
 - `[ui]` `object.sweep.create` is reachable only through the API: the armed Sweep cell and the palette drive `object.sweep.from_paths` from two picked drawings, while the explicit section-and-stations form has no surface that asks for its data yet; a recipe or the assistant that already holds them reaches it by id (F3, ADR 0358).
+- `[render]` The reservoir light-sample reuse is CLI and `final::Settings` only: the Render place passes the reservoir off and the Scene lights/Frame card have no switch or candidate-count row, so a maker who does not run the command line cannot turn it on. What lands it: a Render place switch and count row wired to the render settings the way the light-mix and photon-map controls are, with no document edit (Y29, ADR 0363).
+- `[ui]` The procedural decor generator's window form has no `replace` tick and sends only a two-stop palette while `MaterialRequest::TextureGenerate` accepts 2..=4 stops, so replacing an existing texture from the window means changing the name or using the CLI/MCP `replace`; parquet and laminate board layouts are whole-cycle torus approximations, exact at 0°/90° and divided sheet sizes and within a few percent at arbitrary angles. What lands it: a replace checkbox, four palette wells and an exact millimetre lattice for boards (Y30, ADR 0364).

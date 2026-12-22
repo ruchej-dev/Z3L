@@ -393,10 +393,154 @@ mod tests {
             op,
             super::super::Command::MaterialOp(materials::MaterialRequest::TextureImport { dry_run: true, .. })
         ));
+        let op = parse(&[
+            "materials",
+            "texture",
+            "generate",
+            "--family",
+            "wood",
+            "--as",
+            "wood/oak-gen.png",
+            "--width",
+            "64",
+            "--height",
+            "48",
+            "--tile-width-mm",
+            "600",
+            "--tile-height-mm",
+            "400",
+            "--repeat",
+            "2",
+            "--seed",
+            "7",
+            "--palette",
+            "0.8,0.6,0.4;0.3,0.2,0.1",
+            "--knots",
+            "5",
+            "--knot-scatter",
+            "0.25",
+            "--knot-size-mm",
+            "60",
+            "--plank-angle",
+            "30",
+            "--plank-width-mm",
+            "120",
+            "--plank-length-mm",
+            "1200",
+            "--grout-mm",
+            "3",
+            "--material",
+            "4",
+            "--direction",
+            "45",
+            "--dry-run",
+        ]);
+        let super::super::Command::MaterialOp(materials::MaterialRequest::TextureGenerate {
+            target,
+            settings,
+            material,
+            direction,
+            dry_run,
+            ..
+        }) = op
+        else {
+            panic!("texture generate parses into a TextureGenerate request");
+        };
+        assert_eq!(target.as_deref(), Some("wood/oak-gen.png"));
+        assert_eq!(settings.family, materials::TextureFamily::Wood);
+        assert_eq!((settings.width, settings.height), (64, 48));
+        assert_eq!(settings.tile_width, units::Length::from_millimetres(600).expect("a length"));
+        assert_eq!(settings.tile_height, units::Length::from_millimetres(400).expect("a length"));
+        assert_eq!(settings.repeat, 2);
+        assert_eq!(settings.seed, 7);
+        assert_eq!(settings.palette.as_ref().map(Vec::len), Some(2));
+        assert_eq!(settings.knot_frequency, 5);
+        assert!((settings.knot_scatter - 0.25).abs() < 1e-6);
+        assert_eq!(settings.knot_size, units::Length::from_millimetres(60).expect("a length"));
+        assert_eq!(settings.plank_angle, units::Degrees::from_millidegrees(30_000));
+        assert_eq!(settings.plank_width, units::Length::from_millimetres(120).expect("a length"));
+        assert_eq!(settings.plank_length, units::Length::from_millimetres(1200).expect("a length"));
+        assert_eq!(settings.grout, units::Length::from_millimetres(3).expect("a length"));
+        assert_eq!(material, Some(4));
+        assert_eq!(direction, Some(units::Degrees::from_millidegrees(45_000)));
+        assert!(dry_run);
+        let errors = |line: &[&str]| {
+            super::super::parse(&line.iter().map(|word| (*word).to_owned()).collect::<Vec<_>>()).is_err()
+        };
+        assert!(errors(&["materials", "texture", "generate"]), "the family is required");
+        assert!(errors(&["materials", "texture", "generate", "--family", "plastic"]), "an unknown family is refused");
+
         let op = parse(&["materials", "package", "export", "look.zip"]);
         assert!(matches!(op, super::super::Command::MaterialOp(materials::MaterialRequest::ArchiveExport { .. })));
         let op = parse(&["materials", "library", "connect", "/tmp/shared", "--name", "Shop"]);
         assert!(matches!(op, super::super::Command::MaterialOp(materials::MaterialRequest::LibraryConnect { .. })));
+    }
+
+    #[test]
+    fn the_generate_command_and_mcp_answer_the_same_report_and_preview_the_attached_decor() {
+        let store = workspace("cli-materials-generate");
+        let request = materials::MaterialRequest::TextureGenerate {
+            target: Some("procedural/oak-gen.png".to_owned()),
+            settings: materials::TextureSettings {
+                family: materials::TextureFamily::Wood,
+                width: 48,
+                height: 48,
+                seed: 5,
+                ..materials::TextureSettings::of_family(materials::TextureFamily::Wood)
+            },
+            material: Some(1),
+            direction: Some(units::Degrees::from_millidegrees(0)),
+            replace: false,
+            dry_run: false,
+        };
+        let dry = materials::MaterialRequest::TextureGenerate {
+            target: Some("procedural/oak-gen.png".to_owned()),
+            settings: materials::TextureSettings {
+                family: materials::TextureFamily::Wood,
+                width: 48,
+                height: 48,
+                seed: 5,
+                ..materials::TextureSettings::of_family(materials::TextureFamily::Wood)
+            },
+            material: Some(1),
+            direction: Some(units::Degrees::from_millidegrees(0)),
+            replace: false,
+            dry_run: true,
+        };
+        let cli_dry = operate_with(Some(store.clone()), &dry).expect("the CLI dry run");
+        let session = crate::scene_build::empty_session().expect("an empty session");
+        let server = mcp::CommandServer::new(std::sync::Arc::new(std::sync::Mutex::new(session)), None, None)
+            .with_workshop(materials::Workshop::new(Some(store.clone())));
+        let answer = server.materials(&dry);
+        assert!(!answer.failed(), "the MCP dry run answers: {:?}", answer.body());
+        assert_eq!(cli_dry, serde_json::to_string_pretty(answer.body()).expect("json"));
+        assert!(!store.root().join("textures/procedural/oak-gen.png").exists(), "the dry run wrote no picture");
+
+        let cli = operate_with(Some(store.clone()), &request).expect("the CLI generates");
+        let cli_library = std::fs::read(store.library_path()).expect("the edited library");
+        let cli_picture = std::fs::read(store.root().join("textures/procedural/oak-gen.png")).expect("the picture");
+        assert!(cli.contains("\"family\": \"wood\""), "{cli}");
+        assert!(cli.contains("textures/procedural/oak-gen.png"), "{cli}");
+        let record = store.read().expect("the library reads").get(id(1)).cloned().expect("the record");
+        assert_eq!(
+            record.base().and_then(materials::Base::decor).map(materials::Decor::picture),
+            Some("textures/procedural/oak-gen.png")
+        );
+        // A preview of the attached record traces the generated decor on the real swatch.
+        let Ok(state) = crate::preview::render_state() else {
+            println!("this machine has no GPU adapter, so the generated decor preview is skipped");
+            return;
+        };
+        let out = store.root().join("generated-preview.png");
+        let args = MaterialPreviewArgs { id: 1, out: out.clone(), width: 96, height: 64, samples: 2 };
+        let report = preview_on(Some(&store), &args, &state).expect("the preview traces");
+        assert!(report.contains("96 x 64"), "{report}");
+        assert!(std::fs::read(&out).expect("the preview PNG").starts_with(&[0x89, b'P', b'N', b'G']));
+        assert_eq!(std::fs::read(store.library_path()).expect("the library"), cli_library);
+        assert_eq!(
+            std::fs::read(store.root().join("textures/procedural/oak-gen.png")).expect("the picture"),
+            cli_picture
+        );
     }
 
     #[test]
@@ -489,5 +633,40 @@ mod tests {
         });
         assert!(preview.failed(), "a server with no device refuses the preview with a sentence");
         assert!(preview.body()["error"].as_str().is_some_and(|sentence| sentence.contains("no device")));
+    }
+
+    #[test]
+    fn the_finish_channel_flags_parse_and_validate_by_name() {
+        let parse =
+            |line: &[&str]| super::super::parse(&line.iter().map(|word| (*word).to_owned()).collect::<Vec<_>>());
+        let command = parse(&[
+            "materials",
+            "edit",
+            "7",
+            "--subsurface",
+            "0.4",
+            "--subsurface-radius-mm",
+            "3.5",
+            "--anisotropy",
+            "0.6",
+            "--dispersion",
+            "0.05",
+            "--coat-anisotropy",
+            "0.3",
+        ])
+        .expect("the finish flags parse");
+        let super::super::Command::MaterialSet(args) = command else { panic!("edit parses as a set") };
+        assert_eq!(args.edit.subsurface, Some(0.4));
+        assert_eq!(args.edit.subsurface_radius.map(|length| length.micrometres()), Some(3_500));
+        assert_eq!(args.edit.anisotropy, Some(0.6));
+        assert_eq!(args.edit.dispersion, Some(0.05));
+        assert_eq!(args.edit.coat_anisotropy, Some(0.3));
+        let error = parse(&["materials", "edit", "7", "--subsurface-radius-mm", "dark"]).expect_err("not a length");
+        assert!(error.to_string().contains("--subsurface-radius-mm"), "{error}");
+        let base = materials::Base::matte([0.5; 3]).expect("a board");
+        let bad = materials::MaterialEdit { dispersion: Some(0.75), ..materials::MaterialEdit::default() };
+        let refusal =
+            bad.apply(&materials::Material::of_base(id(1), "Oak", base).expect("a record")).expect_err("too high");
+        assert!(refusal.to_string().contains("base dispersion") && refusal.to_string().contains("0.5"), "{refusal}");
     }
 }

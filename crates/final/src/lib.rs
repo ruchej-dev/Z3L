@@ -48,20 +48,29 @@ pub mod image;
 pub mod job;
 pub mod light;
 pub mod look;
+pub mod metadata;
 pub mod neural;
 pub mod ray;
 pub mod sampler;
 pub mod soup;
+pub mod spectral;
 pub mod view;
 
 pub use bvh::Bvh;
-pub use denoise::{Frame, Guide, Sample};
+pub use denoise::{ErrorMetrics, Frame, Guide, Sample, error_metrics};
 pub use gpu::{Accumulation, Progress, Snapshot, Snapshots, Tracer, Watch};
 pub use image::{
-    ContactCell, Image, blend, compose_cells, contact_sheet, encode_png, encode_png_with, encode_rgba8, fit_cell,
-    fit_cell_with, save, save_rgba8, save_with,
+    AOV_DISTANCE_FULL_SCALE_MM, AOV_VARIANCE_SCALE, Aov, ContactCell, Format, Image, blend, compose_cells,
+    contact_sheet, display_u16, encode_aov_png, encode_png, encode_png_with, encode_png_with_metadata, encode_png16,
+    encode_png16_with_metadata, encode_rgba8, encode_tiff16, encode_tiff16_with_metadata, encode_with,
+    encode_with_metadata, fit_cell, fit_cell_with, save, save_aov, save_rgba8, save_with, save_with_format,
+    save_with_format_metadata, save_with_metadata, to_linear_aov8,
 };
 pub use job::{Input, LightIds, MixFactor, Pictures, RENDER_FINAL_ID, Settings, run};
+pub use metadata::{
+    CameraMetadata, EnvironmentMetadata, MAX_METADATA_BYTES, METADATA_KEY, METADATA_VERSION, RenderMetadata,
+    read_image_metadata,
+};
 
 /// The longest render time budget, in seconds: an hour of tracing is a print, and past it a request
 /// is a mistake rather than a slow plate.
@@ -134,9 +143,17 @@ pub const MIN_PHOTON_RESOLUTION: u32 = 4;
 
 /// The most cells along the longest side of the photon grid.
 ///
-/// The grid is one dense table of 16 bytes per cell over the frame bounds: 32 cells a side is at most
-/// 32 768 cells and 512 KB, which is what bounds the memory the photon map costs (`AGENTS.md` §4.4).
+/// The compact hash grid keys at most `32³ × 6` cell-and-normal bins (Y33): its open-addressing
+/// table holds twice that many entries of five words each, which is at most 10 MiB and is refused by
+/// name before any buffer is allocated (`AGENTS.md` §4.4).
 pub const MAX_PHOTON_RESOLUTION: u32 = 32;
+
+/// The most memory a photon map's compact hash grid may hold, in bytes (Y33).
+///
+/// The table is sized from the grid resolution and the six normal bins, never from the photon count:
+/// at the resolution cap it needs 10 MiB, and a request past this ceiling is refused by name instead
+/// of allocating a table the device cannot bind.
+pub const MAX_PHOTON_BYTES: u64 = 16 * 1024 * 1024;
 
 /// The grid resolution a photon-map render starts with.
 pub const DEFAULT_PHOTON_RESOLUTION: u32 = 16;
@@ -157,13 +174,39 @@ pub const MAX_LIGHT_MIX_LIGHTS: u32 = 8;
 /// per-light picture.
 pub const MAX_LIGHT_MIX_BYTES: u64 = 1_536 * 1024 * 1024;
 
+/// The fewest fresh light candidates one reservoir vertex draws per sample (Y29).
+///
+/// A reservoir refines its fresh draw with the four neighbour pixels' reservoirs; zero fresh draws
+/// would leave the reuse with nothing to estimate, so the floor is one.
+pub const MIN_RESERVOIR_LIGHTS: u32 = 1;
+
+/// The most fresh light candidates one reservoir vertex draws per sample (Y29).
+///
+/// Each fresh draw costs one shadow ray and one BSDF evaluation per vertex, so the cap bounds the
+/// work a hostile request could ask for.
+pub const MAX_RESERVOIR_LIGHTS: u32 = 16;
+
+/// The fresh light candidates a reservoir vertex draws by default (Y29).
+pub const DEFAULT_RESERVOIR_LIGHTS: u32 = 1;
+
+/// The vertex depths whose direct light a reservoir keeps (Y29): the primary and the first
+/// secondary vertex.
+pub const RESERVOIR_SLOTS: u32 = 2;
+
+/// The most memory a reservoir run may keep, in bytes (Y29).
+///
+/// Counted as `pixels × 128`: two halves (double buffered by sample) and four `vec4` words per
+/// record carrying up to five source samples. A print-sized image fits; a request past the cap is
+/// refused by name rather than allocating an unbounded per-pixel reservoir.
+pub const MAX_RESERVOIR_BYTES: u64 = 1_536 * 1024 * 1024;
+
 /// How many pixels beyond a cropped window the denoise filter reads.
 ///
 /// A crop rendered with the filter on traces this many pixels of margin around the requested
 /// rectangle and crops the finished image back, so its pixels are the full render's own pixels and
 /// the filter sees the neighbours it would see in the full frame. Zero when the filter is off.
 pub fn denoise_pad_rows() -> u32 {
-    2 << (denoise::LEARNED_LEVELS.saturating_sub(1))
+    2 << (denoise::MAX_LEVELS.saturating_sub(1))
 }
 
 /// A rectangle of a full camera frame, in pixels from its top-left corner.
@@ -527,6 +570,14 @@ pub enum FinalError {
         /// The most cells the crate accepts along the longest side.
         max: u32,
     },
+    /// A photon map hash grid whose table would exceed the memory cap (Y33).
+    #[error("a photon map hash grid needs {bytes} bytes and keeps at most {max}")]
+    PhotonMemory {
+        /// The bytes the table would hold.
+        bytes: u64,
+        /// The most bytes a photon grid keeps.
+        max: u64,
+    },
     /// A look number outside its bound or not a number.
     #[error("a look's {field} is between {min} and {max}, and {value} was asked for")]
     Look {
@@ -612,6 +663,74 @@ pub enum FinalError {
     /// A recombination asked of pictures that kept no per-light channels.
     #[error("this render kept no light mix; render with the light mix switched on to recombine it")]
     LightMixMissing,
+    /// A fresh light-candidate count outside its range (Y29).
+    #[error("a reservoir draws {min} to {max} light samples per vertex, and {count} were asked for")]
+    ReservoirLights {
+        /// The candidate count the request carried.
+        count: u32,
+        /// The fewest candidates the crate accepts.
+        min: u32,
+        /// The most candidates the crate accepts.
+        max: u32,
+    },
+    /// A reservoir whose per-pixel storage would exceed the memory cap (Y29).
+    #[error("a reservoir needs {bytes} bytes for this image and keeps at most {max}")]
+    ReservoirMemory {
+        /// The bytes the reservoir would hold.
+        bytes: u64,
+        /// The most bytes a reservoir keeps.
+        max: u64,
+    },
+    /// A direct-light reservoir that cannot share a run with another render setting (Y29).
+    #[error("a direct-light reservoir cannot run with {feature}: it averages several lights per vertex")]
+    ReservoirIncompatible {
+        /// The setting that has no per-light or per-lane channel for the reservoir.
+        feature: &'static str,
+    },
+    /// A spectral render that cannot share a run with another render setting (Y35).
+    #[error("a spectral render cannot run with {feature}: the spectral path samples one wavelength per path")]
+    SpectralIncompatible {
+        /// The setting that has no wavelength channel.
+        feature: &'static str,
+    },
+    /// A file format name the image writer does not know (Y35).
+    #[error("a final render writes png, png16 or tiff16, and `{name}` was asked for")]
+    OutputFormat {
+        /// The format word the caller asked for.
+        name: String,
+    },
+    /// A denoise level count outside zero to the filter's fixed depth (Y40).
+    #[error("a render's denoise levels are {min} to {max}, and {levels} was asked for")]
+    DenoiseLevels {
+        /// The level count the request carried.
+        levels: u32,
+        /// The fewest levels accepted.
+        min: u32,
+        /// The most levels accepted.
+        max: u32,
+    },
+    /// A render metadata block that could not be read or did not match the canonical form (Y47).
+    #[error("the render metadata cannot be read: {reason}")]
+    Metadata {
+        /// What was wrong with the block.
+        reason: String,
+    },
+    /// An AOV channel name the diagnostic writer does not know (Y40).
+    #[error(
+        "a render's AOVs are raw, direct, indirect, albedo, normal, distance, variance or visibility, and `{name}` was asked for"
+    )]
+    AovName {
+        /// The channel word the caller asked for.
+        name: String,
+    },
+    /// Two pictures a metric was asked to compare that are not the same non-empty size (Y36).
+    #[error("a metric compares two pictures of one size, and {picture} met {reference} pixels")]
+    MetricLength {
+        /// How many pixels the measured picture holds.
+        picture: usize,
+        /// How many pixels the reference holds.
+        reference: usize,
+    },
 }
 
 impl FinalError {

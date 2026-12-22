@@ -21,7 +21,7 @@ use std::collections::HashSet;
 use egui::collapsing_header::CollapsingState;
 use egui::{Align, Align2, Color32, CornerRadius, FontId, RichText, Sense, Ui, Vec2};
 use engine::Session;
-use model::{Container, GeometryKind, Id, Mount, Node, Panel, Project, StructuralKind, Supply};
+use model::{Container, GeometryKind, Id, ItemId, Mount, Node, Panel, Project, StructuralKind, Supply};
 use text::{Lang, Message};
 
 use crate::icons;
@@ -71,6 +71,10 @@ impl Pick {
         }
     }
 }
+
+/// The egui id of the scene tree's search field, so the shell can give it keyboard focus for an
+/// assistant `ui_action` (J37).
+pub const TREE_SEARCH_ID: &str = "scene_tree_search";
 
 /// What the scene tree's search field and filters narrow the rows to (U182).
 ///
@@ -347,6 +351,63 @@ fn group_of(project: &Project, node: &Node) -> Group {
 /// The tree owns no toolbar and no heading: the surface it sits on draws its own header, and every
 /// node action is reached from the row's context menu. The one multi-node action, grouping, is
 /// offered there while two or more nodes are selected.
+/// The interior asset section's view state: the name being typed, the open semantic folder and the
+/// inline promotion form (N45). It is view state, never document data.
+#[derive(Clone, Debug, Default)]
+pub struct AssetPanel {
+    /// The name the next saved asset takes.
+    pub name: String,
+    /// The semantic folder the list shows and the next save files under; `None` is every folder.
+    pub folder: Option<String>,
+    /// The asset whose inline promotion form is open.
+    pub promote_open: Option<ItemId>,
+    /// The package the promotion writes into.
+    pub promote_package: Option<String>,
+    /// The kind code of the new record.
+    pub promote_kind: Option<u16>,
+    /// The name of the new record.
+    pub promote_name: String,
+    /// The slug of the new record.
+    pub promote_slug: String,
+}
+
+/// What the asset section asks the editor or the shell to do (N45).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AssetAction {
+    /// Save the current selection as one origin-zero asset under this name and folder.
+    Save {
+        /// The asset's name.
+        name: String,
+        /// The semantic folder slug.
+        folder: String,
+    },
+    /// Arm the insertion tool with this asset.
+    Insert {
+        /// The asset's id.
+        item: ItemId,
+    },
+    /// Promote this asset to a nomenclature item in the named package and kind.
+    Promote {
+        /// The asset to promote.
+        asset: ItemId,
+        /// The workshop package folder the new item lands in.
+        package: String,
+        /// The kind of the new record.
+        kind: catalog::KindCode,
+        /// The name of the new record.
+        name: String,
+        /// The slug of the new record.
+        slug: String,
+    },
+}
+
+/// What one tree frame returned: the node actions and the asset section's requests.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct TreeOutcome {
+    pub(crate) actions: Vec<NodeAction>,
+    pub(crate) assets: Vec<AssetAction>,
+}
+
 /// The view state one tree frame draws with: the armed boolean's base, the axes frame and the
 /// optional reveal request (U187).
 #[derive(Clone, Copy, Debug, Default)]
@@ -359,6 +420,12 @@ pub(crate) struct TreeView {
     pub(crate) reveal: Option<Id>,
 }
 
+/// The interior asset section's state and the package choices its promotion form offers (N45).
+pub(crate) struct TreeExtras<'a> {
+    pub(crate) assets: &'a mut AssetPanel,
+    pub(crate) packages: &'a [String],
+}
+
 pub(crate) fn show(
     ui: &mut Ui,
     session: &Session,
@@ -366,7 +433,8 @@ pub(crate) fn show(
     flags: &mut ViewFlags,
     filter: &mut Filter,
     view: TreeView,
-) -> Vec<NodeAction> {
+    extras: TreeExtras<'_>,
+) -> TreeOutcome {
     let project = session.project();
     if !filter.is_empty() && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
         *filter = Filter::default();
@@ -434,7 +502,196 @@ pub(crate) fn show(
             }
         }
     }
-    actions
+    let mut asset_actions = Vec::new();
+    show_assets(ui, session, selection, extras.assets, extras.packages, &mut asset_actions);
+    TreeOutcome { actions, assets: asset_actions }
+}
+
+/// Draws the interior asset section: saving the selection, browsing semantic folders and promoting
+/// one asset to a nomenclature item (N45).
+fn show_assets(
+    ui: &mut Ui,
+    session: &Session,
+    selection: &Selection,
+    assets: &mut AssetPanel,
+    packages: &[String],
+    out: &mut Vec<AssetAction>,
+) {
+    let lang = crate::language(ui.ctx());
+    let library = session.interior();
+    ui.separator();
+    egui::CollapsingHeader::new(Message::AssetLibraryTitle.text(lang)).default_open(true).show(ui, |ui| {
+        if library.is_empty() {
+            ui.weak(Message::AssetEmpty.text(lang));
+        }
+        // The save row: the name, the semantic folder and one press that writes the selection.
+        ui.add(
+            egui::TextEdit::singleline(&mut assets.name)
+                .hint_text(Message::AssetNameHint.text(lang))
+                .desired_width(ui.available_width()),
+        );
+        ui.horizontal(|ui| {
+            let current = assets.folder.as_deref().unwrap_or("");
+            let label = library
+                .folders()
+                .iter()
+                .find(|folder| folder.slug().as_str() == current)
+                .map_or_else(|| Message::AssetFolderAll.text(lang), |folder| folder.label());
+            egui::ComboBox::from_id_salt("asset.folder").selected_text(label).show_ui(ui, |ui| {
+                if ui.selectable_label(assets.folder.is_none(), Message::AssetFolderAll.text(lang)).clicked() {
+                    assets.folder = None;
+                }
+                for folder in library.folders() {
+                    let selected = assets.folder.as_deref() == Some(folder.slug().as_str());
+                    if ui.selectable_label(selected, folder.label()).clicked() {
+                        assets.folder = Some(folder.slug().to_string());
+                    }
+                }
+            });
+            let can_save = selection
+                .primary()
+                .is_some_and(|id| id != session.project().root().id() && session.project().contains_node(id))
+                && !assets.name.trim().is_empty();
+            let button = ui.add_enabled(can_save, egui::Button::new(Message::AssetSaveSelection.text(lang)));
+            let button = if can_save {
+                button.on_hover_text(Message::AssetSaveHint.text(lang))
+            } else {
+                button.on_disabled_hover_text(Message::AssetSelectFirst.text(lang))
+            };
+            if button.clicked() {
+                let folder =
+                    assets.folder.clone().or_else(|| library.folders().first().map(|folder| folder.slug().to_string()));
+                if let Some(folder) = folder {
+                    out.push(AssetAction::Save { name: assets.name.trim().to_owned(), folder });
+                }
+            }
+        });
+        ui.separator();
+        // The browse list: the assets filed under the open folder.
+        let shown: Vec<&catalog::InteriorAsset> = library
+            .assets()
+            .filter(|asset| assets.folder.as_deref().is_none_or(|folder| asset.folder().as_str() == folder))
+            .collect();
+        if shown.is_empty() {
+            ui.weak(Message::AssetEmpty.text(lang));
+        }
+        for asset in shown {
+            let id = asset.id();
+            ui.horizontal(|ui| {
+                ui.label(asset.name());
+                if ui
+                    .button(Message::AssetInsert.text(lang))
+                    .on_hover_text(Message::AssetInsertHint.text(lang))
+                    .clicked()
+                {
+                    out.push(AssetAction::Insert { item: id });
+                }
+                match asset.linked_item() {
+                    Some(item) => {
+                        ui.weak(Message::AssetLinked.with(lang, [item.to_string()]));
+                    }
+                    None => {
+                        if ui
+                            .button(Message::AssetPromote.text(lang))
+                            .on_hover_text(Message::AssetPromoteHint.text(lang))
+                            .clicked()
+                        {
+                            assets.promote_open = Some(id);
+                            assets.promote_name = asset.name().to_owned();
+                            assets.promote_slug = slug_of(asset.name());
+                            assets.promote_package = packages.first().cloned();
+                            assets.promote_kind =
+                                session.catalogue().kinds().iter().next().map(|kind| kind.code().get());
+                        }
+                    }
+                }
+            });
+            if assets.promote_open == Some(id) {
+                ui.group(|ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(Message::AssetPromotePackage.text(lang));
+                        let label = assets.promote_package.clone().unwrap_or_default();
+                        egui::ComboBox::from_id_salt("asset.promote.package").selected_text(label).show_ui(ui, |ui| {
+                            for package in packages {
+                                if ui
+                                    .selectable_label(
+                                        assets.promote_package.as_deref() == Some(package.as_str()),
+                                        package,
+                                    )
+                                    .clicked()
+                                {
+                                    assets.promote_package = Some(package.clone());
+                                }
+                            }
+                        });
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label(Message::AssetPromoteKind.text(lang));
+                        let selected = assets
+                            .promote_kind
+                            .and_then(catalog::KindCode::new)
+                            .and_then(|code| session.catalogue().kinds().get(code))
+                            .map_or_else(String::new, |kind| kind.label().to_owned());
+                        egui::ComboBox::from_id_salt("asset.promote.kind").selected_text(selected).show_ui(ui, |ui| {
+                            for kind in session.catalogue().kinds().iter() {
+                                let selected = assets.promote_kind == Some(kind.code().get());
+                                if ui.selectable_label(selected, kind.label()).clicked() {
+                                    assets.promote_kind = Some(kind.code().get());
+                                }
+                            }
+                        });
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label(Message::AssetPromoteName.text(lang));
+                        ui.add(egui::TextEdit::singleline(&mut assets.promote_name).desired_width(120.0));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label(Message::AssetPromoteSlug.text(lang));
+                        ui.add(egui::TextEdit::singleline(&mut assets.promote_slug).desired_width(120.0));
+                    });
+                    ui.horizontal(|ui| {
+                        let kind = assets.promote_kind.and_then(catalog::KindCode::new);
+                        let ready = assets.promote_package.is_some()
+                            && kind.is_some()
+                            && !assets.promote_name.trim().is_empty()
+                            && !assets.promote_slug.trim().is_empty();
+                        if ui.add_enabled(ready, egui::Button::new(Message::AssetPromoteConfirm.text(lang))).clicked()
+                            && let (Some(package), Some(kind)) = (assets.promote_package.clone(), kind)
+                        {
+                            out.push(AssetAction::Promote {
+                                asset: id,
+                                package,
+                                kind,
+                                name: assets.promote_name.trim().to_owned(),
+                                slug: assets.promote_slug.trim().to_owned(),
+                            });
+                            assets.promote_open = None;
+                        }
+                        if ui.button(Message::AssetPromoteCancel.text(lang)).clicked() {
+                            assets.promote_open = None;
+                        }
+                    });
+                });
+            }
+        }
+    });
+}
+
+/// A stable ASCII slug from an asset's name, so the promotion form starts with a usable code.
+fn slug_of(name: &str) -> String {
+    let mut slug = String::new();
+    let mut last_dash = false;
+    for ch in name.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            last_dash = false;
+        } else if !last_dash && !slug.is_empty() {
+            slug.push('-');
+            last_dash = true;
+        }
+    }
+    let slug = slug.trim_matches('-').to_owned();
+    if slug.is_empty() { "asset".to_owned() } else { slug }
 }
 
 /// The stable memory key under which one container keeps its open state.
@@ -505,6 +762,7 @@ fn search_controls(
             ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
                 ui.add(
                     egui::TextEdit::singleline(&mut filter.search)
+                        .id(egui::Id::unique(TREE_SEARCH_ID))
                         .hint_text(Message::TreeSearchHint.text(lang))
                         .desired_width(ui.available_width()),
                 );
@@ -657,6 +915,106 @@ fn role_of(rows: &Rows<'_>, selection: &Selection, id: Id) -> Role {
     Role { picked: selection.contains(id), base: rows.base == Some(id) }
 }
 
+/// The nodes one tree row drags into another container: the selection when the row is part of it,
+/// otherwise the row alone.
+#[derive(Clone, Debug)]
+struct ReparentDrag {
+    nodes: Vec<Id>,
+}
+
+/// The payload a node row drags, when no member of the gesture is locked or the root.
+fn reparent_payload(rows: &Rows<'_>, selection: &Selection, flags: &ViewFlags, id: Id) -> Option<ReparentDrag> {
+    if flags.is_locked(id) {
+        return None;
+    }
+    let nodes = if selection.contains(id) { selection.ids().to_vec() } else { vec![id] };
+    let root = rows.project.root().id();
+    if nodes.iter().any(|node| *node == root || flags.is_locked(*node)) {
+        return None;
+    }
+    let nodes = rows.project.top_most_nodes(&nodes);
+    (!nodes.is_empty()).then_some(ReparentDrag { nodes })
+}
+
+/// What a drag that started on a tree row is doing: scrolling the wide list or reparenting.
+const DRAG_HORIZONTAL: u8 = 1;
+const DRAG_VERTICAL: u8 = 2;
+
+/// Starts a reparent drag or scrolls the wide tree list on one node row.
+///
+/// A row claims its drags so the reparent gesture can start anywhere on it; a horizontal drag
+/// belongs to the long-name list (U157) and moves its scroll offset directly, while a vertical
+/// drag puts the row or selection into the drag-and-drop payload (N47).
+fn set_reparent_drag(
+    ui: &Ui,
+    rows: &Rows<'_>,
+    selection: &Selection,
+    flags: &ViewFlags,
+    id: Id,
+    response: &egui::Response,
+) {
+    let key = ui.make_persistent_id(("scene_tree_drag_axis", id.get()));
+    if !response.dragged() {
+        if response.drag_stopped() || !ui.ctx().input(|input| input.pointer.primary_down()) {
+            ui.ctx().data_mut(|data| data.remove_temp::<u8>(key));
+        }
+        return;
+    }
+    let delta = response.drag_delta();
+    let total = response.total_drag_delta().unwrap_or(delta);
+    let stored = ui.ctx().data(|data| data.get_temp::<u8>(key));
+    let axis = stored.unwrap_or(if total.x.abs() > total.y.abs() { DRAG_HORIZONTAL } else { DRAG_VERTICAL });
+    if stored != Some(axis) {
+        ui.ctx().data_mut(|data| data.insert_temp(key, axis));
+    }
+    if axis == DRAG_HORIZONTAL {
+        egui::DragAndDrop::clear_payload(ui.ctx());
+        if delta.x != 0.0 {
+            ui.scroll_with_delta_animation(Vec2::new(delta.x, 0.0), egui::style::ScrollAnimation::none());
+        }
+    } else if let Some(payload) = reparent_payload(rows, selection, flags, id) {
+        egui::DragAndDrop::set_payload(ui.ctx(), payload);
+    }
+}
+
+/// Whether dragging `drag` onto `container` changes the tree and the document accepts it.
+fn can_reparent_into(project: &Project, container: Id, drag: &ReparentDrag) -> bool {
+    !drag.nodes.is_empty()
+        && project.validate_reparent(&drag.nodes, container, None).is_ok()
+        && project.top_most_nodes(&drag.nodes).iter().any(|node| project.parent_of(*node) != Some(container))
+}
+
+/// Accepts a dragged node row on a container row and highlights the target under the pointer.
+fn accept_reparent_drop(
+    ui: &Ui,
+    rows: &Rows<'_>,
+    flags: &ViewFlags,
+    container: Id,
+    response: &egui::Response,
+    actions: &mut Vec<NodeAction>,
+) {
+    if flags.is_locked(container) {
+        return;
+    }
+    if let Some(drag) = response.dnd_release_payload::<ReparentDrag>() {
+        if can_reparent_into(rows.project, container, &drag) {
+            actions.push(NodeAction::Reparent { nodes: drag.nodes.clone(), parent: container });
+        }
+        return;
+    }
+    if let Some(drag) = response.dnd_hover_payload::<ReparentDrag>()
+        && can_reparent_into(rows.project, container, &drag)
+    {
+        let rect = response.rect.shrink(1.0);
+        ui.painter_at(rect).rect_stroke(
+            rect,
+            theme::RADIUS,
+            egui::Stroke::new(1.0, theme::accent(ui)),
+            egui::StrokeKind::Inside,
+        );
+    }
+}
+
 fn container_label(
     ui: &Ui,
     project: &Project,
@@ -718,6 +1076,8 @@ fn show_container(
             }
         });
     let mut header = header.inner;
+    set_reparent_drag(ui, rows, selection, flags, id, &header);
+    accept_reparent_drop(ui, rows, flags, id, &header, actions);
     if rows.reveal == Some(id) {
         header.scroll_to_me_animation(Some(Align::Center), egui::style::ScrollAnimation::none());
     }
@@ -775,6 +1135,7 @@ fn show_leaf(
     let role = role_of(rows, selection, id);
     rows.seen.borrow_mut().push(id);
     let response = row(ui, RowKey::Node(id), label, role, flags, true);
+    set_reparent_drag(ui, rows, selection, flags, id, &response);
     if rows.reveal == Some(id) {
         response.scroll_to_me_animation(Some(Align::Center), egui::style::ScrollAnimation::none());
     }
@@ -809,6 +1170,7 @@ fn show_object(
     let role = role_of(rows, selection, id);
     rows.seen.borrow_mut().push(id);
     let response = row(ui, RowKey::Node(id), label, role, flags, true);
+    set_reparent_drag(ui, rows, selection, flags, id, &response);
     if rows.reveal == Some(id) {
         response.scroll_to_me_animation(Some(Align::Center), egui::style::ScrollAnimation::none());
     }
@@ -857,6 +1219,7 @@ fn show_panel(
     let role = role_of(rows, selection, id);
     rows.seen.borrow_mut().push(id);
     let response = row(ui, RowKey::Node(id), RichText::new(panel.name()), role, flags, true);
+    set_reparent_drag(ui, rows, selection, flags, id, &response);
     if rows.reveal == Some(id) {
         response.scroll_to_me_animation(Some(Align::Center), egui::style::ScrollAnimation::none());
     }
@@ -941,11 +1304,11 @@ fn row(ui: &mut Ui, key: RowKey, label: RichText, role: Role, flags: &mut ViewFl
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
     let row_id = key.row_id(ui);
     if !ui.is_rect_visible(rect) {
-        return ui.interact(rect, row_id, Sense::click());
+        return ui.interact(rect, row_id, Sense::click_and_drag());
     }
     let label_right = (rect.right() - reserved).max(rect.left());
     let label_rect = egui::Rect::from_min_max(rect.min, egui::pos2(label_right, rect.bottom()));
-    let response = ui.interact(label_rect, row_id, Sense::click());
+    let response = ui.interact(label_rect, row_id, Sense::click_and_drag());
     let hovered = ui.rect_contains_pointer(rect);
     let visuals = ui.style().interact_selectable(&response, role.picked);
     // The wash covers the toggles' cells too, so a hovered row reads as one row rather than as a
@@ -1128,7 +1491,15 @@ mod tests {
         let ctx = egui::Context::default();
         crate::theme::install(&ctx);
         let output = ctx.run_ui(Default::default(), |ui| {
-            show(ui, session, selection, flags, filter, TreeView { base, ..TreeView::default() });
+            let _ = show(
+                ui,
+                session,
+                selection,
+                flags,
+                filter,
+                TreeView { base, ..TreeView::default() },
+                TreeExtras { assets: &mut AssetPanel::default(), packages: &[] },
+            );
         });
         let texts = drawn_text(&output.shapes);
         let images = drawn_images(&output.shapes);
@@ -1341,7 +1712,15 @@ mod tests {
         let mut content = 0.0;
         let output = ctx.run_ui(Default::default(), |ui| {
             ui.set_max_width(PANEL);
-            show(ui, &session, &mut selection, &mut flags, &mut Filter::default(), TreeView::default());
+            let _ = show(
+                ui,
+                &session,
+                &mut selection,
+                &mut flags,
+                &mut Filter::default(),
+                TreeView::default(),
+                TreeExtras { assets: &mut AssetPanel::default(), packages: &[] },
+            );
             content = ui.min_rect().width();
         });
         let texts = drawn_text(&output.shapes);
@@ -1572,6 +1951,7 @@ mod tests {
                         &mut flags,
                         &mut filter,
                         TreeView { reveal, ..TreeView::default() },
+                        TreeExtras { assets: &mut AssetPanel::default(), packages: &[] },
                     );
                 });
                 viewport = scrolled.inner_rect;
@@ -1608,6 +1988,92 @@ mod tests {
     }
 
     #[test]
+    fn dragging_a_row_onto_a_container_dispatches_reparent() {
+        let session = Session::with_directory(sample_project(), sample_catalog());
+        let shelf = Id::new(2).expect("shelf id");
+        let drawer = Id::new(3).expect("drawer id");
+        let root = session.project().root().id();
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        crate::set_language(&ctx, crate::Lang::En);
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(360.0, 600.0));
+        let mut flags = ViewFlags::default();
+        let mut filter = Filter::default();
+        let mut selection = Selection::default();
+        selection.replace(shelf);
+        let mut frame = |events: Vec<egui::Event>| -> (Vec<NodeAction>, Vec<(String, egui::Rect)>) {
+            let mut actions = Vec::new();
+            let output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                actions = show(
+                    ui,
+                    &session,
+                    &mut selection,
+                    &mut flags,
+                    &mut filter,
+                    TreeView::default(),
+                    TreeExtras { assets: &mut AssetPanel::default(), packages: &[] },
+                )
+                .actions;
+            });
+            let mut texts = Vec::new();
+            fn walk(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+                match shape {
+                    egui::Shape::Text(text) => out
+                        .push((text.galley.text().to_owned(), egui::Rect::from_min_size(text.pos, text.galley.size()))),
+                    egui::Shape::Vec(shapes) => {
+                        for shape in shapes {
+                            walk(shape, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for clipped in &output.shapes {
+                walk(&clipped.shape, &mut texts);
+            }
+            output.drop_without_applying_deltas();
+            (actions, texts)
+        };
+        let (_, texts) = frame(Vec::new());
+        let shelf_rect = texts
+            .iter()
+            .find(|(text, _)| text.starts_with("Shelf"))
+            .map(|(_, rect)| *rect)
+            .expect("the tree draws the shelf row");
+        let drawer_rect = texts
+            .iter()
+            .find(|(text, _)| text.starts_with("Drawer"))
+            .map(|(_, rect)| *rect)
+            .expect("the tree draws the drawer row");
+        let from = egui::pos2(shelf_rect.left() + 4.0, shelf_rect.center().y);
+        let to = egui::pos2(drawer_rect.left() + 4.0, drawer_rect.center().y);
+        let press = |pressed: bool, pos: egui::Pos2| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let mut actions = Vec::new();
+        for events in [
+            vec![egui::Event::PointerMoved(from)],
+            vec![press(true, from)],
+            vec![egui::Event::PointerMoved(egui::pos2((from.x + to.x) * 0.5, (from.y + to.y) * 0.5))],
+            vec![egui::Event::PointerMoved(to)],
+            vec![press(false, to)],
+        ] {
+            let (next, _) = frame(events);
+            actions.extend(next);
+        }
+        assert!(
+            actions.contains(&NodeAction::Reparent { nodes: vec![shelf], parent: drawer }),
+            "dropping the row onto the container dispatches the target action: {actions:?}"
+        );
+        assert_eq!(session.project().parent_of(shelf), Some(root), "the tree only returns the action");
+        assert_eq!(session.project().revision(), model::Revision::ZERO, "the tree writes no document");
+    }
+
+    #[test]
     fn the_search_header_find_button_echoes_the_tree_action_and_is_off_when_nothing_is_selected() {
         let session = Session::with_directory(sample_project(), sample_catalog());
         let target = Id::new(2).expect("shelf id");
@@ -1628,7 +2094,16 @@ mod tests {
          -> (Vec<NodeAction>, egui::FullOutput) {
             let mut actions = Vec::new();
             let output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
-                actions = show(ui, &session, selection, flags, filter, TreeView::default());
+                actions = show(
+                    ui,
+                    &session,
+                    selection,
+                    flags,
+                    filter,
+                    TreeView::default(),
+                    TreeExtras { assets: &mut AssetPanel::default(), packages: &[] },
+                )
+                .actions;
             });
             (actions, output)
         };
@@ -1739,7 +2214,15 @@ mod tests {
             context.run_pass(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ctx| {
                 ctx.root_ui(|ui| {
                     egui::CentralPanel::default().show(ui, |ui| {
-                        show(ui, session, selection, flags, filter, TreeView::default());
+                        let _ = show(
+                            ui,
+                            session,
+                            selection,
+                            flags,
+                            filter,
+                            TreeView::default(),
+                            TreeExtras { assets: &mut AssetPanel::default(), packages: &[] },
+                        );
                     });
                 });
             });

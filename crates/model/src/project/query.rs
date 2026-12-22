@@ -354,6 +354,34 @@ impl Project {
         Some(ids)
     }
 
+    /// The ids of the camera nodes at or below `id`, in tree order.
+    ///
+    /// A camera is drawn as a depth-tested polyline figure in the viewport, carrying its own id, so
+    /// a drag preview moves its chain with the drawables of the same node (U212). Returns `None` for
+    /// an unknown id; the list is empty for a container with no camera.
+    pub fn camera_ids_under(&self, id: Id) -> Option<Vec<Id>> {
+        fn collect(children: &[Node], ids: &mut Vec<Id>, depth: u32) {
+            if depth > Project::MAX_ASSEMBLY_DEPTH {
+                return;
+            }
+            for child in children {
+                match child {
+                    Node::Camera(camera) => ids.push(camera.id()),
+                    Node::Container(container) => collect(container.children(), ids, depth.saturating_add(1)),
+                    Node::Panel(_) | Node::Object(_) | Node::Instance(_) | Node::Light(_) | Node::Drilling(_) => {}
+                }
+            }
+        }
+
+        if let Some(camera) = self.camera(id) {
+            return Some(vec![camera.id()]);
+        }
+        let container = self.container(id)?;
+        let mut ids = Vec::new();
+        collect(container.children(), &mut ids, 0);
+        Some(ids)
+    }
+
     /// The parent-frame position of the node's local zero, the point its content is written around.
     ///
     /// The origin is implicit in [`Placement::translation`]: it is not a separately stored field.
@@ -506,14 +534,14 @@ impl Project {
         self.properties(id).and_then(Properties::prototype_kind)
     }
 
-    /// Whether the frame leaves the node out because the camera at `eye` stands on its outer side
-    /// (U175).
+    /// Whether a cutaway flag fires for a frame with the camera at `eye` (U175).
     ///
     /// Only a node with the saved cutaway flag can be cut: its own local `+Z` is its outer side,
     /// and a camera eye carried into the node's frame answers true when its local z lies above the
     /// node's own box's maximum z — beyond the outer face of a wall panel or of a wall group. A node
     /// without the flag, without a box or seen from the room side answers false, so the frame follows
-    /// the active camera with no document write.
+    /// the camera with no document write. The viewport omits the node's branch; the final render
+    /// keeps it and marks its drawables hidden from its camera rays alone (U211).
     pub fn cutaway_omits(&self, id: Id, eye: DVec3) -> bool {
         if !self.cutaway(id) {
             return false;
@@ -835,6 +863,16 @@ impl Project {
         match self.node(id)? {
             Node::Panel(panel) => panel.render_material(),
             Node::Object(object) => object.render_material(),
+            Node::Camera(_) | Node::Light(_) | Node::Instance(_) | Node::Drilling(_) | Node::Container(_) => None,
+        }
+    }
+
+    /// The render appearance a node wears: a base and an optional finish, when it is a panel or an
+    /// object that names one (N45).
+    pub fn node_render_appearance(&self, id: Id) -> Option<crate::Appearance> {
+        match self.node(id)? {
+            Node::Panel(panel) => panel.render_appearance(),
+            Node::Object(object) => object.render_appearance(),
             Node::Camera(_) | Node::Light(_) | Node::Instance(_) | Node::Drilling(_) | Node::Container(_) => None,
         }
     }

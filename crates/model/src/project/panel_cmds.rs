@@ -77,33 +77,104 @@ impl Project {
         if panel.bevel_violation(nominal_size, &geometry)?.is_some() {
             return Err(ProjectError::BevelRemovesBody { panel: id });
         }
-        if let Some(bend) = panel.bend() {
-            bend.shape(nominal_size.length()).map_err(|error| ProjectError::Bend { panel: id, error })?;
+        if panel.bend().is_some() {
+            return Err(ProjectError::BendDefinesSize { id });
         }
         Ok(())
     }
 
-    /// Checks whether a panel can take this bend record, or none to stay flat.
+    /// Adds a straight panel with a bend operation applied in one revision.
     ///
-    /// The panel's nominal length is the developed length, so the record is checked against it:
-    /// an arc that leaves no second straight run or a sagitta deeper than a semicircle refuses
-    /// with the panel and the bend error named (ADR 0346).
-    pub fn validate_panel_bend(&self, id: Id, bend: Option<PanelBend>) -> Result<(), ProjectError> {
-        let panel = self.panel(id).ok_or(ProjectError::PanelNotFound { id })?;
-        if let Some(bend) = bend {
-            bend.shape(panel.nominal_size().length()).map_err(|error| ProjectError::Bend { panel: id, error })?;
+    /// The developed size follows the form; the panel is born with class `10.16` bent-panel so the
+    /// order package counts it as the shop-made bent part K3 names.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_panel_with_bend(
+        &mut self,
+        parent: Id,
+        name: impl Into<String>,
+        form: BentForm,
+        material: Option<ItemId>,
+        last_known_thickness: Length,
+        placement: Placement,
+    ) -> Result<Id, ProjectError> {
+        if !self.is_container(parent) {
+            return Err(ProjectError::ContainerNotFound { id: parent });
         }
+        let nominal_size = form.nominal_size().map_err(|error| ProjectError::Bend { panel: parent, error })?;
+        let next_revision = self.next_revision()?;
+        let id = self.allocate_id()?;
+        let mut panel = Panel::new(id, name, nominal_size, material, last_known_thickness, placement)?;
+        panel.apply_bend(form).map_err(|error| match error {
+            PanelError::Bend(error) => ProjectError::Bend { panel: id, error },
+            other => ProjectError::Panel(other),
+        })?;
+        if let Some(class) = ClassCode::from_code(101_600) {
+            panel.set_property(SYSTEM_CLASS, PropertyValue::class(class))?;
+        }
+        if self.attach(parent, None, Node::Panel(panel)).is_none() {
+            return Err(ProjectError::ContainerNotFound { id: parent });
+        }
+        self.revision = next_revision;
+        Ok(id)
+    }
+
+    /// Checks a panel's new bend form against the document's limits.
+    pub fn validate_panel_bend(&self, id: Id, form: BentForm) -> Result<(), ProjectError> {
+        let panel = self.panel(id).ok_or(ProjectError::PanelNotFound { id })?;
+        form.shape().map_err(|error| ProjectError::Bend { panel: id, error })?;
+        let mut candidate = panel.clone();
+        candidate.apply_bend(form).map_err(|error| match error {
+            PanelError::Bend(error) => ProjectError::Bend { panel: id, error },
+            other => ProjectError::Panel(other),
+        })?;
+        validate_panel_banding(&candidate)?;
+        let geometry = candidate.geometry_with_fallbacks()?;
+        validate_panel_machining(&candidate, &geometry)?;
         Ok(())
     }
 
-    /// Sets or clears the bend on a panel and bumps the revision once.
-    pub fn set_panel_bend(&mut self, id: Id, bend: Option<PanelBend>) -> Result<Revision, ProjectError> {
-        self.validate_panel_bend(id, bend)?;
+    /// Applies or replaces a panel's bend operation and bumps the revision once.
+    ///
+    /// The panel keeps its outline, material, banding, machining and properties; its developed size
+    /// follows the form and its class becomes the bent-panel class `10.16` in the same revision.
+    pub fn set_panel_bend(&mut self, id: Id, form: BentForm) -> Result<Revision, ProjectError> {
+        self.validate_panel_bend(id, form)?;
         let next_revision = self.next_revision()?;
         let Some((_depth, panel)) = self.panel_mut(id) else {
             return Err(ProjectError::PanelNotFound { id });
         };
-        panel.set_bend(bend);
+        panel.apply_bend(form).map_err(|error| match error {
+            PanelError::Bend(error) => ProjectError::Bend { panel: id, error },
+            other => ProjectError::Panel(other),
+        })?;
+        if let Some(class) = ClassCode::from_code(101_600) {
+            let _ = panel.set_property(SYSTEM_CLASS, PropertyValue::class(class));
+        }
+        self.revision = next_revision;
+        Ok(next_revision)
+    }
+
+    /// Removes a panel's bend operation and bumps the revision once.
+    ///
+    /// The developed panel stays as a straight board of the same size; a class that only named the
+    /// bent panel is cleared with it.
+    pub fn clear_panel_bend(&mut self, id: Id) -> Result<Revision, ProjectError> {
+        if self.panel(id).is_none() {
+            return Err(ProjectError::PanelNotFound { id });
+        }
+        if self.panel(id).and_then(Panel::bend).is_none() {
+            return Err(ProjectError::NoBendOnPanel { id });
+        }
+        let next_revision = self.next_revision()?;
+        let Some((_depth, panel)) = self.panel_mut(id) else {
+            return Err(ProjectError::PanelNotFound { id });
+        };
+        panel.remove_bend();
+        if let Some(class) = ClassCode::from_code(101_600)
+            && panel.properties().get(SYSTEM_CLASS) == Some(&PropertyValue::class(class))
+        {
+            panel.clear_property(SYSTEM_CLASS);
+        }
         self.revision = next_revision;
         Ok(next_revision)
     }
@@ -204,9 +275,6 @@ impl Project {
         candidate.set_outline(PanelOutline::Contour { contour: anchored });
         candidate.validate_bevels()?;
         candidate.validate_profiles()?;
-        if let Some(bend) = panel.bend() {
-            bend.shape(candidate.nominal_size().length()).map_err(|error| ProjectError::Bend { panel: id, error })?;
-        }
         Ok(())
     }
 
@@ -829,6 +897,78 @@ impl Project {
         Ok(())
     }
 
+    /// Cuts a panel by a closed contour in one face-anchored cutout record and bumps the revision
+    /// once (H4, ADR 0365).
+    ///
+    /// The path is in nominal panel-local coordinates, the same frame a cutout stores. An open or
+    /// self-crossing chain is a named [`ProjectError::CutoutPath`], a cutout that reaches no material
+    /// or leaves the core a [`ProjectError::CutoutOutsidePanel`], and a cutout that overlaps an
+    /// existing one a [`ProjectError::CutoutOverlap`]; the same validation runs as `panel.machining.add`.
+    pub fn cut_panel_by_contour(
+        &mut self,
+        panel: Id,
+        anchor: MachiningAnchor,
+        depth: CutoutDepth,
+        contour: &Path,
+    ) -> Result<MachiningId, ProjectError> {
+        let ring = contour.to_contour()?;
+        self.add_machining(panel, anchor, MachiningParams::Cutout(Cutout::new(CutoutShape::Contour(ring), depth)))
+    }
+
+    /// Checks a cutout a mounted contact cutline would write on `panel` without changing the
+    /// document. `existing` is the derived record a slide or turn updates, excluded from the
+    /// overlap and core checks (H4, ADR 0365).
+    pub(crate) fn validate_derived_cutout(
+        &self,
+        panel: Id,
+        existing: Option<MachiningId>,
+        anchor: MachiningAnchor,
+        params: &MachiningParams,
+    ) -> Result<(), ProjectError> {
+        let panel_node = self.panel(panel).ok_or(ProjectError::PanelNotFound { id: panel })?;
+        match existing.filter(|id| panel_node.machining_by_id(*id).is_some()) {
+            Some(id) => self.validate_machining_update(panel, id, anchor, params),
+            None => self.validate_machining(panel, anchor, params),
+        }
+    }
+
+    /// Writes a validated derived cutout on a host panel without bumping the revision, so the
+    /// enclosing attach, slide, turn or detach spends one undo entry.
+    pub(crate) fn write_derived_cutout(
+        &mut self,
+        panel: Id,
+        existing: Option<MachiningId>,
+        id: Id,
+        anchor: MachiningAnchor,
+        params: MachiningParams,
+    ) -> Result<MachiningId, ProjectError> {
+        let has_existing =
+            existing.is_some_and(|id| self.panel(panel).is_some_and(|p| p.machining_by_id(id).is_some()));
+        let Some((_depth, panel_node)) = self.panel_mut(panel) else {
+            return Err(ProjectError::PanelNotFound { id: panel });
+        };
+        if let Some(existing) = existing.filter(|_| has_existing)
+            && let Some((index, _)) = panel_node.machining_at(existing)
+        {
+            panel_node.replace_machining_at(index, Machining::new(existing, anchor, params));
+            return Ok(existing);
+        }
+        let machining = MachiningId::from_id(id);
+        panel_node.push_machining(Machining::new(machining, anchor, params));
+        Ok(machining)
+    }
+
+    /// Removes a derived cutout record from its host panel without bumping the revision; a missing
+    /// panel or record is a no-op, because the enclosing command is already taking the link away.
+    pub(crate) fn remove_derived_cutout(&mut self, panel: Id, machining: MachiningId) {
+        let Some((_depth, panel_node)) = self.panel_mut(panel) else {
+            return;
+        };
+        if let Some((index, _)) = panel_node.machining_at(machining) {
+            panel_node.remove_machining_at(index);
+        }
+    }
+
     /// Adds a face-anchored cutout and bumps the revision once.
     ///
     /// This is the one-operation shorthand over [`Project::add_machining`]: it builds
@@ -1036,76 +1176,6 @@ impl Project {
         }
         self.revision = next_revision;
         Ok(id)
-    }
-
-    /// Adds a new ordinary group under `parent` holding `drafts` panels, in one revision (U176).
-    ///
-    /// The group is a plain container at `placement`; every panel is validated before the tree
-    /// moves or an id is allocated, so a refused draft leaves the document, its revision and the id
-    /// counter untouched. One command's shell is one revision and one undo entry. Returns the
-    /// group's id and the panels' ids in draft order.
-    pub fn add_group_with_panels(
-        &mut self,
-        parent: Id,
-        name: impl Into<String>,
-        placement: Placement,
-        drafts: &[PanelDraft],
-    ) -> Result<(Id, Vec<Id>), ProjectError> {
-        let Some((depth, _)) = self.container_with_depth(parent) else {
-            return Err(ProjectError::ContainerNotFound { id: parent });
-        };
-        let needed = if drafts.is_empty() { 1 } else { 2 };
-        if depth.saturating_add(needed) > Self::MAX_ASSEMBLY_DEPTH {
-            return Err(ProjectError::TooDeep { max: Self::MAX_ASSEMBLY_DEPTH });
-        }
-        let name = name.into();
-        let probe = Id::new(1).ok_or(ProjectError::IdSpaceExhausted)?;
-        for draft in drafts {
-            let mut panel = Panel::new(
-                probe,
-                draft.name.clone(),
-                draft.nominal_size,
-                draft.material,
-                draft.thickness,
-                draft.placement,
-            )?;
-            panel.set_kind(draft.kind);
-            if draft.cutaway {
-                panel.set_property(SYSTEM_CUTAWAY, PropertyValue::bool(true))?;
-            }
-        }
-        let next_revision = self.next_revision()?;
-        let count = u64::try_from(drafts.len()).map_err(|_| ProjectError::IdSpaceExhausted)?.saturating_add(1);
-        let ids = self.allocate_ids(count)?;
-        let Some((&group_id, panel_ids)) = ids.split_first() else {
-            return Err(ProjectError::IdSpaceExhausted);
-        };
-        let group = Container::new(group_id, name, placement, Vec::new());
-        if self.attach(parent, None, Node::Container(group)).is_none() {
-            return Err(ProjectError::ContainerNotFound { id: parent });
-        }
-        let mut added = Vec::with_capacity(panel_ids.len());
-        for (id, draft) in panel_ids.iter().copied().zip(drafts) {
-            let mut panel = Panel::new(
-                id,
-                draft.name.clone(),
-                draft.nominal_size,
-                draft.material,
-                draft.thickness,
-                draft.placement,
-            )?;
-            panel.set_kind(draft.kind);
-            panel.set_render_material(draft.render_material);
-            if draft.cutaway {
-                panel.set_property(SYSTEM_CUTAWAY, PropertyValue::bool(true))?;
-            }
-            if self.attach(group_id, None, Node::Panel(panel)).is_none() {
-                return Err(ProjectError::ContainerNotFound { id: group_id });
-            }
-            added.push(id);
-        }
-        self.revision = next_revision;
-        Ok((group_id, added))
     }
 
     /// Adds a panel with the outline a tool measured, in one revision.

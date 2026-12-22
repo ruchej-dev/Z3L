@@ -15,8 +15,8 @@ use mesh::{CacheOwner, EvaluationCache, PanelEval};
 #[cfg(test)]
 use model::LightSpec;
 use model::{
-    CameraProjection, Container, Envelope, Id, LightKind, MaterialRef, Node, NodeQuery, Panel, Placement, Project,
-    StructuralKind,
+    ArrayMode, ArrayRecord, CameraProjection, Container, Envelope, Id, LightKind, MaterialRef, Node, NodeQuery, Panel,
+    Placement, Project, StructuralKind,
 };
 // The demonstration fixture is the only caller of these: a test build evaluates the same document
 // a maker builds, and nothing else in the shell creates cutouts, bands or a named panel size.
@@ -36,12 +36,21 @@ use scene::{
 use std::f64::consts::FRAC_PI_2;
 use ui::ViewFlags;
 #[cfg(test)]
+use ui::settings::DEFAULT_CAMERA_SIZE_MM;
+#[cfg(test)]
 use units::Length;
 
-/// A panel's surface colour, taken in tree order, in linear RGB: v1 has no per-panel material
-/// colour and the three tones keep neighbouring parts readable.
+/// A panel's fallback surface colour, in linear RGB: three tones that keep neighbouring parts
+/// readable when no render material is assigned. The tone is chosen from the panel's stable node id,
+/// never its position in the tree, so an array or a deletion cannot repaint an unrelated panel (U225).
 pub(crate) const PANEL_COLORS: [[f32; 4]; 3] =
     [[0.62, 0.42, 0.22, 1.0], [0.50, 0.34, 0.20, 1.0], [0.45, 0.47, 0.50, 1.0]];
+
+/// The placeholder tone a panel with no render material draws in, chosen from its stable id.
+fn placeholder_color(id: Id) -> [f32; 4] {
+    let index = usize::try_from(id.get()).unwrap_or(0) % PANEL_COLORS.len();
+    PANEL_COLORS.get(index).copied().unwrap_or(PANEL_COLORS[0])
+}
 
 /// A common debug colour for every band on a panel.
 pub(crate) const EDGE_BAND_COLOR: [f32; 4] = [0.18, 0.20, 0.24, 1.0];
@@ -127,7 +136,9 @@ impl<'a> FrameMaterials<'a> {
         let [red, green, blue] = base.colour();
         // The gloss a finish stores becomes the width the tracer reads here, once (ADR 0243).
         let coat = composition.coat().map_or(scene::Coat::NONE, |coat| {
-            scene::Coat::glossed(coat.weight(), coat.gloss(), coat.ior()).tinted(coat.tint())
+            scene::Coat::glossed(coat.weight(), coat.gloss(), coat.ior())
+                .tinted(coat.tint())
+                .with_anisotropy(coat.anisotropy())
         });
         Ok(Some(Paint {
             color: [red, green, blue, 1.0],
@@ -144,6 +155,10 @@ impl<'a> FrameMaterials<'a> {
                 sheen_roughness: base.sheen_roughness(),
                 sheen_tint: base.sheen_tint(),
                 bump: base.bump(),
+                subsurface: base.subsurface(),
+                subsurface_radius_mm: base.subsurface_radius().millimetres_f64() as f32,
+                anisotropy: base.anisotropy(),
+                dispersion: base.dispersion(),
                 roughness_noise: base.roughness_noise().map(|noise| scene::RoughnessNoise {
                     pattern: match noise.pattern() {
                         materials::RoughnessPattern::Fine => scene::RoughnessPattern::Fine,
@@ -486,7 +501,8 @@ pub fn check_geometry(session: &Session) -> Result<GeometryCheck, String> {
     let mut decors = Decors::new();
     let materials = FrameMaterials::new(session.materials(), None, &mut decors);
     let flags = ViewFlags::default();
-    let mut evaluation = Evaluation::new(&mut cache, &mut kernel, session, &flags, None, None, materials);
+    let mut evaluation =
+        Evaluation::new(&mut cache, &mut kernel, session, &flags, None, Cutaway::view(None), materials, None);
     let root_world = Placement::compose(Placement::IDENTITY, session.project().root().placement()).map_err(describe)?;
     let mut checked = 0_usize;
     for child in session.project().root().children() {
@@ -541,6 +557,7 @@ pub fn demo_session() -> Result<Session, String> {
     project.validate().map_err(describe)?;
     Ok(Session::with_directory(project, default_catalog()?)
         .with_contact(contact_engine())
+        .with_shapes(crate::contact_shapes::contact_shapes_engine())
         .with_mesh_boolean(crate::mesh_boolean::mesh_boolean_engine()))
 }
 
@@ -605,6 +622,7 @@ pub fn empty_session_with(directory: impl Into<std::sync::Arc<catalog::Catalogue
     let project = Project::new(root).map_err(describe)?;
     Ok(Session::with_directory(project, directory)
         .with_contact(contact_engine())
+        .with_shapes(crate::contact_shapes::contact_shapes_engine())
         .with_mesh_boolean(crate::mesh_boolean::mesh_boolean_engine()))
 }
 
@@ -659,14 +677,16 @@ pub fn evaluate(
     // the library is the session's and the decors a frame decodes belong to whoever builds it.
     let mut decors = Decors::new();
     let materials = FrameMaterials::new(session.materials(), None, &mut decors);
-    evaluate_with(cache, kernel, session, flags, open_product, materials)
+    evaluate_with(cache, kernel, session, flags, open_product, materials, Some(DEFAULT_CAMERA_SIZE_MM))
 }
 
 /// Evaluates the scene with the workshop's pictures, so a board wears its decor (Y7).
 ///
 /// This is [`evaluate`] with `materials` in hand: the shell passes the folder a record's picture
 /// lives in and the cache the frame keeps it under. Everything else — the tree walk, the cache, the
-/// bounds — is the same one path.
+/// bounds — is the same one path. `camera_size_mm` is the camera figure's fixed world size; `None`
+/// hides the camera entirely, which is what the final render does (U212). An authored camera whose
+/// eye is the active camera is omitted because the frame looks through it.
 pub fn evaluate_with(
     cache: &mut EvaluationCache,
     kernel: &mut TruckKernel,
@@ -674,9 +694,28 @@ pub fn evaluate_with(
     flags: &ViewFlags,
     open_product: Option<Id>,
     materials: FrameMaterials<'_>,
+    camera_size_mm: Option<f32>,
 ) -> Result<EvaluatedScene, String> {
     let eye = active_camera_eye(session.project());
-    evaluate_eye(cache, kernel, session, flags, open_product, eye, materials)
+    evaluate_eye(cache, kernel, session, flags, open_product, Cutaway::view(eye), materials, camera_size_mm)
+}
+
+/// Evaluates the first frame of a document before any view has chosen its camera (U212).
+///
+/// The cutaway rule still reads the active camera eye, as [`evaluate_with`] does, but every
+/// authored camera figure is drawn: the initial viewport is a free view and should show the
+/// cameras it holds.
+pub fn evaluate_initial_with(
+    cache: &mut EvaluationCache,
+    kernel: &mut TruckKernel,
+    session: &Session,
+    flags: &ViewFlags,
+    open_product: Option<Id>,
+    materials: FrameMaterials<'_>,
+    camera_size_mm: Option<f32>,
+) -> Result<EvaluatedScene, String> {
+    let eye = active_camera_eye(session.project());
+    evaluate_eye(cache, kernel, session, flags, open_product, Cutaway::initial(eye), materials, camera_size_mm)
 }
 
 /// Evaluates the scene with a view's own eye for the cutaway rule (U184).
@@ -684,6 +723,7 @@ pub fn evaluate_with(
 /// A viewport leaf looks through its own or an authored camera and cuts a saved wall from that leaf's
 /// eye; the final render and the headless commands keep the document's active camera through
 /// [`evaluate_with`].
+#[allow(clippy::too_many_arguments, reason = "one evaluation's view, materials and camera figure")]
 pub fn evaluate_view_with(
     cache: &mut EvaluationCache,
     kernel: &mut TruckKernel,
@@ -692,24 +732,49 @@ pub fn evaluate_view_with(
     open_product: Option<Id>,
     eye: DVec3,
     materials: FrameMaterials<'_>,
+    camera_size_mm: Option<f32>,
 ) -> Result<EvaluatedScene, String> {
-    evaluate_eye(cache, kernel, session, flags, open_product, Some(eye), materials)
+    evaluate_eye(cache, kernel, session, flags, open_product, Cutaway::view(Some(eye)), materials, camera_size_mm)
 }
 
-/// The one evaluation path with the cutaway eye resolved by its caller.
+/// Evaluates the frame the final render traces (U211).
+///
+/// The viewport's rule omits a marked branch from the frame while the camera stands on its outer
+/// side; the render's rule keeps every face in the BVH so shadows and secondary bounces meet the
+/// solid room, and marks the branches whose faces only a camera ray passes through. The camera
+/// figure itself is not part of the picture: `camera_size_mm` is `None` here, so the tracer never
+/// sees the camera (U212).
+#[allow(clippy::too_many_arguments, reason = "one evaluation's session, flags, materials and camera figure")]
+pub fn evaluate_render_with(
+    cache: &mut EvaluationCache,
+    kernel: &mut TruckKernel,
+    session: &Session,
+    flags: &ViewFlags,
+    open_product: Option<Id>,
+    materials: FrameMaterials<'_>,
+    camera_size_mm: Option<f32>,
+) -> Result<EvaluatedScene, String> {
+    let eye = active_camera_eye(session.project());
+    evaluate_eye(cache, kernel, session, flags, open_product, Cutaway::render(eye), materials, camera_size_mm)
+}
+
+/// The one evaluation path with the cutaway rule and its eye resolved by its caller.
+#[allow(clippy::too_many_arguments, reason = "one evaluation's cache, session, flags, materials and camera figure")]
 fn evaluate_eye(
     cache: &mut EvaluationCache,
     kernel: &mut TruckKernel,
     session: &Session,
     flags: &ViewFlags,
     open_product: Option<Id>,
-    camera_eye: Option<DVec3>,
+    cutaway: Cutaway,
     materials: FrameMaterials<'_>,
+    camera_size_mm: Option<f32>,
 ) -> Result<EvaluatedScene, String> {
     let project = session.project();
     let root_world = Placement::compose(Placement::IDENTITY, project.root().placement()).map_err(describe)?;
     cache.start();
-    let mut evaluation = Evaluation::new(cache, kernel, session, flags, open_product, camera_eye, materials);
+    let mut evaluation =
+        Evaluation::new(cache, kernel, session, flags, open_product, cutaway, materials, camera_size_mm);
     let mut scene_bounds = Bounds::empty();
     for child in project.root().children() {
         scene_bounds.include_bounds(evaluation.collect(std::slice::from_ref(child), root_world));
@@ -717,6 +782,10 @@ fn evaluate_eye(
     // The fasteners a panel's rows place have no node of their own, so they are drawn after the tree
     // and under the panel that owns them (U134).
     scene_bounds.include_bounds(evaluation.collect_fastening());
+    let marked = std::mem::take(&mut evaluation.cutaway_marked);
+    for drawable in &mut evaluation.frame.drawables {
+        drawable.hidden_from_camera = inherits_mark(project, drawable.id, &marked);
+    }
     let Evaluation { cache, frame, levels, failures, .. } = evaluation;
     cache.finish();
     let mut frame = frame;
@@ -1085,18 +1154,9 @@ fn recognize_portal(drawables: &[Drawable], light: &AreaLight) -> Option<Portal>
             end = end.saturating_add(1);
         }
         if let Some(group) = rects.get(start..end)
-            && let Some((u0, u1, v0, v1)) = aperture_of(group, hw, hh)
+            && let Some(portal) = portal_from_group(group, &basis, base.depth, light_area)
         {
-            let center = origin + ew * ((u0 + u1) * 0.5) + eh * ((v0 + v1) * 0.5) + normal * base.depth;
-            let portal =
-                Portal { origin: center, half_width: ew * ((u1 - u0) * 0.5), half_height: eh * ((v1 - v0) * 0.5) };
-            if portal.origin.is_finite()
-                && portal.half_width.is_finite()
-                && portal.half_height.is_finite()
-                && portal.area_mm2() >= light_area * PORTAL_MIN_SHARE
-            {
-                return Some(portal);
-            }
+            return Some(portal);
         }
         start = end.max(start.saturating_add(1));
     }
@@ -1147,12 +1207,27 @@ fn sort_coordinates(values: &mut Vec<f64>) {
     values.dedup_by(|a, b| (*a - *b).abs() <= 1.0e-6);
 }
 
-/// The largest strictly enclosed empty rectangle in one occluding plane, in light-local `u,v`.
+/// The occluders projected into one light's frame, compressed to the cells their own edges make.
 ///
-/// Coordinates are compressed from the occluders' own edges, so the rectangle follows the geometry
-/// exactly rather than a sampling grid; the four edges must lie inside the light's face, which is
-/// what distinguishes a window opening from the empty space beside a panel.
-fn aperture_of(rects: &[PortalRect], hw: f64, hh: f64) -> Option<(f64, f64, f64, f64)> {
+/// The grid is shared by the aperture mesh (Y42) and the inscribed-rectangle fallback (Y24), so both
+/// read one occupancy of the same plane instead of two approximations of it.
+struct ApertureGrid {
+    xs: Vec<f64>,
+    ys: Vec<f64>,
+    occupied: Vec<bool>,
+    columns: usize,
+    rows: usize,
+}
+
+impl ApertureGrid {
+    /// Whether the cell at `row`, `column` is covered by an occluder.
+    fn is_occupied(&self, row: usize, column: usize) -> bool {
+        self.occupied.get(row.saturating_mul(self.columns).saturating_add(column)).copied().unwrap_or(true)
+    }
+}
+
+/// Builds the compressed coordinate grid and marks the cells the occluders cover.
+fn aperture_grid(rects: &[PortalRect], hw: f64, hh: f64) -> Option<ApertureGrid> {
     let mut xs = vec![-hw, hw];
     let mut ys = vec![-hh, hh];
     for rect in rects {
@@ -1185,6 +1260,147 @@ fn aperture_of(rects: &[PortalRect], hw: f64, hh: f64) -> Option<(f64, f64, f64,
             }
         }
     }
+    Some(ApertureGrid { xs, ys, occupied, columns, rows })
+}
+
+/// The portal of one occluding plane: the triangulated aperture when it fits the cap, otherwise the
+/// inscribed rectangle (Y42).
+fn portal_from_group(group: &[PortalRect], basis: &PortalBasis, depth: f64, light_area: f64) -> Option<Portal> {
+    if let Some(portal) = triangulated_portal(group, basis, depth) {
+        if portal.area_mm2() >= light_area * PORTAL_MIN_SHARE {
+            return Some(portal);
+        }
+        return None;
+    }
+    let (u0, u1, v0, v1) = aperture_of(group, basis.hw, basis.hh)?;
+    let center = basis.origin + basis.ew * ((u0 + u1) * 0.5) + basis.eh * ((v0 + v1) * 0.5) + basis.normal * depth;
+    let portal = Portal::rectangle(center, basis.ew * ((u1 - u0) * 0.5), basis.eh * ((v1 - v0) * 0.5));
+    if portal.origin.is_finite()
+        && portal.half_width.is_finite()
+        && portal.half_height.is_finite()
+        && portal.area_mm2() >= light_area * PORTAL_MIN_SHARE
+    {
+        Some(portal)
+    } else {
+        None
+    }
+}
+
+/// The aperture as a triangle mesh on the occluding plane, or `None` when it has no enclosed cells
+/// or its rectangles need more triangles than [`scene::MAX_PORTAL_TRIANGLES`] (Y42).
+fn triangulated_portal(group: &[PortalRect], basis: &PortalBasis, depth: f64) -> Option<Portal> {
+    let grid = aperture_grid(group, basis.hw, basis.hh)?;
+    let cells = grid.columns.checked_mul(grid.rows)?;
+    let mut exterior = vec![false; cells];
+    let mut stack: Vec<(usize, usize)> = Vec::new();
+    let seed = |row: usize, column: usize, exterior: &mut Vec<bool>, stack: &mut Vec<(usize, usize)>| {
+        if grid.is_occupied(row, column) {
+            return;
+        }
+        let index = row.saturating_mul(grid.columns).saturating_add(column);
+        if let Some(cell) = exterior.get_mut(index)
+            && !*cell
+        {
+            *cell = true;
+            stack.push((row, column));
+        }
+    };
+    for column in 0..grid.columns {
+        seed(0, column, &mut exterior, &mut stack);
+        seed(grid.rows.saturating_sub(1), column, &mut exterior, &mut stack);
+    }
+    for row in 0..grid.rows {
+        seed(row, 0, &mut exterior, &mut stack);
+        seed(row, grid.columns.saturating_sub(1), &mut exterior, &mut stack);
+    }
+    while let Some((row, column)) = stack.pop() {
+        let neighbours = [
+            (row.wrapping_sub(1), column),
+            (row.saturating_add(1), column),
+            (row, column.wrapping_sub(1)),
+            (row, column.saturating_add(1)),
+        ];
+        for (next_row, next_column) in neighbours {
+            if next_row >= grid.rows || next_column >= grid.columns {
+                continue;
+            }
+            seed(next_row, next_column, &mut exterior, &mut stack);
+        }
+    }
+    let mut covered = vec![false; cells];
+    let mut rectangles: Vec<(f64, f64, f64, f64)> = Vec::new();
+    let is_aperture = |row: usize, column: usize, covered: &[bool]| -> bool {
+        if grid.is_occupied(row, column) {
+            return false;
+        }
+        let index = row.saturating_mul(grid.columns).saturating_add(column);
+        !exterior.get(index).copied().unwrap_or(true) && !covered.get(index).copied().unwrap_or(true)
+    };
+    for row in 0..grid.rows {
+        for column in 0..grid.columns {
+            if !is_aperture(row, column, &covered) {
+                continue;
+            }
+            let mut right = column.saturating_add(1);
+            while right < grid.columns && is_aperture(row, right, &covered) {
+                right = right.saturating_add(1);
+            }
+            let mut bottom = row.saturating_add(1);
+            while bottom < grid.rows && (column..right).all(|c| is_aperture(bottom, c, &covered)) {
+                bottom = bottom.saturating_add(1);
+            }
+            for mark_row in row..bottom {
+                for mark_column in column..right {
+                    if let Some(cell) =
+                        covered.get_mut(mark_row.saturating_mul(grid.columns).saturating_add(mark_column))
+                    {
+                        *cell = true;
+                    }
+                }
+            }
+            let u0 = *grid.xs.get(column)?;
+            let u1 = *grid.xs.get(right)?;
+            let v0 = *grid.ys.get(row)?;
+            let v1 = *grid.ys.get(bottom)?;
+            if u1 > u0 && v1 > v0 {
+                rectangles.push((u0, u1, v0, v1));
+            }
+        }
+    }
+    if rectangles.is_empty() || rectangles.len().saturating_mul(2) > scene::MAX_PORTAL_TRIANGLES {
+        return None;
+    }
+    let mut triangles: Vec<scene::PortalTriangle> = Vec::with_capacity(rectangles.len().saturating_mul(2));
+    let (mut min_u, mut max_u, mut min_v, mut max_v) =
+        (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
+    let plane = |u: f64, v: f64| -> DVec3 { basis.origin + basis.ew * u + basis.eh * v + basis.normal * depth };
+    for (u0, u1, v0, v1) in rectangles {
+        min_u = min_u.min(u0);
+        max_u = max_u.max(u1);
+        min_v = min_v.min(v0);
+        max_v = max_v.max(v1);
+        let corners = [plane(u0, v0), plane(u0, v1), plane(u1, v1), plane(u1, v0)];
+        triangles.push(scene::PortalTriangle::new(corners[0], corners[1], corners[2]));
+        triangles.push(scene::PortalTriangle::new(corners[0], corners[2], corners[3]));
+    }
+    if !(min_u.is_finite() && max_u.is_finite() && min_v.is_finite() && max_v.is_finite()) {
+        return None;
+    }
+    let origin = plane((min_u + max_u) * 0.5, (min_v + max_v) * 0.5);
+    let half_width = basis.ew * ((max_u - min_u) * 0.5);
+    let half_height = basis.eh * ((max_v - min_v) * 0.5);
+    Portal::with_triangles(origin, half_width, half_height, &triangles)
+}
+
+/// The largest strictly enclosed empty rectangle in one occluding plane, in light-local `u,v`.
+///
+/// Coordinates are compressed from the occluders' own edges, so the rectangle follows the geometry
+/// exactly rather than a sampling grid; the four edges must lie inside the light's face, which is
+/// what distinguishes a window opening from the empty space beside a panel. It is the fallback when
+/// the aperture cannot be triangulated (Y42).
+fn aperture_of(rects: &[PortalRect], hw: f64, hh: f64) -> Option<(f64, f64, f64, f64)> {
+    let grid = aperture_grid(rects, hw, hh)?;
+    let ApertureGrid { xs, ys, occupied, columns, rows } = grid;
     let mut heights = vec![0usize; columns];
     let mut best = (0usize, 0usize, 0usize, 0usize);
     let mut best_area = 0usize;
@@ -1334,6 +1550,27 @@ fn box_mesh(min: DVec3, max: DVec3) -> MeshData {
 /// The box is the eight corners of the cached local box turned once, so this costs nothing per
 /// vertex (X56). A frame's own extent is what *Frame all* reads and what a view culls by; the
 /// ground shadow is cast by the light from the geometry itself and needs no box (X62).
+/// Maps every node id in a source subtree to its counterpart in a linked member clone (U226).
+///
+/// Members are copied from the source in tree order, so the two trees have the same shape; a pair
+/// that no longer lines up still maps its root and leaves deeper drawables on the member id.
+fn pair_node_ids(source: &Node, member: &Node, ids: &mut std::collections::BTreeMap<Id, Id>) {
+    ids.insert(source.id(), member.id());
+    if let (Node::Container(source), Node::Container(member)) = (source, member) {
+        for (source, member) in source.children().iter().zip(member.children()) {
+            pair_node_ids(source, member, ids);
+        }
+    }
+}
+
+/// The same world box moved by one rigid instance transform.
+fn transform_bounds(bounds: Bounds, transform: DMat4) -> Bounds {
+    match bounds.extent {
+        Some(extent) => Bounds { extent: Some(extent.transformed_by(transform)) },
+        None => Bounds::empty(),
+    }
+}
+
 fn include_body(bounds: &mut Bounds, local: Option<Aabb>, transform: DMat4) {
     if let Some(local) = local {
         bounds.include_aabb(local, transform);
@@ -1373,6 +1610,70 @@ fn bore_wire(start: f64, end: f64, radius: f64) -> Vec<Vec<DVec3>> {
     chains
 }
 
+/// What a saved cutaway flag does to a frame.
+///
+/// The viewport omits its branch while the camera stands outside it (U175); the final render keeps
+/// every face and marks the branch for the camera ray alone, so shadows and secondary bounces still
+/// meet the solid shell (U211).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CutawayRule {
+    /// The viewport's own eye.
+    View,
+    /// The final render's frame.
+    Render,
+}
+
+/// One evaluation's cutaway rule and the world eye it answers with.
+///
+/// The two are one value because a rule without its eye says nothing: the viewport omits a branch
+/// from its own leaf's eye (U184), the final render from the active camera's (U211).
+#[derive(Clone, Copy)]
+struct Cutaway {
+    rule: CutawayRule,
+    eye: Option<DVec3>,
+    /// Whether an authored camera standing exactly at `eye` is the view looking through it and is
+    /// omitted from the frame, so its figure never stands in front of its own lens (U212).
+    omit_eye_camera: bool,
+}
+
+impl Cutaway {
+    /// The viewport rule read at `eye`, or no cutaway while there is no camera.
+    const fn view(eye: Option<DVec3>) -> Self {
+        Self { rule: CutawayRule::View, eye, omit_eye_camera: true }
+    }
+
+    /// The first frame before any view has chosen its camera: the same viewport cutaway rule, with
+    /// every authored camera figure drawn.
+    const fn initial(eye: Option<DVec3>) -> Self {
+        Self { rule: CutawayRule::View, eye, omit_eye_camera: false }
+    }
+
+    /// The final render's mark rule read at the active camera `eye`.
+    const fn render(eye: Option<DVec3>) -> Self {
+        Self { rule: CutawayRule::Render, eye, omit_eye_camera: true }
+    }
+
+    /// Whether `id` is a saved cutaway node this eye stands outside of.
+    fn opens(&self, project: &Project, id: Id) -> bool {
+        self.eye.is_some_and(|eye| project.cutaway_omits(id, eye))
+    }
+}
+
+/// Whether `id` or any ancestor carries a cutaway mark, which is the render's whole-subtree rule.
+///
+/// Marking rides the drawables instead of threading a parameter through every collect signature: a
+/// marked node's descendants are found by walking the tree back to the root (U211).
+fn inherits_mark(project: &Project, id: Id, marked: &[Id]) -> bool {
+    let mut node = Some(id);
+    while let Some(id) = node {
+        if marked.contains(&id) {
+            return true;
+        }
+        node = project.parent_of(id);
+    }
+    false
+}
+
 /// Mutable state shared by one scene evaluation.
 struct Evaluation<'a> {
     cache: &'a mut EvaluationCache,
@@ -1385,11 +1686,12 @@ struct Evaluation<'a> {
     resolve: &'a Resolve,
     /// The session's hidden set: a hidden node and its whole subtree are skipped.
     flags: &'a ViewFlags,
-    /// The world eye of the document's active camera, when one is active.
-    ///
-    /// The saved cutaway rule reads this eye: a wall marked with the `cutaway` property and the
-    /// camera on its outer side is left out of the frame without any document write (U175).
-    camera_eye: Option<DVec3>,
+    /// The cutaway rule and the world eye it answers with: the viewport cuts the branch from its
+    /// own leaf's eye (U175, U184), the render marks it from the active camera's (U211).
+    cutaway: Cutaway,
+    /// Render mode's marks: the nodes whose cutaway rule fired, so their drawables carry the
+    /// hidden-from-camera flag (U211).
+    cutaway_marked: Vec<Id>,
     /// The one open product, whose envelope takes the active ink, or `None` while none is open.
     open_product: Option<Id>,
     options: TessOptions,
@@ -1401,18 +1703,22 @@ struct Evaluation<'a> {
     failures: Vec<SceneFailure>,
     /// The materials every drawable is painted from (Y7).
     materials: FrameMaterials<'a>,
-    palette_index: usize,
+    /// The camera figure's fixed world size, in millimetres; `None` hides the camera (the final
+    /// render), `Some(size)` draws it depth-tested like any other object (the viewport) (U212).
+    camera_size_mm: Option<f32>,
 }
 
 impl<'a> Evaluation<'a> {
+    #[allow(clippy::too_many_arguments, reason = "one evaluation's cache, session, flags, materials and camera figure")]
     fn new(
         cache: &'a mut EvaluationCache,
         kernel: &'a mut TruckKernel,
         session: &'a Session,
         flags: &'a ViewFlags,
         open_product: Option<Id>,
-        camera_eye: Option<DVec3>,
+        cutaway: Cutaway,
         materials: FrameMaterials<'a>,
+        camera_size_mm: Option<f32>,
     ) -> Self {
         Self {
             cache,
@@ -1420,25 +1726,32 @@ impl<'a> Evaluation<'a> {
             session,
             resolve: session.instances(),
             flags,
-            camera_eye,
+            cutaway,
+            cutaway_marked: Vec::new(),
             open_product,
             options: TessOptions::default(),
             frame: SceneFrame::default(),
             levels: Vec::new(),
             failures: Vec::new(),
             materials,
-            palette_index: 0,
+            camera_size_mm,
         }
     }
 
     fn collect(&mut self, children: &[Node], parent: Placement) -> Bounds {
         let mut bounds = Bounds::empty();
         for child in children {
-            // A hidden node and a cutaway wall the camera stands outside of take their whole
-            // subtree with them, so the frame, its bounds, its contact shadows and picking all
-            // forget the branch in one place.
-            if self.flags.is_hidden(child.id()) || self.cut_away(child.id()) {
+            if self.flags.is_hidden(child.id()) {
                 continue;
+            }
+            // A cutaway wall the camera stands outside of takes its whole subtree with it in the
+            // viewport, so the frame, its bounds, its contact shadows and picking all forget the
+            // branch in one place. The render keeps the branch and marks it instead (U211).
+            if self.cut_away(child.id()) {
+                if self.cutaway.rule == CutawayRule::View {
+                    continue;
+                }
+                self.cutaway_marked.push(child.id());
             }
             match self.collect_child(child, parent) {
                 Ok(child_bounds) => bounds.include_bounds(child_bounds),
@@ -1451,9 +1764,9 @@ impl<'a> Evaluation<'a> {
         bounds
     }
 
-    /// Whether the node is a saved cutaway wall the active camera stands outside of (U175).
+    /// Whether the node is a saved cutaway wall the evaluation's eye stands outside of (U175).
     fn cut_away(&self, id: Id) -> bool {
-        self.camera_eye.is_some_and(|eye| self.session.project().cutaway_omits(id, eye))
+        self.cutaway.opens(self.session.project(), id)
     }
 
     /// Checks one subtree without skipping hidden or cutaway nodes, returning how many
@@ -1497,7 +1810,8 @@ impl<'a> Evaluation<'a> {
                 }
                 1
             }
-            Node::Drilling(_) | Node::Camera(_) | Node::Light(_) => 0,
+            Node::Drilling(_) | Node::Light(_) => 0,
+            Node::Camera(_) => 1,
         }
     }
 
@@ -1506,7 +1820,18 @@ impl<'a> Evaluation<'a> {
         Ok(match child {
             Node::Container(container) => {
                 let world = Placement::compose(parent, container.placement()).map_err(describe)?;
-                let subtree = self.collect(container.children(), world);
+                let linked = self.session.project().array_record(container.id()).filter(|record| {
+                    record.mode() == ArrayMode::Linked
+                        && self.session.project().parent_of(record.source()) == Some(container.id())
+                });
+                let subtree = if let Some(record) = linked {
+                    match self.collect_linked_array(container, world, &record)? {
+                        Some(subtree) => subtree,
+                        None => self.collect(container.children(), world),
+                    }
+                } else {
+                    self.collect(container.children(), world)
+                };
                 let subtree = match container.envelope() {
                     Some(envelope) => self.collect_product(container.id(), envelope, world, subtree)?,
                     None => subtree,
@@ -1520,8 +1845,99 @@ impl<'a> Evaluation<'a> {
             Node::Object(object) => self.collect_object(object, parent)?,
             Node::Instance(instance) => self.collect_instance(instance, parent)?,
             Node::Drilling(segment) => self.collect_drilling(segment, parent)?,
-            Node::Camera(_) | Node::Light(_) => Bounds::empty(),
+            Node::Camera(camera) => self.collect_camera(camera, parent)?,
+            Node::Light(_) => Bounds::empty(),
         })
+    }
+
+    /// Evaluates a linked array as geometry instances of its source (U226).
+    ///
+    /// The source subtree is evaluated once through the ordinary path; every other member emits
+    /// drawables, polylines, envelopes and levels cloned from the source's output with the member's
+    /// real node ids mapped onto the source ids and the member's rigid offset composed onto every
+    /// world transform. Mesh, edge, decor and emboss `Arc`s are shared with the source, so the cache
+    /// evaluates one source geometry and the frame stores instances rather than copies; copies-mode
+    /// arrays never take this path and keep independent evaluation. Returns `None` when the record
+    /// does not name a child source, letting the ordinary walk handle a damaged tree.
+    fn collect_linked_array(
+        &mut self,
+        controller: &Container,
+        world: Placement,
+        record: &ArrayRecord,
+    ) -> Result<Option<Bounds>, String> {
+        let children = controller.children();
+        let Some(source_node) = children.iter().find(|child| child.id() == record.source()) else {
+            return Ok(None);
+        };
+        let source_world = Placement::compose(world, source_node.placement()).map_err(describe)?;
+        let draw_start = self.frame.drawables.len();
+        let line_start = self.frame.polylines.len();
+        let envelope_start = self.frame.product_envelopes.len();
+        let level_start = self.levels.len();
+        let source_bounds = self.collect_child(source_node, world)?;
+        let source_drawables = self.frame.drawables.get(draw_start..).unwrap_or_default().to_vec();
+        let source_polylines = self.frame.polylines.get(line_start..).unwrap_or_default().to_vec();
+        let source_envelopes = self.frame.product_envelopes.get(envelope_start..).unwrap_or_default().to_vec();
+        let source_levels = self.levels.get(level_start..).unwrap_or_default().to_vec();
+        let source_cut = self.cut_away(source_node.id());
+        if source_cut && self.cutaway.rule != CutawayRule::View {
+            self.cutaway_marked.push(source_node.id());
+        }
+        let source_visible =
+            !self.flags.is_hidden(source_node.id()) && !(source_cut && self.cutaway.rule == CutawayRule::View);
+        if !source_visible {
+            self.frame.drawables.truncate(draw_start);
+            self.frame.polylines.truncate(line_start);
+            self.frame.product_envelopes.truncate(envelope_start);
+            self.levels.truncate(level_start);
+        }
+        let mut total = if source_visible { source_bounds } else { Bounds::empty() };
+        let source_inverse = source_world.inverse().map_err(describe)?;
+        for member in children.iter().filter(|child| child.id() != record.source()) {
+            let member_cut = self.cut_away(member.id());
+            if self.flags.is_hidden(member.id()) || (member_cut && self.cutaway.rule == CutawayRule::View) {
+                continue;
+            }
+            if member_cut {
+                self.cutaway_marked.push(member.id());
+            }
+            let member_world = Placement::compose(world, member.placement()).map_err(describe)?;
+            let delta = Placement::compose(member_world, source_inverse).map_err(describe)?;
+            let transform = DMat4::from_rotation_translation(delta.rotation(), delta.translation());
+            let mut ids = std::collections::BTreeMap::new();
+            pair_node_ids(source_node, member, &mut ids);
+            let fallback = member.id();
+            for drawable in &source_drawables {
+                let original = drawable.id;
+                let source_id = drawable.geometry_source.unwrap_or(original);
+                let mut instance = drawable.clone();
+                instance.id = ids.get(&original).copied().unwrap_or(fallback);
+                instance.world_transform = transform * drawable.world_transform;
+                instance.geometry_source = Some(source_id);
+                self.frame.push(instance);
+            }
+            for line in &source_polylines {
+                let mut instance = line.clone();
+                instance.id = ids.get(&line.id).copied().unwrap_or(fallback);
+                instance.world_transform = transform * line.world_transform;
+                self.frame.push_polyline(instance);
+            }
+            for envelope in &source_envelopes {
+                let mut instance = envelope.clone();
+                instance.id = ids.get(&envelope.id).copied().unwrap_or(fallback);
+                instance.world_transform = transform * envelope.world_transform;
+                self.frame.push_product_envelope(instance);
+            }
+            for level in &source_levels {
+                let mut instance = *level;
+                instance.id = ids.get(&level.id).copied().unwrap_or(fallback);
+                instance.corners = level.corners.map(|corners| corners.map(|point| transform.transform_point3(point)));
+                self.levels.push(instance);
+            }
+            total.include_bounds(transform_bounds(source_bounds, transform));
+        }
+        // Source failures stay reported once on the source, never multiplied per member.
+        Ok(Some(total))
     }
 
     /// The picture of one drilling line: its axis and, when the machining is applied, a wire
@@ -1736,6 +2152,89 @@ impl<'a> Evaluation<'a> {
         Ok(bounds)
     }
 
+    /// The colour a drawn camera wears: a clear blue that reads against wood and metal, the same ink
+    /// the old screen-space camera glyph used.
+    const CAMERA_COLOR: [f32; 4] = [0.47, 0.67, 1.0, 1.0];
+
+    /// Draws one authored camera as a Blender-style wireframe object: a pyramid whose apex is the
+    /// camera's back and whose rectangular base is its lens opening, plus a flat triangle above the
+    /// base pointing along the camera's up axis.
+    ///
+    /// It is not a body: it draws as depth-tested lines, so panels and furniture hide it and it
+    /// hides behind anything that stands in front of it, exactly like Blender's camera object. It
+    /// keeps a fixed world size, so zooming the viewport makes it grow and recede instead of
+    /// staying one screen size, and switching the viewport between perspective and orthographic
+    /// does not change its shape (U212). Its base rectangle keeps the camera's resolution aspect,
+    /// and its size comes from the workspace settings with min and max limits.
+    fn collect_camera(&mut self, camera: &model::CameraNode, parent: Placement) -> Result<Bounds, String> {
+        let Some(size) = self.camera_size_mm else {
+            return Ok(Bounds::empty());
+        };
+        if !size.is_finite() || size <= 0.0 {
+            return Ok(Bounds::empty());
+        }
+        let world = Placement::compose(parent, camera.placement()).map_err(describe)?;
+        // A camera whose origin is the eye the frame looks through is omitted: its own figure would
+        // otherwise stand in front of its lens and fill the picture (U212).
+        if self.cutaway.omit_eye_camera
+            && self.cutaway.eye.is_some_and(|eye| (world.translation() - eye).length_squared() < 1.0e-6)
+        {
+            return Ok(Bounds::empty());
+        }
+        let transform = DMat4::from_rotation_translation(world.rotation(), world.translation());
+        let size = size as f64;
+        let frame = camera.size();
+        let aspect = if frame.height() > 0 { frame.width() as f64 / frame.height() as f64 } else { 1.0 };
+        let mut bounds = Bounds::empty();
+        for chain in Self::camera_wire(size, aspect) {
+            if let Some(box_) = Aabb::of_points(chain.iter().copied()) {
+                bounds.include_aabb(box_, transform);
+            }
+            self.frame.push_polyline(Polyline::new(camera.id(), Arc::from(chain), transform, Self::CAMERA_COLOR));
+        }
+        Ok(bounds)
+    }
+
+    /// The camera figure's wireframe in its own millimetres: a rectangular lens outline and four
+    /// edges from the apex at the local origin, plus a separate flat up triangle above the lens
+    /// rectangle in the lens plane (U212).
+    ///
+    /// The camera's local frame is `+X` right, `+Y` up and `-Z` the direction it looks, so the lens
+    /// plane stands at `z = -length` and the triangle points along `+Y`. The base keeps `aspect`
+    /// (width over height from the camera's resolution) with its longer side `size`, so a 1920 by
+    /// 1080 camera draws a wide rectangle and a square frame draws a square one.
+    fn camera_wire(size: f64, aspect: f64) -> Vec<Vec<DVec3>> {
+        if !size.is_finite() || size <= 0.0 {
+            return Vec::new();
+        }
+        let aspect = if aspect.is_finite() && aspect > 0.0 { aspect } else { 1.0 };
+        let (width, height) = if aspect >= 1.0 { (size, size / aspect) } else { (size * aspect, size) };
+        let length = size * 1.2;
+        let half_width = width * 0.5;
+        let half_height = height * 0.5;
+        let lens = -length;
+        let apex = DVec3::ZERO;
+        let top_right = DVec3::new(half_width, half_height, lens);
+        let top_left = DVec3::new(-half_width, half_height, lens);
+        let bottom_left = DVec3::new(-half_width, -half_height, lens);
+        let bottom_right = DVec3::new(half_width, -half_height, lens);
+        let mut chains = Vec::with_capacity(6);
+        chains.push(vec![top_right, top_left, bottom_left, bottom_right, top_right]);
+        for corner in [top_right, top_left, bottom_left, bottom_right] {
+            chains.push(vec![apex, corner]);
+        }
+        // The up marker sits above the lens rectangle in the same plane, clear of the top edge,
+        // and is a flat triangle: a solid pyramid there would read as a different object and
+        // disappear into a blob from the side (U212).
+        let marker_width = width * 0.70;
+        let marker_height = width * 0.35;
+        let marker_base = half_height + width * 0.08;
+        let marker_left = DVec3::new(-marker_width * 0.5, marker_base, lens);
+        let marker_right = DVec3::new(marker_width * 0.5, marker_base, lens);
+        let marker_tip = DVec3::new(0.0, marker_base + marker_height, lens);
+        chains.push(vec![marker_left, marker_right, marker_tip, marker_left]);
+        chains
+    }
     fn collect_panel(&mut self, panel: &Panel, parent: Placement) -> Result<Bounds, String> {
         self.collect_panel_in(CacheOwner::Scene, self.session.project(), panel, parent, panel.id())
     }
@@ -1768,8 +2267,7 @@ impl<'a> Evaluation<'a> {
         let request = PanelEval::new(panel, &geometry, world, &[], &band_profile, &cutter);
         let evaluated = self.cache.panel_of(owner, revision, &request, self.kernel, &self.options).map_err(describe)?;
         let transform = DMat4::from_rotation_translation(world.rotation(), world.translation());
-        let placeholder = PANEL_COLORS[self.palette_index % PANEL_COLORS.len()];
-        self.palette_index = self.palette_index.saturating_add(1);
+        let placeholder = placeholder_color(panel.id());
         // One material for the board itself — both faces and the edges — which is what a 3D object
         // carries (Y7). A panel that names none keeps the placeholder tone, so a shop that has not
         // filled its library still sees a board and not a black rectangle.
@@ -2085,9 +2583,10 @@ const AUTHORED_CAMERA_DISTANCE_MM: f64 = 1_000.0;
 
 /// The authored camera the scene renders from, or `None` for the built-in camera.
 ///
-/// A camera node looks down its local `-Z` with `+Y` up. The projection is copied from the
-/// document; near and far stay at the scene defaults because the model does not store them yet.
-/// An authored camera pins an explicit basis, so viewport navigation leaves it alone.
+/// A camera node looks down its local `-Z` with `+Y` up; its placement orients that frame. The
+/// projection is copied from the document; near and far stay at the scene defaults because the
+/// model does not store them yet. An authored camera pins an explicit basis, so viewport navigation
+/// leaves it alone.
 pub fn authored_camera(project: &Project) -> Option<Camera> {
     let id = project.active_camera()?;
     camera_by_id(project, id)
@@ -2100,12 +2599,21 @@ pub fn authored_camera(project: &Project) -> Option<Camera> {
 /// takes, so a chosen camera and the active one have the same lens and basis (Y11, ADR 0249).
 pub fn camera_by_id(project: &Project, id: Id) -> Option<Camera> {
     let world = project.world_placement(id)?;
+    camera_at(project, id, world)
+}
+
+/// The render camera of one authored camera node at `placement`.
+///
+/// Unlike [`camera_by_id`], which reads the placement the document still holds, this takes the
+/// placement an active drag previews, so the viewport looking through a camera node follows it
+/// live in the same gesture instead of waiting for the placement command to land on release (U213).
+pub fn camera_at(project: &Project, id: Id, placement: Placement) -> Option<Camera> {
     let projection = match project.camera(id)?.projection() {
         CameraProjection::Perspective { fov_y } => Projection::Perspective { fov_y: fov_y.radians_f64() },
         CameraProjection::Orthographic { height } => Projection::Orthographic { height: height.millimetres_f64() },
     };
-    let eye = world.translation();
-    let rotation = world.rotation();
+    let eye = placement.translation();
+    let rotation = placement.rotation();
     let right = rotation * DVec3::X;
     let up = rotation * DVec3::Y;
     let forward = rotation * -DVec3::Z;
@@ -2397,6 +2905,279 @@ mod tests {
         assert!((local.max().x - 35.0).abs() < 1.0e-6 && (local.max().z - 18.0).abs() < 1.0e-6, "{local:?}");
     }
 
+    #[test]
+    fn an_array_draws_every_member_and_picks_the_member_under_the_ray() {
+        let size = PanelNominalSize::new(
+            Length::from_millimetres(400).expect("a length"),
+            Length::from_millimetres(300).expect("a width"),
+        )
+        .expect("a panel size");
+        let panel = Panel::new(
+            Id::new(2).expect("an id"),
+            "Chair",
+            size,
+            None,
+            Length::from_millimetres(18).expect("a thickness"),
+            Placement::IDENTITY,
+        )
+        .expect("a panel");
+        let root = Container::new(Id::new(1).expect("an id"), "Root", Placement::IDENTITY, vec![panel.into()]);
+        let mut project = Project::new(root).expect("a project");
+        let controller = project
+            .create_array(
+                Id::new(2).expect("the panel"),
+                [2, 3, 1],
+                [
+                    Length::from_millimetres(500).expect("x pitch"),
+                    Length::from_millimetres(600).expect("y pitch"),
+                    Length::ZERO,
+                ],
+                model::ArrayMode::Copies,
+            )
+            .expect("the array");
+        let members: Vec<Id> =
+            project.container(controller).expect("the controller").children().iter().map(Node::id).collect();
+        assert_eq!(members.len(), 6, "2 x 3 members, the source included");
+
+        let session = Session::with_directory(project, sample_catalog());
+        let mut kernel = TruckKernel::new();
+        let mut cache = EvaluationCache::new();
+        let evaluated = evaluate(&mut cache, &mut kernel, &session, &ViewFlags::default(), None).expect("the scene");
+        let drawn: Vec<Id> = evaluated.frame.drawables().iter().map(|drawable| drawable.id).collect();
+        for member in &members {
+            assert!(drawn.contains(member), "member {member} is drawn: {drawn:?}");
+        }
+        let eye = DVec3::new(700.0, 750.0, 500.0);
+        let ray = scene::Ray::new(eye, -DVec3::Z).expect("a ray through the middle cell");
+        let expected = members.get(3).copied().expect("the member at ix=1, iy=1");
+        assert_eq!(
+            evaluated.frame.pick_surface(ray, 1_000.0),
+            Some(expected),
+            "the ray picks the member it crosses, not the controller or a neighbour"
+        );
+    }
+
+    #[test]
+    fn a_linked_array_shares_one_source_mesh_and_picks_its_members() {
+        // U226: a linked array evaluates its source geometry once and emits instances with the real
+        // member ids and transforms; copies mode still evaluates independent member meshes.
+        let size = PanelNominalSize::new(
+            Length::from_millimetres(400).expect("a length"),
+            Length::from_millimetres(300).expect("a width"),
+        )
+        .expect("a panel size");
+        let make = |mode: model::ArrayMode| -> (Session, Id, Vec<Id>) {
+            let panel = Panel::new(
+                Id::new(2).expect("an id"),
+                "Chair",
+                size,
+                None,
+                Length::from_millimetres(18).expect("a thickness"),
+                Placement::IDENTITY,
+            )
+            .expect("a panel");
+            let root = Container::new(Id::new(1).expect("an id"), "Root", Placement::IDENTITY, vec![panel.into()]);
+            let mut project = Project::new(root).expect("a project");
+            let controller = project
+                .create_array(
+                    Id::new(2).expect("the panel"),
+                    [3, 2, 1],
+                    [
+                        Length::from_millimetres(500).expect("x pitch"),
+                        Length::from_millimetres(400).expect("y pitch"),
+                        Length::ZERO,
+                    ],
+                    mode,
+                )
+                .expect("the array");
+            let members: Vec<Id> =
+                project.container(controller).expect("the controller").children().iter().map(Node::id).collect();
+            (Session::with_directory(project, sample_catalog()), controller, members)
+        };
+
+        let (linked_session, linked_controller, linked_members) = make(model::ArrayMode::Linked);
+        let mut linked_cache = EvaluationCache::new();
+        let mut linked_kernel = TruckKernel::new();
+        let linked = evaluate(&mut linked_cache, &mut linked_kernel, &linked_session, &ViewFlags::default(), None)
+            .expect("the linked array evaluates");
+        let source_id = linked_members[0];
+        let source_drawable =
+            linked.frame.drawables().iter().find(|drawable| drawable.id == source_id).expect("the source draws");
+        assert_eq!(source_drawable.geometry_source(), None, "the source is ordinary geometry");
+        for member in linked_members.iter().skip(1) {
+            let drawable = linked
+                .frame
+                .drawables()
+                .iter()
+                .find(|drawable| drawable.id == *member)
+                .unwrap_or_else(|| panic!("member {member} draws"));
+            assert_eq!(drawable.geometry_source(), Some(source_id), "the member names the source geometry");
+            assert!(Arc::ptr_eq(&drawable.mesh, &source_drawable.mesh), "the member shares the source mesh allocation");
+            assert_eq!(drawable.color, source_drawable.color, "and the source material");
+        }
+        assert_eq!(linked_cache.len(), 1, "one source panel evaluation for all linked members");
+        let instances = linked.frame.geometry_instances();
+        assert_eq!(instances.len(), linked_members.len() - 1, "one instance per member, source excluded");
+        assert!(instances.iter().all(|instance| instance.source == source_id));
+        let eye = DVec3::new(700.0, 400.0, 500.0);
+        let ray = scene::Ray::new(eye, -DVec3::Z).expect("a ray through the middle member");
+        assert_eq!(
+            linked.frame.pick_surface(ray, 1_000.0),
+            linked_members.get(4).copied(),
+            "picking returns the member id"
+        );
+        assert!(!linked.bounds.is_empty(), "the instance bounds are included");
+        let local = linked_session.project().bounds_local(linked_controller).expect("model bounds");
+        assert!(local.1.x > local.0.x, "the model's real member nodes still bound the controller");
+
+        let (copies_session, _copies_controller, copies_members) = make(model::ArrayMode::Copies);
+        let mut copies_cache = EvaluationCache::new();
+        let mut copies_kernel = TruckKernel::new();
+        let copies = evaluate(&mut copies_cache, &mut copies_kernel, &copies_session, &ViewFlags::default(), None)
+            .expect("the copies array evaluates");
+        let copies_source = copies
+            .frame
+            .drawables()
+            .iter()
+            .find(|drawable| drawable.id == copies_members[0])
+            .expect("the copies source draws");
+        for member in copies_members.iter().skip(1) {
+            let drawable = copies.frame.drawables().iter().find(|drawable| drawable.id == *member).expect("copy draws");
+            assert_eq!(drawable.geometry_source(), None, "a copy is independent geometry");
+            assert!(!Arc::ptr_eq(&drawable.mesh, &copies_source.mesh), "a copy keeps its own mesh");
+        }
+        assert_eq!(copies_cache.len(), copies_members.len(), "copies evaluate every member independently");
+        assert!(copies.frame.geometry_instances().is_empty());
+
+        // A linked array saved and reopened keeps its real member nodes and shares geometry again.
+        let bytes = project::SceneFile::new(linked_session.project().clone()).to_bytes().expect("scene writes");
+        let reopened = project::SceneFile::parse(&bytes).expect("scene reads").into_document();
+        let reopened = Session::with_directory(reopened, sample_catalog());
+        let mut reopened_cache = EvaluationCache::new();
+        let mut reopened_kernel = TruckKernel::new();
+        let again = evaluate(&mut reopened_cache, &mut reopened_kernel, &reopened, &ViewFlags::default(), None)
+            .expect("the reopened array evaluates");
+        assert_eq!(again.frame.geometry_instances().len(), linked_members.len() - 1);
+    }
+
+    #[test]
+    fn a_linked_container_array_maps_every_nested_member_id_and_shares_its_meshes() {
+        // U226: a container source maps each nested node id inside a member to its real clone, not
+        // just the member root, so picking a panel inside a linked frame selects that panel.
+        let root = Container::new(Id::new(1).expect("root"), "Root", Placement::IDENTITY, Vec::new());
+        let mut project = Project::new(root).expect("project");
+        let root = project.root().id();
+        let frame = project.add_component(root, "Frame", Placement::IDENTITY).expect("source container");
+        let size = PanelNominalSize::new(
+            Length::from_millimetres(400).expect("a length"),
+            Length::from_millimetres(300).expect("a width"),
+        )
+        .expect("size");
+        let source_panel = project
+            .add_panel(frame, "Side", size, None, Length::from_millimetres(18).expect("t"), Placement::IDENTITY)
+            .expect("source panel");
+        let controller = project
+            .create_array(
+                frame,
+                [2, 1, 1],
+                [Length::from_millimetres(600).expect("x"), Length::ZERO, Length::ZERO],
+                model::ArrayMode::Linked,
+            )
+            .expect("array");
+        let members: Vec<Id> =
+            project.container(controller).expect("controller").children().iter().map(Node::id).collect();
+        let member_panel = project.container(members[1]).expect("member frame").children()[0].id();
+        let session = Session::with_directory(project, sample_catalog());
+        let mut cache = EvaluationCache::new();
+        let mut kernel = TruckKernel::new();
+        let evaluated = evaluate(&mut cache, &mut kernel, &session, &ViewFlags::default(), None).expect("frame");
+        let source_drawable = evaluated
+            .frame
+            .drawables()
+            .iter()
+            .find(|drawable| drawable.id == source_panel)
+            .expect("source panel draws");
+        let member_drawable = evaluated
+            .frame
+            .drawables()
+            .iter()
+            .find(|drawable| drawable.id == member_panel)
+            .expect("nested member panel draws under its cloned id");
+        assert_eq!(member_drawable.geometry_source(), Some(source_panel));
+        assert!(Arc::ptr_eq(&member_drawable.mesh, &source_drawable.mesh));
+        assert_eq!(cache.len(), 1, "the container source's one panel evaluates once");
+        let eye = DVec3::new(800.0, 150.0, 500.0);
+        let ray = scene::Ray::new(eye, -DVec3::Z).expect("ray through the second member panel");
+        assert_eq!(evaluated.frame.pick_surface(ray, 1_000.0), Some(member_panel));
+    }
+
+    #[test]
+    fn linked_array_members_follow_a_source_material_edit_while_copies_stay_independent() {
+        // U226: the proxy geometry shares the source's material as well as its mesh, and a copies
+        // array member keeps its own evaluation and material.
+        let size = PanelNominalSize::new(
+            Length::from_millimetres(400).expect("a length"),
+            Length::from_millimetres(300).expect("a width"),
+        )
+        .expect("a panel size");
+        let root = Container::new(Id::new(1).expect("root"), "Root", Placement::IDENTITY, Vec::new());
+        let mut project = Project::new(root).expect("a project");
+        let root = project.root().id();
+        let linked_source = project
+            .add_panel(root, "Linked source", size, None, Length::from_millimetres(18).expect("t"), Placement::IDENTITY)
+            .expect("panel");
+        let copies_source = project
+            .add_panel(
+                root,
+                "Copies source",
+                size,
+                None,
+                Length::from_millimetres(18).expect("t"),
+                Placement::new(DVec3::new(1_000.0, 0.0, 0.0), geom::DQuat::IDENTITY).expect("place"),
+            )
+            .expect("panel");
+        let library = materials::Library::new([board(1, [0.8, 0.1, 0.1], None), board(2, [0.1, 0.8, 0.1], None)])
+            .expect("library");
+        let mut session = Session::new(project).with_materials(materials::Catalog::from(library));
+        let red = material(1);
+        let green = material(2);
+        let set_material = |session: &mut Session, node: Id, colour: MaterialRef| {
+            let request = engine::NodeMaterialSet { node, material: Some(colour), finish: None };
+            session
+                .dispatch(engine::node_cmds::NODE_MATERIAL_SET_ID, &serde_json::to_value(request).expect("params"))
+                .expect("material assigned");
+        };
+        set_material(&mut session, copies_source, red);
+        set_material(&mut session, linked_source, red);
+        let spacing = [500_000, 400_000, 0];
+        let create = |session: &mut Session, node: Id, mode: &str| -> Id {
+            session
+                .dispatch(
+                    engine::NODE_ARRAY_CREATE_ID,
+                    &serde_json::json!({
+                        "node": node,
+                        "counts": [2, 1, 1],
+                        "spacing": spacing,
+                        "mode": mode,
+                    }),
+                )
+                .expect("array created")
+                .created_id()
+                .expect("controller")
+        };
+        let linked = create(&mut session, linked_source, "linked");
+        let copies = create(&mut session, copies_source, "copies");
+        let linked_member = session.project().container(linked).expect("linked").children()[1].id();
+        let copies_member = session.project().container(copies).expect("copies").children()[1].id();
+        set_material(&mut session, linked_source, green);
+        let mut cache = EvaluationCache::new();
+        let mut kernel = TruckKernel::new();
+        let evaluated = evaluate(&mut cache, &mut kernel, &session, &ViewFlags::default(), None).expect("frame");
+        let colour = |id: Id| evaluated.frame.drawables().iter().find(|d| d.id == id).expect("drawable").color;
+        assert_eq!(colour(linked_member), [0.1, 0.8, 0.1, 1.0], "the linked member follows the source material");
+        assert_eq!(colour(copies_member), [0.8, 0.1, 0.1, 1.0], "the copy keeps its own material");
+    }
+
     fn panels_in<'a>(children: &'a [Node], panels: &mut Vec<&'a Panel>) {
         for child in children {
             match child {
@@ -2476,6 +3257,118 @@ mod tests {
         assert_eq!(
             camera.projection(),
             Projection::Orthographic { height: Length::from_millimetres(500).expect("height").millimetres_f64() }
+        );
+    }
+
+    #[test]
+    fn the_camera_wireframe_is_a_pyramid_with_a_flat_up_triangle() {
+        let chains = Evaluation::camera_wire(200.0, 16.0 / 9.0);
+        assert_eq!(chains.len(), 6, "the lens outline, four pyramid edges and the up marker");
+        let lens_height = 200.0 / (16.0 / 9.0);
+        let length = 200.0 * 1.2;
+        let base = chains.first().expect("the lens outline");
+        assert_eq!(base.len(), 5, "the lens outline is one closed chain");
+        assert_eq!(base.first(), base.last(), "the lens outline closes");
+        for point in base {
+            assert!((point.z + length).abs() < 1.0e-9, "the lens plane is ahead along local -Z: {point:?}");
+            assert!(point.x.abs() <= 100.0 + 1.0e-9, "the lens keeps its width: {point:?}");
+            assert!(point.y.abs() <= lens_height * 0.5 + 1.0e-9, "the lens keeps its resolution aspect: {point:?}");
+        }
+        for (index, chain) in chains.iter().enumerate().skip(1).take(4) {
+            assert_eq!(chain.len(), 2, "pyramid edge {index} is one segment");
+            assert_eq!(chain.first(), Some(&DVec3::ZERO), "every pyramid edge leaves the apex at the origin");
+            assert!((chain.last().expect("corner").z + length).abs() < 1.0e-9);
+        }
+        let marker = chains.get(5).expect("the up marker");
+        assert_eq!(marker.len(), 4, "the up marker is one closed triangle");
+        assert_eq!(marker.first(), marker.last(), "the triangle closes");
+        let top = lens_height * 0.5;
+        assert!(
+            marker.iter().all(|point| (point.z + length).abs() < 1.0e-9),
+            "the direction marker is a flat triangle in the lens plane, not a solid pyramid: {marker:?}"
+        );
+        assert!(
+            marker.iter().all(|point| point.y > top - 1.0e-9),
+            "the up marker sits above the lens rectangle: {marker:?}"
+        );
+        let tip = marker.iter().max_by(|a, b| a.y.total_cmp(&b.y)).expect("the triangle tip");
+        assert!((tip.x).abs() < 1.0e-9, "the up marker points along local +Y: {marker:?}");
+        assert!(tip.y > top, "the up marker rises above the lens rectangle");
+
+        // A square frame draws a square lens rectangle; an invalid size draws nothing.
+        let square = Evaluation::camera_wire(200.0, 1.0);
+        let square_base = square.first().expect("a square lens");
+        let width = square_base.iter().map(|point| point.x).fold(f64::MIN, f64::max)
+            - square_base.iter().map(|point| point.x).fold(f64::MAX, f64::min);
+        let height = square_base.iter().map(|point| point.y).fold(f64::MIN, f64::max)
+            - square_base.iter().map(|point| point.y).fold(f64::MAX, f64::min);
+        assert!((width - height).abs() < 1.0e-9, "aspect 1 draws a square: {width} by {height}");
+        assert!(Evaluation::camera_wire(0.0, 1.0).is_empty(), "a non-positive size draws no figure");
+    }
+
+    #[test]
+    fn an_authored_camera_draws_as_depth_tested_lines_unless_the_view_looks_through_it() {
+        let mut project = sample_project();
+        let root = project.root().id();
+        let camera =
+            project.add_camera(root, "Camera", Placement::IDENTITY, CameraProjection::DEFAULT).expect("camera");
+        let size = model::CameraSize::new(1920, 1080).expect("16:9 frame");
+        project.set_camera_size(camera, size).expect("frame size");
+        let session = Session::with_directory(project, sample_catalog());
+        let mut cache = EvaluationCache::new();
+        let mut kernel = TruckKernel::new();
+        let frame =
+            |session: &Session, cache: &mut EvaluationCache, kernel: &mut TruckKernel, thickness: Option<f32>| {
+                let mut decors = Decors::new();
+                let materials = FrameMaterials::new(session.materials(), None, &mut decors);
+                evaluate_with(cache, kernel, session, &ViewFlags::default(), None, materials, thickness)
+                    .expect("the scene evaluates")
+            };
+        let drawn = frame(&session, &mut cache, &mut kernel, Some(200.0));
+        let camera_lines: Vec<&Polyline> = drawn.frame.polylines().iter().filter(|line| line.id == camera).collect();
+        assert_eq!(camera_lines.len(), 6, "the camera draws its wireframe chains");
+        assert!(
+            camera_lines.iter().all(|line| line.color == Some(Evaluation::CAMERA_COLOR)),
+            "the camera figure wears its own ink"
+        );
+        let none = frame(&session, &mut cache, &mut kernel, None);
+        assert!(
+            none.frame.polylines().iter().all(|line| line.id != camera),
+            "the final render omits the camera figure"
+        );
+
+        // An active camera is the eye the frame looks through, so its own figure is omitted; the
+        // initial free-view evaluation still draws it.
+        let mut project = sample_project();
+        let root = project.root().id();
+        let camera =
+            project.add_camera(root, "Camera", Placement::IDENTITY, CameraProjection::DEFAULT).expect("camera");
+        project.set_active_camera(Some(camera)).expect("active camera");
+        let session = Session::with_directory(project, sample_catalog());
+        let mut decors = Decors::new();
+        let materials = FrameMaterials::new(session.materials(), None, &mut decors);
+        let through =
+            evaluate_with(&mut cache, &mut kernel, &session, &ViewFlags::default(), None, materials, Some(200.0))
+                .expect("the active-camera frame");
+        assert!(
+            through.frame.polylines().iter().all(|line| line.id != camera),
+            "the camera is not drawn in front of its own lens"
+        );
+        let mut decors = Decors::new();
+        let materials = FrameMaterials::new(session.materials(), None, &mut decors);
+        let initial = evaluate_initial_with(
+            &mut cache,
+            &mut kernel,
+            &session,
+            &ViewFlags::default(),
+            None,
+            materials,
+            Some(200.0),
+        )
+        .expect("the initial free view");
+        assert!(
+            initial.frame.polylines().iter().any(|line| line.id == camera),
+            "the initial free viewport still draws the authored camera"
         );
     }
 
@@ -2708,8 +3601,16 @@ mod tests {
         let mut kernel = TruckKernel::new();
         let mut decors = Decors::new();
         let materials = FrameMaterials::new(session.materials(), None, &mut decors);
-        let evaluated = evaluate_with(&mut cache, &mut kernel, &session, &ViewFlags::default(), None, materials)
-            .expect("the scene evaluates");
+        let evaluated = evaluate_with(
+            &mut cache,
+            &mut kernel,
+            &session,
+            &ViewFlags::default(),
+            None,
+            materials,
+            Some(DEFAULT_CAMERA_SIZE_MM),
+        )
+        .expect("the scene evaluates");
         let frame = evaluated.frame;
         let pane = frame.drawables().iter().find(|drawable| drawable.id == window).expect("the pane");
         assert_eq!(pane.faces, scene::FaceShading::Source, "a source is drawn unlit and blended");
@@ -4014,7 +4915,16 @@ mod tests {
         let mut decors = Decors::new();
         decors.follow(session.materials_version());
         let materials = FrameMaterials::new(session.materials(), Some(store as &dyn PictureSource), &mut decors);
-        evaluate_with(&mut cache, &mut kernel, session, &ViewFlags::default(), None, materials).expect("a frame")
+        evaluate_with(
+            &mut cache,
+            &mut kernel,
+            session,
+            &ViewFlags::default(),
+            None,
+            materials,
+            Some(DEFAULT_CAMERA_SIZE_MM),
+        )
+        .expect("a frame")
     }
 
     #[test]
@@ -4170,11 +5080,14 @@ mod tests {
         let mut kernel = TruckKernel::new();
         let mut decors = Decors::new();
         decors.follow(session.materials_version());
-        let paint_once =
-            |session: &Session, cache: &mut EvaluationCache, kernel: &mut TruckKernel, decors: &mut Decors| {
-                let materials = FrameMaterials::new(session.materials(), Some(&store as &dyn PictureSource), decors);
-                evaluate_with(cache, kernel, session, &ViewFlags::default(), None, materials).expect("a frame")
-            };
+        let paint_once = |session: &Session,
+                          cache: &mut EvaluationCache,
+                          kernel: &mut TruckKernel,
+                          decors: &mut Decors| {
+            let materials = FrameMaterials::new(session.materials(), Some(&store as &dyn PictureSource), decors);
+            evaluate_with(cache, kernel, session, &ViewFlags::default(), None, materials, Some(DEFAULT_CAMERA_SIZE_MM))
+                .expect("a frame")
+        };
         let first = paint_once(&session, &mut cache, &mut kernel, &mut decors);
         let drawable = first.frame.drawables.first().expect("the shelf draws");
         let map = drawable.emboss.as_ref().expect("the record's emboss reaches the frame");
@@ -4257,13 +5170,75 @@ mod tests {
         let (store, library) = store_of("scene-build-placeholder", [board(1, [0.6, 0.45, 0.25], None)]);
         let scene = paint(&shelf_session(None, library.clone()), &store);
         let drawable = scene.frame.drawables.first().expect("the shelf draws");
-        assert_eq!(drawable.color, PANEL_COLORS[0], "a shop that has not named a material still sees a board");
+        assert_eq!(
+            drawable.color,
+            placeholder_color(id(2).expect("the shelf id")),
+            "a shop that has not named a material still sees a board"
+        );
         assert_eq!(drawable.surface, Surface::MATTE, "and it is the matte paint every drawable was");
         assert!(drawable.decor.is_none());
 
         // A reference the library does not hold is the same quiet answer, never a black rectangle.
         let scene = paint(&shelf_session(Some(material(9)), library), &store);
-        assert_eq!(scene.frame.drawables.first().expect("the shelf draws").color, PANEL_COLORS[0]);
+        assert_eq!(
+            scene.frame.drawables.first().expect("the shelf draws").color,
+            placeholder_color(id(2).expect("the shelf id"))
+        );
+    }
+
+    #[test]
+    fn arraying_a_panel_never_repaints_an_unrelated_panels_placeholder_tone() {
+        // U225: the fallback tone used to come from a tree-order counter, so an array's copied members
+        // inserted before another frame shifted every later panel's colour. The tone now follows the
+        // node id, so arraying one panel leaves the other frame's panel exactly as it was.
+        let root = Container::new(id(1).expect("root"), "Root", Placement::IDENTITY, Vec::new());
+        let mut project = Project::new(root).expect("a project");
+        let root = project.root().id();
+        let size = PanelNominalSize::new(millimetres(600).expect("length"), millimetres(400).expect("length"))
+            .expect("a size");
+        let source = project
+            .add_panel(root, "First", size, None, millimetres(18).expect("thickness"), Placement::IDENTITY)
+            .expect("first panel");
+        let other = project
+            .add_panel(
+                root,
+                "Second",
+                size,
+                None,
+                millimetres(18).expect("thickness"),
+                Placement::new(geom::DVec3::new(1_000.0, 0.0, 0.0), geom::DQuat::IDENTITY).expect("place"),
+            )
+            .expect("second panel");
+        let (_, library) = store_of("scene-build-array-placeholder", [board(1, [0.6, 0.45, 0.25], None)]);
+        let mut session = Session::new(project).with_materials(library);
+        let before = paint(&session, &store_of("scene-build-array-placeholder-read", []).0);
+        let tone_before = before
+            .frame
+            .drawables()
+            .iter()
+            .find(|drawable| drawable.id == other)
+            .expect("the unrelated panel draws")
+            .color;
+        session
+            .dispatch(
+                "node.array.create",
+                &serde_json::json!({
+                    "node": source,
+                    "counts": [3, 1, 1],
+                    "spacing": [700_000, 0, 0],
+                    "mode": "copies",
+                }),
+            )
+            .expect("the array lands");
+        let after = paint(&session, &store_of("scene-build-array-placeholder-after", []).0);
+        let tone_after = after
+            .frame
+            .drawables()
+            .iter()
+            .find(|drawable| drawable.id == other)
+            .expect("the unrelated panel still draws")
+            .color;
+        assert_eq!(tone_before, tone_after, "arraying another panel leaves its tone untouched");
     }
 
     #[test]
@@ -4455,6 +5430,7 @@ mod tests {
             &ViewFlags::default(),
             None,
             FrameMaterials::new(session.materials(), Some(&counted as &dyn PictureSource), &mut decors),
+            Some(DEFAULT_CAMERA_SIZE_MM),
         )
         .expect("the first frame");
         let second = evaluate_with(
@@ -4464,6 +5440,7 @@ mod tests {
             &ViewFlags::default(),
             None,
             FrameMaterials::new(session.materials(), Some(&counted as &dyn PictureSource), &mut decors),
+            Some(DEFAULT_CAMERA_SIZE_MM),
         )
         .expect("the second frame");
         assert_eq!(counted.reads.get(), 1, "the decor picture was read and decoded once, not per rebuild");
@@ -4491,8 +5468,16 @@ mod tests {
         let mut kernel = TruckKernel::new();
         let mut decors = Decors::new();
         let materials = FrameMaterials::new(session.materials(), Some(&store as &dyn PictureSource), &mut decors);
-        let scene =
-            evaluate_with(&mut cache, &mut kernel, &session, &ViewFlags::default(), None, materials).expect("a frame");
+        let scene = evaluate_with(
+            &mut cache,
+            &mut kernel,
+            &session,
+            &ViewFlags::default(),
+            None,
+            materials,
+            Some(DEFAULT_CAMERA_SIZE_MM),
+        )
+        .expect("a frame");
         let drawable = scene.frame.drawables.first().expect("the shelf draws");
         let first = drawable.decor.as_ref().expect("a decor");
         assert_eq!(first.image().texel(0, 0), Some([200, 100, 50, 255]));
@@ -4590,17 +5575,33 @@ mod tests {
         let mut decors = Decors::new();
         let materials = FrameMaterials::new(session.materials(), None, &mut decors);
         let outside_eye = DVec3::new(300.0, 900.0, 300.0);
-        let viewed =
-            evaluate_view_with(&mut cache, &mut kernel, &session, &ViewFlags::default(), None, outside_eye, materials)
-                .expect("the viewport frame");
+        let viewed = evaluate_view_with(
+            &mut cache,
+            &mut kernel,
+            &session,
+            &ViewFlags::default(),
+            None,
+            outside_eye,
+            materials,
+            Some(DEFAULT_CAMERA_SIZE_MM),
+        )
+        .expect("the viewport frame");
         assert!(drawn_for(&viewed.frame, wall).is_empty(), "the leaf outside the wall cuts it");
         assert_eq!(session.project().revision(), session.project().revision());
         let inside_eye = DVec3::new(300.0, 200.0, 300.0);
         let mut decors = Decors::new();
         let materials = FrameMaterials::new(session.materials(), None, &mut decors);
-        let viewed_inside =
-            evaluate_view_with(&mut cache, &mut kernel, &session, &ViewFlags::default(), None, inside_eye, materials)
-                .expect("the viewport frame inside");
+        let viewed_inside = evaluate_view_with(
+            &mut cache,
+            &mut kernel,
+            &session,
+            &ViewFlags::default(),
+            None,
+            inside_eye,
+            materials,
+            Some(DEFAULT_CAMERA_SIZE_MM),
+        )
+        .expect("the viewport frame inside");
         assert!(!drawn_for(&viewed_inside.frame, wall).is_empty(), "a leaf inside the room keeps the wall");
     }
 
@@ -4846,14 +5847,23 @@ mod tests {
         let scene = project::SceneFile::read(std::path::Path::new(&path)).expect("the scene reads");
         let mut session = Session::with_directory(scene.into_document(), sample_catalog())
             .with_contact(contact_engine())
+            .with_shapes(crate::contact_shapes::contact_shapes_engine())
             .with_mesh_boolean(crate::mesh_boolean::mesh_boolean_engine());
         let mut kernel = TruckKernel::new();
         let mut cache = EvaluationCache::new();
         let mut decors = Decors::new();
         let materials = FrameMaterials::new(session.materials(), None, &mut decors);
-        let mut frame = evaluate_with(&mut cache, &mut kernel, &session, &ViewFlags::default(), None, materials)
-            .expect("the kitchen")
-            .frame;
+        let mut frame = evaluate_with(
+            &mut cache,
+            &mut kernel,
+            &session,
+            &ViewFlags::default(),
+            None,
+            materials,
+            Some(DEFAULT_CAMERA_SIZE_MM),
+        )
+        .expect("the kitchen")
+        .frame;
         frame.camera = scene_camera(session.project(), scene::Camera::default());
         let mut renderer = render::ViewportRenderer::new(&render_state.device, 1280, 800);
         let upload = |renderer: &mut render::ViewportRenderer, frame: &SceneFrame| {
@@ -4871,9 +5881,17 @@ mod tests {
         session.dispatch(engine::node_cmds::NODE_PLACEMENT_SET_ID, &params).expect("the panel moves");
         let mut decors = Decors::new();
         let materials = FrameMaterials::new(session.materials(), None, &mut decors);
-        let edited = evaluate_with(&mut cache, &mut kernel, &session, &ViewFlags::default(), None, materials)
-            .expect("the edited kitchen")
-            .frame;
+        let edited = evaluate_with(
+            &mut cache,
+            &mut kernel,
+            &session,
+            &ViewFlags::default(),
+            None,
+            materials,
+            Some(DEFAULT_CAMERA_SIZE_MM),
+        )
+        .expect("the edited kitchen")
+        .frame;
         let edit = upload(&mut renderer, &edited);
         let group = id(1250).expect("the large group");
         let ids = session.project().geometry_ids_under(group).unwrap_or_default();
@@ -4948,6 +5966,139 @@ mod tests {
         covered.push(wall_piece(-800.0, -800.0, 800.0, 800.0, -200.0, light_id));
         attach_portals(&mut covered);
         assert!(covered.lighting.areas[0].portal.is_none(), "a closed wall is no opening");
+        assert_eq!(portal.triangle_count(), 2, "a rectangular opening is one rectangle, two triangles");
+        assert!(!portal.is_rectangle(), "the rectangular opening is a triangulated mesh");
+    }
+
+    /// The portal a wall of opaque pieces leaves for one light, in the light's own plane.
+    fn portal_through_wall(pieces: &[(f64, f64, f64, f64)], half_width: f64, half_height: f64) -> Option<Portal> {
+        let mut frame = SceneFrame::default();
+        frame.lighting.areas.push(AreaLight {
+            origin: DVec3::ZERO,
+            half_width: DVec3::new(half_width, 0.0, 0.0),
+            half_height: DVec3::new(0.0, half_height, 0.0),
+            color: [1.0; 3],
+            power: 40.0,
+            portal: None,
+        });
+        for (index, &(x0, y0, x1, y1)) in pieces.iter().enumerate() {
+            let id = Id::new(index as u64 + 1).expect("id");
+            frame.push(wall_piece(x0, y0, x1, y1, -200.0, id));
+        }
+        attach_portals(&mut frame);
+        frame.lighting.areas[0].portal
+    }
+
+    /// Integrates a portal's area pdf over its bounding rectangle by a fine midpoint grid and checks
+    /// that sampled points stay inside the aperture and that the three-strategy weights sum to one.
+    fn assert_portal_pdf_and_weights(
+        portal: &Portal,
+        min_u: f64,
+        max_u: f64,
+        min_v: f64,
+        max_v: f64,
+        blocked: impl Fn(DVec3) -> bool,
+    ) {
+        let (columns, rows) = (160usize, 120usize);
+        let (cell_u, cell_v) = ((max_u - min_u) / columns as f64, (max_v - min_v) / rows as f64);
+        let mut integral = 0.0;
+        for column in 0..columns {
+            for row in 0..rows {
+                let point =
+                    DVec3::new(min_u + (column as f64 + 0.5) * cell_u, min_v + (row as f64 + 0.5) * cell_v, -200.0);
+                integral += portal.area_pdf(point) * cell_u * cell_v;
+            }
+        }
+        assert!((integral - 1.0).abs() < 0.01, "the area pdf integrates to one: {integral}");
+        for index in 0..600usize {
+            let pick = (index as f64 + 0.5) / 600.0;
+            let u = [((index * 37 % 101) as f64 + 0.5) / 101.0, ((index * 53 % 97) as f64 + 0.5) / 97.0];
+            let point = portal.sample_point(pick, u).expect("the aperture samples a point");
+            assert!(portal.contains(point), "a sampled point lies in the aperture: {point:?}");
+            assert!(!blocked(point), "a sampled point stays out of the blocked part: {point:?}");
+        }
+        // The three strategies' weights of one path sum to one: the portal density, the rectangle
+        // density of the light face and the BSDF density compete through the power heuristic.
+        let seen_from = DVec3::new(-150.0, -100.0, 1500.0);
+        let pick = 0.37;
+        let point = portal.sample_point(pick, [0.31, 0.67]).expect("a portal point");
+        let to_point = point - seen_from;
+        let distance_squared = to_point.length_squared();
+        let direction = to_point / distance_squared.sqrt();
+        let cosine = portal.normal().dot(direction).abs();
+        let portal_density = distance_squared / (portal.area_mm2() * cosine);
+        let light_area = 4.0 * 600.0 * 500.0;
+        let area_density = distance_squared / (light_area * cosine.max(1.0e-6));
+        let bsdf_density = 0.25;
+        let weights = [
+            r#final::light::power_three(portal_density, area_density, bsdf_density),
+            r#final::light::power_three(area_density, portal_density, bsdf_density),
+            r#final::light::power_three(bsdf_density, portal_density, area_density),
+        ];
+        let sum: f64 = weights.iter().sum();
+        assert!((sum - 1.0).abs() < 1.0e-9, "the three strategy weights sum to one: {sum} ({weights:?})");
+    }
+
+    #[test]
+    fn an_l_shaped_aperture_is_triangulated_and_its_pdf_integrates_to_one() {
+        // Y42: the L inside [-400,400]x[-300,300] is the aperture, and the blocked quadrant [0,400]x[0,300]
+        // is not sampled; the mesh has two rectangles (four triangles), not the bounding rectangle.
+        let pieces = [
+            (-600.0, -500.0, -400.0, 500.0),
+            (400.0, -500.0, 600.0, 500.0),
+            (-400.0, -500.0, 400.0, -300.0),
+            (-400.0, 300.0, 400.0, 500.0),
+            (0.0, 0.0, 400.0, 300.0),
+        ];
+        let portal = portal_through_wall(&pieces, 600.0, 500.0).expect("the L-shaped opening is a portal");
+        assert!(!portal.is_rectangle(), "the L is a mesh, not its bounding rectangle");
+        assert_eq!(portal.triangle_count(), 4, "the L decomposes into two rectangles");
+        assert!((portal.area_mm2() - 360_000.0).abs() < 1.0, "the L area is 360 000 mm2: {}", portal.area_mm2());
+        assert_portal_pdf_and_weights(&portal, -400.0, 400.0, -300.0, 300.0, |point| point.x > 0.5 && point.y > 0.5);
+    }
+
+    #[test]
+    fn a_mullioned_aperture_is_triangulated_and_its_pdf_integrates_to_one() {
+        // Y42: a vertical mullion splits one opening into two panes; the mesh samples both and leaves
+        // the bar empty instead of the single inscribed pane the rectangle fallback would pick.
+        let pieces = [
+            (-500.0, -400.0, -400.0, 400.0),
+            (400.0, -400.0, 500.0, 400.0),
+            (-400.0, -400.0, 400.0, -300.0),
+            (-400.0, 300.0, 400.0, 400.0),
+            (-30.0, -300.0, 30.0, 300.0),
+        ];
+        let portal = portal_through_wall(&pieces, 500.0, 400.0).expect("the mullioned opening is a portal");
+        assert!(!portal.is_rectangle(), "the mullioned opening is a mesh, not one inscribed pane");
+        assert_eq!(portal.triangle_count(), 4, "two panes are two rectangles");
+        assert!((portal.area_mm2() - 444_000.0).abs() < 1.0, "both panes total 444 000 mm2: {}", portal.area_mm2());
+        assert_portal_pdf_and_weights(&portal, -400.0, 400.0, -300.0, 300.0, |point| point.x.abs() < 29.5);
+    }
+
+    #[test]
+    fn a_fine_mullion_grid_falls_back_to_the_inscribed_rectangle() {
+        // Y42: five panes need ten triangles, past the portal cap, so the builder refuses the mesh and
+        // keeps the largest inscribed rectangle (one pane, 150 x 600 mm).
+        let mut pieces: Vec<(f64, f64, f64, f64)> = vec![
+            (-500.0, -400.0, -415.0, 400.0),
+            (415.0, -400.0, 500.0, 400.0),
+            (-500.0, -400.0, 500.0, -300.0),
+            (-500.0, 300.0, 500.0, 400.0),
+        ];
+        for bar in [-265.0, -95.0, 75.0, 245.0] {
+            pieces.push((bar, -300.0, bar + 20.0, 300.0));
+        }
+        let portal = portal_through_wall(&pieces, 500.0, 400.0).expect("the fallback rectangle is still a portal");
+        assert!(portal.is_rectangle(), "ten triangles refuse the mesh and keep the rectangle");
+        assert_eq!(portal.triangle_count(), 2, "the fallback is the rectangle's two triangles");
+        assert!(
+            (portal.area_mm2() - 90_000.0).abs() < 1.0,
+            "the largest inscribed pane is 150 x 600: {}",
+            portal.area_mm2()
+        );
+        let width = 2.0 * portal.half_width.length();
+        let height = 2.0 * portal.half_height.length();
+        assert!((width - 150.0).abs() < 1.0e-6 && (height - 600.0).abs() < 1.0e-6, "{width} x {height}");
     }
 
     #[test]
@@ -4966,9 +6117,17 @@ mod tests {
         let mut cache = EvaluationCache::new();
         let mut decors = Decors::new();
         let materials = FrameMaterials::new(session.materials(), None, &mut decors);
-        let evaluated = evaluate_with(&mut cache, &mut kernel, &session, &ViewFlags::default(), None, materials)
-            .expect("the scene evaluates")
-            .frame;
+        let evaluated = evaluate_with(
+            &mut cache,
+            &mut kernel,
+            &session,
+            &ViewFlags::default(),
+            None,
+            materials,
+            Some(DEFAULT_CAMERA_SIZE_MM),
+        )
+        .expect("the scene evaluates")
+        .frame;
         let window = evaluated
             .lighting
             .areas
@@ -4991,5 +6150,248 @@ mod tests {
             evaluated.lighting.areas.iter().filter(|light| light.portal.is_some()).count() == 1,
             "only the window light behind its opening carries a portal"
         );
+    }
+    #[test]
+    fn the_viewport_and_the_final_tracer_draw_the_same_loft_solid() {
+        // F2, ADR 0360: the viewport reads one mesh from the cache and the tracer flattens the same
+        // frame into triangles, so the loft a maker sees is the body a render traces.
+        let mut session = crate::scene_build::empty_session().expect("an empty scene");
+        let root = session.project().root().id();
+        let square = |size: i64| {
+            model::Path::rectangle(
+                [units::Length::ZERO, units::Length::ZERO],
+                [millimetres(size).expect("a length"), millimetres(size).expect("a length")],
+            )
+            .expect("a square")
+        };
+        let placed = model::Placement::new(DVec3::new(0.0, 0.0, 100.0), DQuat::IDENTITY).expect("a placement");
+        let object = session
+            .dispatch(
+                "object.loft.create",
+                &serde_json::json!({
+                    "parent": root,
+                    "name": "Loft",
+                    "placement": model::Placement::IDENTITY,
+                    "sections": [
+                        model::LoftSection::new(square(20), model::Placement::IDENTITY),
+                        model::LoftSection::new(square(10), placed),
+                    ],
+                }),
+            )
+            .expect("the loft object")
+            .created_id()
+            .expect("an id");
+        let mut kernel = TruckKernel::new();
+        let mut cache = EvaluationCache::new();
+        let scene = evaluate(&mut cache, &mut kernel, &session, &ViewFlags::default(), None).expect("a frame");
+        let mesh = mesh_of(&scene, object);
+        let soup = r#final::faces_of(&scene.frame).expect("the tracer flattens the frame");
+        assert_eq!(soup.faces.len(), mesh.indices.len() / 3, "the tracer sees every triangle the viewport draws");
+        assert!(soup.faces.len() > 8, "the loft is a closed body, not a single quad");
+        let mut min = DVec3::splat(f64::INFINITY);
+        let mut max = DVec3::splat(f64::NEG_INFINITY);
+        for face in &soup.faces {
+            for point in [face.triangle.v0, face.triangle.v1, face.triangle.v2] {
+                min = min.min(point);
+                max = max.max(point);
+            }
+        }
+        assert!(
+            (max.z - 100.0).abs() < 0.01 && min.z.abs() < 0.01,
+            "the traced body spans 0..100 mm: {min:?}..{max:?}"
+        );
+        assert!((max.x - 20.0).abs() < 0.01, "and reaches the base width: {max:?}");
+    }
+
+    #[test]
+    fn a_room_shell_of_constructive_bodies_renders_with_a_cut_wall_and_frame() {
+        let root = Container::new(id(1).expect("id"), "Root", Placement::IDENTITY, Vec::new());
+        let project = Project::new(root).expect("a project");
+        let mut session = Session::new(project);
+        let params = serde_json::json!({
+            "parent": 1,
+            "name": "Room",
+            "bounds": { "min": [0, 0, 0], "max": [4000, 3000, 2500] },
+            "wall_thickness": 100,
+            "openings": [{
+                "side": "front", "across": 1500, "width": 1000, "sill": 900, "height": 1100,
+                "frame": 60, "glass": 8
+            }]
+        });
+        let group = session
+            .dispatch(engine::SCENE_ROOM_CREATE_ID, &params)
+            .expect("the room builds")
+            .created_id()
+            .expect("the room group");
+        let project = session.project();
+        let children: Vec<Id> =
+            project.container(group).expect("the room group").children().iter().map(|child| child.id()).collect();
+        let front = children
+            .iter()
+            .copied()
+            .find(|id| project.object(*id).is_some_and(|object| object.name() == "Room front wall"))
+            .expect("the front wall");
+        let mut kernel = TruckKernel::new();
+        let mut cache = EvaluationCache::new();
+        let scene = evaluate(&mut cache, &mut kernel, &session, &ViewFlags::default(), None).expect("a frame");
+        assert!(scene.failures.is_empty(), "the room evaluates: {:?}", scene.failures);
+        for id in &children {
+            let drawn = scene.frame.drawables().iter().any(|drawable| drawable.id == *id);
+            assert!(drawn, "every room piece draws: {id}");
+        }
+        // The front wall is one body with a hole: its mesh spans the whole wall and has more faces
+        // than a plain box because the opening added the jambs, sill and head.
+        let wall = scene.frame.drawables().iter().find(|drawable| drawable.id == front).expect("the front wall draws");
+        assert!(
+            wall.mesh.indices.len() > 36,
+            "the cut wall has more triangles than the twelve-triangle box it started as: {}",
+            wall.mesh.indices.len()
+        );
+    }
+
+    #[test]
+    fn the_room_shell_hides_from_the_viewport_eye_and_stays_whole_for_the_render() {
+        // U211: every shell piece carries the saved cutaway flag, so the viewport hides only the
+        // surfaces between the eye and the interior from any side, above and below; the final
+        // render keeps every piece and marks the hiding surface for the camera ray alone.
+        use model::{CameraProjection, Container, Placement, Project};
+
+        let root = Container::new(id(1).expect("id"), "Root", Placement::IDENTITY, Vec::new());
+        let mut project = Project::new(root).expect("a project");
+        let root = project.root().id();
+        let front_camera_at = Placement::new(DVec3::new(2.0, 5.0, 1.2), DQuat::IDENTITY).expect("a camera");
+        let camera = project.add_camera(root, "Camera", front_camera_at, CameraProjection::DEFAULT).expect("a camera");
+        project.set_active_camera(Some(camera)).expect("the render camera is outside the front wall");
+        let mut session = Session::new(project);
+        let params = serde_json::json!({
+            "parent": root,
+            "name": "Room",
+            "bounds": { "min": [0, 0, 0], "max": [4000, 3000, 2500] },
+            "wall_thickness": 100,
+        });
+        let group = session
+            .dispatch(engine::SCENE_ROOM_CREATE_ID, &params)
+            .expect("the room builds")
+            .created_id()
+            .expect("the room group");
+        let named: Vec<(String, Id)> = session
+            .project()
+            .container(group)
+            .expect("the room group")
+            .children()
+            .iter()
+            .map(|child| {
+                let name =
+                    session.project().object(child.id()).map(|object| object.name().to_owned()).unwrap_or_default();
+                (name, child.id())
+            })
+            .collect();
+        let piece = |word: &str| -> Id {
+            named
+                .iter()
+                .find(|(name, _)| name.ends_with(word))
+                .map(|(_, id)| *id)
+                .unwrap_or_else(|| panic!("the room has a `{word}`"))
+        };
+        let shell: Vec<(&str, Id)> = vec![
+            ("floor", piece("floor")),
+            ("ceiling", piece("ceiling")),
+            ("front wall", piece("front wall")),
+            ("back wall", piece("back wall")),
+            ("left wall", piece("left wall")),
+            ("right wall", piece("right wall")),
+        ];
+        let mut cache = EvaluationCache::new();
+        let mut kernel = TruckKernel::new();
+
+        // Each viewport eye keeps every surface it is inside of and omits the one between it and
+        // the room: the box the eye stands outside of is the side that disappears.
+        let views = [
+            (DVec3::new(2.0, 1.5, 1.2), None),
+            (DVec3::new(2.0, 1.5, 4.0), Some("ceiling")),
+            (DVec3::new(2.0, 1.5, -1.0), Some("floor")),
+            (DVec3::new(2.0, 5.0, 1.2), Some("front wall")),
+            (DVec3::new(2.0, -1.0, 1.2), Some("back wall")),
+            (DVec3::new(-1.0, 1.5, 1.2), Some("left wall")),
+            (DVec3::new(6.0, 1.5, 1.2), Some("right wall")),
+        ];
+        for (eye, omitted) in views {
+            let mut decors = Decors::new();
+            let materials = FrameMaterials::new(session.materials(), None, &mut decors);
+            let viewed = evaluate_view_with(
+                &mut cache,
+                &mut kernel,
+                &session,
+                &ViewFlags::default(),
+                None,
+                eye,
+                materials,
+                Some(DEFAULT_CAMERA_SIZE_MM),
+            )
+            .expect("the viewport frame");
+            assert!(viewed.failures.is_empty(), "the room evaluates: {:?}", viewed.failures);
+            for (name, id) in &shell {
+                let drawn = !drawn_for(&viewed.frame, *id).is_empty();
+                assert_eq!(
+                    drawn,
+                    omitted != Some(*name),
+                    "from {eye:?} the {name} is {}",
+                    if omitted == Some(*name) { "between the eye and the room" } else { "around the room" }
+                );
+            }
+        }
+
+        // The final render keeps every face; only the surfaces facing its active camera carry the
+        // hidden-from-camera mark, so shadows and secondary bounces still meet the solid shell.
+        let render = evaluate_render_with(
+            &mut cache,
+            &mut kernel,
+            &session,
+            &ViewFlags::default(),
+            None,
+            FrameMaterials::new(session.materials(), None, &mut Decors::new()),
+            None,
+        )
+        .expect("the render frame");
+        assert!(render.failures.is_empty(), "the render frame evaluates: {:?}", render.failures);
+        for (name, id) in &shell {
+            let drawn: Vec<_> = drawn_for(&render.frame, *id);
+            assert!(!drawn.is_empty(), "the render keeps the {name} for the light");
+            let hidden = drawn.iter().any(|drawable| drawable.hidden_from_camera);
+            assert_eq!(
+                hidden,
+                *name == "front wall",
+                "only the surface facing the render camera is hidden from its rays: the {name}"
+            );
+        }
+        let soup = r#final::faces_of(&render.frame).expect("the tracer flattens the frame");
+        assert!(soup.faces.iter().any(|face| face.hidden_from_camera), "the hidden wall keeps its faces in the BVH");
+        assert_eq!(
+            soup.faces.iter().filter(|face| face.hidden_from_camera).count(),
+            drawn_for(&render.frame, piece("front wall"))
+                .iter()
+                .map(|drawable| drawable.mesh.indices.len() / 3)
+                .sum::<usize>(),
+            "exactly the front wall's triangles are declined by the camera ray"
+        );
+    }
+
+    /// `camera_at` builds the authored camera from a previewed placement, so a viewport looking
+    /// through a dragged camera follows it live instead of the placement the document still holds
+    /// (U213).
+    #[test]
+    fn camera_at_builds_the_camera_from_a_previewed_placement() {
+        let mut project = sample_project();
+        let root = project.root().id();
+        let camera =
+            project.add_camera(root, "Camera", Placement::IDENTITY, CameraProjection::DEFAULT).expect("camera");
+        let moved = Placement::new(DVec3::new(1000.0, 200.0, 300.0), DQuat::IDENTITY).expect("placement");
+
+        let from_document = camera_by_id(&project, camera).expect("the camera at its document placement");
+        let from_preview = camera_at(&project, camera, moved).expect("the camera at the previewed placement");
+
+        assert_eq!(from_preview.eye(), moved.translation(), "the previewed camera eye is the previewed placement");
+        assert_ne!(from_preview.eye(), from_document.eye(), "the previewed placement differs from the document's");
+        assert_eq!(from_preview.projection(), from_document.projection(), "the projection is the camera's own");
     }
 }

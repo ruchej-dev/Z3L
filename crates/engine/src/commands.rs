@@ -1,19 +1,22 @@
 //! Command metadata, the static registry and dispatch errors.
 
-use catalog::Catalogue;
+use catalog::{Catalogue, InteriorLibrary};
 use geom::Contact;
-use model::{FillRefusal, Id, ItemId, Level, MachiningId, Project, ProjectError, Resting};
+use materials::Catalog as RenderCatalog;
+use model::{FillRefusal, Id, ItemId, Level, MachiningId, PanelMaterialDefaults, Project, ProjectError, Resting};
 use schemars::JsonSchema;
 use serde_json::{Value, json};
 use text::Message;
 use thiserror::Error;
 
 use crate::area_cmds;
+use crate::array_cmds;
 use crate::catalogue_cmds;
 use crate::class_rules::ClassRefusal;
 use crate::connection_cmds;
 use crate::contour_cmds;
 use crate::drilling_cmds;
+use crate::loft_cmds;
 use crate::mesh_cmds;
 use crate::node_cmds;
 use crate::object_cmds;
@@ -98,6 +101,8 @@ type ParamsSchema = fn() -> Value;
 pub struct Deps<'a> {
     /// The catalogue snapshot the session holds.
     pub catalogue: &'a Catalogue,
+    /// The workspace's interior asset library the session holds (N45).
+    pub interior: &'a InteriorLibrary,
     /// What the session resolved its instances to, and `None` for a command that declares nothing.
     ///
     /// The resolve walks the whole document, so the session runs it for the commands that read the
@@ -107,6 +112,8 @@ pub struct Deps<'a> {
     pub instances: Option<&'a crate::parts::Resolve>,
     /// The session's contact adapter.
     pub contact: &'a dyn Contact,
+    /// The session's shape provider: what measures a panel or constructive body by its real face.
+    pub shapes: &'a dyn model::ShapeProvider,
     /// The session's geometry kernel service: what a body no parameter describes is cut with.
     ///
     /// A baked mesh has no feature history to append a step to, so the operation is applied once and
@@ -118,6 +125,10 @@ pub struct Deps<'a> {
     /// A factory's blank is a preset a command reads rather than a value it stores (O38): the numbers
     /// copied out of it enter the document, the profile does not.
     pub profile: &'a model::WorkshopProfile,
+    /// The scene's factory choices for a newly created panel (U225, ADR 0391).
+    pub panel_defaults: &'a PanelMaterialDefaults,
+    /// The render material library, for validating a factory finish default (U225).
+    pub materials: &'a RenderCatalog,
 }
 
 /// Metadata and implementation of one document command.
@@ -346,14 +357,26 @@ static COMMANDS: &[CommandSpec] = &[
     panel_cmds::EDGE_PROFILE_SET,
     panel_cmds::EDGE_PROFILE_CLEAR,
     panel_cmds::MACHINING_ADD,
+    panel_cmds::PANEL_CUTOUT_CUT,
     panel_cmds::MACHINING_UPDATE,
     panel_cmds::MACHINING_REMOVE,
     panel_cmds::MACHINING_MOVE,
     node_cmds::NODE_DELETE,
     node_cmds::NODE_DELETE_MANY,
     node_cmds::NODE_DUPLICATE,
+    array_cmds::NODE_ARRAY_CREATE,
+    array_cmds::NODE_ARRAY_SET,
+    array_cmds::NODE_ARRAY_BAKE,
     node_cmds::NODE_GROUP,
+    node_cmds::NODE_REPARENT,
     node_cmds::NODE_UNGROUP,
+    node_cmds::NODE_CONTACT_PLANE_ADD,
+    node_cmds::NODE_CONTACT_PLANE_SET,
+    node_cmds::NODE_CONTACT_PLANE_REMOVE,
+    node_cmds::NODE_CONTACT_PLANE_PRIMARY,
+    node_cmds::NODE_CONTACT_PLANE_CLEAR,
+    node_cmds::NODE_CONTACT_PLACE,
+    node_cmds::NODE_CONTACT_DETACH,
     node_cmds::NODE_PLACEMENT_SET,
     node_cmds::NODE_PLACEMENT_WORLD_ZERO,
     node_cmds::NODE_PLACEMENT_SET_MANY,
@@ -373,6 +396,7 @@ static COMMANDS: &[CommandSpec] = &[
     object_cmds::OBJECT_PRIMITIVE_REPLACE,
     object_cmds::OBJECT_EXTRUDE_CREATE,
     object_cmds::OBJECT_CUBOID_CREATE,
+    object_cmds::OBJECT_CYLINDER_CREATE,
     object_cmds::OBJECT_EXTRUDE_HEIGHT_SET,
     object_cmds::OBJECT_CONTOUR_REPLACE,
     object_cmds::OBJECT_PATH_CREATE,
@@ -398,6 +422,13 @@ static COMMANDS: &[CommandSpec] = &[
     sweep_cmds::OBJECT_SWEEP_TWIST_SET,
     sweep_cmds::OBJECT_SWEEP_ORIENTATION_SET,
     sweep_cmds::OBJECT_SWEEP_ENDS_SET,
+    loft_cmds::OBJECT_LOFT_CREATE,
+    loft_cmds::OBJECT_LOFT_FROM_PATHS,
+    loft_cmds::OBJECT_LOFT_SECTION_ADD,
+    loft_cmds::OBJECT_LOFT_SECTION_REMOVE,
+    loft_cmds::OBJECT_LOFT_SECTION_REORDER,
+    loft_cmds::OBJECT_LOFT_SECTION_SET,
+    loft_cmds::OBJECT_LOFT_ENDS_SET,
     area_cmds::OBJECT_AREA_EXTRUDE,
     contour_cmds::CONTOUR_UNION,
     contour_cmds::CONTOUR_SUBTRACT,
@@ -432,6 +463,7 @@ static COMMANDS: &[CommandSpec] = &[
     connection_cmds::CONNECTION_REMOVE,
     catalogue_cmds::INSERT,
     catalogue_cmds::DETACH,
+    catalogue_cmds::RELINK,
     catalogue_cmds::INSTANCE_DRILL_SET,
 ];
 
@@ -935,6 +967,9 @@ mod tests {
         let group = registry.get("node.group").expect("node.group is registered");
         assert_eq!(group.id(), "node.group");
         assert_eq!(group.label().text(Lang::En), "Group");
+        let reparent = registry.get("node.reparent").expect("node.reparent is registered");
+        assert_eq!(reparent.id(), "node.reparent");
+        assert_eq!(reparent.label().text(Lang::En), "Move to group");
         let ungroup = registry.get("node.ungroup").expect("node.ungroup is registered");
         assert_eq!(ungroup.id(), "node.ungroup");
         assert_eq!(ungroup.label().text(Lang::En), "Ungroup");
@@ -1051,11 +1086,11 @@ mod tests {
         // assistant all take one undo entry per assignment (U129, ADR 0245).
         let slot = registry.get("node.material.set").expect("node.material.set is registered");
         assert_eq!(slot.label().text(Lang::En), "Assign material");
-        // A bend is a post-deform stage of the whole finished body (D9, ADR 0346).
+        // A bend is a geometric operation applied to a panel body (U220, ADR 0387).
         let bend = registry.get("panel.bend.set").expect("panel.bend.set is registered");
         assert_eq!(bend.label().text(Lang::En), "Bend panel");
-        let unbend = registry.get("panel.bend.clear").expect("panel.bend.clear is registered");
-        assert_eq!(unbend.label().text(Lang::En), "Remove bend");
+        let clear_bend = registry.get("panel.bend.clear").expect("panel.bend.clear is registered");
+        assert_eq!(clear_bend.label().text(Lang::En), "Remove bend");
         // The bulk twin of the slot: one selector, one revision, one undo entry for a whole group
         // (U173).
         let slots = registry.get("node.material.set_many").expect("node.material.set_many is registered");
@@ -1089,7 +1124,17 @@ mod tests {
         assert_eq!(environment.label().text(Lang::En), "Set scene environment");
         let ies = registry.get("light.ies.set").expect("light.ies.set is registered");
         assert_eq!(ies.label().text(Lang::En), "Set light photometry");
-        assert_eq!(registry.specs().len(), 124);
+        // A manual cutout by a closed contour is its own command, reused by the card's drawn tool
+        // (H4, ADR 0365).
+        let cut = registry.get("panel.cutout.cut").expect("panel.cutout.cut is registered");
+        assert_eq!(cut.label().text(Lang::En), "Cut the panel by contour");
+        // Relinking a promoted interior asset moves the scene's instances to the commodity (N45).
+        let relink = registry.get("catalogue.relink").expect("catalogue.relink is registered");
+        assert_eq!(relink.label().text(Lang::En), "Use the catalogue item");
+        // V7 adds the parameterised cylinder alias beside the box alias.
+        let cylinder = registry.get("object.cylinder.create").expect("object.cylinder.create is registered");
+        assert_eq!(cylinder.label().text(Lang::En), "Cylinder");
+        assert_eq!(registry.specs().len(), 145);
     }
 
     #[test]

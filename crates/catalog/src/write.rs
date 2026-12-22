@@ -165,6 +165,28 @@ pub enum WriteError {
         /// The path it names.
         path: String,
     },
+    /// A record names a package record that the directory does not carry.
+    #[error("item `{id}` is not in the catalogue")]
+    MissingItem {
+        /// The record the request named.
+        id: model::ItemId,
+    },
+    /// A record names a render base material its caller's library does not carry.
+    #[error("item `{item}` names render material {material} as its base, which the workshop library does not carry")]
+    MissingRenderBase {
+        /// The record that names it.
+        item: model::ItemId,
+        /// The library number it names.
+        material: model::MaterialRef,
+    },
+    /// A record names a render finish material its caller's library does not carry.
+    #[error("item `{item}` names render material {material} as its finish, which the workshop library does not carry")]
+    MissingRenderFinish {
+        /// The record that names it.
+        item: model::ItemId,
+        /// The library number it names.
+        material: model::MaterialRef,
+    },
 }
 
 /// One file a new package carries: its path relative to the package folder and its bytes.
@@ -845,7 +867,7 @@ impl FolderWriter {
     }
 
     /// Refuses a write into a package the directory's own list marks read-only.
-    fn refuse_read_only(&self, package: &str) -> Result<(), WriteError> {
+    pub(crate) fn refuse_read_only(&self, package: &str) -> Result<(), WriteError> {
         let listing = self.listing()?;
         if listing.is_read_only(package) {
             return Err(WriteError::ReadOnly { package: package.to_owned() });
@@ -854,7 +876,7 @@ impl FolderWriter {
     }
 
     /// The folder of one package, refusing a name that is not there or not a name at all.
-    fn package_folder(&self, package: &str) -> Result<PathBuf, WriteError> {
+    pub(crate) fn package_folder(&self, package: &str) -> Result<PathBuf, WriteError> {
         if !plain_name(package) {
             return Err(WriteError::BadName { name: package.to_owned() });
         }

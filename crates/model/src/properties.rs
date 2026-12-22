@@ -17,7 +17,7 @@ use serde_json::Value;
 use thiserror::Error;
 use units::{Degrees, Length};
 
-use crate::{ClassCode, Id, ItemId};
+use crate::{ArrayRecord, ClassCode, ContactHost, ContactPlanes, DerivedCutout, Id, ItemId};
 
 /// The reserved system property keys of a node (ADR 0034).
 pub const SYSTEM_COMPONENT: &str = "component";
@@ -60,6 +60,27 @@ pub const SYSTEM_MANUAL: &str = "manual";
 /// `+Z` beyond its own box. The flag is document data so a reopened scene keeps its cutaway; the
 /// session's hidden flag stays view state and is never written (ADR 0065).
 pub const SYSTEM_CUTAWAY: &str = "cutaway";
+
+/// The set of node-local contact planes an asset, body or part document carries (H3, U215).
+///
+/// Stored as a structured [`PropertyValue`] validated as a [`ContactPlanes`] set; absent on a node
+/// without a plane.
+pub const SYSTEM_CONTACT_PLANES: &str = "contact.planes";
+/// The optional binding of a scene node to a host face (H3, ADR 0362).
+///
+/// Stored as a structured [`PropertyValue`] validated as a [`ContactHost`]; absent on a free node.
+pub const SYSTEM_CONTACT_HOST: &str = "contact.host";
+/// The derived cutout a mounted contact cutline wrote on its host panel (H4, ADR 0365).
+///
+/// Stored as a structured [`PropertyValue`] validated as a [`DerivedCutout`]; absent on an item
+/// without a derived cutout.
+pub const SYSTEM_CONTACT_CUTOUT: &str = "contact.cutout";
+
+/// The typed parametric array record of an array controller container (N48, ADR 0381).
+///
+/// Stored as a structured [`PropertyValue`] validated as an [`ArrayRecord`]; the controller's
+/// children are the source node followed by the repeated members.
+pub const SYSTEM_ARRAY: &str = "array";
 
 /// The element list of the K3 project a product was imported from, as the file stated it.
 ///
@@ -366,7 +387,18 @@ impl Properties {
     /// reference that names nothing in the map is left alone — it may belong to the document the copy
     /// was made from, and a dangling number is a validator's finding, not a silent rewrite.
     pub(crate) fn remap_references(&mut self, map: &std::collections::BTreeMap<Id, Id>) {
-        for (_key, value) in self.iter_mut() {
+        for (key, value) in self.iter_mut() {
+            if key == SYSTEM_ARRAY {
+                if let PropertyValue::Structured { value } = value
+                    && let Ok(mut record) = serde_json::from_value::<ArrayRecord>(value.clone())
+                {
+                    record.remap_source(map);
+                    if let Ok(updated) = serde_json::to_value(&record) {
+                        *value = updated;
+                    }
+                }
+                continue;
+            }
             if let PropertyValue::Reference { id } = value
                 && let Some(new) = map.get(id)
             {
@@ -406,6 +438,47 @@ pub(crate) fn validate_property_value(key: &str, value: &PropertyValue) -> Resul
         SYSTEM_CLASS => match value {
             PropertyValue::Class { .. } => Ok(()),
             _ => Err(PropertyError::Invalid { key: key.to_owned(), message: "must be a class code".to_owned() }),
+        },
+        "contact.plane" => Err(PropertyError::Invalid {
+            key: key.to_owned(),
+            message: "the singular contact plane property was replaced by contact.planes".to_owned(),
+        }),
+        SYSTEM_CONTACT_PLANES => match value {
+            PropertyValue::Structured { value } if serde_json::from_value::<ContactPlanes>(value.clone()).is_ok() => {
+                Ok(())
+            }
+            _ => Err(PropertyError::Invalid {
+                key: key.to_owned(),
+                message: "must be a set of contact plane records".to_owned(),
+            }),
+        },
+        SYSTEM_CONTACT_HOST => match value {
+            PropertyValue::Structured { value } if serde_json::from_value::<ContactHost>(value.clone()).is_ok() => {
+                Ok(())
+            }
+            _ => {
+                Err(PropertyError::Invalid { key: key.to_owned(), message: "must be a contact host record".to_owned() })
+            }
+        },
+        SYSTEM_CONTACT_CUTOUT => match value {
+            PropertyValue::Structured { value } if serde_json::from_value::<DerivedCutout>(value.clone()).is_ok() => {
+                Ok(())
+            }
+            _ => Err(PropertyError::Invalid {
+                key: key.to_owned(),
+                message: "must be a derived cutout record".to_owned(),
+            }),
+        },
+        SYSTEM_ARRAY => match value {
+            PropertyValue::Structured { value } => match serde_json::from_value::<ArrayRecord>(value.clone()) {
+                Ok(record) => ArrayRecord::validate_settings(record.counts(), record.spacing())
+                    .map_err(|error| PropertyError::Invalid { key: key.to_owned(), message: error.to_string() }),
+                Err(error) => Err(PropertyError::Invalid {
+                    key: key.to_owned(),
+                    message: format!("must be an array record: {error}"),
+                }),
+            },
+            _ => Err(PropertyError::Invalid { key: key.to_owned(), message: "must be an array record".to_owned() }),
         },
         SYSTEM_MATERIAL_NAME => match value {
             PropertyValue::Text { .. } => Ok(()),

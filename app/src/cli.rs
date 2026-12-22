@@ -20,13 +20,15 @@
 //! read. [`run`] writes the report and returns the exit code. Nothing here panics: a closed pipe is
 //! a failed write like any other, and the only exit is the caller's `std::process::exit`.
 
+mod assets;
+mod catalogue;
 mod commands;
 mod guide;
 mod inspect;
 mod material;
 mod query;
 mod recipe;
-mod render;
+pub(crate) mod render;
 mod served;
 mod validate;
 mod viewport;
@@ -58,21 +60,36 @@ pub const USAGE: &str = "\
 usage: z3l                 open the editor
        z3l <scene.z3l>     open the editor on that scene
        z3l catalogue [<folder>]  open the catalogue application
+       z3l catalogue list [--root <folder>] [--kind <slug>] [--name <text>] [--archived]
+       z3l catalogue read <id> [--root <folder>]
+       z3l catalogue create --kind <slug> --name <text> [--package <name>] [--slug <text>]
+                    [--thickness <mm>] [--width <mm>] [--decor <text>]
+                    [--render-material <id>] [--render-finish <id>] [--folder <slug>] [--root <folder>]
+       z3l catalogue edit <id> [--root <folder>] [--name <text>] [--slug <text>]
+                    [--thickness <mm>] [--width <mm>] [--decor <text>]
+                    [--render-material <id>] [--render-finish <id>] [--clear-finish]
+                    [--clear-appearance] [--folder <slug>] [--archived true|false]
        z3l --help          print this text
        z3l --version       print the version, the commit and the file format this build reads
        z3l export <scene.z3l> --out <path> [--format bundle|single] [--no-timestamp]
                     [--price-max-age <days>]
        z3l render <scene.z3l> --out <path> [--size <w>x<h>] [--samples <n>] [--exposure <stops>]
-                    [--studio <percent>] [--global-light] [--camera scene|fit] [--no-denoise]
+                    [--studio <percent>] [--global-light] [--camera scene|fit] [--no-denoise] [--no-retire]
                     [--bounces <n>] [--clamp <radiance>] [--denoise-strength <percent>]
+                    [--denoise-levels <0..3>] [--aov <names>]
                     [--photon-map] [--photon-count <n>] [--photon-resolution <cells>]
+                    [--reservoir] [--reservoir-lights <n>] [--spectral]
+                    [--format png|png16|tiff16]
                     [--only <node>] [--hide <node>]...
                     [--crop x,y,w,h | --region <node>]
+       z3l render-info <picture>  print the render metadata embedded in a PNG or TIFF
        z3l render-batch <scene.z3l> --out <dir> [--sweep <key>=<v1>,<v2>...]... [--manifest <json>]
                     [--size <w>x<h>] [--samples <n>] [--exposure <stops>] [--studio <percent>]
-                    [--global-light] [--camera scene|fit] [--no-denoise] [--bounces <n>]
+                    [--global-light] [--camera scene|fit] [--no-denoise] [--no-retire]
+                    [--bounces <n>]
                     [--clamp <radiance>] [--denoise-strength <percent>]
                     [--photon-map] [--photon-count <n>] [--photon-resolution <cells>]
+                    [--reservoir] [--reservoir-lights <n>]
                     [--only <node>] [--hide <node>]... [--crop x,y,w,h | --region <node>]
        z3l viewport <scene.z3l> --out <path> [--size <w>x<h>]
        z3l guide           print the domain guide a caller reads before it builds
@@ -93,11 +110,16 @@ usage: z3l                 open the editor
        z3l query <scene.z3l> z3l://scene/tree|box|parts|diagnostics
        z3l scene info <scene.z3l> [--compact]
        z3l scene diff <a.z3l> <b.z3l> [--compact]
+       z3l assets list [--folder <slug>]
+       z3l assets promote <asset-id> [--item <item-id>] [--package <name> --kind <slug> --name <text> --slug <code>]
+       z3l assets save <scene.z3l> --node <id>[,<id>...] --name <text> --folder <slug>
        z3l materials [--library standard|workspace|external|scene] [--name <text>] [--id <n>] [--short]
        z3l materials --upgrade
        z3l materials set <id> [--roughness <f>] [--coat <f>] [--finish <f>] [--fibre-axis width|height]
                     [--colour r,g,b] [--metallic <f>] [--ior <f>] [--specular <f>] [--bump <f>]
-                    [--coat-ior <f>] [--coat-tint r,g,b] [--name <text>] [--dry-run]
+                    [--subsurface <f>] [--subsurface-radius-mm <f>] [--anisotropy <f>]
+                    [--dispersion <f>] [--coat-ior <f>] [--coat-tint r,g,b] [--coat-anisotropy <f>]
+                    [--name <text>] [--dry-run]
        z3l materials preview <id> --out <path> [--size <w>x<h>] [--samples <n>]
        z3l materials list [--library <origin>] [--name <text>] [--group <text>] [--id <n>]
        z3l materials libraries
@@ -117,6 +139,11 @@ usage: z3l                 open the editor
        z3l materials texture rename <path> <new-name|folder/name.png> [--dry-run]
        z3l materials texture duplicate <path> [--dry-run]
        z3l materials texture delete <path> [--dry-run]
+       z3l materials texture generate --family <family> [--as <path>] [--width <px>] [--height <px>]
+                    [--tile-width-mm <f>] [--tile-height-mm <f>] [--repeat <n>] [--seed <n>]
+                    [--palette <c;c>] [--knot-frequency <n>] [--knot-scatter <f>] [--knot-size-mm <f>]
+                    [--plank-angle <deg>] [--plank-width-mm <f>] [--plank-length-mm <f>] [--grout-mm <f>]
+                    [--material <id>] [--direction <deg>] [--replace] [--dry-run]
        z3l materials library connect <folder> [--name <text>] [--dry-run]
        z3l materials library disconnect <path|name> [--dry-run]
        z3l materials library rename <path|name> <name> [--dry-run]
@@ -125,6 +152,18 @@ usage: z3l                 open the editor
        z3l materials package import <archive.zip> [--name <text>] [--dry-run]
        z3l materials package connect <folder> [--name <text>] [--dry-run]
        z3l materials upgrade [--dry-run]
+
+catalogue opens the workshop's catalogue window, or without a window lists, reads, creates or edits
+records through the same validated writer the window card uses. Lengths are millimetres on the line
+and stored as micrometres; render materials are library ids:
+  --root <folder>    the catalogue directory; the workshop's own when absent
+  list               print matching records as JSON; --kind <slug>, --name <text>, --archived
+  read <id>          print one record as JSON
+  create             --package <name> --kind <slug> --name <text> [--slug <text>]
+                     [--thickness <mm>] [--width <mm>] [--decor <text>] [--folder <slug>]
+  edit <id>          change one record; --name, --slug, --thickness, --width, --decor, --folder,
+                     --archived true|false, --render-material/--render-finish, --clear-finish,
+                     --clear-appearance
 
 export writes an order package from a saved scene without opening a window:
   --out <path>       the package directory for `bundle`, the package file for `single`
@@ -147,6 +186,9 @@ render draws the final image of a saved scene and writes it as a PNG, with no wi
                      is what a scene without a camera, or one whose camera looks elsewhere, needs
   --no-denoise       write the samples' own average and no filter over it: the picture is grainier
                      and a board's own texture stays as sharp as the sample count allows
+  --no-retire        trace every pixel to the full --samples count instead of letting a pixel stop
+                     when its error bar converges; off by default, a diagnostic switch for
+                     experiments
   --bounces <n>      the most light bounces a path takes, 1 to 2048; 24 by default, which is the
                      depth earlier renders traced
   --clamp <radiance> ceiling on one sample's linear radiance, 0 (off) to 1000000; 0 by default, and
@@ -156,8 +198,18 @@ render draws the final image of a saved scene and writes it as a PNG, with no wi
                      off by default, which is the tracer of before byte for byte
   --photon-count <n> photons the pass emits, 1024 to 1048576; 131072 by default
   --photon-resolution <cells>
-                     cells along the frame's longest side of the world-space photon grid, 4 to 32;
-                     16 by default, which bounds the grid at 512 KB
+                     cells along the frame's longest side of the normal-aware photon hash grid, 4 to
+                     32; 16 by default, which bounds the grid at about 10 MiB at the cap
+  --reservoir        reuse direct-light samples across neighbour pixels in a weighted reservoir over
+                     point and rectangular lights; off by default, which is the tracer of before
+                     byte for byte
+  --reservoir-lights <n>
+                     fresh light samples one reservoir vertex draws per sample, 1 to 16; 1 by default
+  --spectral         sample one wavelength per path, convert through CIE XYZ to linear sRGB, and
+                     evaluate glass absorption and dispersion at that wavelength; off by default,
+                     which keeps the RGB tracer byte for byte
+  --format <form>    output file: `png` (the default), `png16` (sixteen-bit RGBA PNG) or `tiff16`
+                     (sixteen-bit RGB TIFF); the sixteen-bit forms carry the same toned picture
   --neural-denoise   refine the filtered picture with the learned network (off by default; keeps the
                      wavelet filter as the fallback)
   --time-budget <seconds>
@@ -167,6 +219,15 @@ render draws the final image of a saved scene and writes it as a PNG, with no wi
   --denoise-strength <percent>
                      how much of the filter's picture is blended into the samples, 0 to 100; 100 by
                      default, 0 is the samples as they are even with the filter on
+  --denoise-levels <n>
+                     how many à-trous filter levels the denoise runs, 0 to 3; 2 by default (the
+                     measured level, Y41), and 0 writes the samples' own average unchanged (Y40)
+  --aov <names>      write one linear diagnostic picture per comma-separated channel beside --out
+                     as <stem>.<name>.png: raw, direct, indirect, albedo, normal, distance, variance,
+                     visibility, or `all`. They are eight-bit linear PNGs with fixed scales: radiance
+                     and albedo use 1.0 = code 255 (clipped), normal maps 0.5 + 0.5 n, distance maps
+                     10 000 mm = code 255, variance maps 1/256 = code 255, visibility is 0..1; no
+                     exposure, look or transfer curve is applied
   --look-curve <filmic|agx>
                      the filmic curve; `filmic` is the ACES fit the crate has always used
   --temperature <kelvin>
@@ -188,6 +249,13 @@ render draws the final image of a saved scene and writes it as a PNG, with no wi
   --region <node>    trace only the screen rectangle that frames this node's world bounds under the
                      chosen camera, with the full frame at --size; the output is that rectangle
   The document is read and never written.
+  Every picture `render` and `render-batch` write — png, png16 or tiff16 — embeds one deterministic
+  `z3l:render` metadata block recording the size, samples, bounces, clamp, denoiser, spectral mode,
+  environment, exposure, look, area, camera and lens, and the build that wrote it; no timestamp is
+  recorded, so the same render writes byte-identical files. `z3l render-info <picture>` prints it.
+
+render-info prints the render metadata embedded in a PNG or TIFF picture, one key=value line per
+field; a file without a Z3L record is refused with a sentence naming the file.
 
 render-batch renders several variants of one scene into numbered PNGs, a contact sheet and a JSON
 metadata file, with the scene read once and the frame evaluated once:
@@ -326,6 +394,11 @@ materials set edits one record of the workshop's own library and prints the reco
   --ior <f>          the base's index of refraction, 1 to 4
   --specular <f>     the base's dielectric specular level, 0 to 1
   --bump <f>         the base's bump strength, 0 to 1
+  --subsurface <f>   the base's subsurface scattering weight, 0 to 1
+  --subsurface-radius-mm <f>  the base's subsurface mean penetration depth, 0 to 100 mm
+  --anisotropy <f>   the base's GGX metal anisotropy along the grain, 0 to 1
+  --dispersion <f>   the base's glass per-channel index offset, 0 to 0.5
+  --coat-anisotropy <f>  the coat's GGX anisotropy along the grain, 0 to 1
   --coat <f>         the coat's weight, 0 to 1; a record without a coat gains one at full weight
   --finish <f>       the coat's gloss in percent, 0 to 100; a record without a coat gains one
   --coat-ior <f>     the coat's own index of refraction, 1 to 4
@@ -370,10 +443,15 @@ takes a Length as an integer count of micrometres (`scale: 400` is 0.4 mm):
   --sheen-roughness <f> the base's sheen roughness, 0 to 1
   --sheen-tint r,g,b the base's sheen tint, linear RGB
   --bump <f>         the base's bump strength, 0 to 1
+  --subsurface <f>   the base's subsurface scattering weight, 0 to 1
+  --subsurface-radius-mm <f>  the base's subsurface mean penetration depth, 0 to 100 mm
+  --anisotropy <f>   the base's GGX metal anisotropy along the grain, 0 to 1
+  --dispersion <f>   the base's glass per-channel index offset, 0 to 0.5
   --coat <f>         the coat's weight, 0 to 1; a record without a coat gains one
   --finish <f>       the coat's gloss percent, 0 to 100; a record without a coat gains one
   --coat-ior <f>     the coat's own index of refraction, 1 to 4
   --coat-tint r,g,b  the coat's linear RGB tint
+  --coat-anisotropy <f>  the coat's GGX anisotropy along the grain, 0 to 1
   --clear-coat       remove the coat
   --fibre-axis width|height  (alias --decor-fibre) which axis of the decor picture the grain runs along
   --decor-picture <path>  set the decor picture (`textures/...`)
@@ -404,7 +482,9 @@ takes a Length as an integer count of micrometres (`scale: 400` is 0.4 mm):
 A standard record is edited by saving a workspace override under its id; `materials override`
 copies a standard record into the workspace explicitly and `materials reset` removes that override.
 An external library is read-only. `materials texture` operates on the workspace `textures/` folder
-(import, replace, rename, duplicate, delete, list); `materials library` manages external
+(import, replace, rename, duplicate, delete, list, generate); `materials texture generate` draws a
+tileable procedural decor (wood, parquet, laminate, marble, ceramic or fruit) from physical numbers
+and a seed, writes it as a PNG and can attach it to a Surface record as its decor; `materials library` manages external
 connections; `materials package` saves a folder package, exports an archive, imports/connects one;
 `materials upgrade` rewrites an older workshop library schema keeping the old bytes as a backup.
 ";
@@ -426,6 +506,8 @@ pub enum Command {
     /// The folder is the one the editor watches unless the line names another, so a workshop can hold
     /// two packages side by side and edit one of them.
     Catalogue(Option<PathBuf>),
+    /// List, read, create or edit catalogue records without a window (O46).
+    CatalogueRecord(CatalogueArgs),
     /// Print this text and exit.
     Help(&'static str),
     /// Print the line this build names itself with and exit: the version, the commit it was compiled
@@ -437,6 +519,8 @@ pub enum Command {
     Render(RenderArgs),
     /// Draw a swept batch of images, a contact sheet and metadata and exit.
     RenderBatch(RenderBatchArgs),
+    /// Print the render metadata embedded in a PNG or TIFF picture (Y47).
+    RenderInfo(PathBuf),
     /// Draw the viewport picture of a saved scene and write it as one PNG (U180).
     Viewport(ViewportArgs),
     /// Print the domain guide a caller reads before it builds and exit.
@@ -474,6 +558,8 @@ pub enum Command {
     SceneDiff(SceneDiffArgs),
     /// List the workshop's render material library and exit (U178).
     Materials(MaterialsArgs),
+    /// Inspect or edit the workspace's interior asset library without a window (N45).
+    Assets(AssetsArgs),
     /// Edit one record of the workshop's own render-material library (U194).
     MaterialSet(MaterialSetArgs),
     /// Trace one render material record to a PNG, with no window (U194).
@@ -483,6 +569,127 @@ pub enum Command {
     MaterialOp(materials::MaterialRequest),
     /// Run the inspector's rules over a saved scene and print what they prove.
     Inspect(InspectArgs),
+}
+
+/// One `assets` request, already checked (N45).
+#[derive(Clone, Debug, PartialEq)]
+pub struct AssetsArgs {
+    /// The action the line names.
+    pub action: AssetsAction,
+}
+
+/// What one `z3l assets` line does.
+#[derive(Clone, Debug, PartialEq)]
+pub enum AssetsAction {
+    /// List the semantic folders and assets, optionally under one folder.
+    List {
+        /// The folder slug to filter by.
+        folder: Option<String>,
+    },
+    /// Promote an asset to a new nomenclature item or link it to an existing one.
+    Promote {
+        /// The asset to promote.
+        asset: model::ItemId,
+        /// An existing item to link to instead of creating one.
+        item: Option<model::ItemId>,
+        /// The workshop package folder a new item lands in.
+        package: Option<String>,
+        /// The kind slug of a new item.
+        kind: Option<String>,
+        /// The name of a new item.
+        name: Option<String>,
+        /// The slug of a new item.
+        slug: Option<String>,
+    },
+    /// Save nodes of a saved scene as one origin-zero asset.
+    Save {
+        /// The scene to read.
+        scene: PathBuf,
+        /// The node ids to save.
+        nodes: Vec<model::Id>,
+        /// The asset's name.
+        name: String,
+        /// The semantic folder slug.
+        folder: String,
+    },
+}
+
+/// One headless `z3l catalogue` request (O46).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CatalogueArgs {
+    /// The catalogue folder, or the workshop's own when absent.
+    pub root: Option<PathBuf>,
+    /// What the verb asks the directory to do.
+    pub action: CatalogueAction,
+}
+
+/// What one headless `z3l catalogue` line does (O46).
+#[derive(Clone, Debug, PartialEq)]
+pub enum CatalogueAction {
+    /// List matching records.
+    List {
+        /// The kind slug to narrow to.
+        kind: Option<String>,
+        /// Text matched against the name, slug and external keys.
+        name: Option<String>,
+        /// Whether retired records are listed beside live ones.
+        archived: bool,
+    },
+    /// Read one record by id.
+    Read {
+        /// The record to read.
+        id: model::ItemId,
+    },
+    /// Create one record in a package.
+    Create {
+        /// The package folder name; the only connected package when absent.
+        package: Option<String>,
+        /// The kind slug.
+        kind: String,
+        /// The name a person reads.
+        name: String,
+        /// The slug inside the kind; derived from the name when absent.
+        slug: Option<String>,
+        /// The thickness in millimetres.
+        thickness: Option<units::Length>,
+        /// The width in millimetres.
+        width: Option<units::Length>,
+        /// The decor text.
+        decor: Option<String>,
+        /// The render material named as the base.
+        material: Option<model::MaterialRef>,
+        /// The render material named over the base.
+        finish: Option<model::MaterialRef>,
+        /// The folder slug the record is filed in.
+        folder: Option<String>,
+    },
+    /// Edit one record.
+    Edit {
+        /// The record to edit.
+        id: model::ItemId,
+        /// A new name.
+        name: Option<String>,
+        /// A new slug.
+        slug: Option<String>,
+        /// A new thickness in millimetres.
+        thickness: Option<units::Length>,
+        /// A new width in millimetres.
+        width: Option<units::Length>,
+        /// New decor text.
+        decor: Option<String>,
+        /// A new render base.
+        material: Option<model::MaterialRef>,
+        /// A new render finish.
+        finish: Option<model::MaterialRef>,
+        /// Whether to clear the finish while keeping the base.
+        clear_finish: bool,
+        /// Whether to clear the whole render appearance.
+        clear_appearance: bool,
+        /// The folder slug the record is filed in.
+        folder: Option<String>,
+        /// Whether the record is retired from production.
+        archived: Option<bool>,
+    },
 }
 
 /// One `run` request, already checked.
@@ -655,8 +862,14 @@ pub struct RenderArgs {
     pub camera: CameraChoice,
     /// Whether the finished image is left unfiltered, which keeps a board's own texture sharp.
     pub no_denoise: bool,
+    /// Whether early pixel retirement is off, tracing every pixel to the full request (Y39).
+    pub no_retire: bool,
     /// How much of the filter's picture is blended in, in percent of 100 (Y23).
     pub denoise_strength: f32,
+    /// How many à-trous filter levels run, 0 to 3 (Y40).
+    pub denoise_levels: u32,
+    /// Diagnostic linear AOV channels written beside --out (Y40).
+    pub aovs: Vec<r#final::Aov>,
     /// Whether the learned pass refines the filtered picture (Y20).
     pub neural_denoise: bool,
     /// The time budget in seconds (Y21): zero is no limit.
@@ -671,6 +884,14 @@ pub struct RenderArgs {
     pub photon_count: u32,
     /// How many cells the photon grid has along the frame's longest side.
     pub photon_resolution: u32,
+    /// Whether direct light reuses weighted reservoirs across neighbour pixels (Y29).
+    pub reservoir: bool,
+    /// How many fresh light candidates one reservoir vertex draws per sample (Y29).
+    pub reservoir_lights: u32,
+    /// Whether the transport samples one wavelength per path (Y35).
+    pub spectral: bool,
+    /// The file format the finished image is written in (Y35).
+    pub format: r#final::Format,
     /// The look the finished picture is toned with (Y22).
     pub look: Look,
     /// Show only this node and its descendants, framing its bounds (U179).
@@ -721,6 +942,8 @@ pub struct RenderBatchArgs {
     pub camera: CameraChoice,
     /// Whether the base variant is left unfiltered.
     pub no_denoise: bool,
+    /// Whether early pixel retirement is off for the base variant (Y39).
+    pub no_retire: bool,
     /// How much of the filter's picture is blended in for the base variant, in percent of 100 (Y23).
     pub denoise_strength: f32,
     /// Whether the learned pass refines the filtered picture for the base variant (Y20).
@@ -737,6 +960,10 @@ pub struct RenderBatchArgs {
     pub photon_count: u32,
     /// How many cells the photon grid has along the frame's longest side for the base variant.
     pub photon_resolution: u32,
+    /// Whether direct light reuses weighted reservoirs across neighbour pixels for the base variant.
+    pub reservoir: bool,
+    /// How many fresh light candidates one reservoir vertex draws per sample for the base variant.
+    pub reservoir_lights: u32,
     /// The look the finished picture is toned with (Y22).
     pub look: Look,
     /// Show only this node and its descendants for every variant.
@@ -807,7 +1034,7 @@ pub enum CliError {
     Usage(String),
     /// The scene file a headless command read or wrote cannot be parsed.
     Scene(SceneFileError),
-    /// The default catalogue a new session starts from cannot be built.
+    /// The catalogue directory, or the default catalogue a new session starts from, cannot be read.
     Catalog(String),
     /// The package cannot be built or written.
     Export(ExportError),
@@ -836,6 +1063,8 @@ pub enum CliError {
     Report(String),
     /// A render material library or a material preview cannot be edited, read or traced (U194).
     Material(String),
+    /// The interior asset library refused a request (N45).
+    Asset(String),
 }
 
 impl std::fmt::Display for CliError {
@@ -854,6 +1083,7 @@ impl std::fmt::Display for CliError {
             Self::Geometry(message) => formatter.write_str(message),
             Self::Report(message) => formatter.write_str(message),
             Self::Material(message) => formatter.write_str(message),
+            Self::Asset(message) => formatter.write_str(message),
         }
     }
 }
@@ -878,10 +1108,12 @@ pub fn parse(args: &[String]) -> Result<Command, CliError> {
         Some("query") => query_args(&args[1..]),
         Some("scene") => scene_query_args(&args[1..]),
         Some("materials") => materials_args(&args[1..]),
+        Some("assets") => assets_args(&args[1..]),
         Some("validate" | "eval") => validate_args(&args[1..]),
         Some("inspect") => inspect_args(&args[1..]),
         Some("render") => render_args(&args[1..]),
         Some("render-batch") => render_batch_args(&args[1..]),
+        Some("render-info") => render_info_args(&args[1..]),
         Some("viewport") => viewport_args(&args[1..]),
         Some("catalogue") => catalogue_args(&args[1..]),
         Some(other) if other.starts_with("-psn_") => Ok(Command::Window),
@@ -897,17 +1129,222 @@ fn is_scene_path(word: &str) -> bool {
     std::path::Path::new(word).extension().is_some_and(|extension| extension.eq_ignore_ascii_case("z3l"))
 }
 
-/// Reads the words after `catalogue`: no folder, or exactly one.
-fn catalogue_args(args: &[String]) -> Result<Command, CliError> {
+/// Reads the words after `assets`: list, promote or save (N45).
+fn assets_args(args: &[String]) -> Result<Command, CliError> {
     let mut words = args.iter();
-    let Some(folder) = words.next() else { return Ok(Command::Catalogue(None)) };
-    if folder.starts_with('-') {
-        return Err(CliError::Usage(format!("`{folder}` is not a catalogue option; run `z3l --help`")));
+    let Some(verb) = words.next() else {
+        return Err(CliError::Usage("assets needs an action: list, promote or save".to_owned()));
+    };
+    match verb.as_str() {
+        "-h" | "--help" => Ok(Command::Help(USAGE)),
+        "list" => {
+            let mut folder = None;
+            while let Some(word) = words.next() {
+                match word.as_str() {
+                    "--folder" => folder = Some(value(&mut words, "--folder")?.to_owned()),
+                    other => {
+                        return Err(CliError::Usage(format!("`{other}` is not an assets list option")));
+                    }
+                }
+            }
+            Ok(Command::Assets(AssetsArgs { action: AssetsAction::List { folder } }))
+        }
+        "promote" => {
+            let asset_text = value(&mut words, "<asset-id>")?;
+            let asset = asset_text
+                .parse::<model::ItemId>()
+                .map_err(|error| CliError::Usage(format!("`{asset_text}` is not an asset id: {error}")))?;
+            let mut item = None;
+            let mut package = None;
+            let mut kind = None;
+            let mut name = None;
+            let mut slug = None;
+            while let Some(word) = words.next() {
+                match word.as_str() {
+                    "--item" => {
+                        let text = value(&mut words, "--item")?;
+                        item = Some(
+                            text.parse::<model::ItemId>()
+                                .map_err(|error| CliError::Usage(format!("`{text}` is not an item id: {error}")))?,
+                        );
+                    }
+                    "--package" => package = Some(value(&mut words, "--package")?.to_owned()),
+                    "--kind" => kind = Some(value(&mut words, "--kind")?.to_owned()),
+                    "--name" => name = Some(value(&mut words, "--name")?.to_owned()),
+                    "--slug" => slug = Some(value(&mut words, "--slug")?.to_owned()),
+                    other => {
+                        return Err(CliError::Usage(format!("`{other}` is not an assets promote option")));
+                    }
+                }
+            }
+            Ok(Command::Assets(AssetsArgs { action: AssetsAction::Promote { asset, item, package, kind, name, slug } }))
+        }
+        "save" => {
+            let scene = PathBuf::from(value(&mut words, "<scene.z3l>")?);
+            let mut nodes = Vec::new();
+            let mut name = None;
+            let mut folder = None;
+            while let Some(word) = words.next() {
+                match word.as_str() {
+                    "--node" => {
+                        for part in value(&mut words, "--node")?.split(',').filter(|part| !part.is_empty()) {
+                            let id = part
+                                .parse::<u64>()
+                                .ok()
+                                .and_then(model::Id::new)
+                                .ok_or_else(|| CliError::Usage(format!("`{part}` is not a node id")))?;
+                            nodes.push(id);
+                        }
+                    }
+                    "--name" => name = Some(value(&mut words, "--name")?.to_owned()),
+                    "--folder" => folder = Some(value(&mut words, "--folder")?.to_owned()),
+                    other => {
+                        return Err(CliError::Usage(format!("`{other}` is not an assets save option")));
+                    }
+                }
+            }
+            let name = name.ok_or_else(|| CliError::Usage("assets save needs `--name <text>`".to_owned()))?;
+            let folder = folder.ok_or_else(|| CliError::Usage("assets save needs `--folder <slug>`".to_owned()))?;
+            if nodes.is_empty() {
+                return Err(CliError::Usage("assets save needs at least one `--node <id>`".to_owned()));
+            }
+            Ok(Command::Assets(AssetsArgs { action: AssetsAction::Save { scene, nodes, name, folder } }))
+        }
+        other => Err(CliError::Usage(format!("`{other}` is not an assets action; name list, promote or save"))),
     }
-    if let Some(extra) = words.next() {
-        return Err(CliError::Usage(format!("the catalogue application opens one folder, so `{extra}` has no place")));
+}
+
+/// Reads the words after `catalogue`: the window over one folder, or a headless verb (O46).
+fn catalogue_args(args: &[String]) -> Result<Command, CliError> {
+    let Some(first) = args.first().map(String::as_str) else { return Ok(Command::Catalogue(None)) };
+    match first {
+        "-h" | "--help" => Ok(Command::Help(USAGE)),
+        "list" | "read" | "create" | "edit" => Ok(Command::CatalogueRecord(catalogue_record_args(first, &args[1..])?)),
+        folder if folder.starts_with('-') => {
+            Err(CliError::Usage(format!("`{folder}` is not a catalogue option; run `z3l --help`")))
+        }
+        folder => {
+            if let Some(extra) = args.get(1) {
+                return Err(CliError::Usage(format!(
+                    "the catalogue application opens one folder, so `{extra}` has no place"
+                )));
+            }
+            Ok(Command::Catalogue(Some(PathBuf::from(folder))))
+        }
     }
-    Ok(Command::Catalogue(Some(PathBuf::from(folder))))
+}
+
+/// Parses one headless `z3l catalogue list|read|create|edit` line (O46).
+fn catalogue_record_args(verb: &str, args: &[String]) -> Result<CatalogueArgs, CliError> {
+    let mut words = Words::new(args);
+    let mut root = None;
+    let mut kind = None;
+    let mut name = None;
+    let mut slug = None;
+    let mut text = None;
+    let mut archived_flag = false;
+    let mut archived = None;
+    let mut thickness = None;
+    let mut width = None;
+    let mut decor = None;
+    let mut material = None;
+    let mut finish = None;
+    let mut clear_finish = false;
+    let mut clear_appearance = false;
+    let mut folder = None;
+    let mut package = None;
+    let mut id: Option<model::ItemId> = None;
+    if matches!(verb, "read" | "edit") {
+        let raw = words.positional("catalogue", "a record id")?;
+        id = Some(
+            raw.parse::<model::ItemId>()
+                .map_err(|error| CliError::Usage(format!("`{raw}` is not a record id: {error}")))?,
+        );
+    }
+    while let Some(word) = words.next() {
+        match word {
+            "--root" => root = Some(PathBuf::from(words.value("--root")?)),
+            "--kind" if verb == "list" || verb == "create" => {
+                kind = Some(words.value("--kind")?.to_owned());
+            }
+            "--name" if verb == "list" || verb == "create" || verb == "edit" => {
+                name = Some(words.value("--name")?.to_owned());
+            }
+            "--slug" if verb == "create" || verb == "edit" => slug = Some(words.value("--slug")?.to_owned()),
+            "--text" if verb == "list" => text = Some(words.value("--text")?.to_owned()),
+            "--archived" if verb == "list" => archived_flag = true,
+            "--archived" if verb == "edit" => {
+                archived = Some(parse_bool(words.value("--archived")?, "--archived")?);
+            }
+            "--thickness" if verb == "create" || verb == "edit" => {
+                thickness = Some(parse_millimetres(words.value("--thickness")?, "--thickness")?);
+            }
+            "--width" if verb == "create" || verb == "edit" => {
+                width = Some(parse_millimetres(words.value("--width")?, "--width")?);
+            }
+            "--decor" if verb == "create" || verb == "edit" => decor = Some(words.value("--decor")?.to_owned()),
+            "--material" | "--render-material" if verb == "create" || verb == "edit" => {
+                let flag = word;
+                material = Some(parse_render_material(words.value(flag)?, flag)?);
+            }
+            "--finish" | "--render-finish" if verb == "create" || verb == "edit" => {
+                let flag = word;
+                finish = Some(parse_render_material(words.value(flag)?, flag)?);
+            }
+            "--clear-finish" if verb == "edit" => clear_finish = true,
+            "--clear-appearance" if verb == "edit" => clear_appearance = true,
+            "--folder" if verb == "create" || verb == "edit" => folder = Some(words.value("--folder")?.to_owned()),
+            "--package" if verb == "create" => package = Some(words.value("--package")?.to_owned()),
+            other => {
+                return Err(CliError::Usage(format!("`{other}` is not a `catalogue {verb}` option; run `z3l --help`")));
+            }
+        }
+    }
+    let action = match verb {
+        "list" => CatalogueAction::List { kind, name: name.or(text), archived: archived_flag },
+        "read" => CatalogueAction::Read {
+            id: id.ok_or_else(|| CliError::Usage("`catalogue read` needs a record id".to_owned()))?,
+        },
+        "create" => {
+            let kind = kind.ok_or_else(|| CliError::Usage("`catalogue create` needs `--kind <slug>`".to_owned()))?;
+            let name = name.ok_or_else(|| CliError::Usage("`catalogue create` needs `--name <text>`".to_owned()))?;
+            CatalogueAction::Create { package, kind, name, slug, thickness, width, decor, material, finish, folder }
+        }
+        "edit" => {
+            if clear_appearance && (material.is_some() || finish.is_some() || clear_finish) {
+                return Err(CliError::Usage(
+                    "`--clear-appearance` cannot be combined with a render material or `--clear-finish`".to_owned(),
+                ));
+            }
+            if clear_finish && finish.is_some() {
+                return Err(CliError::Usage("`--clear-finish` and `--finish` name two finishes".to_owned()));
+            }
+            CatalogueAction::Edit {
+                id: id.ok_or_else(|| CliError::Usage("`catalogue edit` needs a record id".to_owned()))?,
+                name,
+                slug,
+                thickness,
+                width,
+                decor,
+                material,
+                finish,
+                clear_finish,
+                clear_appearance,
+                folder,
+                archived,
+            }
+        }
+        other => return Err(CliError::Usage(format!("`catalogue {other}` is not a catalogue verb"))),
+    };
+    Ok(CatalogueArgs { root, action })
+}
+
+/// Reads one non-zero render material id a catalogue flag names.
+fn parse_render_material(text: &str, flag: &str) -> Result<model::MaterialRef, CliError> {
+    let id = text
+        .parse::<u32>()
+        .map_err(|_| CliError::Usage(format!("`{flag}` takes a whole material id, and `{text}` is not one")))?;
+    model::MaterialRef::new(id).ok_or_else(|| CliError::Usage(format!("`{flag}` takes a non-zero material id")))
 }
 
 /// Reads the whole line of a window run: exactly one scene path and nothing else.
@@ -1003,7 +1440,10 @@ fn render_args(args: &[String]) -> Result<Command, CliError> {
     let mut global_light = false;
     let mut camera = CameraChoice::Scene;
     let mut no_denoise = false;
+    let mut no_retire = false;
     let mut denoise_strength = 100.0f32;
+    let mut denoise_levels = r#final::denoise::LEVELS;
+    let mut aovs: Vec<r#final::Aov> = Vec::new();
     let mut neural_denoise = false;
     let mut time_budget = 0.0f32;
     let mut bounces = r#final::DEFAULT_BOUNCES;
@@ -1011,6 +1451,10 @@ fn render_args(args: &[String]) -> Result<Command, CliError> {
     let mut photon_map = false;
     let mut photon_count = r#final::DEFAULT_PHOTON_COUNT;
     let mut photon_resolution = r#final::DEFAULT_PHOTON_RESOLUTION;
+    let mut reservoir = false;
+    let mut reservoir_lights = r#final::DEFAULT_RESERVOIR_LIGHTS;
+    let mut spectral = false;
+    let mut format = r#final::Format::Png8;
     let mut look = Look::new();
     let mut only = None;
     let mut hide = Vec::new();
@@ -1032,6 +1476,7 @@ fn render_args(args: &[String]) -> Result<Command, CliError> {
             "--global-light" => global_light = true,
             "--camera" => camera = CameraChoice::parse(value(&mut words, "--camera")?)?,
             "--no-denoise" => no_denoise = true,
+            "--no-retire" => no_retire = true,
             "--neural-denoise" => neural_denoise = true,
             "--time-budget" => time_budget = parse_time_budget(value(&mut words, "--time-budget")?)?,
             "--bounces" => bounces = render::parse_bounces(value(&mut words, "--bounces")?)?,
@@ -1041,8 +1486,29 @@ fn render_args(args: &[String]) -> Result<Command, CliError> {
             "--photon-resolution" => {
                 photon_resolution = parse_photon_resolution(value(&mut words, "--photon-resolution")?)?;
             }
+            "--reservoir" => reservoir = true,
+            "--reservoir-lights" => {
+                reservoir_lights = parse_reservoir_lights(value(&mut words, "--reservoir-lights")?)?;
+            }
+            "--spectral" => spectral = true,
+            "--format" => {
+                format = r#final::Format::parse(value(&mut words, "--format")?)
+                    .map_err(|error| CliError::Usage(error.to_string()))?;
+            }
             "--denoise-strength" => {
                 denoise_strength = denoise_percent(value(&mut words, "--denoise-strength")?)?;
+            }
+            "--denoise-levels" => {
+                denoise_levels = render::parse_denoise_levels(value(&mut words, "--denoise-levels")?)?;
+            }
+            "--aov" => {
+                let names = value(&mut words, "--aov")?;
+                let parsed = r#final::Aov::parse_list(names).map_err(|error| CliError::Usage(error.to_string()))?;
+                for aov in parsed {
+                    if !aovs.contains(&aov) {
+                        aovs.push(aov);
+                    }
+                }
             }
             "--only" => only = Some(node_id(value(&mut words, "--only")?)?),
             "--hide" => hide.push(node_id(value(&mut words, "--hide")?)?),
@@ -1074,7 +1540,10 @@ fn render_args(args: &[String]) -> Result<Command, CliError> {
         global_light,
         camera,
         no_denoise,
+        no_retire,
         denoise_strength,
+        denoise_levels,
+        aovs,
         neural_denoise,
         time_budget,
         bounces,
@@ -1082,12 +1551,38 @@ fn render_args(args: &[String]) -> Result<Command, CliError> {
         photon_map,
         photon_count,
         photon_resolution,
+        reservoir,
+        reservoir_lights,
+        spectral,
+        format,
         look,
         only,
         hide,
         crop,
         region,
     }))
+}
+
+/// Reads the words after `render-info`: one picture path and nothing else (Y47).
+fn render_info_args(args: &[String]) -> Result<Command, CliError> {
+    let mut picture: Option<PathBuf> = None;
+    for word in args {
+        match word.as_str() {
+            "-h" | "--help" => return Ok(Command::Help(USAGE)),
+            other if other.starts_with('-') => {
+                return Err(CliError::Usage(format!(
+                    "`{other}` is not a render-info option; run `z3l render-info <picture>`"
+                )));
+            }
+            other if picture.is_some() => {
+                return Err(CliError::Usage(format!("render-info reads one picture, so `{other}` has no place")));
+            }
+            other => picture = Some(PathBuf::from(other)),
+        }
+    }
+    let picture = picture
+        .ok_or_else(|| CliError::Usage("render-info needs a picture: `z3l render-info <picture>`".to_owned()))?;
+    Ok(Command::RenderInfo(picture))
 }
 
 /// Reads the words after `render-batch`: a scene, an output folder, sweeps and the same base flags
@@ -1104,6 +1599,7 @@ fn render_batch_args(args: &[String]) -> Result<Command, CliError> {
     let mut global_light = false;
     let mut camera = CameraChoice::Scene;
     let mut no_denoise = false;
+    let mut no_retire = false;
     let mut denoise_strength = 100.0f32;
     let mut neural_denoise = false;
     let mut time_budget = 0.0f32;
@@ -1112,6 +1608,8 @@ fn render_batch_args(args: &[String]) -> Result<Command, CliError> {
     let mut photon_map = false;
     let mut photon_count = r#final::DEFAULT_PHOTON_COUNT;
     let mut photon_resolution = r#final::DEFAULT_PHOTON_RESOLUTION;
+    let mut reservoir = false;
+    let mut reservoir_lights = r#final::DEFAULT_RESERVOIR_LIGHTS;
     let mut look = Look::new();
     let mut only = None;
     let mut hide = Vec::new();
@@ -1141,6 +1639,7 @@ fn render_batch_args(args: &[String]) -> Result<Command, CliError> {
             "--global-light" => global_light = true,
             "--camera" => camera = CameraChoice::parse(value(&mut words, "--camera")?)?,
             "--no-denoise" => no_denoise = true,
+            "--no-retire" => no_retire = true,
             "--neural-denoise" => neural_denoise = true,
             "--time-budget" => time_budget = parse_time_budget(value(&mut words, "--time-budget")?)?,
             "--bounces" => bounces = render::parse_bounces(value(&mut words, "--bounces")?)?,
@@ -1149,6 +1648,10 @@ fn render_batch_args(args: &[String]) -> Result<Command, CliError> {
             "--photon-count" => photon_count = parse_photon_count(value(&mut words, "--photon-count")?)?,
             "--photon-resolution" => {
                 photon_resolution = parse_photon_resolution(value(&mut words, "--photon-resolution")?)?;
+            }
+            "--reservoir" => reservoir = true,
+            "--reservoir-lights" => {
+                reservoir_lights = parse_reservoir_lights(value(&mut words, "--reservoir-lights")?)?;
             }
             "--denoise-strength" => {
                 denoise_strength = denoise_percent(value(&mut words, "--denoise-strength")?)?;
@@ -1193,6 +1696,7 @@ fn render_batch_args(args: &[String]) -> Result<Command, CliError> {
         global_light,
         camera,
         no_denoise,
+        no_retire,
         denoise_strength,
         neural_denoise,
         time_budget,
@@ -1201,6 +1705,8 @@ fn render_batch_args(args: &[String]) -> Result<Command, CliError> {
         photon_map,
         photon_count,
         photon_resolution,
+        reservoir,
+        reservoir_lights,
         look,
         only,
         hide,
@@ -1326,6 +1832,20 @@ pub(crate) fn parse_photon_resolution(text: &str) -> Result<u32, CliError> {
             "`{text}` is not between {} and {} photon grid cells",
             r#final::MIN_PHOTON_RESOLUTION,
             r#final::MAX_PHOTON_RESOLUTION
+        )));
+    }
+    Ok(value)
+}
+
+/// A reservoir's fresh-candidate count the flag carries, refused outside its bounds.
+pub(crate) fn parse_reservoir_lights(text: &str) -> Result<u32, CliError> {
+    let value: u32 =
+        text.parse().map_err(|_| CliError::Usage(format!("`{text}` is not a whole number of light samples")))?;
+    if !(r#final::MIN_RESERVOIR_LIGHTS..=r#final::MAX_RESERVOIR_LIGHTS).contains(&value) {
+        return Err(CliError::Usage(format!(
+            "`{text}` is not between {} and {} light samples per reservoir vertex",
+            r#final::MIN_RESERVOIR_LIGHTS,
+            r#final::MAX_RESERVOIR_LIGHTS
         )));
     }
     Ok(value)
@@ -1468,6 +1988,14 @@ fn edit_flag(word: &str, words: &mut Words<'_>, edit: &mut materials::MaterialEd
         "--sheen-roughness" => edit.sheen_roughness = Some(set_number(words, "--sheen-roughness")?),
         "--sheen-tint" => edit.sheen_tint = Some(set_colour(words, "--sheen-tint")?),
         "--bump" => edit.bump = Some(set_number(words, "--bump")?),
+        "--subsurface" => edit.subsurface = Some(set_number(words, "--subsurface")?),
+        "--subsurface-radius-mm" => {
+            edit.subsurface_radius =
+                Some(parse_millimetres(words.value("--subsurface-radius-mm")?, "--subsurface-radius-mm")?);
+        }
+        "--anisotropy" => edit.anisotropy = Some(set_number(words, "--anisotropy")?),
+        "--dispersion" => edit.dispersion = Some(set_number(words, "--dispersion")?),
+        "--coat-anisotropy" => edit.coat_anisotropy = Some(set_number(words, "--coat-anisotropy")?),
         "--coat" => edit.coat_weight = Some(set_number(words, "--coat")?),
         "--finish" => edit.coat_gloss = Some(set_number(words, "--finish")?),
         "--coat-ior" => edit.coat_ior = Some(set_number(words, "--coat-ior")?),
@@ -1696,6 +2224,28 @@ fn set_colour(words: &mut Words<'_>, flag: &str) -> Result<[f32; 3], CliError> {
         return Err(CliError::Usage(format!("`{flag}` takes three numbers r,g,b, and `{text}` is not three")));
     }
     Ok([numbers[0], numbers[1], numbers[2]])
+}
+
+/// A semicolon-separated list of linear RGB colours (`r,g,b;r,g,b`) for a generated palette.
+fn parse_palette(text: &str) -> Result<Vec<[f32; 3]>, CliError> {
+    let mut palette = Vec::new();
+    for part in text.split(';') {
+        let trimmed = part.trim();
+        if trimmed.is_empty() {
+            return Err(CliError::Usage(format!(
+                "`--palette` takes colours `r,g,b` separated by `;`, and `{text}` has an empty colour"
+            )));
+        }
+        let channels: Vec<&str> = trimmed.split(',').map(str::trim).collect();
+        let numbers: Vec<f32> = channels.iter().filter_map(|channel| channel.parse::<f32>().ok()).collect();
+        if channels.len() != 3 || numbers.len() != 3 {
+            return Err(CliError::Usage(format!(
+                "`--palette` takes colours `r,g,b`, and `{trimmed}` is not three numbers"
+            )));
+        }
+        palette.push([numbers[0], numbers[1], numbers[2]]);
+    }
+    Ok(palette)
 }
 
 /// Reads the words after `materials set`: one id and the channels to change (U194).
@@ -1983,8 +2533,127 @@ fn materials_texture_args(args: &[String]) -> Result<Command, CliError> {
             Ok(Command::MaterialOp(materials::MaterialRequest::TextureDelete { path, dry_run }))
         }
         "list" => materials_textures_args(rest),
+        "generate" => {
+            let mut family = None;
+            let mut settings = materials::TextureSettings::default();
+            let mut target = None;
+            let mut material = None;
+            let mut direction = None;
+            let mut replace = false;
+            let mut dry_run = false;
+            while let Some(word) = words.next() {
+                match word {
+                    "--family" => {
+                        let text = words.value("--family")?;
+                        family = Some(materials::TextureFamily::from_word(text).ok_or_else(|| {
+                            CliError::Usage(format!(
+                                "`{text}` is not a texture family; name wood, parquet, laminate, marble, ceramic or fruit"
+                            ))
+                        })?);
+                    }
+                    "--as" | "--target" => target = Some(words.value(word)?.to_owned()),
+                    "--width" => {
+                        let text = words.value("--width")?;
+                        settings.width = text.parse::<u32>().map_err(|_| {
+                            CliError::Usage(format!(
+                                "`--width` takes a whole number of pixels, and `{text}` is not one"
+                            ))
+                        })?;
+                    }
+                    "--height" => {
+                        let text = words.value("--height")?;
+                        settings.height = text.parse::<u32>().map_err(|_| {
+                            CliError::Usage(format!(
+                                "`--height` takes a whole number of pixels, and `{text}` is not one"
+                            ))
+                        })?;
+                    }
+                    "--tile-width-mm" => {
+                        settings.tile_width = parse_millimetres(words.value("--tile-width-mm")?, "--tile-width-mm")?;
+                    }
+                    "--tile-height-mm" => {
+                        settings.tile_height = parse_millimetres(words.value("--tile-height-mm")?, "--tile-height-mm")?;
+                    }
+                    "--repeat" => {
+                        let text = words.value("--repeat")?;
+                        settings.repeat = text.parse::<u32>().map_err(|_| {
+                            CliError::Usage(format!("`--repeat` takes a whole number, and `{text}` is not one"))
+                        })?;
+                    }
+                    "--seed" => {
+                        let text = words.value("--seed")?;
+                        settings.seed = text.parse::<u64>().map_err(|_| {
+                            CliError::Usage(format!("`--seed` takes a whole number, and `{text}` is not one"))
+                        })?;
+                    }
+                    "--palette" => settings.palette = Some(parse_palette(words.value("--palette")?)?),
+                    "--knot-frequency" | "--knots" => {
+                        let text = words.value(word)?;
+                        settings.knot_frequency = text.parse::<u32>().map_err(|_| {
+                            CliError::Usage(format!("`{word}` takes a whole number of knots, and `{text}` is not one"))
+                        })?;
+                    }
+                    "--knot-scatter" => {
+                        let text = words.value("--knot-scatter")?;
+                        settings.knot_scatter = text.parse::<f32>().map_err(|_| {
+                            CliError::Usage(format!(
+                                "`--knot-scatter` takes a number between 0 and 1, and `{text}` is not one"
+                            ))
+                        })?;
+                    }
+                    "--knot-size-mm" => {
+                        settings.knot_size = parse_millimetres(words.value("--knot-size-mm")?, "--knot-size-mm")?;
+                    }
+                    "--plank-angle" => {
+                        settings.plank_angle = parse_degrees(words.value("--plank-angle")?, "--plank-angle")?;
+                    }
+                    "--plank-width-mm" => {
+                        settings.plank_width = parse_millimetres(words.value("--plank-width-mm")?, "--plank-width-mm")?;
+                    }
+                    "--plank-length-mm" => {
+                        settings.plank_length =
+                            parse_millimetres(words.value("--plank-length-mm")?, "--plank-length-mm")?;
+                    }
+                    "--grout-mm" => {
+                        settings.grout = parse_millimetres(words.value("--grout-mm")?, "--grout-mm")?;
+                    }
+                    "--material" => {
+                        let text = words.value("--material")?;
+                        material = Some(text.parse::<u32>().map_err(|_| {
+                            CliError::Usage(format!("`--material` takes a material id, and `{text}` is not one"))
+                        })?);
+                    }
+                    "--direction" => {
+                        direction = Some(parse_degrees(words.value("--direction")?, "--direction")?);
+                    }
+                    "--replace" => replace = true,
+                    "--dry-run" => dry_run = true,
+                    "-h" | "--help" => return Ok(Command::Help(USAGE)),
+                    other => {
+                        return Err(CliError::Usage(format!(
+                            "`{other}` is not an option of `materials texture generate`; run `z3l --help`"
+                        )));
+                    }
+                }
+            }
+            let family = family.ok_or_else(|| {
+                CliError::Usage(
+                    "`materials texture generate` needs `--family wood|parquet|laminate|marble|ceramic|fruit`"
+                        .to_owned(),
+                )
+            })?;
+            settings.family = family;
+            Ok(Command::MaterialOp(materials::MaterialRequest::TextureGenerate {
+                target,
+                settings,
+                material,
+                direction,
+                replace,
+                dry_run,
+            }))
+        }
         other => Err(CliError::Usage(format!(
-            "`materials texture {other}` is not a texture command; name import, replace, rename, duplicate, delete or list"
+            "`materials texture {other}` is not a texture command; name import, replace, rename, duplicate, delete, list or generate"
         ))),
     }
 }
@@ -2645,6 +3314,10 @@ pub fn run(command: &Command) -> Option<i32> {
         Command::Window => None,
         Command::Scene(_) => None,
         Command::Catalogue(_) => None,
+        Command::CatalogueRecord(args) => Some(match catalogue::perform(args) {
+            Ok(report) => print_stdout(&(report + "\n")),
+            Err(error) => fail(&error, EXIT_FAILED),
+        }),
         Command::Help(text) => Some(print_stdout(text)),
         Command::Version => Some(print_stdout(&(build_info::line() + "\n"))),
         Command::Export(args) => Some(match export(args) {
@@ -2681,6 +3354,10 @@ pub fn run(command: &Command) -> Option<i32> {
             Ok(lines) => print_stdout(&(lines.join("\n") + "\n")),
             Err(error) => fail(&error, EXIT_FAILED),
         }),
+        Command::RenderInfo(path) => Some(match render::info(path) {
+            Ok(lines) => print_stdout(&(lines.join("\n") + "\n")),
+            Err(error) => fail(&error, EXIT_FAILED),
+        }),
         Command::Viewport(args) => Some(match viewport::perform(args) {
             Ok(lines) => print_stdout(&(lines.join("\n") + "\n")),
             Err(error) => fail(&error, EXIT_FAILED),
@@ -2698,6 +3375,10 @@ pub fn run(command: &Command) -> Option<i32> {
             Err(error) => fail(&error, EXIT_FAILED),
         }),
         Command::Materials(args) => Some(match query::materials(args) {
+            Ok(report) => print_stdout(&(report + "\n")),
+            Err(error) => fail(&error, EXIT_FAILED),
+        }),
+        Command::Assets(args) => Some(match assets::perform(args) {
             Ok(report) => print_stdout(&(report + "\n")),
             Err(error) => fail(&error, EXIT_FAILED),
         }),
@@ -3005,6 +3686,7 @@ mod tests {
             "--sweep",
             "--manifest",
             "render-batch",
+            "render-info",
             "tree|nodes|node|box|bounds|parts|diagnostics|niche|materials|render_materials",
             "scene info",
             "scene diff",
@@ -3013,6 +3695,26 @@ mod tests {
             assert!(USAGE.contains(flag), "the help names `{flag}`: {USAGE}");
         }
         assert_eq!(run(&Command::Window), None, "only the window command asks the caller to open one");
+    }
+
+    #[test]
+    fn render_info_reads_one_picture_and_refuses_another_word_or_a_flag() {
+        assert_eq!(
+            parse(&words(&["render-info", "plate.png"])).expect("render-info parses"),
+            Command::RenderInfo(PathBuf::from("plate.png"))
+        );
+        assert_eq!(parse(&words(&["render-info", "--help"])).expect("help"), Command::Help(USAGE));
+        for line in [
+            &["render-info"][..],
+            &["render-info", "a.png", "b.png"][..],
+            &["render-info", "a.png", "--out", "b.png"][..],
+        ] {
+            let error = parse(&words(line)).expect_err("a bad render-info line is refused by name");
+            assert!(
+                error.to_string().contains("render-info") || error.to_string().starts_with("`--out`"),
+                "{line:?}: {error}"
+            );
+        }
     }
 
     #[test]
@@ -3438,6 +4140,40 @@ mod tests {
     }
 
     #[test]
+    fn the_reservoir_switch_and_light_count_are_read_and_bounded() {
+        let defaults = parse(&words(&["render", "scene.z3l", "--out", "plate.png"])).expect("a render");
+        let Command::Render(defaults) = defaults else { panic!("a render") };
+        assert!(!defaults.reservoir, "the reservoir starts off");
+        assert_eq!(defaults.reservoir_lights, r#final::DEFAULT_RESERVOIR_LIGHTS);
+        let named =
+            parse(&words(&["render", "scene.z3l", "--out", "plate.png", "--reservoir", "--reservoir-lights", "4"]))
+                .expect("a named render");
+        let Command::Render(named) = named else { panic!("a render") };
+        assert!(named.reservoir);
+        assert_eq!(named.reservoir_lights, 4);
+        let batch = parse(&words(&[
+            "render-batch",
+            "scene.z3l",
+            "--out",
+            "out",
+            "--sweep",
+            "samples=1,2",
+            "--reservoir",
+            "--reservoir-lights",
+            "2",
+        ]))
+        .expect("a batch");
+        let Command::RenderBatch(batch) = batch else { panic!("a batch") };
+        assert!(batch.reservoir);
+        assert_eq!(batch.reservoir_lights, 2);
+        for hostile in ["0", "17", "many"] {
+            let error = parse(&words(&["render", "scene.z3l", "--out", "plate.png", "--reservoir-lights", hostile]))
+                .expect_err("a hostile light count is refused");
+            assert!(error.to_string().contains("light"), "{hostile}: {error}");
+        }
+    }
+
+    #[test]
     fn bounces_and_a_sample_clamp_are_read_and_refused_out_of_range() {
         let defaults = parse(&words(&["render", "scene.z3l", "--out", "plate.png"])).expect("a render");
         let Command::Render(defaults) = defaults else { panic!("a render") };
@@ -3499,6 +4235,87 @@ mod tests {
     }
 
     #[test]
+    fn render_and_batch_read_no_retire_and_the_help_names_the_flag() {
+        assert!(USAGE.contains("--no-retire"), "the command help names the diagnostic switch");
+        let defaults = parse(&words(&["render", "scene.z3l", "--out", "plate.png"])).expect("a render");
+        let Command::Render(defaults) = defaults else { panic!("a render") };
+        assert!(!defaults.no_retire, "early retirement stays on by default");
+        let full = parse(&words(&["render", "scene.z3l", "--out", "plate.png", "--no-retire"])).expect("a full render");
+        let Command::Render(full) = full else { panic!("a render") };
+        assert!(full.no_retire, "--no-retire turns early retirement off");
+        let batch =
+            parse(&words(&["render-batch", "scene.z3l", "--out", "out", "--sweep", "samples=1,2", "--no-retire"]))
+                .expect("a batch");
+        let Command::RenderBatch(batch) = batch else { panic!("a batch") };
+        assert!(batch.no_retire, "and render-batch carries the same switch for its base variant");
+    }
+
+    #[test]
+    fn render_reads_denoise_levels_and_aov_channels_and_the_help_names_them() {
+        assert!(USAGE.contains("--aov"), "the render usage names --aov");
+        assert!(USAGE.contains("--denoise-levels"), "the render usage names --denoise-levels");
+        let defaults = parse(&words(&["render", "scene.z3l", "--out", "plate.png"])).expect("a render");
+        let Command::Render(defaults) = defaults else { panic!("a render") };
+        assert_eq!(defaults.denoise_levels, r#final::denoise::LEVELS);
+        assert!(defaults.aovs.is_empty(), "no diagnostic picture by default");
+        let chosen = parse(&words(&[
+            "render",
+            "scene.z3l",
+            "--out",
+            "plate.png",
+            "--denoise-levels",
+            "0",
+            "--aov",
+            "raw,direct",
+            "--aov",
+            "normal,raw",
+        ]))
+        .expect("levels and AOV names");
+        let Command::Render(chosen) = chosen else { panic!("a render") };
+        assert_eq!(chosen.denoise_levels, 0);
+        assert_eq!(chosen.aovs, vec![r#final::Aov::Raw, r#final::Aov::Direct, r#final::Aov::Normal]);
+        let all =
+            parse(&words(&["render", "scene.z3l", "--out", "plate.png", "--aov", "all"])).expect("all AOV channels");
+        let Command::Render(all) = all else { panic!("a render") };
+        assert_eq!(all.aovs, r#final::Aov::ALL.to_vec());
+        for hostile in ["4", "9", "x", "-1"] {
+            let error = parse(&words(&["render", "scene.z3l", "--out", "plate.png", "--denoise-levels", hostile]))
+                .expect_err("a hostile level count is refused");
+            assert!(error.to_string().contains("denoise") || error.to_string().contains(hostile), "{error}");
+        }
+        for hostile in ["depth", "raw,", "RAW", ""] {
+            let error = parse(&words(&["render", "scene.z3l", "--out", "plate.png", "--aov", hostile]))
+                .expect_err("a hostile AOV name is refused");
+            assert!(error.to_string().contains("AOV") || error.to_string().contains(hostile), "{error}");
+        }
+    }
+
+    #[test]
+    fn render_reads_spectral_and_an_output_format_and_refuses_a_hostile_format() {
+        let defaults = parse(&words(&["render", "scene.z3l", "--out", "plate.png"])).expect("a render");
+        let Command::Render(defaults) = defaults else { panic!("a render") };
+        assert!(!defaults.spectral, "the RGB tracer is the default");
+        assert_eq!(defaults.format, r#final::Format::Png8);
+
+        let chosen = parse(&words(&["render", "scene.z3l", "--out", "plate.tiff", "--spectral", "--format", "tiff16"]))
+            .expect("spectral and a sixteen-bit TIFF");
+        let Command::Render(chosen) = chosen else { panic!("a render") };
+        assert!(chosen.spectral, "--spectral turns the spectral transport on");
+        assert_eq!(chosen.format, r#final::Format::Tiff16);
+        let png16 = parse(&words(&["render", "scene.z3l", "--out", "plate.png", "--format", "png16"]))
+            .expect("a sixteen-bit PNG");
+        let Command::Render(png16) = png16 else { panic!("a render") };
+        assert_eq!(png16.format, r#final::Format::Png16);
+
+        for hostile in ["exr", "jpg", "PNG", "tiff32"] {
+            let error = parse(&words(&["render", "scene.z3l", "--out", "plate.png", "--format", hostile]))
+                .expect_err("a hostile format is refused");
+            assert!(error.to_string().contains(hostile), "the refusal names the word: {error}");
+            assert!(error.to_string().contains("png16") && error.to_string().contains("tiff16"), "{error}");
+        }
+    }
+
+    #[test]
     fn render_reads_a_size_a_count_a_stop_and_a_camera_or_the_defaults() {
         let defaults = parse(&words(&["render", "scene.z3l", "--out", "plate.png"])).expect("a render");
         assert_eq!(
@@ -3514,7 +4331,10 @@ mod tests {
                 global_light: false,
                 camera: CameraChoice::Scene,
                 no_denoise: false,
+                no_retire: false,
                 denoise_strength: 100.0,
+                denoise_levels: r#final::denoise::LEVELS,
+                aovs: Vec::new(),
                 neural_denoise: false,
                 time_budget: 0.0,
                 bounces: 24,
@@ -3522,7 +4342,11 @@ mod tests {
                 photon_map: false,
                 photon_count: r#final::DEFAULT_PHOTON_COUNT,
                 photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
+                reservoir: false,
+                reservoir_lights: r#final::DEFAULT_RESERVOIR_LIGHTS,
                 look: r#final::Look::new(),
+                spectral: false,
+                format: r#final::Format::Png8,
                 only: None,
                 hide: Vec::new(),
                 crop: None,
@@ -3561,7 +4385,10 @@ mod tests {
                 global_light: true,
                 camera: CameraChoice::Fit,
                 no_denoise: true,
+                no_retire: false,
                 denoise_strength: 100.0,
+                denoise_levels: r#final::denoise::LEVELS,
+                aovs: Vec::new(),
                 neural_denoise: false,
                 time_budget: 0.0,
                 bounces: 24,
@@ -3569,7 +4396,11 @@ mod tests {
                 photon_map: false,
                 photon_count: r#final::DEFAULT_PHOTON_COUNT,
                 photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
+                reservoir: false,
+                reservoir_lights: r#final::DEFAULT_RESERVOIR_LIGHTS,
                 look: r#final::Look::new(),
+                spectral: false,
+                format: r#final::Format::Png8,
                 only: None,
                 hide: Vec::new(),
                 crop: None,
@@ -3592,7 +4423,10 @@ mod tests {
                 global_light: false,
                 camera: CameraChoice::Scene,
                 no_denoise: false,
+                no_retire: false,
                 denoise_strength: 100.0,
+                denoise_levels: r#final::denoise::LEVELS,
+                aovs: Vec::new(),
                 neural_denoise: false,
                 time_budget: 0.0,
                 bounces: 24,
@@ -3600,6 +4434,10 @@ mod tests {
                 photon_map: false,
                 photon_count: r#final::DEFAULT_PHOTON_COUNT,
                 photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
+                reservoir: false,
+                reservoir_lights: r#final::DEFAULT_RESERVOIR_LIGHTS,
+                spectral: false,
+                format: r#final::Format::Png8,
                 look: r#final::Look::new(),
                 only: Some(Id::new(5).expect("an id")),
                 hide: vec![Id::new(7).expect("an id"), Id::new(8).expect("an id")],

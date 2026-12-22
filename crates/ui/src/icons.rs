@@ -389,15 +389,18 @@ icons!(Primitives, "primitives", Model, primitives {
 
 icons!(Bodies, "bodies", Model, bodies {
     EXTRUDE => "extrude",
+    LOFT => "loft",
     PROFILE => "profile",
     PULL_AREA => "pull-area",
     REVOLVE => "revolve",
     SWEEP => "sweep",
+    ARRAY => "array",
 });
 
 icons!(Scene, "scene", Scene, scene {
     PRODUCT => "product",
     PANEL => "panel",
+    BENT => "bent",
     PANEL_SHAPE => "panel-shape",
     POINTS => "points",
     DRILL => "drill",
@@ -417,6 +420,11 @@ icons!(Scene, "scene", Scene, scene {
     INSTANCE => "instance",
     CAMERA => "camera",
     LIGHT => "light",
+    CONTACT_PLANE => "contact-plane",
+    CONTACT_PLACE => "contact-place",
+    CONTACT_MATE => "contact-mate",
+    CONTACT_DETACH => "contact-detach",
+    CONTACT_CLEAR => "contact-clear",
 });
 
 icons!(View, "view", View, view {
@@ -475,6 +483,7 @@ icons!(Actions, "actions", View, actions {
     RENAME => "rename": Modify,
     COPY => "copy": Modify,
     PASTE => "paste": Modify,
+    ATTACH => "attach": Modify,
     FILE_NEW => "file-new",
     FILE_OPEN => "file-open",
     FILE_SAVE => "file-save",
@@ -1358,7 +1367,7 @@ mod tests {
                 assert!(seen.insert(icon.uri()), "duplicate icon uri {}", icon.uri());
             }
         }
-        assert_eq!(seen.len(), 155);
+        assert_eq!(seen.len(), 164);
     }
 
     #[test]

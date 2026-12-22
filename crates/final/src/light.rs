@@ -142,6 +142,22 @@ pub fn balance(first: f64, second: f64) -> f64 {
     (a * a / squares).clamp(0.0, 1.0)
 }
 
+/// The power heuristic over three strategies, the one the shader's `power_three` mirrors (Y24, Y42).
+///
+/// `first` is the density of the strategy the sample came from; `second` and `third` are the densities
+/// the other two strategies would have given the same path. The three weights of one path add up to
+/// one pointwise, and a non-finite or negative density carries no weight.
+pub fn power_three(first: f64, second: f64, third: f64) -> f64 {
+    let a = if first.is_finite() { first.max(0.0) } else { 0.0 };
+    let b = if second.is_finite() { second.max(0.0) } else { 0.0 };
+    let c = if third.is_finite() { third.max(0.0) } else { 0.0 };
+    let squares = a * a + b * b + c * c;
+    if squares <= 0.0 {
+        return 0.0;
+    }
+    (a * a / squares).clamp(0.0, 1.0)
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used)]
@@ -216,5 +232,19 @@ mod tests {
         // A hostile density is a zero rather than a NaN weight.
         assert_eq!(balance(f64::NAN, 1.0), 0.0);
         assert_eq!(balance(-1.0, 0.0), 0.0);
+    }
+
+    #[test]
+    fn the_three_strategy_weights_of_one_path_sum_to_one() {
+        // Y42: a portal path can be found by the rectangle area sample, the portal mesh sample and the
+        // BSDF sample, so the three power-heuristic weights of one path sum to one pointwise.
+        for (area, portal, bsdf) in [(1.0, 2.0, 0.5), (0.0, 3.0, 1.0), (4.0, 0.0, 0.0), (0.1, 10.0, 7.0)] {
+            let total =
+                power_three(area, portal, bsdf) + power_three(portal, area, bsdf) + power_three(bsdf, area, portal);
+            assert!((total - 1.0).abs() < 1.0e-12, "{area}, {portal}, {bsdf}: {total}");
+        }
+        assert_eq!(power_three(f64::NAN, 1.0, 2.0), 0.0, "a hostile density carries no weight");
+        assert_eq!(power_three(-1.0, 0.0, 0.0), 0.0, "a path nobody could draw has no weight");
+        assert!(power_three(8.0, 1.0, 1.0) > 0.9, "the strongest strategy keeps almost all of the weight");
     }
 }

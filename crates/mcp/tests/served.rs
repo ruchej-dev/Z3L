@@ -16,8 +16,8 @@ use std::sync::{Arc, Mutex};
 
 use engine::Session;
 use mcp::{
-    CommandServer, PreviewSize, Previewer, SceneSink, TOOL_BATCH, TOOL_FINDINGS, TOOL_LIST, TOOL_MATERIALS,
-    TOOL_PREVIEW, TOOL_QUERY, TOOL_RUN, TOOL_UNDO,
+    CommandServer, PreviewSize, Previewer, SceneSink, TOOL_ACTION, TOOL_BATCH, TOOL_FINDINGS, TOOL_LIST,
+    TOOL_MATERIALS, TOOL_OPEN, TOOL_PREVIEW, TOOL_QUERY, TOOL_RUN, TOOL_UNDO,
 };
 use model::{ClassCode, Envelope, Id, Placement, Project};
 use rmcp::ServiceExt;
@@ -152,7 +152,31 @@ async fn a_foreign_client_lists_the_commands_and_batches_two_steps_into_one_undo
     let names: Vec<&str> = tools.tools.iter().map(|tool| tool.name.as_ref()).collect();
     assert_eq!(
         names,
-        vec![TOOL_LIST, TOOL_RUN, TOOL_BATCH, TOOL_UNDO, TOOL_QUERY, TOOL_FINDINGS, TOOL_PREVIEW, mcp::TOOL_MATERIALS]
+        vec![
+            TOOL_LIST,
+            TOOL_RUN,
+            TOOL_BATCH,
+            TOOL_UNDO,
+            TOOL_QUERY,
+            TOOL_FINDINGS,
+            TOOL_PREVIEW,
+            mcp::TOOL_MATERIALS,
+            TOOL_OPEN,
+            TOOL_ACTION,
+        ]
+    );
+
+    // A headless process has no window to open a surface in: `ui_open` is refused cleanly and names
+    // the missing window instead of failing the protocol (J36).
+    let opened = client
+        .call_tool(CallToolRequestParams::new(TOOL_OPEN).with_arguments(arguments(json!({"surface":"materials"}))))
+        .await
+        .expect("the view operation answers");
+    let refused = body(&opened);
+    assert!(opened.is_error.unwrap_or(false), "a headless server refuses ui_open: {refused}");
+    assert!(
+        refused["error"].as_str().unwrap_or_default().contains("without a window"),
+        "the sentence names the missing window: {refused}"
     );
 
     // `command_list` names every command in one short row, and answers the schema of the one id a

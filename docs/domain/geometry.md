@@ -48,9 +48,13 @@ primitive is described in section 5.
   container, which already exists.
 - The node carries one **geometry payload**: `Mesh`, `Constructive`, `Primitive` or `Path`. There is
   no separate node kind per payload and no separate "solid" node.
-- A **panel is not an object**. A panel stores nominal size, material, banding and machining and
-  obeys the panel rules; a geometry object is free-form. A board drawn as an object does not become a
-  cutting-list part. The duplication is accepted because furniture rules are not generic mesh rules.
+- A **panel is not an object**. A panel — straight, or bent by the optional validated `BentForm`
+  operation on the same `Panel` node (class `10.16` while bent, ADR 0390) — stores nominal/developed
+  size, material, banding and machining and obeys the panel rules; a geometry object is free-form. A
+  board drawn as an object does not become a cutting-list part. The duplication is accepted because
+  furniture rules are not generic mesh rules. A bend derives its curved slab from the flat
+  developed panel body through the param/mesh deform stage rather than through a geometry-object
+  payload.
 - Camera and light nodes are their own kinds ([0036](../decisions/0036-cameras-and-lights-are-scene-objects.md)).
 
 ## 3. Mesh payload
@@ -103,10 +107,15 @@ primitive is described in section 5.
   before the document changes. Extruding a path object converts that node into the body in place and
   keeps its id, name, placement, pivot_local and properties, so the drawing is not left behind as a
   separate object ([0074](../decisions/0074-an-extrusion-owns-the-path-it-grew-from.md)).
-- A box made without a pointer is the same payload: `object.cuboid.create` builds the base rectangle
-  from three sides and sweeps it, so the node is a constructive body and not a parameter set — the
-  ribbon cell that draws a box is the rectangle gesture, and its word is the label this command
-  carries, so `command_list` names the shape the button prints (X105).
+- A box or cylinder made without a pointer is the same payload: `object.cuboid.create` builds the
+  base rectangle from three sides and sweeps it, and `object.cylinder.create` builds a tagged
+  regular-polygon base from a radius and segment count (3..=128) and sweeps it, so both nodes are
+  constructive bodies and not parameter sets — the ribbon cells that draw a box or cylinder are the
+  rectangle and circle gestures, and their words are the labels these commands carry, so
+  `command_list` names the shapes the buttons print (X105). A plain one-extrusion rectangle is
+  presented on the object card as a **Box** primitive alias, and a plain one-extrusion circle or
+  regular polygon as a **Cylinder** alias; the payload and its edit commands stay constructive, and
+  any hole, second feature or boolean step drops the alias.
 - A contour is a ring of directed **segments**, at least one: a full circle is one arc and a half
   circle with its diameter is two ([0221](../decisions/0221-a-ring-is-one-closed-chain-not-three-segments.md)).
   A segment is a straight line between two points or a circular arc with a centre, a positive
@@ -175,8 +184,15 @@ primitive is described in section 5.
   offset and the camera frame never evaluate a mesh. The bound of a sphere is the sphere, not its
   tessellated polygon.
 - Every dimension is validated on construction and on load: at least 2 µm and at most 1000 m. A
-  sphere takes 3 to 256 sides and 2 to 128 latitude bands. A rejected parameter set is a readable
-  error, never an empty shape.
+  sphere takes 3 to 256 sides and 2 to 128 latitude bands; a cone takes 3 to 256 sides and a top
+  radius of zero (the sharp apex) or at least the smallest positive dimension. A rejected parameter
+  set is a readable error, never an empty shape.
+- The cone cell draws its base circle with the sketch's circle grammar; while drawing, the phantom is
+  a cone wireframe of generators from the rim to an apex at the ribbon height, never a sphere. The
+  commit stores the cone sharp at the ribbon height inside an edit scope, then the pull walks two
+  ordered steps: height `H` (Enter, ✓ or a click advances), then top radius `R` (Enter, ✓ or a click
+  commits one `object.primitive.replace` in the same scope); Escape or ✕ cancels either step and
+  rolls the scope back, leaving no node or undo entry (ADR 0141, amended by V7).
 - `object.primitive.create` takes the validated parameter set and is armed by one work-plane click;
   the sphere is built from its full extent — the diameter — with the default tessellation of 32 sides
   and 16 bands.
@@ -361,6 +377,7 @@ in one viewport mode. Its state is view state, not document data
 | `object.primitive.replace` | object, primitive | replaces the parameters in one revision and keeps the node |
 | `object.extrude.create` | parent, name, contour, height, placement | creates a constructive object with one `Extrude`; the contour becomes the body's path |
 | `object.cuboid.create` | parent, name, width, depth, height, placement | creates the same constructive object from a base rectangle it builds itself; the local zero is the centre of the base face, and the word is the ribbon box cell's (`Box`) |
+| `object.cylinder.create` | parent, name, radius, height, segments, placement | creates a constructive object from a tagged regular-polygon base ring (3..=128 sides) and one extrusion; the local zero is the base ring's bounds centre, and the word is the ribbon cylinder cell's (`Cylinder`) |
 | `object.path.extrude` | object, height | turns a path node into the body that owns it, in place |
 | `object.extrude.height.set` | object, height | replaces the first extrusion's height and keeps the path |
 | `object.contour.replace` | object, path | replaces the body's path and rebuilds |

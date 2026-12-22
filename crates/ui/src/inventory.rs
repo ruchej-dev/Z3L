@@ -641,14 +641,14 @@ pub const ROWS: &[Row] = &[
     Row {
         id: "panel.bend.set",
         label: Message::CmdSetPanelBend,
-        places: &[Place::Card],
+        places: &[Place::Card, Place::Palette],
         applies: Applies::Context(ActsOn::Panel),
         icon: None,
     },
     Row {
         id: "panel.bend.clear",
         label: Message::CmdClearPanelBend,
-        places: &[Place::Card],
+        places: &[Place::Card, Place::Palette],
         applies: Applies::Context(ActsOn::Panel),
         icon: None,
     },
@@ -683,6 +683,13 @@ pub const ROWS: &[Row] = &[
     Row {
         id: "panel.machining.add",
         label: Message::CmdAddMachining,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Panel),
+        icon: None,
+    },
+    Row {
+        id: "panel.cutout.cut",
+        label: Message::CmdCutPanelByContour,
         places: &[Place::Card],
         applies: Applies::Context(ActsOn::Panel),
         icon: None,
@@ -856,6 +863,29 @@ pub const ROWS: &[Row] = &[
         icon: None,
     },
     Row {
+        id: "node.array.create",
+        label: Message::CmdCreateArray,
+        // U222 moved array creation, settings and bake out of every node card into the standalone
+        // Array tool: the ribbon cell arms it, the tool card draws the fields and action.
+        places: &[Place::Ribbon, Place::ToolCard, Place::Palette],
+        applies: Applies::Context(ActsOn::Node),
+        icon: Some(crate::icons::bodies::ARRAY),
+    },
+    Row {
+        id: "node.array.set",
+        label: Message::CmdSetArray,
+        places: &[Place::ToolCard],
+        applies: Applies::Context(ActsOn::Container),
+        icon: None,
+    },
+    Row {
+        id: "node.array.bake",
+        label: Message::CmdBakeArray,
+        places: &[Place::ToolCard],
+        applies: Applies::Context(ActsOn::Container),
+        icon: None,
+    },
+    Row {
         id: "node.group",
         label: Message::CmdGroup,
         places: &[Place::ContextMenu, Place::Palette, Place::Card],
@@ -868,6 +898,69 @@ pub const ROWS: &[Row] = &[
         places: &[Place::ContextMenu, Place::Palette, Place::Card],
         applies: Applies::Context(ActsOn::Container),
         icon: None,
+    },
+    Row {
+        id: "node.reparent",
+        label: Message::CmdReparent,
+        places: &[Place::ContextMenu],
+        applies: Applies::Context(ActsOn::Container),
+        icon: None,
+    },
+    Row {
+        id: "node.contact_plane.add",
+        label: Message::CmdAddContactPlane,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Node),
+        icon: None,
+    },
+    Row {
+        id: "contact.mate",
+        label: Message::ToolMateContact,
+        places: &[Place::Ribbon],
+        applies: Applies::Context(ActsOn::Node),
+        icon: Some(crate::icons::scene::CONTACT_MATE),
+    },
+    Row {
+        id: "node.contact_plane.set",
+        label: Message::CmdSetContactPlane,
+        places: &[Place::Ribbon],
+        applies: Applies::Context(ActsOn::Node),
+        icon: Some(crate::icons::scene::CONTACT_PLANE),
+    },
+    Row {
+        id: "node.contact_plane.remove",
+        label: Message::CmdRemoveContactPlane,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Node),
+        icon: None,
+    },
+    Row {
+        id: "node.contact_plane.primary",
+        label: Message::CmdPrimaryContactPlane,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Node),
+        icon: None,
+    },
+    Row {
+        id: "node.contact_plane.clear",
+        label: Message::CmdClearContactPlane,
+        places: &[Place::Ribbon],
+        applies: Applies::Context(ActsOn::Node),
+        icon: Some(crate::icons::scene::CONTACT_CLEAR),
+    },
+    Row {
+        id: "node.contact.place",
+        label: Message::CmdPlaceOnContact,
+        places: &[Place::Ribbon, Place::Card],
+        applies: Applies::Context(ActsOn::Node),
+        icon: Some(crate::icons::scene::CONTACT_PLACE),
+    },
+    Row {
+        id: "node.contact.detach",
+        label: Message::CmdDetachContact,
+        places: &[Place::Ribbon, Place::Card],
+        applies: Applies::Context(ActsOn::Node),
+        icon: Some(crate::icons::scene::CONTACT_DETACH),
     },
     Row {
         id: "node.placement.set",
@@ -907,7 +1000,7 @@ pub const ROWS: &[Row] = &[
     Row {
         id: "node.cutaway.set",
         label: Message::CmdSetCutaway,
-        places: &[Place::Api],
+        places: &[Place::Card],
         applies: Applies::Context(ActsOn::Node),
         icon: None,
     },
@@ -1104,6 +1197,57 @@ pub const ROWS: &[Row] = &[
         icon: None,
     },
     Row {
+        id: "object.loft.from_paths",
+        label: Message::CmdLoftFromPaths,
+        places: &[Place::Ribbon, Place::ToolCard, Place::Palette],
+        applies: Applies::Always,
+        icon: Some(crate::icons::bodies::LOFT),
+    },
+    Row {
+        id: "object.loft.create",
+        // The explicit-data form of the same body: the armed mode drives `object.loft.from_paths`,
+        // and a caller that already holds the sections reaches this one by id (F2, ADR 0360).
+        label: Message::CmdCreateLoft,
+        places: &[Place::Api],
+        applies: Applies::Always,
+        icon: None,
+    },
+    Row {
+        id: "object.loft.section.add",
+        label: Message::CmdAddLoftSection,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Object),
+        icon: None,
+    },
+    Row {
+        id: "object.loft.section.remove",
+        label: Message::CmdRemoveLoftSection,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Object),
+        icon: None,
+    },
+    Row {
+        id: "object.loft.section.reorder",
+        label: Message::CmdReorderLoftSections,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Object),
+        icon: None,
+    },
+    Row {
+        id: "object.loft.section.set",
+        label: Message::CmdSetLoftSection,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Object),
+        icon: None,
+    },
+    Row {
+        id: "object.loft.ends.set",
+        label: Message::CmdSetLoftEnds,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Object),
+        icon: None,
+    },
+    Row {
         id: "object.extrude.create",
         label: Message::CmdCreateExtrusion,
         places: &[Place::Card],
@@ -1113,9 +1257,18 @@ pub const ROWS: &[Row] = &[
     Row {
         id: "object.cuboid.create",
         // The registry's own word is the ribbon cell's, so the id and the button print one shape
-        // (X105). No surface runs it yet: the box cell is the rectangle gesture (ADR 0138), and the
-        // reason lives in `plan/debt.md`.
+        // (X105). The box cell draws its profile (ADR 0138); callers that already have three sides
+        // reach the constructive payload through this alias.
         label: Message::ToolBox,
+        places: &[Place::Api],
+        applies: Applies::Always,
+        icon: None,
+    },
+    Row {
+        id: "object.cylinder.create",
+        // The cylinder alias: a tagged regular-polygon base swept on Z, labelled by the cylinder
+        // cell's word, so command_list names the shape the cell prints.
+        label: Message::ToolCylinder,
         places: &[Place::Api],
         applies: Applies::Always,
         icon: None,
@@ -1417,6 +1570,16 @@ pub const ROWS: &[Row] = &[
         applies: Applies::Context(ActsOn::Node),
         icon: None,
     },
+    // Promoting an interior asset to a commodity relinks the scene's instances from the asset id to
+    // the catalogue item (N45): a shell promotion writes the package and then dispatches this one
+    // command, so the scene moves in one undo entry.
+    Row {
+        id: "catalogue.relink",
+        label: Message::CmdRelinkAsset,
+        places: &[Place::Api],
+        applies: Applies::Context(ActsOn::Instance),
+        icon: None,
+    },
     // Find in tree is view state: it clears the tree filter, opens the ancestors and scrolls to the
     // selected row without writing a revision. The row is an atom because no command answers for it.
     Row {
@@ -1446,6 +1609,7 @@ pub const ATOMS: &[&str] = &[
     "view.display.shadows",
     "view.display.decor_grid",
     "panel.material.pick",
+    "contact.mate",
 ];
 
 /// Every row that appears in `place`.
@@ -1498,6 +1662,44 @@ mod tests {
             } else {
                 assert!(row.on_a_surface(), "`{}` has a place list with no surface", row.id);
             }
+        }
+    }
+
+    #[test]
+    fn the_array_commands_are_drawn_by_the_standalone_tool_and_no_node_card() {
+        // U222: create, set and bake moved from the placement card to the standalone Array tool.
+        let create = row("node.array.create").expect("node.array.create has a row");
+        assert!(create.has(Place::Ribbon), "the ribbon cell arms the array tool");
+        assert!(create.has(Place::ToolCard), "the tool card draws its counts and action");
+        assert!(create.has(Place::Palette), "the palette reaches array creation");
+        assert!(!create.has(Place::Card), "no node card draws array creation");
+        assert!(create.icon.is_some(), "the cell names its artwork");
+        for id in ["node.array.set", "node.array.bake"] {
+            let row = row(id).unwrap_or_else(|| panic!("`{id}` has a row"));
+            assert!(row.has(Place::ToolCard), "`{id}` is drawn by the array tool card");
+            assert!(!row.has(Place::Card), "`{id}` is not drawn by any node card");
+            assert!(!row.has(Place::Api), "`{id}` is reachable from the tool, not API-only");
+        }
+    }
+
+    #[test]
+    fn the_contact_commands_are_drawn_by_the_ribbon_and_the_shared_card() {
+        // U214 kept the authoring tools on the ribbon; U216 gives every body card the shared Contact
+        // planes panel, so the commands that panel runs are Card places and no longer API-only.
+        for id in ["node.contact_plane.set", "node.contact_plane.clear", "node.contact.place", "node.contact.detach"] {
+            let row = row(id).unwrap_or_else(|| panic!("`{id}` has no row"));
+            assert!(row.has(Place::Ribbon), "`{id}` is drawn by the ribbon");
+            assert!(!row.has(Place::Api), "`{id}` is no longer API-only");
+            assert!(row.icon.is_some(), "`{id}` names its cell's artwork");
+        }
+        for id in ["node.contact_plane.add", "node.contact_plane.remove", "node.contact_plane.primary"] {
+            let row = row(id).unwrap_or_else(|| panic!("`{id}` has no row"));
+            assert!(row.has(Place::Card), "`{id}` is drawn by the shared Contact planes card");
+            assert!(!row.has(Place::Api), "`{id}` is no longer API-only");
+        }
+        for id in ["node.contact.place", "node.contact.detach"] {
+            let row = row(id).unwrap_or_else(|| panic!("`{id}` has no row"));
+            assert!(row.has(Place::Card), "`{id}` is also drawn by the shared Contact planes card");
         }
     }
 
@@ -1573,12 +1775,11 @@ mod tests {
 
     #[test]
     fn the_palette_runs_exactly_the_commands_it_builds_parameters_for() {
-        // The nineteen ids `Palette::params_for` answers for — with parameters or with a sentence
-        // naming the surface that owns the value (rename and the material slot). The table is the
-        // record of that set, so a builder that grows or shrinks has to change the column with it
-        // (U94).
+        // The ids `Palette::params_for` answers for — with parameters or with a sentence naming the
+        // surface that owns the value (rename and the material slot). The table is the record of
+        // that set, so a builder that grows or shrinks has to change the column with it (U94).
         let answered = in_place(Place::Palette).count();
-        assert_eq!(answered, 19, "the palette row count moved");
+        assert_eq!(answered, 23, "the palette row count moved");
         for row in in_place(Place::Palette) {
             assert!(!row.has(Place::Api), "`{}` is not reachable from the palette", row.id);
         }

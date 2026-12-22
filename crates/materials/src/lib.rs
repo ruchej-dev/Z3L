@@ -44,6 +44,7 @@
 mod catalog;
 mod edit;
 mod emboss;
+mod generator;
 mod id;
 mod library;
 mod light;
@@ -66,6 +67,13 @@ pub use emboss::{
     DEFAULT_BOARD_LENGTH, DEFAULT_BOARD_WIDTH, Emboss, EmbossKind, EmbossKnot, EmbossMaps, EmbossPreset,
     EmbossSettings, MAX_BOARD, MAX_DEPTH, MAX_KNOTS, MAX_MAP_SIDE, MAX_MAP_TEXELS, MIN_BOARD, REFERENCE_TILE_MM,
 };
+pub use generator::{
+    BoardInfo, DEFAULT_GROUT, DEFAULT_KNOT_FREQUENCY, DEFAULT_KNOT_SIZE, DEFAULT_PLANK_LENGTH, DEFAULT_PLANK_WIDTH,
+    DEFAULT_REPEAT, DEFAULT_TEXTURE_SIDE, DEFAULT_TILE, GeneratedTexture, KnotInfo, MAX_GROUT, MAX_KNOT_FREQUENCY,
+    MAX_KNOT_SIZE, MAX_PALETTE_STOPS, MAX_PLANK_LENGTH, MAX_PLANK_WIDTH, MAX_REPEAT, MAX_TEXTURE_SIDE, MAX_TILE,
+    MIN_GROUT, MIN_KNOT_SIZE, MIN_PALETTE_STOPS, MIN_PLANK_LENGTH, MIN_PLANK_WIDTH, MIN_REPEAT, MIN_TEXTURE_SIDE,
+    MIN_TILE, TextureError, TextureFamily, TextureSettings, generate, validate,
+};
 pub use id::MaterialId;
 pub use library::{Composition, Library, ProceduralMap};
 pub use light::{
@@ -73,9 +81,10 @@ pub use light::{
     beam_exponent, kelvin_rgb,
 };
 pub use material::{
-    Base, Coat, ComposeError, Decor, DecorDirection, DecorProjection, FibreAxis, MAX_ABSORPTION, MAX_DECOR_SIZE,
-    MAX_EMISSION_STRENGTH, MAX_GROUP_CHARS, MAX_IOR, MAX_NAME_CHARS, MAX_NORMAL_STRENGTH, MAX_PICTURE_CHARS, Material,
-    MaterialError, MaterialKind, NormalMap, Turns,
+    Base, Coat, ComposeError, DEFAULT_SUBSURFACE_RADIUS, Decor, DecorDirection, DecorProjection, FibreAxis,
+    MAX_ABSORPTION, MAX_DECOR_SIZE, MAX_DISPERSION, MAX_EMISSION_STRENGTH, MAX_GROUP_CHARS, MAX_IOR, MAX_NAME_CHARS,
+    MAX_NORMAL_STRENGTH, MAX_PICTURE_CHARS, MAX_SUBSURFACE_RADIUS, Material, MaterialError, MaterialKind, NormalMap,
+    Turns,
 };
 pub use ops::{MaterialRequest, OpError, Outcome, PREVIEW_HEIGHT, PREVIEW_SAMPLES, PREVIEW_WIDTH, Workshop};
 pub use package::{ARCHIVE_EXTENSION, MAX_ARCHIVE_BYTES, MAX_ARCHIVE_ENTRIES, PackageError, Packaged};

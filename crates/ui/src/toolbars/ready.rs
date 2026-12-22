@@ -261,6 +261,14 @@ pub(super) fn ready(kind: ToolKind, tool: &ToolSpec, state: &Toolbars, context: 
             hint: tool_hint(tool.label.text(lang), tool.key()),
             action: Some(ToolAction::Sweep),
         },
+        // The loft mode is always placeable: its picks are the closed drawings selected or clicked
+        // in the scene, so no material and no product is needed (F2, ADR 0360).
+        ToolKind::Loft => Ready {
+            enabled: true,
+            armed: is_armed(active, kind),
+            hint: tool_hint(tool.label.text(lang), tool.key()),
+            action: Some(ToolAction::Loft),
+        },
         // One press builds the automatic plinth: no selection and no material is needed for the
         // command to run, and an empty scene is the command's own sentence in the status bar (N43).
         ToolKind::Plinth => Ready {
@@ -373,6 +381,75 @@ pub(super) fn ready(kind: ToolKind, tool: &ToolSpec, state: &Toolbars, context: 
             hint: tool_hint(tool.label.text(lang), tool.key()),
             action: Some(ToolAction::ToggleShadows),
         },
+        // The contact cells act on one selected placed node (U214). A pick cell is enabled on any
+        // such node and draws pressed while its gesture waits for the click; the two commands need
+        // the record they clear or detach from, and their hints name what is missing.
+        ToolKind::ContactPlane => {
+            let enabled = context.contact_eligible;
+            let hint = if enabled {
+                tool_hint(tool.label.text(lang), tool.key())
+            } else {
+                tool_hint(Message::ContactNeedsSelection.text(lang), tool.key())
+            };
+            Ready { enabled, armed: is_armed(active, kind), hint, action: enabled.then_some(ToolAction::ContactPlane) }
+        }
+        ToolKind::ContactPlace => {
+            let enabled = context.contact_eligible && context.contact_plane;
+            let hint = if !context.contact_eligible {
+                tool_hint(Message::ContactNeedsSelection.text(lang), tool.key())
+            } else if !context.contact_plane {
+                tool_hint(Message::ContactAttachNeedsPlane.text(lang), tool.key())
+            } else {
+                tool_hint(tool.label.text(lang), tool.key())
+            };
+            Ready { enabled, armed: is_armed(active, kind), hint, action: enabled.then_some(ToolAction::ContactPlace) }
+        }
+        ToolKind::ContactClear => {
+            let enabled = context.contact_eligible && context.contact_plane;
+            let hint = if !context.contact_eligible {
+                tool_hint(Message::ContactNeedsSelection.text(lang), tool.key())
+            } else if !context.contact_plane {
+                tool_hint(Message::ContactClearNeedsPlane.text(lang), tool.key())
+            } else {
+                tool_hint(tool.label.text(lang), tool.key())
+            };
+            Ready { enabled, armed: false, hint, action: enabled.then_some(ToolAction::ContactClear) }
+        }
+        ToolKind::ContactMate => {
+            let enabled = context.contact_eligible && context.contact_plane && context.contact_single;
+            let hint = if !context.contact_eligible {
+                tool_hint(Message::ContactNeedsSelection.text(lang), tool.key())
+            } else if !context.contact_plane {
+                tool_hint(Message::ContactAttachNeedsPlane.text(lang), tool.key())
+            } else if !context.contact_single {
+                tool_hint(Message::ContactMateSingle.text(lang), tool.key())
+            } else {
+                tool_hint(tool.label.text(lang), tool.key())
+            };
+            Ready { enabled, armed: is_armed(active, kind), hint, action: enabled.then_some(ToolAction::ContactMate) }
+        }
+        // The standalone array tool acts on the selected source or existing controller (U222): off
+        // with a sentence when the selection cannot seed or edit an array.
+        ToolKind::Array => {
+            let enabled = context.array_eligible;
+            let hint = if enabled {
+                tool_hint(Message::ArrayCreateHint.text(lang), tool.key())
+            } else {
+                tool_hint(Message::ArrayNeedsSource.text(lang), tool.key())
+            };
+            Ready { enabled, armed: is_armed(active, kind), hint, action: enabled.then_some(ToolAction::Array) }
+        }
+        ToolKind::ContactDetach => {
+            let enabled = context.contact_eligible && context.contact_bound;
+            let hint = if !context.contact_eligible {
+                tool_hint(Message::ContactNeedsSelection.text(lang), tool.key())
+            } else if !context.contact_bound {
+                tool_hint(Message::ContactDetachNeedsHost.text(lang), tool.key())
+            } else {
+                tool_hint(tool.label.text(lang), tool.key())
+            };
+            Ready { enabled, armed: false, hint, action: enabled.then_some(ToolAction::ContactDetach) }
+        }
     }
 }
 

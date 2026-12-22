@@ -16,7 +16,7 @@ use crate::{CameraNode, Container, DrillingSegment, Id, Instance, LightNode, Obj
 pub enum Node {
     /// A group or furniture component with children.
     Container(Container),
-    /// A panel.
+    /// A straight panel.
     Panel(Panel),
     /// A free-form geometry object.
     Object(Object),
@@ -151,7 +151,10 @@ impl Node {
     }
 
     /// The panel, or `None` for another node kind.
-    pub const fn as_panel(&self) -> Option<&Panel> {
+    ///
+    /// A bent panel answers its developed flat body, so every reader that treats a panel's
+    /// material, banding or machining sees both panel entities the same way.
+    pub fn as_panel(&self) -> Option<&Panel> {
         match self {
             Self::Panel(panel) => Some(panel),
             Self::Container(_)
@@ -164,7 +167,10 @@ impl Node {
     }
 
     /// The panel for mutation, or `None` for another node kind.
-    pub const fn as_panel_mut(&mut self) -> Option<&mut Panel> {
+    ///
+    /// A bent panel answers its developed flat body; shape commands that would change the developed
+    /// size guard against the bent entity themselves.
+    pub fn as_panel_mut(&mut self) -> Option<&mut Panel> {
         match self {
             Self::Panel(panel) => Some(panel),
             Self::Container(_)

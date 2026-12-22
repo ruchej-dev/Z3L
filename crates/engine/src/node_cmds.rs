@@ -12,8 +12,9 @@ use geom::Contact;
 use std::collections::HashSet;
 
 use model::{
-    Appearance, ClassCode, DecorDirection, DecorMapping, FrameAnchor, GeometryKind, Id, MaterialRef, Node, PivotLocal,
-    Placement, Project, ProjectError, PropertyChange, PropertyValue, SYSTEM_CLASS, SYSTEM_CUTAWAY, StructuralKind,
+    Appearance, ClassCode, ContactAttachment, ContactError, ContactPlane, DecorDirection, DecorMapping, FrameAnchor,
+    GeometryKind, Id, MaterialRef, Node, PivotLocal, Placement, Project, ProjectError, PropertyChange, PropertyValue,
+    SYSTEM_CLASS, SYSTEM_CUTAWAY, StructuralKind,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -616,6 +617,47 @@ fn node_group_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> Re
     Ok(CommandOutcome::created(id))
 }
 
+/// Stable id of the reparenting command.
+pub const NODE_REPARENT_ID: &str = "node.reparent";
+
+/// User-facing label of the reparenting command.
+pub const NODE_REPARENT_LABEL: Message = Message::CmdReparent;
+
+/// Parameters for `node.reparent`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NodeReparent {
+    /// Nodes to move; each keeps its world placement and its own subtree.
+    pub nodes: Vec<Id>,
+    /// Container that receives them.
+    pub parent: Id,
+    /// Position among the target's children after the moved nodes leave; `None` appends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index: Option<usize>,
+}
+
+/// The `node.reparent` command.
+pub(crate) const NODE_REPARENT: CommandSpec =
+    CommandSpec::new::<NodeReparent>(NODE_REPARENT_ID, NODE_REPARENT_LABEL, node_reparent_enabled, node_reparent_run);
+
+fn node_reparent_enabled(session: &Session, params: &Value) -> bool {
+    let Ok(params) = parse::<NodeReparent>(params, NODE_REPARENT_ID) else {
+        return false;
+    };
+    let project = session.project();
+    project.validate_reparent(&params.nodes, params.parent, params.index).is_ok()
+        && reparent_allowed(project, params.parent, &params.nodes).is_ok()
+}
+
+fn node_reparent_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
+    let params = parse::<NodeReparent>(params, NODE_REPARENT_ID)?;
+    project.validate_reparent(&params.nodes, params.parent, params.index)?;
+    reparent_allowed(project, params.parent, &params.nodes)
+        .map_err(|refusal| CommandError::class(NODE_REPARENT_ID, refusal))?;
+    project.reparent_nodes(&params.nodes, params.parent, params.index)?;
+    Ok(CommandOutcome::changed())
+}
+
 /// Stable id of the ungrouping command.
 pub const NODE_UNGROUP_ID: &str = "node.ungroup";
 
@@ -639,12 +681,346 @@ fn node_ungroup_enabled(session: &Session, params: &Value) -> bool {
         return false;
     };
     let project = session.project();
-    params.node != project.root().id() && project.container(params.node).is_some_and(|c| !c.is_component())
+    params.node != project.root().id()
+        && project.container(params.node).is_some_and(|c| !c.is_component())
+        && flatten_allowed(project, params.node).is_ok()
 }
 
 fn node_ungroup_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
     let params = parse::<NodeUngroup>(params, NODE_UNGROUP_ID)?;
+    flatten_allowed(project, params.node).map_err(|refusal| CommandError::class(NODE_UNGROUP_ID, refusal))?;
     project.ungroup_group(params.node)?;
+    Ok(CommandOutcome::changed())
+}
+
+/// Why moving these nodes into `parent` would put one somewhere its class may not sit
+/// (T22, ADR 0361): reparenting reads the same host rule the class assignment does.
+fn reparent_allowed(project: &Project, parent: Id, nodes: &[Id]) -> Result<(), crate::ClassRefusal> {
+    let host = project.class(parent).unwrap_or(ClassCode::UNCLASSIFIED);
+    for node in project.top_most_nodes(nodes) {
+        NodeRules::of(project, node).allow_host(host)?;
+    }
+    Ok(())
+}
+
+/// Why flattening `container` into its parent would put a child somewhere its class may not sit.
+fn flatten_allowed(project: &Project, container: Id) -> Result<(), crate::ClassRefusal> {
+    let Some(parent) = project.parent_of(container) else {
+        return Ok(());
+    };
+    let Some(container) = project.container(container) else {
+        return Ok(());
+    };
+    let children: Vec<Id> = container.children().iter().map(Node::id).collect();
+    reparent_allowed(project, parent, &children)
+}
+
+/// Stable id of the contact-plane add command.
+pub const NODE_CONTACT_PLANE_ADD_ID: &str = "node.contact_plane.add";
+
+/// User-facing label of the contact-plane add command.
+pub const NODE_CONTACT_PLANE_ADD_LABEL: Message = Message::CmdAddContactPlane;
+
+/// Parameters for `node.contact_plane.add`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NodeContactPlaneAdd {
+    /// Node whose set receives the contact plane.
+    pub node: Id,
+    /// The local contact plane record with its stable id.
+    pub plane: ContactPlane,
+}
+
+/// The `node.contact_plane.add` command.
+pub(crate) const NODE_CONTACT_PLANE_ADD: CommandSpec = CommandSpec::new::<NodeContactPlaneAdd>(
+    NODE_CONTACT_PLANE_ADD_ID,
+    NODE_CONTACT_PLANE_ADD_LABEL,
+    node_contact_plane_add_enabled,
+    node_contact_plane_add_run,
+);
+
+fn node_contact_plane_add_enabled(session: &Session, params: &Value) -> bool {
+    let Ok(params) = parse::<NodeContactPlaneAdd>(params, NODE_CONTACT_PLANE_ADD_ID) else {
+        return false;
+    };
+    let Some(set) = session.project().contact_planes(params.node) else {
+        return session.project().properties(params.node).is_some();
+    };
+    set.get(params.plane.id()).is_none() && set.len() < model::MAX_CONTACT_PLANES
+}
+
+fn node_contact_plane_add_run(
+    project: &mut Project,
+    _deps: &Deps<'_>,
+    params: &Value,
+) -> Result<CommandOutcome, CommandError> {
+    let params = parse::<NodeContactPlaneAdd>(params, NODE_CONTACT_PLANE_ADD_ID)?;
+    project.add_contact_plane(params.node, params.plane)?;
+    Ok(CommandOutcome::changed())
+}
+
+/// Stable id of the contact-plane set command.
+pub const NODE_CONTACT_PLANE_SET_ID: &str = "node.contact_plane.set";
+
+/// User-facing label of the contact-plane set command.
+pub const NODE_CONTACT_PLANE_SET_LABEL: Message = Message::CmdSetContactPlane;
+
+/// Parameters for `node.contact_plane.set`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NodeContactPlaneSet {
+    /// Node whose contact plane set is edited.
+    pub node: Id,
+    /// The replacement contact plane record, named by its stable id.
+    pub plane: ContactPlane,
+}
+
+/// The `node.contact_plane.set` command.
+pub(crate) const NODE_CONTACT_PLANE_SET: CommandSpec = CommandSpec::new::<NodeContactPlaneSet>(
+    NODE_CONTACT_PLANE_SET_ID,
+    NODE_CONTACT_PLANE_SET_LABEL,
+    node_contact_plane_set_enabled,
+    node_contact_plane_set_run,
+);
+
+fn node_contact_plane_set_enabled(session: &Session, params: &Value) -> bool {
+    let Ok(params) = parse::<NodeContactPlaneSet>(params, NODE_CONTACT_PLANE_SET_ID) else {
+        return false;
+    };
+    session.project().contact_plane(params.node, params.plane.id()).is_some()
+}
+
+fn node_contact_plane_set_run(
+    project: &mut Project,
+    _deps: &Deps<'_>,
+    params: &Value,
+) -> Result<CommandOutcome, CommandError> {
+    let params = parse::<NodeContactPlaneSet>(params, NODE_CONTACT_PLANE_SET_ID)?;
+    project.set_contact_plane(params.node, params.plane)?;
+    Ok(CommandOutcome::changed())
+}
+
+/// Stable id of the contact-plane remove command.
+pub const NODE_CONTACT_PLANE_REMOVE_ID: &str = "node.contact_plane.remove";
+
+/// User-facing label of the contact-plane remove command.
+pub const NODE_CONTACT_PLANE_REMOVE_LABEL: Message = Message::CmdRemoveContactPlane;
+
+/// Parameters for `node.contact_plane.remove`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NodeContactPlaneRemove {
+    /// Node whose plane set is edited.
+    pub node: Id,
+    /// Stable id of the removed plane.
+    pub plane: model::ContactPlaneId,
+}
+
+/// The `node.contact_plane.remove` command.
+pub(crate) const NODE_CONTACT_PLANE_REMOVE: CommandSpec = CommandSpec::new::<NodeContactPlaneRemove>(
+    NODE_CONTACT_PLANE_REMOVE_ID,
+    NODE_CONTACT_PLANE_REMOVE_LABEL,
+    node_contact_plane_remove_enabled,
+    node_contact_plane_remove_run,
+);
+
+fn node_contact_plane_remove_enabled(session: &Session, params: &Value) -> bool {
+    let Ok(params) = parse::<NodeContactPlaneRemove>(params, NODE_CONTACT_PLANE_REMOVE_ID) else {
+        return false;
+    };
+    session.project().contact_plane(params.node, params.plane).is_some()
+}
+
+fn node_contact_plane_remove_run(
+    project: &mut Project,
+    _deps: &Deps<'_>,
+    params: &Value,
+) -> Result<CommandOutcome, CommandError> {
+    let params = parse::<NodeContactPlaneRemove>(params, NODE_CONTACT_PLANE_REMOVE_ID)?;
+    project.remove_contact_plane(params.node, params.plane)?;
+    Ok(CommandOutcome::changed())
+}
+
+/// Stable id of the contact-plane primary command.
+pub const NODE_CONTACT_PLANE_PRIMARY_ID: &str = "node.contact_plane.primary";
+
+/// User-facing label of the contact-plane primary command.
+pub const NODE_CONTACT_PLANE_PRIMARY_LABEL: Message = Message::CmdPrimaryContactPlane;
+
+/// Parameters for `node.contact_plane.primary`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NodeContactPlanePrimary {
+    /// Node whose plane set is edited.
+    pub node: Id,
+    /// Stable id of the plane to flag primary.
+    pub plane: model::ContactPlaneId,
+}
+
+/// The `node.contact_plane.primary` command.
+pub(crate) const NODE_CONTACT_PLANE_PRIMARY: CommandSpec = CommandSpec::new::<NodeContactPlanePrimary>(
+    NODE_CONTACT_PLANE_PRIMARY_ID,
+    NODE_CONTACT_PLANE_PRIMARY_LABEL,
+    node_contact_plane_primary_enabled,
+    node_contact_plane_primary_run,
+);
+
+fn node_contact_plane_primary_enabled(session: &Session, params: &Value) -> bool {
+    let Ok(params) = parse::<NodeContactPlanePrimary>(params, NODE_CONTACT_PLANE_PRIMARY_ID) else {
+        return false;
+    };
+    session.project().contact_plane(params.node, params.plane).is_some()
+}
+
+fn node_contact_plane_primary_run(
+    project: &mut Project,
+    _deps: &Deps<'_>,
+    params: &Value,
+) -> Result<CommandOutcome, CommandError> {
+    let params = parse::<NodeContactPlanePrimary>(params, NODE_CONTACT_PLANE_PRIMARY_ID)?;
+    project.set_primary_contact_plane(params.node, params.plane)?;
+    Ok(CommandOutcome::changed())
+}
+
+/// Stable id of the contact-plane clear command.
+pub const NODE_CONTACT_PLANE_CLEAR_ID: &str = "node.contact_plane.clear";
+
+/// User-facing label of the contact-plane clear command.
+pub const NODE_CONTACT_PLANE_CLEAR_LABEL: Message = Message::CmdClearContactPlane;
+
+/// Parameters for `node.contact_plane.clear`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NodeContactPlaneClear {
+    /// Node whose contact planes are cleared.
+    pub node: Id,
+}
+
+/// The `node.contact_plane.clear` command.
+pub(crate) const NODE_CONTACT_PLANE_CLEAR: CommandSpec = CommandSpec::new::<NodeContactPlaneClear>(
+    NODE_CONTACT_PLANE_CLEAR_ID,
+    NODE_CONTACT_PLANE_CLEAR_LABEL,
+    node_contact_plane_clear_enabled,
+    node_contact_plane_clear_run,
+);
+
+fn node_contact_plane_clear_enabled(session: &Session, params: &Value) -> bool {
+    let Ok(params) = parse::<NodeContactPlaneClear>(params, NODE_CONTACT_PLANE_CLEAR_ID) else {
+        return false;
+    };
+    session.project().contact_planes(params.node).is_some_and(|set| !set.is_empty())
+}
+
+fn node_contact_plane_clear_run(
+    project: &mut Project,
+    _deps: &Deps<'_>,
+    params: &Value,
+) -> Result<CommandOutcome, CommandError> {
+    let params = parse::<NodeContactPlaneClear>(params, NODE_CONTACT_PLANE_CLEAR_ID)?;
+    project.clear_contact_planes(params.node)?;
+    Ok(CommandOutcome::changed())
+}
+
+/// Stable id of the contact-place command.
+pub const NODE_CONTACT_PLACE_ID: &str = "node.contact.place";
+
+/// User-facing label of the contact-place command.
+pub const NODE_CONTACT_PLACE_LABEL: Message = Message::CmdPlaceOnContact;
+
+/// Parameters for `node.contact.place`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NodeContactPlace {
+    /// Node carrying the source contact plane to attach.
+    pub node: Id,
+    /// Stable id of the source contact plane on `node`.
+    pub plane: model::ContactPlaneId,
+    /// Host node carrying the target contact plane.
+    pub host: Id,
+    /// Stable id of the target contact plane on `host`.
+    pub target_plane: model::ContactPlaneId,
+    /// In-plane slide along the target plane's `u`/`v` axes; zero when omitted.
+    #[serde(default, skip_serializing_if = "slide_is_zero")]
+    pub slide: [Length; 2],
+    /// Spin about the mated normal; zero when omitted.
+    #[serde(default)]
+    pub spin: units::Degrees,
+}
+
+/// Whether a slide pair is the zero length, so the wire omits it.
+fn slide_is_zero(slide: &[Length; 2]) -> bool {
+    slide.iter().all(|value| value.is_zero())
+}
+
+/// The `node.contact.place` command.
+pub(crate) const NODE_CONTACT_PLACE: CommandSpec = CommandSpec::new::<NodeContactPlace>(
+    NODE_CONTACT_PLACE_ID,
+    NODE_CONTACT_PLACE_LABEL,
+    node_contact_place_enabled,
+    node_contact_place_run,
+);
+
+/// The attachment a contact-place request computes without touching the document.
+pub fn contact_place_attachment(
+    project: &Project,
+    params: &NodeContactPlace,
+) -> Result<ContactAttachment, ContactError> {
+    project.contact_attachment(params.node, params.plane, params.host, params.target_plane, params.slide, params.spin)
+}
+
+fn node_contact_place_enabled(session: &Session, params: &Value) -> bool {
+    let Ok(params) = parse::<NodeContactPlace>(params, NODE_CONTACT_PLACE_ID) else {
+        return false;
+    };
+    contact_place_attachment(session.project(), &params).is_ok()
+}
+
+fn node_contact_place_run(
+    project: &mut Project,
+    _deps: &Deps<'_>,
+    params: &Value,
+) -> Result<CommandOutcome, CommandError> {
+    let params = parse::<NodeContactPlace>(params, NODE_CONTACT_PLACE_ID)?;
+    project.attach_contact(params.node, params.plane, params.host, params.target_plane, params.slide, params.spin)?;
+    Ok(CommandOutcome::changed())
+}
+
+/// Stable id of the contact detach command.
+pub const NODE_CONTACT_DETACH_ID: &str = "node.contact.detach";
+
+/// User-facing label of the contact detach command.
+pub const NODE_CONTACT_DETACH_LABEL: Message = Message::CmdDetachContact;
+
+/// Parameters for `node.contact.detach`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NodeContactDetach {
+    /// Node to detach from its host.
+    pub node: Id,
+}
+
+/// The `node.contact.detach` command.
+pub(crate) const NODE_CONTACT_DETACH: CommandSpec = CommandSpec::new::<NodeContactDetach>(
+    NODE_CONTACT_DETACH_ID,
+    NODE_CONTACT_DETACH_LABEL,
+    node_contact_detach_enabled,
+    node_contact_detach_run,
+);
+
+fn node_contact_detach_enabled(session: &Session, params: &Value) -> bool {
+    let Ok(params) = parse::<NodeContactDetach>(params, NODE_CONTACT_DETACH_ID) else {
+        return false;
+    };
+    session.project().contact_host(params.node).is_some()
+}
+
+fn node_contact_detach_run(
+    project: &mut Project,
+    _deps: &Deps<'_>,
+    params: &Value,
+) -> Result<CommandOutcome, CommandError> {
+    let params = parse::<NodeContactDetach>(params, NODE_CONTACT_DETACH_ID)?;
+    project.detach_contact(params.node)?;
     Ok(CommandOutcome::changed())
 }
 
@@ -694,7 +1070,7 @@ fn node_placement_set_run(
 ) -> Result<CommandOutcome, CommandError> {
     let params = parse::<NodePlacementSet>(params, NODE_PLACEMENT_SET_ID)?;
     if !params.unmeasured {
-        refuse_resting(project, NODE_PLACEMENT_SET_ID, &[(params.node, params.placement)], deps.contact)?;
+        refuse_resting(project, NODE_PLACEMENT_SET_ID, &[(params.node, params.placement)], deps.contact, deps.shapes)?;
     }
     project.set_node_placement(params.node, params.placement)?;
     Ok(CommandOutcome::changed())
@@ -712,8 +1088,9 @@ pub(crate) fn refuse_resting(
     command: &'static str,
     placements: &[(Id, Placement)],
     contact: &dyn Contact,
+    shapes: &dyn model::ShapeProvider,
 ) -> Result<(), CommandError> {
-    match project.resting_conflict(placements, Some(contact)) {
+    match project.resting_conflict_with(placements, Some(contact), Some(shapes)) {
         Some(resting) => Err(CommandError::resting(command, project, resting)),
         None => Ok(()),
     }
@@ -827,7 +1204,7 @@ fn node_placement_set_many_run(
     let placements: Vec<(Id, Placement)> =
         params.placements.iter().map(|entry| (entry.node, entry.placement)).collect();
     if !params.unmeasured {
-        refuse_resting(project, NODE_PLACEMENT_SET_MANY_ID, &placements, deps.contact)?;
+        refuse_resting(project, NODE_PLACEMENT_SET_MANY_ID, &placements, deps.contact, deps.shapes)?;
     }
     project.set_node_placements(&placements)?;
     Ok(CommandOutcome::changed())
@@ -888,16 +1265,17 @@ pub const NODE_CUTAWAY_SET_LABEL: Message = Message::CmdSetCutaway;
 
 /// Parameters for `node.cutaway.set`.
 ///
-/// A wall panel, an object or a room group carries the saved `cutaway` flag: when true the frame
-/// leaves the node and its subtree out while the active camera stands on its outer side, its local
-/// `+Z` beyond its own box (U175). The flag is document data and survives a reopen and an undo; the
-/// session's hidden flag stays view state and is never written.
+/// A wall panel, an object or a room group carries the saved `cutaway` flag: when true the viewport
+/// omits the node and its subtree while the camera stands on its outer side, its local `+Z` beyond
+/// its own box (U175), and the final render keeps every face for shadows and secondary bounces while
+/// declining them on camera rays alone (U211). The flag is document data and survives a reopen and
+/// an undo; the session's hidden flag stays view state and is never written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct NodeCutawaySet {
     /// The panel, object or container that carries the flag; the root is refused.
     pub node: Id,
-    /// Whether the node is cut away when the active camera stands on its outer side.
+    /// Whether the node hides from the camera on its outer side while staying solid for light.
     pub cutaway: bool,
 }
 
@@ -1453,7 +1831,9 @@ fn component_convert_to_group_enabled(session: &Session, params: &Value) -> bool
         return false;
     };
     let project = session.project();
-    params.node != project.root().id() && project.is_component(params.node)
+    params.node != project.root().id()
+        && project.is_component(params.node)
+        && flatten_allowed(project, params.node).is_ok()
 }
 
 fn component_convert_to_group_run(
@@ -1462,6 +1842,8 @@ fn component_convert_to_group_run(
     params: &Value,
 ) -> Result<CommandOutcome, CommandError> {
     let params = parse::<NodeComponentConvertToGroup>(params, NODE_COMPONENT_CONVERT_TO_GROUP_ID)?;
+    flatten_allowed(project, params.node)
+        .map_err(|refusal| CommandError::class(NODE_COMPONENT_CONVERT_TO_GROUP_ID, refusal))?;
     project.convert_to_group(params.node)?;
     Ok(CommandOutcome::changed())
 }
@@ -1505,5 +1887,305 @@ pub(crate) fn validate_name(name: &str, command: &'static str) -> Result<(), Com
         Ok(())
     } else {
         Err(CommandError::InvalidParams { command, message: "name must not be empty".to_owned() })
+    }
+}
+
+#[cfg(test)]
+mod contact_tests {
+    #![allow(clippy::expect_used)]
+
+    use super::*;
+    use crate::commands::CommandRegistry;
+    use geom::DVec3;
+    use model::{ContactPlaneId, ContactPlanes, Geometry, Mesh, Placement, Project, PropertyValue, SYSTEM_CLASS};
+    use testkit::{millimetres, sample_catalog, sample_project};
+    use units::Length;
+
+    fn box_node(project: &mut Project, name: &str, class: &str) -> Id {
+        let size = |value: i64| Length::from_millimetres(value).expect("a length");
+        let vertices = vec![
+            [size(0), size(0), size(0)],
+            [size(100), size(0), size(0)],
+            [size(100), size(100), size(0)],
+            [size(0), size(100), size(0)],
+            [size(0), size(0), size(100)],
+            [size(100), size(0), size(100)],
+            [size(100), size(100), size(100)],
+            [size(0), size(100), size(100)],
+        ];
+        let mesh = Mesh::new(
+            vertices,
+            vec![
+                vec![0, 3, 2, 1],
+                vec![4, 5, 6, 7],
+                vec![0, 1, 5, 4],
+                vec![1, 2, 6, 5],
+                vec![2, 3, 7, 6],
+                vec![3, 0, 4, 7],
+            ],
+        )
+        .expect("box");
+        let root = project.root().id();
+        let id = project.add_object(root, name, Placement::IDENTITY, Geometry::mesh(mesh)).expect("box node");
+        let code: ClassCode = class.parse().expect("class");
+        project.set_property(id, SYSTEM_CLASS, PropertyValue::class(code)).expect("class");
+        id
+    }
+
+    fn point(x: i64, y: i64, z: i64) -> [Length; 3] {
+        [millimetres(x), millimetres(y), millimetres(z)]
+    }
+
+    fn pid(value: u32) -> ContactPlaneId {
+        ContactPlaneId::new(value).expect("plane id")
+    }
+
+    #[test]
+    fn a_contact_place_command_previews_then_writes_one_undo_entry_and_rehosts_once() {
+        let mut project = sample_project();
+        let host_one = box_node(&mut project, "Panel One", "10.11");
+        let host_two = box_node(&mut project, "Panel Two", "10.11");
+        let worktop = box_node(&mut project, "Worktop", "20.01");
+        let pendant = box_node(&mut project, "Pendant", "85.01");
+        let plane = ContactPlane::new(pid(1), [Length::ZERO; 3], DVec3::Z).expect("plane");
+        let host_one_plane = ContactPlane::new(pid(1), point(10, 20, 100), -DVec3::Z).expect("host one plane");
+        let host_two_plane = ContactPlane::new(pid(1), point(40, 50, 100), -DVec3::Z).expect("host two plane");
+        let worktop_plane = ContactPlane::new(pid(1), point(0, 0, 900), -DVec3::Z).expect("worktop plane");
+        let mut session = Session::with_directory(project, sample_catalog());
+        let registry = CommandRegistry::new();
+
+        let add_plane = registry.get(NODE_CONTACT_PLANE_ADD_ID).expect("plane add registered");
+        let add_params =
+            serde_json::to_value(NodeContactPlaneAdd { node: pendant, plane: plane.clone() }).expect("params");
+        assert!(add_plane.enabled(&session, &add_params));
+        session.dispatch(NODE_CONTACT_PLANE_ADD_ID, &add_params).expect("add the plane by command");
+        assert_eq!(session.project().contact_plane(pendant, pid(1)), Some(plane.clone().with_primary(true)));
+        session.undo().expect("one undo clears the command's plane");
+        assert!(session.project().contact_planes(pendant).is_none());
+        session.redo().expect("redo restores the plane");
+        let clear = registry.get(NODE_CONTACT_PLANE_CLEAR_ID).expect("plane clear registered");
+        session.dispatch(NODE_CONTACT_PLANE_CLEAR_ID, &serde_json::json!({"node": pendant})).expect("clear");
+        assert!(session.project().contact_planes(pendant).is_none());
+        session.undo().expect("undo restores the plane");
+        assert!(clear.enabled(&session, &serde_json::json!({"node": pendant})));
+        // Re-add the target planes on the hosts (the earlier undo only touched the pendant).
+        for (host, target) in [(host_one, host_one_plane), (host_two, host_two_plane), (worktop, worktop_plane)] {
+            let params = serde_json::to_value(NodeContactPlaneAdd { node: host, plane: target }).expect("params");
+            session.dispatch(NODE_CONTACT_PLANE_ADD_ID, &params).expect("add host target plane");
+        }
+
+        let first = NodeContactPlace {
+            node: pendant,
+            plane: pid(1),
+            host: host_one,
+            target_plane: pid(1),
+            slide: [Length::ZERO; 2],
+            spin: units::Degrees::from_millidegrees(0),
+        };
+        let first_value = serde_json::to_value(&first).expect("params");
+        let place = registry.get(NODE_CONTACT_PLACE_ID).expect("contact place registered");
+        assert!(place.enabled(&session, &first_value));
+
+        // A preview computes the attachment without changing the document.
+        let revision = session.project().revision();
+        let preview = contact_place_attachment(session.project(), &first).expect("preview attachment");
+        assert_eq!(session.project().revision(), revision, "a preview is not an edit");
+        assert_eq!(session.project().contact_host(pendant), None, "no binding before the command");
+        assert!((preview.placement().translation() - DVec3::new(10.0, 20.0, 100.0)).length() < 1.0e-6);
+
+        // The command stores placement and binding in one undo entry.
+        session.dispatch(NODE_CONTACT_PLACE_ID, &first_value).expect("place on the host");
+        let binding = session.project().contact_host(pendant).expect("bound");
+        assert_eq!(binding.host(), host_one);
+        assert_eq!(binding.target_plane(), pid(1));
+        assert_eq!(binding.face(), -DVec3::Z);
+        session.undo().expect("one undo removes the binding");
+        assert!(session.project().contact_host(pendant).is_none());
+        session.redo().expect("redo restores the binding");
+        assert_eq!(session.project().contact_host(pendant).map(|binding| binding.host()), Some(host_one));
+
+        // A second valid host produces a preview, then one command moves the item; one undo returns it.
+        let second = NodeContactPlace {
+            node: pendant,
+            plane: pid(1),
+            host: host_two,
+            target_plane: pid(1),
+            slide: [Length::ZERO; 2],
+            spin: units::Degrees::from_millidegrees(0),
+        };
+        let second_value = serde_json::to_value(&second).expect("params");
+        assert!(place.enabled(&session, &second_value));
+        let revision = session.project().revision();
+        let preview = contact_place_attachment(session.project(), &second).expect("second preview");
+        assert!((preview.placement().translation() - DVec3::new(40.0, 50.0, 100.0)).length() < 1.0e-6);
+        assert_eq!(session.project().revision(), revision, "the preview moved nothing");
+        session.dispatch(NODE_CONTACT_PLACE_ID, &second_value).expect("rehost");
+        assert_eq!(session.project().contact_host(pendant).map(|binding| binding.host()), Some(host_two));
+        session.undo().expect("one undo returns to the first host");
+        assert_eq!(session.project().contact_host(pendant).map(|binding| binding.host()), Some(host_one));
+
+        // A forbidden host class and a missing target plane are refused by name.
+        let forbidden = NodeContactPlace {
+            node: pendant,
+            plane: pid(1),
+            host: worktop,
+            target_plane: pid(1),
+            slide: [Length::ZERO; 2],
+            spin: units::Degrees::from_millidegrees(0),
+        };
+        assert!(!place.enabled(&session, &serde_json::to_value(&forbidden).expect("params")));
+        let missing = NodeContactPlace {
+            node: pendant,
+            plane: pid(1),
+            host: host_one,
+            target_plane: pid(9),
+            slide: [Length::ZERO; 2],
+            spin: units::Degrees::from_millidegrees(0),
+        };
+        assert!(!place.enabled(&session, &serde_json::to_value(&missing).expect("params")));
+        let _ = ContactPlanes::new(Vec::new()).expect("empty set");
+    }
+}
+
+#[cfg(test)]
+mod reparent_tests {
+    #![allow(clippy::expect_used)]
+
+    use super::*;
+    use crate::commands::CommandRegistry;
+    use geom::{DQuat, DVec3};
+    use model::{Envelope, Geometry, PropertyValue, SYSTEM_CLASS};
+    use testkit::{millimetres, sample_catalog, sample_project};
+
+    fn value(node: Vec<Id>, parent: Id, index: Option<usize>) -> Value {
+        serde_json::to_value(NodeReparent { nodes: node, parent, index }).expect("params json")
+    }
+
+    #[test]
+    fn node_reparent_moves_panels_preserving_world_bounds_and_undo_order() {
+        let mut project = sample_project();
+        let root = project.root().id();
+        let shelf = Id::new(2).expect("shelf");
+        let drawer = Id::new(3).expect("drawer");
+        let front = Id::new(4).expect("front");
+        let target_placement =
+            Placement::new(DVec3::new(120.0, -40.0, 30.0), DQuat::from_rotation_z(0.6)).expect("target frame");
+        let target = project.add_component(root, "Target", target_placement).expect("target group");
+        let source_placement =
+            Placement::new(DVec3::new(15.0, 25.0, 35.0), DQuat::from_rotation_x(0.25)).expect("source frame");
+        project.set_node_placement(drawer, source_placement).expect("turn the source group");
+        let shelf_before = project.bounds_world(shelf).expect("shelf bounds before");
+        let front_before = project.bounds_world(front).expect("front bounds before");
+        let old_parents = (project.parent_of(shelf), project.parent_of(front));
+        let old_order: Vec<Id> = project.container(drawer).expect("drawer").children().iter().map(Node::id).collect();
+
+        let mut session = Session::with_directory(project, sample_catalog());
+        let registry = CommandRegistry::new();
+        let spec = registry.get(NODE_REPARENT_ID).expect("node.reparent is registered");
+        let params = value(vec![shelf, front], target, None);
+        assert!(spec.enabled(&session, &params), "the reparent is valid");
+        let revision = session.project().revision();
+
+        session.dispatch(NODE_REPARENT_ID, &params).expect("dispatch node.reparent");
+        assert_eq!(session.project().revision().get(), revision.get() + 1, "one undo entry, one revision");
+        assert_eq!(session.project().parent_of(shelf), Some(target));
+        assert_eq!(session.project().parent_of(front), Some(target));
+        let moved: Vec<Id> =
+            session.project().container(target).expect("target").children().iter().map(Node::id).collect();
+        assert_eq!(moved, vec![shelf, front], "input order is kept when appended");
+
+        let same_box = |after: Option<(DVec3, DVec3)>, before: (DVec3, DVec3), what: &str| {
+            let (min, max) = after.expect("bounds after");
+            assert!((min - before.0).length() < 1.1e-3, "{what}: min {min:?} against {:?}", before.0);
+            assert!((max - before.1).length() < 1.1e-3, "{what}: max {max:?} against {:?}", before.1);
+        };
+        same_box(session.project().bounds_world(shelf), shelf_before, "shelf");
+        same_box(session.project().bounds_world(front), front_before, "front");
+
+        session.undo().expect("one undo restores the old parents and order");
+        assert_eq!((session.project().parent_of(shelf), session.project().parent_of(front)), old_parents);
+        let order: Vec<Id> =
+            session.project().container(drawer).expect("drawer").children().iter().map(Node::id).collect();
+        assert_eq!(order, old_order);
+        same_box(session.project().bounds_world(shelf), shelf_before, "shelf after undo");
+        same_box(session.project().bounds_world(front), front_before, "front after undo");
+        session.redo().expect("redo restores the move");
+        assert_eq!(session.project().parent_of(front), Some(target));
+    }
+
+    #[test]
+    fn node_reparent_refuses_root_descendant_and_a_host_class_and_writes_nothing() {
+        let mut project = sample_project();
+        let root = project.root().id();
+        let shelf = Id::new(2).expect("shelf");
+        let drawer = Id::new(3).expect("drawer");
+        let front = Id::new(4).expect("front");
+        let nested = project.add_component(drawer, "Inner", Placement::IDENTITY).expect("nested group");
+        let envelope = Envelope::new(millimetres(600), millimetres(500), millimetres(720)).expect("envelope");
+        let product = project
+            .add_product(root, "Cabinet", ClassCode::GENERAL_PRODUCT, envelope, Placement::IDENTITY)
+            .expect("product");
+        let sink = project
+            .add_object(
+                root,
+                "Sink",
+                Placement::IDENTITY,
+                Geometry::mesh(
+                    model::Mesh::cuboid([millimetres(0); 3], [millimetres(500), millimetres(400), millimetres(200)])
+                        .expect("box"),
+                ),
+            )
+            .expect("object");
+        project
+            .set_property(sink, SYSTEM_CLASS, PropertyValue::class("60.01".parse().expect("sink class")))
+            .expect("a sink class on the root child");
+
+        let mut session = Session::with_directory(project, sample_catalog());
+        let registry = CommandRegistry::new();
+        let spec = registry.get(NODE_REPARENT_ID).expect("node.reparent is registered");
+        let revision = session.project().revision();
+
+        for (bad, what) in [
+            (value(vec![root], drawer, None), "root"),
+            (value(vec![drawer], nested, None), "own descendant"),
+            (value(vec![drawer], drawer, None), "itself"),
+            (value(vec![shelf], Id::new(999).expect("missing"), None), "missing target"),
+        ] {
+            assert!(!spec.enabled(&session, &bad), "{what} is refused by enabled");
+            assert!(session.dispatch(NODE_REPARENT_ID, &bad).is_err(), "{what} is refused by run");
+        }
+        let host_refusal = value(vec![sink], product, None);
+        assert!(!spec.enabled(&session, &host_refusal), "the class host gate refuses a sink in a cabinet");
+        let error = session.dispatch(NODE_REPARENT_ID, &host_refusal).expect_err("the host gate is in run too");
+        assert!(matches!(error, CommandError::ClassRefused { .. }), "the refusal carries the class reason: {error:?}");
+        assert_eq!(session.project().revision(), revision, "a refused reparent writes nothing");
+        assert_eq!(session.project().parent_of(front), Some(drawer));
+        assert_eq!(session.project().parent_of(sink), Some(root));
+
+        // A missing container or empty list is refused with a readable error, not a panic.
+        assert!(session.dispatch(NODE_REPARENT_ID, &value(vec![shelf], Id::new(999).expect("missing"), None)).is_err());
+        assert!(session.dispatch(NODE_REPARENT_ID, &value(Vec::new(), drawer, None)).is_err());
+        assert!(
+            session
+                .dispatch(NODE_REPARENT_ID, &serde_json::json!({"nodes": [shelf], "parent": drawer, "bogus": 1}))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_reparent_parameter_round_trips_with_and_without_index() {
+        let shelf = Id::new(2).expect("shelf");
+        let drawer = Id::new(3).expect("drawer");
+        for params in [
+            NodeReparent { nodes: vec![shelf], parent: drawer, index: None },
+            NodeReparent { nodes: vec![shelf], parent: drawer, index: Some(2) },
+        ] {
+            let json = serde_json::to_string(&params).expect("serialize");
+            assert_eq!(serde_json::from_str::<NodeReparent>(&json).expect("deserialize"), params);
+        }
+        // A plain id list without the optional index parses as append.
+        let parsed: NodeReparent =
+            serde_json::from_value(serde_json::json!({"nodes": [2], "parent": 3})).expect("default index");
+        assert_eq!(parsed.index, None);
     }
 }

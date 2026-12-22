@@ -67,7 +67,7 @@ pub(crate) fn kind_row(ui: &mut Ui, session: &mut Session, object: Id, errors: &
     let Some(kind) = chosen else {
         return;
     };
-    let material: Option<ItemId> = session.catalogue().boards().next().map(|board| board.id);
+    let material: Option<ItemId> = session.default_panel_board().map(|board| board.id);
     let request = ObjectPlinthTypeSet { object, kind, section: None, material, thickness: None };
     match json(&request).and_then(|params| dispatch(session, OBJECT_PLINTH_TYPE_SET_ID, &params)) {
         Ok(_) => {}

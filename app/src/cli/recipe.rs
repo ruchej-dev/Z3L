@@ -181,8 +181,22 @@ pub(super) fn session_of(document: model::Project) -> Result<Session, CliError> 
     let catalog = crate::scene_build::default_catalog().map_err(CliError::Catalog)?;
     let materials = workshop_catalog()?;
     Ok(Session::with_directory(document, catalog)
+        .with_interior(workshop_interior())
         .with_materials(materials)
-        .with_contact(crate::scene_build::contact_engine()))
+        .with_contact(crate::scene_build::contact_engine())
+        .with_shapes(crate::contact_shapes::contact_shapes_engine()))
+}
+
+/// The workspace's interior asset library for a headless run, or the empty one when no folder is
+/// there (N45).
+fn workshop_interior() -> catalog::InteriorLibrary {
+    if cfg!(test) {
+        return catalog::InteriorLibrary::empty();
+    }
+    crate::settings_store::SettingsStore::for_workspace()
+        .interior()
+        .and_then(|store| store.read().ok())
+        .unwrap_or_default()
 }
 
 /// The session without a render-material snapshot, for a command that installs its own workshop
@@ -190,7 +204,10 @@ pub(super) fn session_of(document: model::Project) -> Result<Session, CliError> 
 /// than failing the run).
 pub(super) fn bare_session_of(document: model::Project) -> Result<Session, CliError> {
     let catalog = crate::scene_build::default_catalog().map_err(CliError::Catalog)?;
-    Ok(Session::with_directory(document, catalog).with_contact(crate::scene_build::contact_engine()))
+    Ok(Session::with_directory(document, catalog)
+        .with_interior(workshop_interior())
+        .with_contact(crate::scene_build::contact_engine())
+        .with_shapes(crate::contact_shapes::contact_shapes_engine()))
 }
 
 /// The workshop's render-material catalog: the embedded standard set always and, outside a test

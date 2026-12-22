@@ -7,7 +7,9 @@
 //! are the source of truth, and `object.collapse` bakes it into an editable mesh ([ADR 0037]). A
 //! path object shows its flat drawing: it has no mesh and no feature height until it becomes a
 //! contour or is extruded. A body the Model tab drew is a constructive object, so the box a maker
-//! drew as a rectangle edits its profile here and its height on the same card (ADR 0138).
+//! drew as a rectangle edits its profile here and its height on the same card (ADR 0138); a plain
+//! one-extrusion rectangle or circle/regular polygon is presented as a Box or Cylinder alias with
+//! those same fields, while the stored payload stays constructive (V7, ADR 0141 amendment).
 //!
 //! The card has one reading order and no headers ([ADR 0116]): a head that says which object this
 //! is and what it measures, the fields the selected kind can be edited by, one row of actions and
@@ -38,15 +40,17 @@ use engine::profile_cmds::{
     OBJECT_PROFILE_ORIENTATION_SET_ID, OBJECT_PROFILE_SECTION_SET_ID,
 };
 use engine::{
-    EditScope, NodeMaterialSet, OBJECT_SWEEP_ENDS_SET_ID, OBJECT_SWEEP_ORIENTATION_SET_ID, OBJECT_SWEEP_SCALE_SET_ID,
-    OBJECT_SWEEP_TWIST_SET_ID, ObjectBooleanRemove, ObjectCollapse, ObjectContourReplace, ObjectExtrudeHeightSet,
-    ObjectPathReplace, ObjectPrimitiveReplace, ObjectProfileContourSet, ObjectProfileEndsSet, ObjectProfileGuideSet,
-    ObjectProfileOrientationSet, ObjectProfileSectionSet, ObjectSweepEndsSet, ObjectSweepOrientationSet,
-    ObjectSweepScaleSet, ObjectSweepTwistSet, ObjectToolSet, Session,
+    EditScope, NodeMaterialSet, OBJECT_LOFT_ENDS_SET_ID, OBJECT_LOFT_SECTION_REMOVE_ID, OBJECT_LOFT_SECTION_REORDER_ID,
+    OBJECT_SWEEP_ENDS_SET_ID, OBJECT_SWEEP_ORIENTATION_SET_ID, OBJECT_SWEEP_SCALE_SET_ID, OBJECT_SWEEP_TWIST_SET_ID,
+    ObjectBooleanRemove, ObjectCollapse, ObjectContourReplace, ObjectExtrudeHeightSet, ObjectLoftEndsSet,
+    ObjectLoftSectionRemove, ObjectLoftSectionReorder, ObjectPathReplace, ObjectPrimitiveReplace,
+    ObjectProfileContourSet, ObjectProfileEndsSet, ObjectProfileGuideSet, ObjectProfileOrientationSet,
+    ObjectProfileSectionSet, ObjectSweepEndsSet, ObjectSweepOrientationSet, ObjectSweepScaleSet, ObjectSweepTwistSet,
+    ObjectToolSet, Session,
 };
 use model::{
     ClassCode, Contour, ContourEditError, ContourSegment, ContourSegmentId, EndCut, EndTreatment, Geometry, Id, ItemId,
-    MAX_BANDS, MAX_CUT_MILLIDEGREES, MAX_POLYGON_SIDES, MAX_PRIMITIVE_SIZE, MAX_SEGMENTS, MAX_SWEEP_SCALE,
+    Loft, MAX_BANDS, MAX_CUT_MILLIDEGREES, MAX_POLYGON_SIDES, MAX_PRIMITIVE_SIZE, MAX_SEGMENTS, MAX_SWEEP_SCALE,
     MAX_SWEEP_TANGENT_MILLIDEGREES, MAX_SWEEP_TWIST_MILLIDEGREES, MIN_BANDS, MIN_POLYGON_SIDES, MIN_PRIMITIVE_SIZE,
     MIN_SEGMENTS, MIN_SWEEP_SCALE, NodeQuery, Path, PathShape, Primitive, PrimitiveShape, ProfileEnds, ProfileGuide,
     ProfileMember, Project, SectionPlacement, Sweep, SweepEnd, SweepEnds,
@@ -395,6 +399,36 @@ impl SweepFrame {
     }
 }
 
+/// One accepted edit of a loft body's ordered sections or end closures (F2, ADR 0360).
+#[derive(Clone, Debug, PartialEq)]
+enum LoftEdit {
+    /// The treatment of the two ends.
+    Ends(SweepEnds),
+    /// Removes the section at this index.
+    Remove(usize),
+    /// Reorders the sections by a full permutation of their indices.
+    Reorder(Vec<usize>),
+}
+
+/// What the loft section reported this frame: accepted edits and any refusal.
+#[derive(Debug, Default)]
+struct LoftFrame {
+    edits: Vec<(LoftEdit, Option<EditScope>)>,
+    cancelled: Vec<EditScope>,
+    refused: Option<String>,
+}
+
+/// A compact row action at the 24 pt target floor, with a hint that still answers when disabled.
+fn card_row_button(ui: &mut Ui, label: &str, enabled: bool, hint: Message, lang: Lang) -> bool {
+    let response = ui.add_enabled(enabled, egui::Button::new(label).min_size(egui::vec2(24.0, 24.0)));
+    let response = if enabled {
+        response.on_hover_text(hint.text(lang))
+    } else {
+        response.on_disabled_hover_text(hint.text(lang))
+    };
+    response.clicked()
+}
+
 /// The figure a path was drawn as, and the fields the card exposes for it.
 ///
 /// A tagged figure stores its own constraint set rather than a dimension (ADR 0073), so the fields
@@ -556,6 +590,52 @@ fn figure_error(error: ContourEditError, lang: Lang) -> String {
     Message::FigureRefused.with(lang, [error.to_string()])
 }
 
+/// A constructive body whose plain profile and single sweep make it a named Box or Cylinder alias.
+///
+/// The payload stays `Geometry::Constructive` (ADR 0138): a rectangle extruded once reads as Box, a
+/// circle or regular polygon extruded once reads as Cylinder, and any hole, second feature or boolean
+/// step leaves the alias so the card shows the general constructive body again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AliasKind {
+    /// A plain rectangle swept on Z.
+    Box,
+    /// A plain circle or regular polygon swept on Z.
+    Cylinder,
+}
+
+impl AliasKind {
+    /// Whether a constructive body is a plain one-sweep Box or Cylinder.
+    fn of(constructive: &model::Constructive) -> Option<Self> {
+        if !constructive.holes().is_empty() || constructive.features().len() != 1 {
+            return None;
+        }
+        if !matches!(constructive.features().first(), Some(model::Feature::Extrude(_))) {
+            return None;
+        }
+        match constructive.path().shape() {
+            Some(PathShape::Rectangle) => Some(Self::Box),
+            Some(PathShape::Circle) | Some(PathShape::RegularPolygon) => Some(Self::Cylinder),
+            _ => None,
+        }
+    }
+
+    /// The word the card's head and measure line print for the alias.
+    const fn label(self) -> Message {
+        match self {
+            Self::Box => Message::ToolBox,
+            Self::Cylinder => Message::ToolCylinder,
+        }
+    }
+}
+
+/// The Box or Cylinder word a plain constructive body presents as, when it is one.
+///
+/// The card uses the same decision for its badge and fields, and the status bar reads it so the
+/// selected-node readout names the same shape as the card (V7, ADR 0141 amendment).
+pub fn alias_label(constructive: &model::Constructive) -> Option<Message> {
+    AliasKind::of(constructive).map(AliasKind::label)
+}
+
 /// What the card reports about one object, owned so no document borrow outlives the frame.
 #[derive(Clone, Debug, PartialEq)]
 struct ObjectSummary {
@@ -572,6 +652,10 @@ struct ObjectSummary {
     profile: Option<ProfileMember>,
     /// The sweep feature of a swept constructive body (F3), when the body is one.
     sweep: Option<Sweep>,
+    /// The loft feature of a lofted constructive body (F2), when the body is one.
+    loft: Option<Loft>,
+    /// The Box or Cylinder alias a plain constructive body presents as, when it is one.
+    alias: Option<AliasKind>,
 }
 
 fn object_summary(project: &Project, id: Id) -> Option<ObjectSummary> {
@@ -588,6 +672,8 @@ fn object_summary(project: &Project, id: Id) -> Option<ObjectSummary> {
             primitive: None,
             profile: None,
             sweep: None,
+            loft: None,
+            alias: None,
         }),
         Geometry::Primitive(primitive) => Some(ObjectSummary {
             kind: Message::PrimitiveBadgePrimitive,
@@ -600,19 +686,30 @@ fn object_summary(project: &Project, id: Id) -> Option<ObjectSummary> {
             primitive: Some(primitive.base()),
             profile: None,
             sweep: None,
+            loft: None,
+            alias: None,
         }),
-        Geometry::Constructive(constructive) => Some(ObjectSummary {
-            kind: Message::PrimitiveBadgeConstructive,
-            is_mesh: false,
-            vertices: 0,
-            faces: 0,
-            contour: constructive.contour().ok(),
-            path: Some(constructive.path().clone()),
-            height: constructive.height(),
-            primitive: None,
-            profile: None,
-            sweep: constructive.sweep_feature().cloned(),
-        }),
+        Geometry::Constructive(constructive) => {
+            let alias = AliasKind::of(constructive);
+            Some(ObjectSummary {
+                kind: if alias.is_some() {
+                    Message::PrimitiveBadgePrimitive
+                } else {
+                    Message::PrimitiveBadgeConstructive
+                },
+                is_mesh: false,
+                vertices: 0,
+                faces: 0,
+                contour: constructive.contour().ok(),
+                path: Some(constructive.path().clone()),
+                height: constructive.height(),
+                primitive: None,
+                profile: None,
+                sweep: constructive.sweep_feature().cloned(),
+                loft: constructive.loft_feature().cloned(),
+                alias,
+            })
+        }
         Geometry::Path(path) => Some(ObjectSummary {
             kind: Message::PrimitiveBadgePath,
             is_mesh: false,
@@ -624,6 +721,8 @@ fn object_summary(project: &Project, id: Id) -> Option<ObjectSummary> {
             primitive: None,
             profile: None,
             sweep: None,
+            loft: None,
+            alias: None,
         }),
         // A set has no single ring to reshape and no solid to measure: it is the drawing a contour
         // boolean left, and the card names it rather than inventing a shape (G3).
@@ -638,6 +737,8 @@ fn object_summary(project: &Project, id: Id) -> Option<ObjectSummary> {
             primitive: None,
             profile: None,
             sweep: None,
+            loft: None,
+            alias: None,
         }),
         Geometry::Profile(member) => Some(ObjectSummary {
             kind: Message::PrimitiveBadgeProfile,
@@ -650,6 +751,8 @@ fn object_summary(project: &Project, id: Id) -> Option<ObjectSummary> {
             primitive: None,
             profile: Some(member.clone()),
             sweep: None,
+            loft: None,
+            alias: None,
         }),
     }
 }
@@ -689,7 +792,9 @@ fn measure_line(summary: &ObjectSummary, lang: Lang) -> String {
         parts.push(form.text(lang).to_owned());
         parts.push(Message::LengthField.with(lang, [profile.developed_length()]));
     }
-    if let Some(contour) = &summary.contour {
+    if let Some(alias) = summary.alias {
+        parts.push(alias.label().text(lang).to_owned());
+    } else if let Some(contour) = &summary.contour {
         parts.push(Message::ContourSegmentsCount.with(lang, [contour.segments().len()]));
         let arcs = contour.segments().filter(|segment| segment.is_arc()).count();
         if arcs > 0 {
@@ -716,9 +821,11 @@ fn measure_line(summary: &ObjectSummary, lang: Lang) -> String {
 fn source_truth(summary: &ObjectSummary) -> Message {
     if summary.profile.is_some() {
         Message::ProfileSourceTruth
+    } else if summary.loft.is_some() {
+        Message::LoftSourceTruth
     } else if summary.sweep.is_some() {
         Message::SweepSourceTruth
-    } else if summary.primitive.is_some() {
+    } else if summary.primitive.is_some() || summary.alias.is_some() {
         Message::PrimitiveSourceTruth
     } else if summary.contour.is_some() {
         Message::ContourSourceTruth
@@ -799,6 +906,11 @@ impl ObjectCard {
         // runs (ADR 0116). No block carries a header: the card is short enough that a fold only
         // hides the fields a person came for.
         Self::head(ui, &summary, single_selection);
+        // The cutaway toggle follows the head and precedes the finish rows (U211): the viewport
+        // hides this body from its outer side while the final render keeps it for its light.
+        if single_selection && let Some(error) = crate::cutaway_row::row(ui, session, object_id) {
+            self.error = Some(error);
+        }
         // The record every surface of the body wears stands between the head and the numbers: the
         // catalogue material is the panel card's row, this one is the render's, and assigning it is
         // one command and one undo entry (ADR 0245, U129).
@@ -841,6 +953,7 @@ impl ObjectCard {
         let (primitive_result, primitive_report) = self.primitive_fields(ui, &summary, fresh);
         let profile_frame = self.profile_fields(ui, session, &summary, fresh);
         let sweep_frame = self.sweep_fields(ui, &summary, fresh);
+        let loft_frame = self.loft_fields(ui, &summary, fresh);
         let contour_result =
             if contour_editing || self.figure_draft.is_some() { None } else { self.contour_text(ui, &summary) };
         let row = self.action_row(ui, object_id, &summary, mesh_edit, contour_editing, single_selection);
@@ -922,6 +1035,22 @@ impl ObjectCard {
             }
             for (edit, scope) in sweep_frame.edits {
                 match replace_sweep(session, object_id, edit, scope) {
+                    Ok(()) => self.error = None,
+                    Err(error) => self.error = Some(error),
+                }
+            }
+            ui.ctx().request_repaint();
+            return action;
+        }
+        if !loft_frame.edits.is_empty() || loft_frame.refused.is_some() {
+            for scope in &loft_frame.cancelled {
+                session.cancel_edit(*scope);
+            }
+            if let Some(message) = loft_frame.refused {
+                self.error = Some(message);
+            }
+            for (edit, scope) in loft_frame.edits {
+                match replace_loft(session, object_id, edit, scope) {
                     Ok(()) => self.error = None,
                     Err(error) => self.error = Some(error),
                 }
@@ -1063,14 +1192,20 @@ impl ObjectCard {
                 report.absorb(length_row(ui, second.text(lang), &mut draft.fields.height, fresh));
             }
             FigureKind::Polygon => {
+                let cylinder = summary.alias == Some(AliasKind::Cylinder);
+                if cylinder {
+                    report.absorb(length_row(ui, Message::FieldRadius.text(lang), &mut draft.fields.radius, fresh));
+                }
                 report.absorb(count_row(
                     ui,
-                    Message::FieldSides.text(lang),
+                    if cylinder { Message::FieldSegments } else { Message::FieldSides }.text(lang),
                     &mut draft.fields.sides,
                     MIN_POLYGON_SIDES..=MAX_POLYGON_SIDES,
                     fresh,
                 ));
-                report.absorb(length_row(ui, Message::FieldRadius.text(lang), &mut draft.fields.radius, fresh));
+                if !cylinder {
+                    report.absorb(length_row(ui, Message::FieldRadius.text(lang), &mut draft.fields.radius, fresh));
+                }
             }
             FigureKind::Arc(_) => {
                 report.absorb(length_row(ui, Message::FieldRadius.text(lang), &mut draft.fields.radius, fresh));
@@ -1115,7 +1250,7 @@ impl ObjectCard {
                 .enumerate()
                 .filter_map(|(index, feature)| match feature {
                     model::Feature::Boolean(step) => Some((index, step.op(), step.tool().name())),
-                    model::Feature::Extrude(_) | model::Feature::Sweep(_) => None,
+                    model::Feature::Extrude(_) | model::Feature::Sweep(_) | model::Feature::Loft(_) => None,
                 })
                 .collect(),
             Geometry::Primitive(body) => {
@@ -1274,6 +1409,71 @@ impl ObjectCard {
             if committed && let Some(twist) = scrub::degrees(twist) {
                 frame.edits.push((SweepEdit::Twist { station: index, twist }, scope));
             }
+        }
+        frame
+    }
+
+    /// Draws the Loft section of a lofted body — the ordered sections with earlier/later/remove
+    /// rows and the two end closures — and returns the edits its controls accepted this frame
+    /// (F2, ADR 0360).
+    fn loft_fields(&mut self, ui: &mut Ui, summary: &ObjectSummary, _fresh: EditScope) -> LoftFrame {
+        let mut frame = LoftFrame::default();
+        let Some(loft) = &summary.loft else {
+            return frame;
+        };
+        let lang = crate::language(ui.ctx());
+        ui.separator();
+        ui.label(RichText::new(Message::ToolLoft.text(lang)).strong());
+        let mut start_collapse = loft.ends().start == SweepEnd::Collapse;
+        let mut end_collapse = loft.ends().end == SweepEnd::Collapse;
+        let mut ends_changed = false;
+        for (index, (caption, collapsed)) in
+            [(Message::ProfileStart, &mut start_collapse), (Message::ProfileEnd, &mut end_collapse)]
+                .into_iter()
+                .enumerate()
+        {
+            form::labeled(ui, caption.text(lang), |ui| {
+                let shown = if *collapsed { Message::SweepEndCollapse } else { Message::SweepEndCap };
+                egui::ComboBox::from_id_salt(("loft_end", index)).selected_text(shown.text(lang)).width(170.0).show_ui(
+                    ui,
+                    |ui| {
+                        ends_changed |=
+                            ui.selectable_value(collapsed, false, Message::SweepEndCap.text(lang)).changed();
+                        ends_changed |=
+                            ui.selectable_value(collapsed, true, Message::SweepEndCollapse.text(lang)).changed();
+                    },
+                );
+            });
+        }
+        if ends_changed {
+            frame.edits.push((
+                LoftEdit::Ends(SweepEnds {
+                    start: if start_collapse { SweepEnd::Collapse } else { SweepEnd::Cap },
+                    end: if end_collapse { SweepEnd::Collapse } else { SweepEnd::Cap },
+                }),
+                None,
+            ));
+        }
+        let count = loft.sections().len();
+        for index in 0..count {
+            ui.horizontal(|ui| {
+                ui.label(Message::LoftSection.with(lang, [index + 1]));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if card_row_button(ui, "−", count > 2, Message::RemoveOperation, lang) {
+                        frame.edits.push((LoftEdit::Remove(index), None));
+                    }
+                    if card_row_button(ui, "↓", index + 1 < count, Message::MoveLater, lang) && index + 1 < count {
+                        let mut order: Vec<usize> = (0..count).collect();
+                        order.swap(index, index + 1);
+                        frame.edits.push((LoftEdit::Reorder(order), None));
+                    }
+                    if card_row_button(ui, "↑", index > 0, Message::MoveEarlier, lang) && index > 0 {
+                        let mut order: Vec<usize> = (0..count).collect();
+                        order.swap(index, index - 1);
+                        frame.edits.push((LoftEdit::Reorder(order), None));
+                    }
+                });
+            });
         }
         frame
     }
@@ -2138,6 +2338,24 @@ fn replace_profile(
     }
 }
 
+/// Stores one accepted loft edit as its one command, inside the field's drag scope.
+fn replace_loft(session: &mut Session, object: Id, edit: LoftEdit, scope: Option<EditScope>) -> Result<(), String> {
+    match edit {
+        LoftEdit::Ends(ends) => {
+            let params = json(&ObjectLoftEndsSet { object, ends })?;
+            dispatch_in(scope, session, OBJECT_LOFT_ENDS_SET_ID, &params).map(|_| ())
+        }
+        LoftEdit::Remove(index) => {
+            let params = json(&ObjectLoftSectionRemove { object, index })?;
+            dispatch_in(scope, session, OBJECT_LOFT_SECTION_REMOVE_ID, &params).map(|_| ())
+        }
+        LoftEdit::Reorder(order) => {
+            let params = json(&ObjectLoftSectionReorder { object, order })?;
+            dispatch_in(scope, session, OBJECT_LOFT_SECTION_REORDER_ID, &params).map(|_| ())
+        }
+    }
+}
+
 /// Stores one accepted sweep edit as its one command, inside the field's drag scope.
 fn replace_sweep(session: &mut Session, object: Id, edit: SweepEdit, scope: Option<EditScope>) -> Result<(), String> {
     match edit {
@@ -2192,7 +2410,8 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use engine::ObjectExtrudeCreate;
-    use engine::object_cmds::OBJECT_EXTRUDE_CREATE_ID;
+    use engine::object_cmds::{OBJECT_CUBOID_CREATE_ID, OBJECT_CYLINDER_CREATE_ID, OBJECT_EXTRUDE_CREATE_ID};
+    use engine::{ObjectCuboidCreate, ObjectCylinderCreate};
     use model::{Constructive, Placement};
     use testkit::{cube_mesh, millimetres, sample_catalog, sample_project};
     use units::{Degrees, Length};
@@ -2263,6 +2482,159 @@ mod tests {
         assert_eq!(summary.height, Some(Length::from_millimetres(18).expect("height")));
         assert!(summary.contour.as_ref().is_some_and(|contour| contour.segments().len() == 4));
         assert!(offers_contour_edit(&summary), "a constructive object has a ring to reshape");
+    }
+
+    /// Creates a box through the public alias command so the card reads the stored payload.
+    fn box_session() -> (Session, Id) {
+        let mut session = Session::with_directory(sample_project(), sample_catalog());
+        let value = json(&ObjectCuboidCreate {
+            parent: session.project().root().id(),
+            name: "Box".to_owned(),
+            width: millimetres(200),
+            depth: millimetres(300),
+            height: millimetres(600),
+            placement: Placement::IDENTITY,
+        })
+        .expect("params");
+        let id = dispatch(&mut session, OBJECT_CUBOID_CREATE_ID, &value).expect("create").created_id().expect("id");
+        (session, id)
+    }
+
+    /// Creates a cylinder through the public alias command so the card reads the stored payload.
+    fn cylinder_session() -> (Session, Id) {
+        let mut session = Session::with_directory(sample_project(), sample_catalog());
+        let value = json(&ObjectCylinderCreate {
+            parent: session.project().root().id(),
+            name: "Cylinder".to_owned(),
+            radius: millimetres(100),
+            height: millimetres(600),
+            segments: 48,
+            placement: Placement::IDENTITY,
+        })
+        .expect("params");
+        let id = dispatch(&mut session, OBJECT_CYLINDER_CREATE_ID, &value).expect("create").created_id().expect("id");
+        (session, id)
+    }
+
+    #[test]
+    fn box_and_cylinder_aliases_are_presented_and_edit_in_one_undo_entry() {
+        let (mut box_session, box_id) = box_session();
+        let summary = object_summary(box_session.project(), box_id).expect("box summary");
+        assert_eq!(summary.kind, Message::PrimitiveBadgePrimitive, "a plain box reads as a primitive alias");
+        assert_eq!(summary.alias, Some(AliasKind::Box));
+        assert_eq!(measure_line(&summary, Lang::En), "Box");
+        assert_eq!(source_truth(&summary), Message::PrimitiveSourceTruth);
+        let texts = drew_card(&mut box_session, box_id);
+        assert!(texts.iter().any(|text| text == "Primitive"), "the badge says Primitive: {texts:?}");
+        assert!(texts.iter().any(|text| text == "Box"), "the measure line says Box: {texts:?}");
+        for field in ["Width", "Depth", "Height"] {
+            assert_eq!(count_exactly(&texts, field), 1, "a box card has one `{field}` field: {texts:?}");
+        }
+        let stored = summary.path.clone().expect("the box path");
+        let scope = box_session.edit_scope();
+        for width in [220.0, 250.0] {
+            let mut draft = figure_draft(box_id, &stored);
+            draft.fields.width = width;
+            replace_path(&mut box_session, box_id, draft.parse(Lang::En).expect("parse"), Some(scope))
+                .expect("edit the card field");
+        }
+        box_session.end_edit();
+        assert_eq!(
+            box_session
+                .project()
+                .object(box_id)
+                .expect("box")
+                .geometry()
+                .as_constructive()
+                .expect("body")
+                .path()
+                .rectangle_frame()
+                .expect("frame")
+                .width,
+            millimetres(250)
+        );
+        box_session.undo().expect("undo the card edit");
+        assert_eq!(
+            box_session
+                .project()
+                .object(box_id)
+                .expect("box")
+                .geometry()
+                .as_constructive()
+                .expect("body")
+                .path()
+                .rectangle_frame()
+                .expect("frame")
+                .width,
+            millimetres(200),
+            "one undo restores the box width"
+        );
+
+        let (mut cylinder_session, cylinder_id) = cylinder_session();
+        let summary = object_summary(cylinder_session.project(), cylinder_id).expect("cylinder summary");
+        assert_eq!(summary.kind, Message::PrimitiveBadgePrimitive, "a plain cylinder reads as a primitive alias");
+        assert_eq!(summary.alias, Some(AliasKind::Cylinder));
+        assert_eq!(measure_line(&summary, Lang::En), "Cylinder");
+        let texts = drew_card(&mut cylinder_session, cylinder_id);
+        assert!(texts.iter().any(|text| text == "Primitive"), "the badge says Primitive: {texts:?}");
+        assert!(texts.iter().any(|text| text == "Cylinder"), "the measure line says Cylinder: {texts:?}");
+        for field in ["Radius", "Segments", "Height"] {
+            assert_eq!(count_exactly(&texts, field), 1, "a cylinder card has one `{field}` field: {texts:?}");
+        }
+        assert!(!drew(&texts, "Sides"), "the cylinder alias calls its side count Segments: {texts:?}");
+        let stored = summary.path.clone().expect("the cylinder path");
+        let scope = cylinder_session.edit_scope();
+        for radius in [110.0, 120.0] {
+            let mut draft = figure_draft(cylinder_id, &stored);
+            draft.fields.radius = radius;
+            replace_path(&mut cylinder_session, cylinder_id, draft.parse(Lang::En).expect("parse"), Some(scope))
+                .expect("edit the radius field");
+        }
+        cylinder_session.end_edit();
+        assert_eq!(
+            cylinder_session
+                .project()
+                .object(cylinder_id)
+                .expect("cylinder")
+                .geometry()
+                .as_constructive()
+                .expect("body")
+                .path()
+                .polygon_frame()
+                .expect("frame")
+                .radius,
+            millimetres(120)
+        );
+        cylinder_session.undo().expect("undo the radius edit");
+        assert_eq!(
+            cylinder_session
+                .project()
+                .object(cylinder_id)
+                .expect("cylinder")
+                .geometry()
+                .as_constructive()
+                .expect("body")
+                .path()
+                .polygon_frame()
+                .expect("frame")
+                .radius,
+            millimetres(100),
+            "one undo restores the cylinder radius"
+        );
+        replace_body_height(&mut cylinder_session, cylinder_id, millimetres(800), None).expect("edit the height");
+        cylinder_session.undo().expect("undo the height edit");
+        assert_eq!(
+            cylinder_session
+                .project()
+                .object(cylinder_id)
+                .expect("cylinder")
+                .geometry()
+                .as_constructive()
+                .expect("body")
+                .height(),
+            Some(millimetres(600)),
+            "one undo restores the cylinder height"
+        );
     }
 
     #[test]
@@ -2946,6 +3318,11 @@ mod tests {
         crate::theme::install(&ctx);
         crate::set_language(&ctx, Lang::En);
         let mut card = ObjectCard::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 600.0));
+        let _ = crate::section::opening::card(&ctx, screen, |ui| {
+            ui.set_max_width(300.0);
+            card.show(ui, &mut session, object, None, false, true);
+        });
         let mut draw = |session: &mut Session, events: Vec<egui::Event>| {
             let mut output = ctx.run_ui(
                 egui::RawInput {
@@ -3217,6 +3594,60 @@ mod tests {
         let root = project.root().id();
         let id = project.add_object(root, "Swept", Placement::IDENTITY, Geometry::Constructive(body)).expect("object");
         (Session::with_directory(project, sample_catalog()), id)
+    }
+
+    /// A loft body through three square sections at z = 0, 50 and 100 mm (F2).
+    fn loft_card_session() -> (Session, Id) {
+        let square = |size: i64| {
+            Path::rectangle([Length::ZERO, Length::ZERO], [millimetres(size), millimetres(size)]).expect("a square")
+        };
+        let placed =
+            |z: i64| Placement::new(geom::DVec3::new(0.0, 0.0, z as f64), geom::DQuat::IDENTITY).expect("a placement");
+        let body = Constructive::loft(
+            vec![
+                model::LoftSection::new(square(20), Placement::IDENTITY),
+                model::LoftSection::new(square(14), placed(50)),
+                model::LoftSection::new(square(8), placed(100)),
+            ],
+            model::SweepEnds::NONE,
+        )
+        .expect("a loft body");
+        let mut project = sample_project();
+        let root = project.root().id();
+        let id = project.add_object(root, "Lofted", Placement::IDENTITY, Geometry::Constructive(body)).expect("object");
+        (Session::with_directory(project, sample_catalog()), id)
+    }
+
+    #[test]
+    fn the_loft_card_lists_the_ordered_sections_and_edits_through_the_loft_commands() {
+        let (mut session, id) = loft_card_session();
+        let texts = drew_card(&mut session, id);
+        for label in ["Loft", "Start", "End", "Section 1", "Section 2", "Section 3", "Capped"] {
+            assert!(drew(&texts, label), "the loft card is missing {label}: {texts:?}");
+        }
+        assert_eq!(count_exactly(&texts, "Loft"), 1, "one title: {texts:?}");
+
+        let ends = model::SweepEnds { start: model::SweepEnd::Cap, end: model::SweepEnd::Collapse };
+        replace_loft(&mut session, id, LoftEdit::Ends(ends), None).expect("set the ends");
+        assert_eq!(session.project().object_loft(id).expect("loft").ends(), ends);
+        session.undo().expect("one undo");
+        assert_eq!(session.project().object_loft(id).expect("loft").ends(), model::SweepEnds::NONE);
+
+        replace_loft(&mut session, id, LoftEdit::Reorder(vec![1, 0, 2]), None).expect("reorder");
+        assert_eq!(session.project().object_loft(id).expect("loft").sections()[0].placement().translation().z, 50.0);
+        session.undo().expect("one undo");
+        assert_eq!(session.project().object_loft(id).expect("loft").sections()[0].placement().translation().z, 0.0);
+
+        replace_loft(&mut session, id, LoftEdit::Remove(1), None).expect("remove the waist");
+        assert_eq!(session.project().object_loft(id).expect("loft").sections().len(), 2);
+        session.undo().expect("one undo");
+        assert_eq!(session.project().object_loft(id).expect("loft").sections().len(), 3);
+
+        // A removal that would leave one section is refused and writes nothing.
+        replace_loft(&mut session, id, LoftEdit::Remove(0), None).expect("drop the first of three");
+        let before = session.project().revision();
+        assert!(replace_loft(&mut session, id, LoftEdit::Remove(0), None).is_err(), "one section is refused");
+        assert_eq!(session.project().revision(), before, "a refusal writes nothing");
     }
 
     #[test]

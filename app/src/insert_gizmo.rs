@@ -48,6 +48,8 @@ pub(crate) struct InsertGhost {
     pub(crate) placement: Placement,
     /// The box the record was measured at, or `None` when the directory never measured it.
     pub(crate) bounds: Option<Bounds>,
+    /// The host node and the world contact point and normal when a contact plane met a face.
+    pub(crate) contact: Option<(Id, DVec3, DVec3)>,
 }
 
 /// The live insertion tool: the place under the pointer, which the click would write.
@@ -120,7 +122,14 @@ impl InsertGizmo {
                     arm.clear_insert_surface();
                     return false;
                 };
-                InsertSurface { attach: Attach::Free, point: plane.world(local), normal: DVec3::Z, walls: None }
+                InsertSurface {
+                    attach: Attach::Free,
+                    point: plane.world(local),
+                    normal: DVec3::Z,
+                    walls: None,
+                    host: model::ClassCode::UNCLASSIFIED,
+                    host_id: None,
+                }
             }
         };
         if !arm.offer_insert_surface(surface) {
@@ -131,13 +140,26 @@ impl InsertGizmo {
             self.ghost = None;
             return false;
         };
-        let Some(plane) = WorkPlane::from_face(preview.anchor, preview.normal) else {
-            self.ghost = None;
-            return false;
-        };
-        let Some(world) = plane.placement_at(DVec2::ZERO) else {
-            self.ghost = None;
-            return false;
+        let world = if let Some(plane) = &preview.plane {
+            // A contact plane hangs the asset so its outward normal opposes the host face normal;
+            // the item origin sits behind the contact point by its local contact origin (H3).
+            match plane.placement_on(preview.anchor, preview.normal) {
+                Some(world) => world,
+                None => {
+                    self.ghost = None;
+                    return false;
+                }
+            }
+        } else {
+            let Some(plane) = WorkPlane::from_face(preview.anchor, preview.normal) else {
+                self.ghost = None;
+                return false;
+            };
+            let Some(world) = plane.placement_at(DVec2::ZERO) else {
+                self.ghost = None;
+                return false;
+            };
+            world
         };
         // The command stores a placement relative to the container, so the world frame is measured
         // into the parent's own frame here rather than inside the command.
@@ -145,7 +167,9 @@ impl InsertGizmo {
             self.ghost = None;
             return false;
         };
-        let ghost = InsertGhost { item, placement, bounds };
+        let contact =
+            preview.host_id.filter(|_| preview.plane.is_some()).map(|host| (host, preview.anchor, preview.normal));
+        let ghost = InsertGhost { item, placement, bounds, contact };
         self.ghost = Some(ghost);
         paint(ui, camera, rect, ghost);
         response.clicked()
@@ -153,7 +177,7 @@ impl InsertGizmo {
 }
 
 /// The surface under the pointer as the insertion arm reads it: a face, an edge, an underside or a
-/// niche, with the niche's two side walls taken from the modelled void.
+/// niche, with the niche's two side walls taken from the modelled void and the host's own class.
 fn surface_of(
     project: &Project,
     probe: &model::Probe,
@@ -161,6 +185,7 @@ fn surface_of(
     sight: Sight<'_>,
     contact: &dyn Contact,
 ) -> InsertSurface {
+    let host = project.class(probe.hit.id).unwrap_or(model::ClassCode::UNCLASSIFIED);
     if attach == Attach::Niche
         && let Ok(niche) = project.niche(probe.face.point, sight, Some(contact))
     {
@@ -173,6 +198,8 @@ fn surface_of(
             point: probe.face.point,
             normal: probe.face.normal,
             walls: Some((left, right_end)),
+            host,
+            host_id: Some(probe.hit.id),
         };
     }
     let attach = if project.panel(probe.hit.id).is_some() {
@@ -186,7 +213,14 @@ fn surface_of(
     } else {
         Attach::Face
     };
-    InsertSurface { attach, point: probe.face.point, normal: probe.face.normal, walls: None }
+    InsertSurface {
+        attach,
+        point: probe.face.point,
+        normal: probe.face.normal,
+        walls: None,
+        host,
+        host_id: Some(probe.hit.id),
+    }
 }
 
 /// The twelve edges of a box, as pairs of corner indices.

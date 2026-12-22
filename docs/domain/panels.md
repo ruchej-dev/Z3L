@@ -426,38 +426,73 @@ the nominal rectangle, outline or thickness.
   profile expands the shift, span and finish fields beside a two-corner section preview. ADR 0311
   carries the expanded record and schema 52.
 
-## 6.2 Bends
+## 6.2 Bent panels
 
-A panel may carry one **bend** record: K3-Mebel's two bent panels (ADR 0346):
+A bent panel is a straight panel with a bend operation applied to its finished flat body: the
+`Panel` node carries an optional `bend: Option<BentForm>` (ADR 0390, schema 62). There is no
+separate bent-panel node kind. Outline, material, thickness, faces/edges, banding, cutouts,
+bevels, profiles, machining, properties and order rows stay the panel's own data, authored in the
+developed flat frame; the mesh stage deforms the finished body and every band along the bend form.
 
-- **Bent wall** (`kind: "wall"`) — two straight runs joined by an arc of a stated radius. The
-  first run ends at `start` along the developed length, the arc of `radius` turns through the
-  signed `angle` between the two directions, and the second straight run fills the rest of the
-  nominal length.
-- **Wall arc** (`kind: "arc"`) — one symmetric circular arc over the whole developed length with a
-  signed `sagitta`. The radius and half-angle are derived from the panel's nominal length and the
-  sagitta.
+K3-Mebel's two bent forms live in one validated `BentForm` record:
 
-The panel-local frame is kept: the developed length runs along `X`, the bend axis is parallel to
-`Y` (the panel's width) and the thickness along `Z`. A positive angle or sagitta bulges toward
-`+Z` (face `A`), a negative one toward `-Z`. The nominal length and width stay the *developed* flat
-size, so the cut list, the geometry and every machining coordinate keep their meaning.
+- **Bent wall** (`kind: "wall"`) — two straight legs joined by an arc: leg lengths `leg_a` (L1)
+  and `leg_b` (L2), `angle` (A, 0 < A < 360°), bend `radius` (R), `width` (W, the straight
+  dimension along the bend axis), `symmetric` (axial symmetry, requiring equal legs), `axis`
+  (`y` by default, `x` for K3's OX) and `concave`. The developed length is L1 + R·A + L2.
+- **Chord arc** (`kind: "arc"`) — one circular arc over the chord: `chord` (C), `sagitta` (H),
+  `width` (W), `shift` (T along the thickness), `axis` and `concave`. The radius, half-angle and
+  developed arc length are derived from C and H.
 
-- **Validation.** A wall refuses a non-positive radius or start, a zero or full-turn angle, and an
-  arc that leaves no positive second run. An arc refuses a zero sagitta and a sagitta deeper than a
-  semicircle of the developed length (`|sagitta| < length / π`). Both are typed `BendError`s; the
-  project wraps them with the panel id.
+The panel-local frame follows the form: with the bend axis along `Y` the developed length runs
+along `X` and W along `Y`; with the axis along `X` the developed length runs along `Y` and W along
+`X`; thickness always runs along `Z`. A convex bulge turns toward local `+Z` (face `A`), a concave
+one toward `-Z`, and `shift` moves the slab along its thickness axis.
+
+The panel's nominal size is the developed size its form derives. Applying a form to a built panel
+uses `BentForm::fitted` to obtain a form that develops to the panel's current size exactly (so a
+contour panel, whose ring fixes its bounds, stays valid); editing a field on a rectangle panel
+updates the developed size to the edited form, as K3's panel type does. A contour panel refuses a
+form whose developed size differs from its ring bounds (`PanelError::BendResizesContour`).
+
+- **Validation.** A wall refuses a non-positive leg, radius or width, an angle outside
+  `0 < A < 360°`, unequal legs when `symmetric` is set, and a developed length past the panel
+  ceiling. An arc refuses a non-positive chord, sagitta or width, a sagitta that is at least half
+  the chord (deeper than a semicircle), an out-of-range shift and an overlong developed length.
+  All are typed `BendError`s naming the number and the limit. Loading a panel whose stored bend
+  size disagrees with its nominal size is refused by name, and a bend edit validates the new
+  developed geometry against stored banding and machining before writing.
 - **Post-deform stage.** The flat body — core, machining, bevels, profiles and banding — is built
-  and tessellated as before, then mapped by the path: a flat point `(x, y, z)` becomes
-  `c(x) + n(x) · (z − t/2) + y · Ŷ`, where `c(x)` is the developed mid-surface path in the `X–Z`
-  plane and `n(x)` its normal. Triangles crossing the curved region are clipped at bend stations
-  (about 5° apart, capped) before the map so the mesh follows the arc; the body and every band
-  mesh get the same deformation and the mesh cache keys the bend record, so a changed radius or
-  sagitta rebuilds only that panel.
-- **Commands.** `panel.bend.set` (panel, bend) creates or replaces the record and
-  `panel.bend.clear` (panel) removes it, each one revision and one undo entry; the card's Shape
-  category has a Bend section with the kind choice and the K3 fields, live while dragging. A scene
-  file carries the record as `bend` (schema 53).
+  and tessellated as before, then mapped along the developed direction: a flat point `(u, v, z)`
+  becomes `c(u) + n(u) · (z − t/2) + v · V̂` in the `(u, z)` plane, where `c(u)` is the
+  mid-surface path of the form and `n(u)` its normal. Triangles crossing the curved region are
+  clipped at stations (about 5° apart, capped) before the map. The body and every band mesh get
+  the same deformation and the mesh cache keys the form, so a changed radius, angle, chord,
+  sagitta, axis, concavity or shift rebuilds only that panel. Contact shapes (`mesh::panel_shape`)
+  deform the same way.
+- **Construction by ends.** The Furniture Panels `furniture.panels.bent` cell arms the by-points
+  *By ends* method: four snapped points — start corner, height point at that end, opposite end on
+  the chord, and bulge point — fix the width, chord, sagitta and bulge side through
+  `bent_board_from_ends`, and one `panel.create` with `bend` creates the panel and applies the
+  chord-arc operation in one revision and one undo entry, class `10.16` guaranteed by the command
+  (U223). While the tool is armed the status bar names each click (start corner, height point,
+  opposite chord end, bulge point), the points left and Esc to cancel; choosing any fresh-scene
+  drawing/point tool clears the previous selection so an old post is never edited by the next click,
+  and the point tool owns the pointer over frame resize grips so a corner snap never resizes a frame
+  (U224).
+- **Commands and card.** `panel.bend.set` (panel, form) applies or replaces the bend operation and
+  `panel.bend.clear` (panel) removes it, each one revision and one undo entry; applying sets the
+  panel's class to `10.16` bent-panel and clearing removes that class with the bend. The ordinary
+  panel card keeps every family for a bent panel (Dimensions, Placement, Material, Shape, Banding,
+  Machining, Fasteners, Properties, Diagnostics) and draws the Bend section in Dimensions only for
+  a panel that already carries a bend — a flat panel card has no make-bent conversion (U223), the
+  standalone `furniture.panels.bent` tool creates bent panels. The bent Bend section offers Flat /
+  Bent wall / Wall arc and the form's live fields (L1, L2, A, R, W, Symmetry, Concave, axis; or C,
+  H, W, shift, Concave, axis); the Dimensions size reads as derived with a hint and the fields edit
+  the form. Secondary Shape sections (end trims, profiles, bevels, bows), Picture placement in
+  Material and the Cut-by-contour entry in Machining are folded closed at the bottom of their
+  families; a contour panel omits end trims and bows because a ring has no nominal ends. A bent
+  panel-type plinth is a `Panel` with a Wall bend and decodes back to its run through the same form.
 
 ## 7. Machining and cutouts
 
@@ -503,6 +538,11 @@ cutout removes a volume from the panel body:
 - Whether two cutouts overlap is decided on the shape itself: a rectangle uses the exact rectangle
   test, a ring takes part as its sampled chord polygon. Bounds alone are not enough. Two through
   cutouts may overlap and merge; any other pair may not share area.
+- A **cut by contour** command (`panel.cutout.cut`) takes a closed `Path` in nominal panel-local
+  coordinates and writes one ordinary cutout through the same validation; the panel card's *Cut by
+  contour* button draws that closed ring on the panel face (H4, ADR 0365). A mounted contact plane's
+  cutline derives the same kind of cutout on its host panel and keeps a `contact.cutout` link on the
+  item, so the body, the card and the order package read one record.
 - The core is traced exactly: the union of every through cutout, rectangle or ring, is subtracted from
   the core region and the remaining material must have positive area and one connected component. A
   ring stays a ring in that trace, so a hole, a notch and a cut corner are read without sampling.
@@ -541,7 +581,7 @@ and a frame derives nothing. The panel itself stores no hole.
 ### 8.1. Colours
 
 - Colours are not stored in the scene document.
-- The base colour of a panel comes from the panel material. To distinguish panels that use the same material, a deterministic tint is applied from `panel.id()`, so the colour does not change when the scene is rebuilt.
+- The base colour of a panel comes from its render appearance when one is assigned; a panel with no render material (or a missing one) uses one of the three neutral fallback tones chosen deterministically from `panel.id()`, so the tone never moves when the scene is rebuilt, a panel is deleted or an array is created (U225).
 - All bandings on one panel get one common colour, different from the body colour. For now this is a debug colour, not the colour of a specific banding material.
 - If the panel material is missing, the panel is drawn in a neutral colour.
 - Later, colour and texture will come from the material; textures are a separate rendering task.
@@ -566,7 +606,7 @@ A panel with an issue stays in the document, is drawn where possible and shows a
 
 All changes are `engine` commands with stable ids and typed parameters. The UI never writes to the document directly.
 
-- `panel.create` — parent, name, nominal length, nominal width, material, placement. Thickness is not passed.
+- `panel.create` — parent, name, nominal length, nominal width, material, placement, optional kind/class/outline/bevels/trims/bend, and optional `edge_band` and `finish` factory defaults. Thickness is not passed. The edge band covers all four ends of a rectangle panel (contour ring ends stay bare) and finish assigns a base-only render appearance, all in the same revision and undo entry (U225, ADR 0391).
 - `panel.fill` — parent, a point in world millimetres, a class and a fill mode, with an optional place
   on the free axis and an optional name. It measures the niche at the point, plans the part exactly
   as the empty-space tool does, and writes it through `panel.create`'s own path: one revision and one
@@ -620,19 +660,26 @@ All changes are `engine` commands with stable ids and typed parameters. The UI n
   The radius is positive and at most half the thickness; contour panels, bands, bevels, adjacent
   profiled edges and a third profile are refused.
 - `panel.edge_profile.clear` — panel and source. Refused when that edge has no profile.
-- `panel.bend.set` — panel and a bend record: `Wall { start, angle, radius }` or `Arc { sagitta }`.
-  Validated against the panel's developed length; an impossible arc is refused with the panel and
-  the reason. Creates or replaces the bend in one revision and one undo entry.
-- `panel.bend.clear` — panel whose bend is removed, one revision and one undo entry.
+- `panel.bend.set` — panel and a `BentForm`. Validates the form and the resulting developed
+  geometry against the stored banding and machining, writes it, and marks the panel class `10.16`
+  bent-panel in one revision and one undo entry. Refuses hostile legs, width, radius, angle, chord,
+  sagitta or shift by name, and refuses a contour panel whose bounds the form would change.
+- `panel.bend.clear` — panel with a bend. Removes the operation, leaving the developed straight
+  board of the same size, and clears class `10.16` when the panel carried it; one revision and one
+  undo entry. Refuses a panel with no bend.
+- `panel.create` accepts an optional `bend` form: the form and nominal size must agree and the
+  creation applies the bend in the same revision and undo entry (used by the *By ends* gesture).
+- Construction by ends lives in `model::bent_board_from_ends` and `ui::PanelPoints::Bent`.
 - `assembly.create` — parent container, non-blank name, placement. Creates an empty assembly component.
 - `node.rename` — panel, group or assembly, and a non-blank name; the root group is included.
 - `node.delete` — panel, group or nested assembly. A container is removed with all of its children; the root is rejected.
 - `node.duplicate` — panel, group or nested assembly. The whole subtree receives fresh ids, keeps its placements and is inserted after the original.
 - `node.group` — two or more sibling nodes and a non-blank name. Wraps them in a new group with an identity placement; order and world transforms are preserved.
 - `node.ungroup` — a group. Replaces it with its children, composing each child placement with the removed group so nothing moves. Panels are atomic leaves and assemblies are components; both are rejected.
+- `node.reparent` — one or more nodes, a target container and an optional order index. Converts each node's placement into the target container's frame so no world transform moves, keeps the listed order, refuses the root, a container moved into itself or its descendant, a depth overflow, a product inside a product, and a class that may not sit in the target container's class. One undo entry for the whole batch.
 - `node.placement.set` — panel, group or nested assembly, and a rigid placement relative to the parent. The root is rejected.
 
-A panel owns its cutouts, banding and machining; the scene tree never splits it into child nodes. Panels and assemblies can be grouped, but only groups can be ungrouped: an assembly is a furniture component with its own identity, and dismantling it is a separate operation. Grouping is sibling-only: nodes under different parents need an explicit reparent operation, which is not part of this stage.
+A panel owns its cutouts, banding and machining; the scene tree never splits it into child nodes. Panels and assemblies can be grouped, but only groups can be ungrouped: an assembly is a furniture component with its own identity, and dismantling it is a separate operation. Grouping is sibling-only; moving nodes between containers is `node.reparent`, which preserves every world transform and the target's order.
 
 An outline command is closed over its variant. A contour panel rejects `panel.resize`, `panel.corner.*`,
 `panel.bow.*`, `panel.edge_banding.set`, `panel.edge_banding.clear` and `panel.corner_banding.*`;

@@ -21,9 +21,29 @@
 //! wherever the port can build one ([`node_shape`], [`body_shape`]). A probe asks only for the surface
 //! its box cannot describe ([`shape_beyond_box`]): it is cut into boards, so a plane the box already
 //! answers must not move by the port's rounding (X92, ADR 0181).
+use std::fmt::Debug;
+use std::sync::Arc;
+
 use geom::{DVec3, MAX_CONVEX_POINTS, MAX_MESH_TRIANGLES, MAX_MESH_VERTICES, Shape};
 
-use crate::{Geometry, Id, Mesh, Primitive, PrimitiveShape, Project};
+use crate::{Constructive, Geometry, Id, Mesh, Panel, Primitive, PrimitiveShape, Project};
+
+/// The geometry a model layer cannot measure by itself: a panel's body comes from its machining plan
+/// and a constructive body with boolean steps or a hole comes from the geometry kernel.
+///
+/// The composition root installs one on the session, exactly as it installs the contact adapter: a
+/// shape is asked here only for a node [`node_shape`] cannot describe, and a session that installed
+/// none keeps the world-box reading it always had (H4, ADR 0365).
+pub trait ShapeProvider: Debug + Send + Sync {
+    /// A handle to this provider, kept by a rule across frames.
+    fn handle(&self) -> Arc<dyn ShapeProvider>;
+
+    /// A panel's own body surface in panel-local millimetres, or `None` when it cannot be built.
+    fn panel_shape(&self, panel: &Panel) -> Option<Shape>;
+
+    /// A constructive body's own surface in its local millimetres, or `None` when it cannot be built.
+    fn constructive_shape(&self, constructive: &Constructive) -> Option<Shape>;
+}
 
 /// Slack on comparing a point of a body's own surface with the box the document keeps for it, in
 /// millimetres.
@@ -37,15 +57,49 @@ const BOX_AREA_SLACK: f64 = 1.0e-6;
 ///
 /// `local_min` and `local_max` are the local box the move rule already keeps for this node, so every
 /// fallback here is the reading the caller had before the port existed.
-pub(crate) fn node_shape(project: &Project, id: Id, local_min: DVec3, local_max: DVec3) -> Option<Shape> {
+pub(crate) fn node_shape(
+    project: &Project,
+    id: Id,
+    local_min: DVec3,
+    local_max: DVec3,
+    shapes: Option<&dyn ShapeProvider>,
+) -> Option<Shape> {
+    if let Some(panel) = project.panel(id) {
+        return panel_shape(panel, local_min, local_max, shapes);
+    }
     let object = project.object(id)?;
-    body_shape(object.geometry(), local_min, local_max)
+    body_shape(object.geometry(), local_min, local_max, shapes)
+}
+
+/// A panel's own surface when the provider can build it, else its box.
+pub(crate) fn panel_shape(
+    panel: &Panel,
+    local_min: DVec3,
+    local_max: DVec3,
+    shapes: Option<&dyn ShapeProvider>,
+) -> Option<Shape> {
+    shapes.and_then(|provider| provider.panel_shape(panel)).or_else(|| box_between(local_min, local_max))
 }
 
 /// The same shape from a geometry payload already in hand, so a rule can build it when a pair first
 /// needs it instead of when the drag starts (X90).
-pub(crate) fn body_shape(geometry: &Geometry, local_min: DVec3, local_max: DVec3) -> Option<Shape> {
-    geometry_shape(geometry).or_else(|| box_between(local_min, local_max))
+pub(crate) fn body_shape(
+    geometry: &Geometry,
+    local_min: DVec3,
+    local_max: DVec3,
+    shapes: Option<&dyn ShapeProvider>,
+) -> Option<Shape> {
+    geometry_shape(geometry)
+        .or_else(|| geometry_provider_shape(geometry, shapes))
+        .or_else(|| box_between(local_min, local_max))
+}
+
+/// The body a provider can describe for a geometry payload the model cannot.
+fn geometry_provider_shape(geometry: &Geometry, shapes: Option<&dyn ShapeProvider>) -> Option<Shape> {
+    let Geometry::Constructive(constructive) = geometry else {
+        return None;
+    };
+    shapes.and_then(|provider| provider.constructive_shape(constructive))
 }
 
 /// The box between `min` and `max` as a convex hull of its eight corners.
@@ -348,7 +402,7 @@ mod tests {
             .add_object(root, "Ball", Placement::IDENTITY, Geometry::Primitive(primitive))
             .expect("add the ball");
         let shape =
-            super::node_shape(&project, id, DVec3::splat(-50.0), DVec3::splat(50.0)).expect("a ball is measured");
+            super::node_shape(&project, id, DVec3::splat(-50.0), DVec3::splat(50.0), None).expect("a ball is measured");
         let (low, high) = bounds(&shape);
         // The hull of the named sphere reaches its radius: the tessellation decides how round the
         // surface is, never how far the body reaches.
@@ -364,7 +418,7 @@ mod tests {
         let root = project.root().id();
         let id =
             project.add_object(root, "Cone", Placement::IDENTITY, Geometry::Primitive(cone)).expect("add the cone");
-        let shape = super::node_shape(&project, id, DVec3::new(-40.0, -40.0, 0.0), DVec3::new(40.0, 40.0, 100.0))
+        let shape = super::node_shape(&project, id, DVec3::new(-40.0, -40.0, 0.0), DVec3::new(40.0, 40.0, 100.0), None)
             .expect("a cone is measured");
         let geom::Shape::Convex(points) = &shape else {
             panic!("a cone is convex");
@@ -401,7 +455,8 @@ mod tests {
         let root = project.root().id();
         let cube = Mesh::cuboid([Length::ZERO; 3], [millimetres(100); 3]).expect("a cube");
         let block = project.add_object(root, "Block", Placement::IDENTITY, Geometry::mesh(cube)).expect("a block");
-        let shape = super::node_shape(&project, block, DVec3::ZERO, DVec3::splat(100.0)).expect("a mesh is measured");
+        let shape =
+            super::node_shape(&project, block, DVec3::ZERO, DVec3::splat(100.0), None).expect("a mesh is measured");
         assert!(matches!(shape, geom::Shape::Convex(_)), "a box is a hull, so a body inside it is no hidden hole");
         assert_eq!(bounds(&shape), (DVec3::ZERO, DVec3::splat(100.0)));
 
@@ -409,7 +464,8 @@ mod tests {
         // that would fill the dent in.
         let dented = extruded(&[(0.0, 0.0), (100.0, 0.0), (100.0, 40.0), (40.0, 40.0), (40.0, 100.0), (0.0, 100.0)]);
         let outline = project.add_object(root, "L", Placement::IDENTITY, Geometry::mesh(dented)).expect("an L");
-        let shape = super::node_shape(&project, outline, DVec3::ZERO, DVec3::splat(100.0)).expect("a mesh is measured");
+        let shape =
+            super::node_shape(&project, outline, DVec3::ZERO, DVec3::splat(100.0), None).expect("a mesh is measured");
         assert!(matches!(shape, geom::Shape::Mesh { .. }), "a dented body is a surface");
     }
 
@@ -420,7 +476,7 @@ mod tests {
         let project = empty_project();
         let root = project.root().id();
         assert!(
-            super::node_shape(&project, root, DVec3::ZERO, DVec3::new(600.0, 300.0, 18.0)).is_none(),
+            super::node_shape(&project, root, DVec3::ZERO, DVec3::new(600.0, 300.0, 18.0), None).is_none(),
             "a container is measured by the box the rule already keeps for it"
         );
         assert!(

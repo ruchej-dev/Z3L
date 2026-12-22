@@ -28,8 +28,8 @@ use std::sync::Arc;
 use geom::{Aabb, DVec3, MeshData, triangulate_face};
 use kernel::{BodyId, KernelError, SolidKernel, TessOptions};
 use model::{
-    BandingSpec, Constructive, CornerBanding, DerivedHoles, Drilling, EdgeBanding, EdgeBevel, EdgeProfile, HoleError,
-    Id, ItemId, Machining, Mesh, Object, Panel, PanelBend, PanelGeometry, PanelNominalSize, PanelOutline, PanelTrims,
+    BandingSpec, BentForm, Constructive, CornerBanding, DerivedHoles, Drilling, EdgeBanding, EdgeBevel, EdgeProfile,
+    HoleError, Id, ItemId, Machining, Mesh, Object, Panel, PanelGeometry, PanelNominalSize, PanelOutline, PanelTrims,
     Path, Placement, Primitive, ProfileMember, Revision, RingBanding, SegmentSource, derive_holes,
 };
 use param::{
@@ -584,7 +584,7 @@ struct PanelInputs {
     band_order: Vec<SegmentSource>,
     bevels: Vec<EdgeBevel>,
     edge_profiles: Vec<EdgeProfile>,
-    bend: Option<PanelBend>,
+    bend: Option<BentForm>,
     thickness: units::Length,
     profiles: Vec<(BandingSpec, EdgeBandProfile)>,
     cutters: Vec<(ItemId, Option<Length>)>,
@@ -596,6 +596,7 @@ impl PanelInputs {
     fn capture(
         panel: &Panel,
         geometry: &PanelGeometry,
+        bend: Option<BentForm>,
         profile: &dyn Fn(&BandingSpec) -> EdgeBandProfile,
         cutter: &dyn Fn(ItemId) -> Option<Length>,
     ) -> Self {
@@ -626,7 +627,7 @@ impl PanelInputs {
             band_order: panel.band_order().to_vec(),
             bevels: panel.bevels().to_vec(),
             edge_profiles: panel.edge_profiles().to_vec(),
-            bend: panel.bend(),
+            bend,
             thickness: geometry.thickness(),
             profiles,
             cutters,
@@ -638,6 +639,7 @@ impl PanelInputs {
         &self,
         panel: &Panel,
         geometry: &PanelGeometry,
+        bend: Option<BentForm>,
         profile: &dyn Fn(&BandingSpec) -> EdgeBandProfile,
         cutter: &dyn Fn(ItemId) -> Option<Length>,
     ) -> bool {
@@ -651,7 +653,7 @@ impl PanelInputs {
             && self.band_order.as_slice() == panel.band_order()
             && self.bevels.as_slice() == panel.bevels()
             && self.edge_profiles.as_slice() == panel.edge_profiles()
-            && self.bend == panel.bend()
+            && self.bend == bend
             && self.thickness == geometry.thickness()
             && self.profiles.iter().all(|(spec, known)| profile(spec) == *known)
             && self.cutters.iter().all(|(wanted, radius)| cutter(*wanted) == *radius)
@@ -694,6 +696,60 @@ fn constructive_mesh_with(
     data
 }
 
+/// A panel's own body surface for the contact port, in panel-local millimetres (H4, ADR 0365).
+///
+/// The shape is the body the panel's machining plan builds — its outline, its through and blind
+/// cutouts and its bevels — tessellated by the kernel the caller owns. The kernel is cleared before
+/// this returns, so no solid outlives the answer. `None` is the world-box reading.
+pub fn panel_shape(panel: &Panel, kernel: &mut dyn SolidKernel) -> Option<geom::Shape> {
+    let geometry = panel.geometry_with_fallbacks().ok()?;
+    let built = param::build_panel(kernel, panel, &geometry, param::NO_CUTTERS);
+    let mut data = built.ok().and_then(|body| tessellate_panel(&*kernel, body, &TessOptions::default()).ok());
+    kernel.clear();
+    if let Some(bend) = panel.bend() {
+        let data = data.as_mut()?;
+        let developed = bend.developed_length().ok()?;
+        param::deform_bent_mesh(data, bend, developed, geometry.thickness()).ok()?;
+    }
+    shape_from_mesh(&data?)
+}
+
+/// A constructive body's own surface for the contact port, in its local millimetres (H4, ADR 0365).
+///
+/// A single extrusion without a hole is answered analytically, exactly as the viewport builds it; a
+/// history with a boolean step or a hole is built by the kernel and tessellated. The kernel is
+/// cleared before this returns. `None` is the world-box reading.
+pub fn constructive_shape(constructive: &Constructive, kernel: &mut dyn SolidKernel) -> Option<geom::Shape> {
+    if constructive.features().len() == 1 && constructive.holes().is_empty() {
+        let data = constructive_mesh(constructive).ok()?;
+        return shape_from_mesh(&data);
+    }
+    let built = param::evaluate_constructive_body(kernel, constructive);
+    let data = built.ok().and_then(|body| tessellate_panel(&*kernel, body, &TessOptions::default()).ok());
+    kernel.clear();
+    shape_from_mesh(&data?)
+}
+
+/// A tessellated body as the contact port's closed triangle surface.
+///
+/// The render mesh stores single-precision positions in millimetres; a workshop coordinate stays
+/// well inside the micrometre the document stores, so the surface is the body the kernel built.
+fn shape_from_mesh(data: &MeshData) -> Option<geom::Shape> {
+    if data.positions.is_empty() || data.indices.len() < 3 {
+        return None;
+    }
+    let vertices: Vec<DVec3> = data
+        .positions
+        .iter()
+        .map(|point| DVec3::new(f64::from(point[0]), f64::from(point[1]), f64::from(point[2])))
+        .collect();
+    let mut triangles: Vec<[u32; 3]> = Vec::with_capacity(data.indices.len() / 3);
+    for [a, b, c] in data.indices.as_chunks::<3>().0 {
+        triangles.push([*a, *b, *c]);
+    }
+    geom::Shape::mesh(vertices, triangles).ok()
+}
+
 /// One panel to evaluate: the node, its resolved geometry and the inputs its derivation reads.
 ///
 /// A panel's mesh needs its own features and the catalogue's band profiles; its holes need the
@@ -706,6 +762,7 @@ pub struct PanelEval<'a> {
     drillings: &'a [Drilling],
     profile: &'a dyn Fn(&BandingSpec) -> EdgeBandProfile,
     cutter: &'a dyn Fn(ItemId) -> Option<Length>,
+    bend: Option<BentForm>,
 }
 
 impl<'a> PanelEval<'a> {
@@ -721,7 +778,13 @@ impl<'a> PanelEval<'a> {
         profile: &'a dyn Fn(&BandingSpec) -> EdgeBandProfile,
         cutter: &'a dyn Fn(ItemId) -> Option<Length>,
     ) -> Self {
-        Self { panel, geometry, placement, drillings, profile, cutter }
+        Self { panel, geometry, placement, drillings, profile, cutter, bend: panel.bend() }
+    }
+
+    /// Replaces the bend form this request evaluates, for a test or a caller that previews one.
+    pub const fn with_bend(mut self, bend: Option<BentForm>) -> Self {
+        self.bend = bend;
+        self
     }
 }
 
@@ -938,7 +1001,7 @@ impl EvaluationCache {
 
         if let Some(entry) = self.nodes.get_mut(&id)
             && let Payload::Panel(inputs) = &entry.payload
-            && inputs.matches(panel, geometry, request.profile, request.cutter)
+            && inputs.matches(panel, geometry, request.bend, request.profile, request.cutter)
         {
             entry.pass = pass;
             if let Some(holes) = holes {
@@ -953,11 +1016,12 @@ impl EvaluationCache {
             Some(holes) => holes,
             None => self.nodes.get(&id).map(|entry| entry.holes.clone()).unwrap_or_default(),
         };
-        let inputs = PanelInputs::capture(panel, geometry, request.profile, request.cutter);
+        let inputs = PanelInputs::capture(panel, geometry, request.bend, request.profile, request.cutter);
         let parts = build_panel_parts_with(kernel, panel, geometry, request.profile, request.cutter)?;
         let mut body = tessellate_panel(&*kernel, parts.body(), options)?;
-        if let Some(bend) = panel.bend() {
-            deform_bent_mesh(&mut body, bend, panel.nominal_size().length(), geometry.thickness())?;
+        if let Some(bend) = request.bend {
+            let developed = bend.developed_length().map_err(ParamError::from)?;
+            deform_bent_mesh(&mut body, bend, developed, geometry.thickness())?;
         }
         let body_bounds = body.local_bounds();
         let body_edges: Arc<[u32]> = mesh_edges(&body).into();
@@ -969,8 +1033,9 @@ impl EvaluationCache {
         let mut band_materials = Vec::with_capacity(parts.bands().len());
         for part in parts.bands() {
             let mut mesh = tessellate_panel(&*kernel, part.body(), options)?;
-            if let Some(bend) = panel.bend() {
-                deform_bent_mesh(&mut mesh, bend, panel.nominal_size().length(), geometry.thickness())?;
+            if let Some(bend) = request.bend {
+                let developed = bend.developed_length().map_err(ParamError::from)?;
+                deform_bent_mesh(&mut mesh, bend, developed, geometry.thickness())?;
             }
             band_edges.push(Arc::from(mesh_edges(&mesh)));
             band_all_edges.push(Arc::from(mesh_all_edges(&mesh)));
@@ -1275,6 +1340,10 @@ mod tests {
 
         fn sweep(&mut self, _profile: &Profile, _sweep: &kernel::Sweep) -> kernel::Result<BodyId> {
             Err(KernelError::Unsupported("static kernel does not build swept bodies"))
+        }
+
+        fn loft(&mut self, _loft: &kernel::Loft) -> kernel::Result<BodyId> {
+            Err(KernelError::Unsupported("static kernel does not build lofted bodies"))
         }
 
         fn mesh(&mut self, _body: &kernel::MeshBody) -> kernel::Result<BodyId> {
@@ -1715,22 +1784,32 @@ mod tests {
 
     #[test]
     fn a_bent_panel_deforms_its_body_cutout_and_band_along_the_arc() {
-        let first = millimetres(200);
-        let angle = Degrees::from_millidegrees(90_000);
-        let radius = millimetres(100);
-        let second = millimetres(200);
-        let (bend, developed) = model::PanelBend::wall_from_runs(first, angle, radius, second).expect("a wall");
-        let width = millimetres(400);
         let thickness = millimetres(18);
+        let width = millimetres(400);
+        let wall = model::BentForm::Wall {
+            leg_a: millimetres(200),
+            leg_b: millimetres(200),
+            angle: Degrees::from_millidegrees(90_000),
+            radius: millimetres(100),
+            width,
+            symmetric: true,
+            axis: model::BendAxis::Y,
+            concave: false,
+        };
+        let developed = wall.developed_length().expect("developed length");
         let mut kernel = TruckKernel::new();
         let mut cache = EvaluationCache::new();
         let root = model::Container::new(Id::new(1).expect("id"), "Root", Placement::IDENTITY, Vec::new());
         let mut project = model::Project::new(root).expect("project");
         let root_id = project.root().id();
-        let nominal = PanelNominalSize::new(developed, width).expect("size");
-        let panel_id =
-            project.add_panel(root_id, "Bent", nominal, None, thickness, Placement::IDENTITY).expect("panel");
-        project.set_panel_bend(panel_id, Some(bend)).expect("a bend on the panel");
+        let panel_id = project
+            .add_panel_with_bend(root_id, "Bent", wall, None, thickness, Placement::IDENTITY)
+            .expect("bent panel");
+        assert_eq!(
+            project.class(panel_id).and_then(model::ClassCode::slug),
+            Some("bent-panel"),
+            "a bent panel is born class 10.16"
+        );
         let rect = model::PanelRect::new(millimetres(240), millimetres(150), millimetres(120), millimetres(100))
             .expect("a cutout");
         project
@@ -1757,27 +1836,28 @@ mod tests {
             )
             .expect("a band");
         let panel = project.panel(panel_id).expect("panel").clone();
+        assert_eq!(panel.bend(), Some(wall), "the panel carries the bend operation");
         let geometry = panel.geometry_with_fallbacks().expect("geometry");
         assert_eq!(geometry.core_length(), developed, "the developed length is the flat panel's");
         cache.start();
-        let node = cache
-            .panel(Revision::ZERO, &plain(&panel, &geometry), &mut kernel, &TessOptions::default())
-            .expect("bent panel mesh");
+        let request = PanelEval::new(&panel, &geometry, Placement::IDENTITY, &[], &panel_profile, &no_cutter);
+        let node = cache.panel(Revision::ZERO, &request, &mut kernel, &TessOptions::default()).expect("bent mesh");
         cache.finish();
         let body = node.body().expect("the body mesh");
         let bounds = node.body_bounds().expect("bounds");
         let half = thickness.millimetres_f64() * 0.5;
-        let r = radius.millimetres_f64();
-        let expected_end_z = half + r + second.millimetres_f64();
+        let shape = wall.shape().expect("shape");
+        let r = shape.radius_mm();
+        let expected_end_z = half + r + shape.second_run_mm();
         assert!(
             (bounds.max().z - expected_end_z).abs() < 0.5,
             "the second run bends out of the flat plane: {bounds:?} vs {expected_end_z}"
         );
         assert!(
-            bounds.max().x < first.millimetres_f64() + r + half + 0.5,
+            bounds.max().x < shape.first_run_mm() + r + half + 0.5,
             "the bent panel spans less along X than its developed length: {bounds:?}"
         );
-        let cx = first.millimetres_f64();
+        let cx = shape.first_run_mm();
         let cz = half + r;
         let on_arc = body
             .positions
@@ -1797,21 +1877,24 @@ mod tests {
             "the band follows the curved edge out of the plane: {band_bounds:?}"
         );
 
-        // Changing the bend rebuilds the panel; the cache keys on the record.
-        let other = model::PanelBend::arc(millimetres(80)).expect("an arc");
-        project.set_panel_bend(panel_id, Some(other)).expect("a new bend");
+        // Changing the form rebuilds the bent panel; the cache keys on the form.
+        let other = model::BentForm::Arc {
+            chord: millimetres(600),
+            sagitta: millimetres(60),
+            width,
+            shift: Length::ZERO,
+            axis: model::BendAxis::Y,
+            concave: false,
+        };
+        project.set_panel_bend(panel_id, other).expect("a new form");
         let changed = project.panel(panel_id).expect("panel").clone();
         let changed_geometry = changed.geometry_with_fallbacks().expect("geometry");
         let revision = project.revision();
-        let node = cache
-            .panel(revision, &plain(&changed, &changed_geometry), &mut kernel, &TessOptions::default())
-            .expect("the arc panel mesh");
-        assert_eq!(cache.built_at(panel_id), Some(revision), "the changed bend rebuilt the panel");
+        let request = PanelEval::new(&changed, &changed_geometry, Placement::IDENTITY, &[], &panel_profile, &no_cutter);
+        let node = cache.panel(revision, &request, &mut kernel, &TessOptions::default()).expect("arc mesh");
+        assert_eq!(cache.built_at(panel_id), Some(revision), "the changed form rebuilt the panel");
         let arc_bounds = node.body_bounds().expect("bounds");
-        let expected_arc_z = other.shape(developed).expect("shape").radius_mm();
-        let _ = expected_arc_z;
-        let bulge = model::PanelBend::arc(millimetres(80)).expect("an arc").sagitta().expect("sagitta");
-        let expected_top = bulge.millimetres_f64() + thickness.millimetres_f64();
+        let expected_top = 60.0 + thickness.millimetres_f64();
         assert!(
             (arc_bounds.max().z - expected_top).abs() < 0.5,
             "the arc reaches the sagitta above the base plane: {arc_bounds:?} vs {expected_top}"
@@ -2725,6 +2808,59 @@ mod tests {
         let after = top_extent(rebuilt.body().expect("body"));
         assert!((before - 20.0).abs() < 1e-3, "the plain end spans 20 mm, got {before}");
         assert!((after - 10.0).abs() < 1e-3, "the tapered end spans 10 mm, got {after}");
+    }
+
+    #[test]
+    fn editing_one_loft_rebuilds_only_that_mesh_cache_entry() {
+        let square = |size: i64| {
+            Path::rectangle([millimetres(0), millimetres(0)], [millimetres(size), millimetres(size)]).expect("a square")
+        };
+        let placed =
+            |z: i64| Placement::new(geom::DVec3::new(0.0, 0.0, z as f64), geom::DQuat::IDENTITY).expect("a placement");
+        let body = || {
+            Constructive::loft(
+                vec![
+                    model::LoftSection::new(square(20), Placement::IDENTITY),
+                    model::LoftSection::new(square(10), placed(100)),
+                ],
+                model::SweepEnds::NONE,
+            )
+            .expect("a lofted body")
+        };
+        let first =
+            Object::new(Id::new(41).expect("id"), "Neck", Placement::IDENTITY, model::Geometry::Constructive(body()));
+        let second =
+            Object::new(Id::new(42).expect("id"), "Bottle", Placement::IDENTITY, model::Geometry::Constructive(body()));
+        let mut cache = EvaluationCache::new();
+        cache.start();
+        let first_mesh = evaluated(&mut cache, Revision::ZERO, &first).expect("the first loft mesh");
+        let second_mesh = evaluated(&mut cache, Revision::ZERO, &second).expect("the second loft mesh");
+        cache.finish();
+        assert!(!first_mesh.body().is_none() && !second_mesh.body().is_none(), "a loft has a derived mesh");
+
+        let changed_revision = Revision::ZERO.checked_next().expect("a revision");
+        let mut edited = body();
+        edited
+            .set_loft_section(1, model::LoftSection::new(square(10), placed(60)))
+            .expect("shorten the second section");
+        let edited_object = Object::new(first.id(), "Neck", Placement::IDENTITY, model::Geometry::Constructive(edited));
+        cache.start();
+        let rebuilt = evaluated(&mut cache, changed_revision, &edited_object).expect("the shortened mesh");
+        let untouched = evaluated(&mut cache, changed_revision, &second).expect("the second mesh");
+        cache.finish();
+        assert_eq!(cache.built_at(first.id()), Some(changed_revision), "the edited loft rebuilt");
+        assert_eq!(cache.built_at(second.id()), Some(Revision::ZERO), "the other loft kept its entry");
+        assert!(Arc::ptr_eq(second_mesh.body().expect("body"), untouched.body().expect("body")));
+        assert!(!Arc::ptr_eq(first_mesh.body().expect("body"), rebuilt.body().expect("body")));
+        let height = |mesh: &geom::MeshData| {
+            let mut max = f64::NEG_INFINITY;
+            for point in &mesh.positions {
+                max = max.max(f64::from(point[2]));
+            }
+            max
+        };
+        assert!((height(first_mesh.body().expect("body")) - 100.0).abs() < 1e-3);
+        assert!((height(rebuilt.body().expect("body")) - 60.0).abs() < 1e-3);
     }
 
     #[test]

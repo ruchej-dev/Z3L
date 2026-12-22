@@ -16,6 +16,140 @@ use units::Degrees;
 /// The longest HDRI path a document accepts, in bytes.
 pub const MAX_HDRI_PATH: usize = 1024;
 
+/// The prefix that names a bundled standard HDRI map in a document's HDRI path (Y53).
+pub const BUILTIN_HDRI_PREFIX: &str = "builtin:";
+
+/// Which standard set a bundled HDRI map belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BuiltinHdriSet {
+    /// The eight basic lighting environments.
+    Lighting,
+    /// The six reflection and material studio environments.
+    Studio,
+}
+
+/// A bundled standard equirectangular HDRI map (Y53).
+///
+/// The document still stores a path string: a built-in map's path is `builtin:<file name>`, and
+/// every ordinary file path keeps its old meaning. The bytes live in the application binary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BuiltinHdri {
+    /// Neutral bright daylight.
+    BrightDaylight,
+    /// Soft overcast light.
+    OvercastSoft,
+    /// Warm sunrise.
+    WarmSunrise,
+    /// Blue-hour dusk.
+    BlueHour,
+    /// Dark studio with softboxes.
+    DarkStudioSoftboxes,
+    /// High-key light studio.
+    HighKeyStudio,
+    /// Warm window light.
+    GoldenWindowLight,
+    /// Rainy cool daylight.
+    RainyCoolDay,
+    /// Vertical strip reflections.
+    VerticalStripReflections,
+    /// Horizontal strip reflections.
+    HorizontalStripReflections,
+    /// Overhead softbox with side fill.
+    OverheadSoftboxAndSides,
+    /// Four-corner reflection studio.
+    FourCornerReflectionStudio,
+    /// Warm and cool split studio.
+    WarmCoolSplitStudio,
+    /// Satin material studio.
+    SatinMaterialStudio,
+}
+
+impl BuiltinHdri {
+    /// Every bundled map in the picker's order: basic lighting first, then studio.
+    pub const ALL: [Self; 14] = [
+        Self::BrightDaylight,
+        Self::OvercastSoft,
+        Self::WarmSunrise,
+        Self::BlueHour,
+        Self::DarkStudioSoftboxes,
+        Self::HighKeyStudio,
+        Self::GoldenWindowLight,
+        Self::RainyCoolDay,
+        Self::VerticalStripReflections,
+        Self::HorizontalStripReflections,
+        Self::OverheadSoftboxAndSides,
+        Self::FourCornerReflectionStudio,
+        Self::WarmCoolSplitStudio,
+        Self::SatinMaterialStudio,
+    ];
+
+    /// The asset file name under `assets/hdr/`.
+    pub const fn file_name(self) -> &'static str {
+        match self {
+            Self::BrightDaylight => "01_bright_daylight.hdr",
+            Self::OvercastSoft => "02_overcast_soft.hdr",
+            Self::WarmSunrise => "03_warm_sunrise.hdr",
+            Self::BlueHour => "04_blue_hour.hdr",
+            Self::DarkStudioSoftboxes => "05_dark_studio_softboxes.hdr",
+            Self::HighKeyStudio => "06_high_key_studio.hdr",
+            Self::GoldenWindowLight => "07_golden_window_light.hdr",
+            Self::RainyCoolDay => "08_rainy_cool_day.hdr",
+            Self::VerticalStripReflections => "09_vertical_strip_reflections.hdr",
+            Self::HorizontalStripReflections => "10_horizontal_strip_reflections.hdr",
+            Self::OverheadSoftboxAndSides => "11_overhead_softbox_and_sides.hdr",
+            Self::FourCornerReflectionStudio => "12_four_corner_reflection_studio.hdr",
+            Self::WarmCoolSplitStudio => "13_warm_cool_split_studio.hdr",
+            Self::SatinMaterialStudio => "14_satin_material_studio.hdr",
+        }
+    }
+
+    /// The stable document path of this bundled map (`builtin:<file name>`).
+    pub const fn path(self) -> &'static str {
+        match self {
+            Self::BrightDaylight => "builtin:01_bright_daylight.hdr",
+            Self::OvercastSoft => "builtin:02_overcast_soft.hdr",
+            Self::WarmSunrise => "builtin:03_warm_sunrise.hdr",
+            Self::BlueHour => "builtin:04_blue_hour.hdr",
+            Self::DarkStudioSoftboxes => "builtin:05_dark_studio_softboxes.hdr",
+            Self::HighKeyStudio => "builtin:06_high_key_studio.hdr",
+            Self::GoldenWindowLight => "builtin:07_golden_window_light.hdr",
+            Self::RainyCoolDay => "builtin:08_rainy_cool_day.hdr",
+            Self::VerticalStripReflections => "builtin:09_vertical_strip_reflections.hdr",
+            Self::HorizontalStripReflections => "builtin:10_horizontal_strip_reflections.hdr",
+            Self::OverheadSoftboxAndSides => "builtin:11_overhead_softbox_and_sides.hdr",
+            Self::FourCornerReflectionStudio => "builtin:12_four_corner_reflection_studio.hdr",
+            Self::WarmCoolSplitStudio => "builtin:13_warm_cool_split_studio.hdr",
+            Self::SatinMaterialStudio => "builtin:14_satin_material_studio.hdr",
+        }
+    }
+
+    /// The standard set this map belongs to.
+    pub const fn set(self) -> BuiltinHdriSet {
+        match self {
+            Self::BrightDaylight
+            | Self::OvercastSoft
+            | Self::WarmSunrise
+            | Self::BlueHour
+            | Self::DarkStudioSoftboxes
+            | Self::HighKeyStudio
+            | Self::GoldenWindowLight
+            | Self::RainyCoolDay => BuiltinHdriSet::Lighting,
+            Self::VerticalStripReflections
+            | Self::HorizontalStripReflections
+            | Self::OverheadSoftboxAndSides
+            | Self::FourCornerReflectionStudio
+            | Self::WarmCoolSplitStudio
+            | Self::SatinMaterialStudio => BuiltinHdriSet::Studio,
+        }
+    }
+
+    /// The bundled map a document path names, or `None` for a custom path or unknown id.
+    pub fn from_path(path: &str) -> Option<Self> {
+        let name = path.strip_prefix(BUILTIN_HDRI_PREFIX)?;
+        Self::ALL.into_iter().find(|map| map.file_name() == name)
+    }
+}
+
 /// The largest intensity multiplier of an HDRI environment or a physical sky.
 pub const MAX_ENVIRONMENT_INTENSITY: f32 = 1_000.0;
 
@@ -53,6 +187,11 @@ impl HdriEnvironment {
         Ok(environment)
     }
 
+    /// Creates an HDRI environment naming one bundled standard map.
+    pub fn builtin(map: BuiltinHdri, rotation: Degrees, intensity: f32) -> Result<Self, EnvironmentError> {
+        Self::new(map.path(), rotation, intensity)
+    }
+
     /// The path of the equirectangular HDRI picture, as the author spelled it.
     pub fn path(&self) -> &str {
         &self.path
@@ -72,6 +211,9 @@ impl HdriEnvironment {
     pub fn validate(&self) -> Result<(), EnvironmentError> {
         if !valid_hdri_path(&self.path) {
             return Err(EnvironmentError::InvalidPath);
+        }
+        if self.path.starts_with(BUILTIN_HDRI_PREFIX) && BuiltinHdri::from_path(&self.path).is_none() {
+            return Err(EnvironmentError::UnknownBuiltin);
         }
         if !(-FULL_TURN_MILLIDEGREES..=FULL_TURN_MILLIDEGREES).contains(&self.rotation.millidegrees()) {
             return Err(EnvironmentError::InvalidRotation);
@@ -172,6 +314,11 @@ impl Environment {
         Ok(Self::Hdri(HdriEnvironment::new(path, rotation, intensity)?))
     }
 
+    /// An HDRI environment naming one bundled standard map, turned by `rotation` and scaled.
+    pub fn builtin(map: BuiltinHdri, rotation: Degrees, intensity: f32) -> Result<Self, EnvironmentError> {
+        Ok(Self::Hdri(HdriEnvironment::builtin(map, rotation, intensity)?))
+    }
+
     /// A physical sky with the sun at `sun_elevation` and `sun_azimuth`, turbidity and intensity.
     pub fn sky(
         sun_elevation: Degrees,
@@ -208,6 +355,9 @@ pub enum EnvironmentError {
     /// The HDRI path is empty, too long or carries a control character.
     #[error("an HDRI environment path must be 1 to {MAX_HDRI_PATH} characters without control characters")]
     InvalidPath,
+    /// The HDRI path uses the built-in prefix but names no bundled map.
+    #[error("an HDRI environment path names an unknown built-in map")]
+    UnknownBuiltin,
     /// The rotation is outside one turn either way.
     #[error("an HDRI environment rotation must be inside -360..=360 degrees")]
     InvalidRotation,
@@ -270,6 +420,34 @@ mod tests {
         assert_eq!(Environment::sky(Degrees::ZERO, Degrees::ZERO, 0.5, 1.0), Err(EnvironmentError::InvalidTurbidity));
         assert_eq!(Environment::sky(Degrees::ZERO, Degrees::ZERO, 2.0, -1.0), Err(EnvironmentError::InvalidIntensity));
         assert!(Environment::None.is_none());
+    }
+
+    #[test]
+    fn every_bundled_hdri_map_has_a_unique_stable_path_and_an_unknown_builtin_is_refused() {
+        assert_eq!(BuiltinHdri::ALL.len(), 14);
+        let lighting = BuiltinHdri::ALL.iter().filter(|map| map.set() == BuiltinHdriSet::Lighting).count();
+        assert_eq!(lighting, 8);
+        assert_eq!(BuiltinHdri::ALL.len() - lighting, 6);
+        let mut paths: Vec<&str> = BuiltinHdri::ALL.iter().map(|map| map.path()).collect();
+        paths.sort_unstable();
+        paths.dedup();
+        assert_eq!(paths.len(), 14, "every map has one unique path");
+        for map in BuiltinHdri::ALL {
+            assert_eq!(BuiltinHdri::from_path(map.path()), Some(map));
+            let environment =
+                Environment::builtin(map, Degrees::from_millidegrees(15_000), 1.25).expect("a bundled map");
+            let Environment::Hdri(hdri) = &environment else { panic!("builtin builds HDRI") };
+            assert_eq!(hdri.path(), map.path());
+            let text = serde_json::to_string(&environment).expect("serialize");
+            let back: Environment = serde_json::from_str(&text).expect("read back");
+            assert_eq!(back, environment, "a built-in map round-trips as its path string");
+        }
+        assert_eq!(BuiltinHdri::from_path("studio.hdr"), None);
+        assert_eq!(
+            Environment::hdri("builtin:99_missing.hdr", Degrees::ZERO, 1.0),
+            Err(EnvironmentError::UnknownBuiltin),
+            "a reserved builtin prefix must name a bundled map"
+        );
     }
 
     #[test]

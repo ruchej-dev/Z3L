@@ -77,7 +77,9 @@ impl Project {
 pub(crate) fn validate_class_change(project: &Project, node: Id, class: ClassCode) -> Result<(), ProjectError> {
     let envelope = project.container(node).and_then(Container::envelope);
     if class.is_product_class() {
-        if envelope.is_none() {
+        // An instance of a catalogue product carries the record's class and the record's part
+        // document as its body; it is never an editable envelope of its own (N45).
+        if envelope.is_none() && !project.is_instance(node) {
             return Err(ProjectError::ProductClassWithoutEnvelope { node });
         }
         if let Some(parent) = project.parent_of(node)

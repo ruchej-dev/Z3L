@@ -52,10 +52,16 @@ struct StatusInfo {
     contour: Option<(usize, bool, bool)>,
     /// The live draft: its tool, its point count and whether the next segment is an arc.
     drawing: Option<(DrawTool, usize, bool)>,
+    /// The live drawing draft's step sentence (U224).
+    drawing_hint: Option<String>,
+    /// The live by-points draft and its step sentence (U224).
+    points: Option<ui::PointsDraft>,
     /// Why the pointer cannot extend the live draft, if it cannot.
     preview_error: Option<String>,
     /// The step an armed tool of the viewport waits for, as its own draft states it (U133).
     step: Option<Step>,
+    /// The selected body's contact planes hidden behind geometry, by their plane labels (U216).
+    hidden_contact_planes: Vec<String>,
     /// The armed ruler: the step it waits for and the length it shows, if it has one.
     measure: Option<(MeasureStage, Option<Length>)>,
     /// The armed niche: the cell's three sides, or the reason the pointer names none.
@@ -85,6 +91,8 @@ struct StatusInfo {
     projection: Projection,
     /// Whether this frame evaluates the scene, which the right zone reports.
     rebuilding: bool,
+    /// The sentence naming the assistant's latest interface action while its highlight is live (J37).
+    assistant_action: Option<String>,
 }
 
 /// What an armed tool waits for, and why the last click was refused when it was.
@@ -93,12 +101,14 @@ struct StatusInfo {
 /// holds, the frame from the base it drew — so the bar prints one sentence per step without keeping a
 /// list of where any gesture is (U133). Both halves are [`Message`]s, so a step nobody wrote the words
 /// for does not compile rather than drawing an empty bar.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Step {
     /// What the next click does, with the keys the step takes.
     words: Message,
     /// Why the last click was refused, while the draft still keeps it.
     refusal: Option<Message>,
+    /// A formatted step sentence naming the chosen body and plane, when one is active (U217).
+    sentence: Option<String>,
 }
 
 /// The selection context, built once per frame from the selection the editor already resolved.
@@ -187,7 +197,9 @@ impl StatusSummary {
                 summary.kind = Some(
                     match object.geometry() {
                         Geometry::Mesh(_) => Message::PrimitiveBadgeMesh,
-                        Geometry::Constructive(_) => Message::PrimitiveBadgeConstructive,
+                        Geometry::Constructive(body) => {
+                            ui::alias_label(body).unwrap_or(Message::PrimitiveBadgeConstructive)
+                        }
                         Geometry::Primitive(_) => Message::PrimitiveBadgePrimitive,
                         Geometry::Path(_) => Message::PrimitiveBadgePath,
                         Geometry::Contours(_) => Message::PrimitiveBadgeContours,
@@ -240,9 +252,7 @@ fn warning_of(directory: &Catalogue, node: &Node, locked: Option<Id>, lang: Lang
             hint: Some(Message::UnlockHint.text(lang).to_owned()),
         });
     }
-    let Node::Panel(panel) = node else {
-        return None;
-    };
+    let panel = node.as_panel()?;
     match panel.material() {
         // A panel with no material is a board authored by its thickness, which is a legal panel (D8).
         None => None,
@@ -285,6 +295,10 @@ fn status_command_ui(ui: &mut egui::Ui, info: &StatusInfo, center: f32) {
     let lang = ui::language(ui.ctx());
     if let Some(error) = &info.error {
         line(ui, egui::RichText::new(error).color(theme::danger(ui)), center);
+        theme::divider(ui);
+    } else if let Some(action) = &info.assistant_action {
+        let sentence = Message::AssistantUiAction.with(lang, [action.clone()]);
+        hint(ui, &sentence, center);
         theme::divider(ui);
     } else if let Some(notice) = &info.notice {
         // A workspace that fell back to its defaults is a fact, not a failure: it uses the quiet
@@ -352,9 +366,16 @@ fn status_command_ui(ui: &mut egui::Ui, info: &StatusInfo, center: f32) {
         ui.label(Message::DrawStatus.with(lang, [tool.label().text(lang), &points_suffix, kind_suffix]));
         // The draft's own *Close*, *Finish* and *Cancel* are the ribbon's Draft group and the card's
         // one row: a second set of buttons here competed with the count beside them (U115).
-        hint(ui, Message::DrawHint.text(lang), center);
+        hint(ui, info.drawing_hint.as_deref().unwrap_or(Message::DrawHint.text(lang)), center);
         if let Some(reason) = &info.preview_error {
             hint(ui, reason, center);
+        }
+        return;
+    }
+    if let Some(draft) = &info.points {
+        ui.label(draft.step_hint(lang));
+        if let Some(refusal) = draft.refusal() {
+            hint(ui, refusal.text(lang), center);
         }
         return;
     }
@@ -369,10 +390,13 @@ fn status_command_ui(ui: &mut egui::Ui, info: &StatusInfo, center: f32) {
         hint(ui, words.text(lang), center);
         return;
     }
-    if let Some(step) = info.step {
+    if let Some(step) = &info.step {
         // The tool's own sentence, then the refusal of the last click when it kept one: the maker
         // reads what to do and why the last attempt did not count on one line (U133).
-        hint(ui, step.words.text(lang), center);
+        match &step.sentence {
+            Some(sentence) => hint(ui, sentence, center),
+            None => hint(ui, step.words.text(lang), center),
+        }
         if let Some(refusal) = step.refusal {
             hint(ui, refusal.text(lang), center);
         }
@@ -438,6 +462,11 @@ fn status_command_ui(ui: &mut egui::Ui, info: &StatusInfo, center: f32) {
         // The piece follows the pointer rather than a button, so the left zone says what ends the
         // hold: a click puts it down and Escape puts it back (ADR 0151).
         hint(ui, Message::ObjectHold.text(lang), center);
+    } else if !info.hidden_contact_planes.is_empty() {
+        // The depth test hides a plane behind a body, and the bar names what the eye cannot see
+        // (U216): the maker still knows the plane is there and can turn the highlight off.
+        let names = info.hidden_contact_planes.join(", ");
+        hint(ui, &Message::ContactPlanesHidden.with(lang, [names.as_str()]), center);
     } else {
         hint(ui, Message::ViewportHint.text(lang), center);
     }
@@ -454,8 +483,9 @@ impl App {
     pub(crate) fn status_bar(&mut self, ui: &mut egui::Ui) {
         let notice = self.settings_notice.clone();
         let lang = ui::language(ui.ctx());
-        let info =
+        let mut info =
             self.tabs.active().status_info(notice.as_ref(), self.shell.cluster.navigation, self.shell.rebuilding, lang);
+        info.assistant_action = self.assistant_ui.sentence(std::time::Instant::now()).map(str::to_owned);
         egui::Panel::bottom("status_bar").show(ui, |ui| {
             ui.set_height(theme::STATUS_HEIGHT);
             status_row_ui(ui, &info);
@@ -707,23 +737,51 @@ impl Document {
     /// holds, the frame from the base it drew, the pull from its own arrow. A tool that has no draft
     /// answers nothing, and the bar falls through to the tools that name their own zone — the ruler's
     /// stage, the niche's cell, the insertion's record — and at last to the idle sentence.
-    fn armed_step(&self) -> Option<Step> {
+    fn armed_step(&self, lang: Lang) -> Option<Step> {
+        if let Some(arm) = self.editor.array_arm() {
+            // The standalone array tool names its state and the next action (U222).
+            return Some(Step { words: arm.hint(), refusal: None, sentence: None });
+        }
+        if let Some(arm) = self.editor.contact_arm() {
+            // The armed contact pick names the face it waits for (U214): the object's own surface,
+            // an opposing host face, or the mate step; a click writes the one command and Escape
+            // drops the arm.
+            let sentence = self.contact_gizmo.step_sentence(self.session.project(), lang);
+            return Some(Step { words: arm.hint(), refusal: None, sentence });
+        }
+        if let Some(sentence) = self.translate_gizmo.contact_sentence(self.session.project(), lang) {
+            return Some(Step { words: Message::ContactStepDrop, refusal: None, sentence: Some(sentence) });
+        }
+        if let Some(words) = self.translate_gizmo.contact_step() {
+            return Some(Step { words, refusal: None, sentence: None });
+        }
+        if let Some(sentence) = self.rotate_gizmo.contact_sentence(self.session.project(), lang) {
+            return Some(Step { words: Message::ContactStepSpin, refusal: None, sentence: Some(sentence) });
+        }
+        if let Some(words) = self.rotate_gizmo.contact_step() {
+            return Some(Step { words, refusal: None, sentence: None });
+        }
         if let Some(draft) = self.editor.drilling() {
-            return Some(Step { words: draft.hint(), refusal: draft.refusal() });
+            return Some(Step { words: draft.hint(), refusal: draft.refusal(), sentence: None });
         }
         if let Some(draft) = self.editor.box_draft() {
-            return Some(Step { words: draft.hint(), refusal: None });
+            return Some(Step { words: draft.hint(), refusal: None, sentence: None });
         }
         if let Some(arm) = self.editor.boolean_arm() {
-            return Some(Step { words: arm.hint(), refusal: arm.refusal_message() });
+            return Some(Step { words: arm.hint(), refusal: arm.refusal_message(), sentence: None });
         }
         if let Some(arm) = self.editor.sweep_arm() {
             // The sweep's own step: the profile, the trajectory, or the check, with the keys each
             // one takes (F3). A refusal's sentence is the bar's error line, so the step stays the
             // next thing to do rather than repeating it.
-            return Some(Step { words: arm.hint(), refusal: None });
+            return Some(Step { words: arm.hint(), refusal: None, sentence: None });
         }
-        self.extrude_gizmo.hint().map(|words| Step { words, refusal: None })
+        if let Some(arm) = self.editor.loft_arm() {
+            // The loft's own step: collecting closed sections, or the check waiting at two or more
+            // (F2, ADR 0360).
+            return Some(Step { words: arm.hint(), refusal: None, sentence: None });
+        }
+        self.extrude_gizmo.hint().map(|words| Step { words, refusal: None, sentence: None })
     }
 
     /// Everything the bar reads from this document.
@@ -752,8 +810,11 @@ impl Document {
                 .contour_edit()
                 .map(|edit| (edit.draft().segment_count(), edit.is_dirty(), self.contour_gizmo.along())),
             drawing: self.editor.drawing().map(|draft| (draft.tool(), draft.len(), draft.arc_mode())),
+            drawing_hint: self.editor.drawing().map(|draft| draft.step_hint(lang)),
+            points: self.editor.points().cloned(),
             preview_error: self.draw_gizmo.preview_error().map(str::to_owned),
-            step: self.armed_step(),
+            step: self.armed_step(lang),
+            hidden_contact_planes: self.occluded_contact_planes(lang),
             measure: self.editor.measure().map(|measure| (measure.stage(), measure.value())),
             // The report row reads the same atom the fill ghost and the part are built from, never a
             // second measurement of the space under the pointer (ADR 0118).
@@ -799,6 +860,7 @@ impl Document {
             summary: StatusSummary::of(project, self.session.catalogue(), selection, locked, lang),
             projection: self.projection(),
             rebuilding,
+            assistant_action: None,
         }
     }
 }
@@ -824,8 +886,11 @@ mod tests {
             importing: None,
             contour: None,
             drawing: None,
+            drawing_hint: None,
+            points: None,
             preview_error: None,
             step: None,
+            hidden_contact_planes: Vec::new(),
             measure: None,
             void: None,
             insert: None,
@@ -840,6 +905,7 @@ mod tests {
             summary: StatusSummary::default(),
             projection: Projection::Perspective { fov_y: 0.9 },
             rebuilding: false,
+            assistant_action: None,
         }
     }
 
@@ -1036,6 +1102,27 @@ mod tests {
         );
         assert!(!line.contains("Shelf"), "an unselected sibling never reaches the bar: {line}");
         assert!(summary.warning.is_none(), "nothing is wrong with the selected panel");
+    }
+
+    #[test]
+    fn the_summary_names_a_plain_box_and_cylinder_as_their_aliases() {
+        let mut project = sample_project();
+        let root = project.root().id();
+        let rect = model::Path::rectangle([Length::ZERO, Length::ZERO], [millimetres(200), millimetres(300)])
+            .expect("rectangle");
+        let box_body = model::Constructive::extrude(rect, millimetres(600)).expect("box body");
+        let box_id =
+            project.add_object(root, "Box", Placement::IDENTITY, Geometry::Constructive(box_body)).expect("box");
+        let polygon = model::Path::regular_polygon([Length::ZERO, Length::ZERO], [millimetres(100), Length::ZERO], 32)
+            .expect("polygon");
+        let cylinder_body = model::Constructive::extrude(polygon, millimetres(600)).expect("cylinder body");
+        let cylinder_id = project
+            .add_object(root, "Cylinder", Placement::IDENTITY, Geometry::Constructive(cylinder_body))
+            .expect("cylinder");
+        let box_summary = StatusSummary::of(&project, &sample_catalog(), &[box_id], None, Lang::En);
+        assert_eq!(box_summary.kind.as_deref(), Some("Box"), "a plain rectangle body reads as Box");
+        let cylinder_summary = StatusSummary::of(&project, &sample_catalog(), &[cylinder_id], None, Lang::En);
+        assert_eq!(cylinder_summary.kind.as_deref(), Some("Cylinder"), "a plain polygon body reads as Cylinder");
     }
 
     #[test]
@@ -1347,13 +1434,13 @@ mod tests {
         .expect("a document");
         document.editor.select_nodes(vec![body]);
         assert!(document.editor.arm_body_boolean(engine::ContourOp::Subtract, document.session.project()));
-        let step = document.armed_step().expect("the boolean answers its step");
+        let step = document.armed_step(Lang::En).expect("the boolean answers its step");
         assert_eq!(step.words, Message::BooleanStepBody);
         assert_eq!(step.refusal, None);
         document.editor.refuse_boolean("not a solid".to_owned());
-        let step = document.armed_step().expect("the refusal is a step too");
+        let step = document.armed_step(Lang::En).expect("the refusal is a step too");
         assert_eq!(step.refusal, Some(Message::BooleanNotBuilt));
         document.editor.cancel_boolean(&mut document.session);
-        assert!(document.armed_step().is_none(), "cancelling returns the bar to idle");
+        assert!(document.armed_step(Lang::En).is_none(), "cancelling returns the bar to idle");
     }
 }

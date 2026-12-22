@@ -14,13 +14,14 @@
 //! It does not do: the edge and corner trims (`banding.rs`), the machining records
 //! (`machining.rs`), or any geometry derivation.
 
-use catalog::Catalogue;
+use catalog::{BandingView, BoardView, Catalogue};
 use geom::Contact;
 use geom::DVec3;
 use model::{
-    ClassCode, Contour, EdgeBevel, EdgeId, EdgeProfile, EdgeProfileKind, EdgeRef, FillMode, FillMount, FillRequest,
-    FinishSection, Id, ItemId, Level, Operation, Panel, PanelBend, PanelNominalSize, PanelOutline, PanelTrims,
-    PanelType, Placement, ProfileTarget, Project, ProjectError, PropertyValue, SYSTEM_CLASS, Sight, ThicknessShift,
+    Appearance, BentForm, ClassCode, Contour, EdgeBanding, EdgeBevel, EdgeId, EdgeProfile, EdgeProfileKind, EdgeRef,
+    FillMode, FillMount, FillRequest, FinishSection, Id, ItemId, Level, MaterialRef, Operation, Panel,
+    PanelMaterialDefaults, PanelNominalSize, PanelOutline, PanelTrims, PanelType, Placement, ProfileTarget, Project,
+    ProjectError, PropertyValue, RectEdge, SYSTEM_CLASS, Sight, ThicknessShift,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -100,6 +101,45 @@ pub struct PanelCreate {
     /// which is the ordinary board and the file of a scene that never had a front in it.
     #[serde(default, skip_serializing_if = "PanelTrims::is_zero")]
     pub trims: PanelTrims,
+    /// The bend operation the panel is born with, if the construction method bends the body.
+    ///
+    /// A bent panel is a straight developed board with this bend applied; the developed
+    /// `nominal_size` is the form's own size.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bend: Option<BentForm>,
+    /// The scene's default edge band applied to all four ends of a rectangle panel (U225).
+    ///
+    /// Absent leaves the ends bare. A contour panel keeps its ring ends bare: the ring banding
+    /// records belong to individual segments and are not a factory default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edge_band: Option<ItemId>,
+    /// The scene's default render material for the new panel (U225, ADR 0391).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finish: Option<MaterialRef>,
+}
+
+/// The board a newly created panel takes: the configured factory board when the catalogue still
+/// holds it, otherwise the first board in catalogue id order (U225, ADR 0391).
+///
+/// The fallback is deterministic so two panels created from the same catalogue and scene settings
+/// never disagree, and a scene opened on another machine with a smaller catalogue still creates a
+/// board instead of refusing the act.
+pub fn default_panel_board(catalog: &Catalogue, defaults: &PanelMaterialDefaults) -> Option<BoardView> {
+    defaults.board.and_then(|id| catalog.board(id)).or_else(|| catalog.boards().min_by_key(|board| board.id))
+}
+
+/// The edge band a newly created rectangle panel takes, when the configured factory record still
+/// exists; a stale or unset id leaves the ends bare (U225, ADR 0391).
+pub fn default_panel_edge(catalog: &Catalogue, defaults: &PanelMaterialDefaults) -> Option<BandingView> {
+    defaults.edge.and_then(|id| catalog.banding(id))
+}
+
+/// The render finish a newly created panel takes, when the configured factory record still exists in
+/// the render library; a stale or unset id leaves the panel on the placeholder tone (U225, ADR 0391).
+pub fn default_panel_finish(library: &materials::Catalog, defaults: &PanelMaterialDefaults) -> Option<MaterialRef> {
+    let finish = defaults.finish?;
+    let id = materials::MaterialId::new(finish.get())?;
+    library.get(id).map(|_| finish)
 }
 
 impl PanelCreate {
@@ -332,25 +372,20 @@ fn bevel_clear_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> R
     Ok(CommandOutcome::changed())
 }
 
-/// Stable id of the bend command.
+/// Stable id of the bend-operation command.
 pub const BEND_SET_ID: &str = "panel.bend.set";
 
-/// User-facing label of the bend command.
+/// User-facing label of the bend-operation command.
 pub const BEND_SET_LABEL: Message = Message::CmdSetPanelBend;
 
 /// Parameters for `panel.bend.set`.
-///
-/// The record names one bend applied to the finished flat body along the developed length
-/// (ADR 0346): K3's bent wall (two straight runs joined by an arc) or wall-arc (one arc over the
-/// whole length). Setting a bend on a flat panel creates it and a later call replaces it in the
-/// same one revision and one undo entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PanelBendSet {
-    /// Id of the panel to bend.
+    /// Id of the panel the bend is applied to.
     pub panel: Id,
-    /// The bend record to store.
-    pub bend: PanelBend,
+    /// The validated bend form.
+    pub form: BentForm,
 }
 
 impl PanelBendSet {
@@ -368,26 +403,26 @@ fn bend_set_enabled(session: &Session, params: &Value) -> bool {
     let Ok(params) = PanelBendSet::parse(params) else {
         return false;
     };
-    session.project().validate_panel_bend(params.panel, Some(params.bend)).is_ok()
+    session.project().validate_panel_bend(params.panel, params.form).is_ok()
 }
 
 fn bend_set_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
     let params = PanelBendSet::parse(params)?;
-    project.set_panel_bend(params.panel, Some(params.bend))?;
+    project.set_panel_bend(params.panel, params.form)?;
     Ok(CommandOutcome::changed())
 }
 
-/// Stable id of the bend clear command.
+/// Stable id of the bend-removal command.
 pub const BEND_CLEAR_ID: &str = "panel.bend.clear";
 
-/// User-facing label of the bend clear command.
+/// User-facing label of the bend-removal command.
 pub const BEND_CLEAR_LABEL: Message = Message::CmdClearPanelBend;
 
 /// Parameters for `panel.bend.clear`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PanelBendClear {
-    /// Id of the panel that becomes flat again.
+    /// Id of the panel whose bend is removed.
     pub panel: Id,
 }
 
@@ -411,7 +446,7 @@ fn bend_clear_enabled(session: &Session, params: &Value) -> bool {
 
 fn bend_clear_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
     let params = PanelBendClear::parse(params)?;
-    project.set_panel_bend(params.panel, None)?;
+    project.clear_panel_bend(params.panel)?;
     Ok(CommandOutcome::changed())
 }
 
@@ -714,6 +749,7 @@ fn create_enabled(session: &Session, params: &Value) -> bool {
         && session.project().is_container(params.parent)
         && allow_creation(session.project(), params.parent, session.active_product()).is_ok()
         && session.catalogue().board(params.material).is_some()
+        && params.bend.is_none_or(|form| form.nominal_size().is_ok_and(|size| size == params.nominal_size))
 }
 
 /// Stable id of the typed panel creation command.
@@ -776,6 +812,9 @@ impl PanelCreateStandard {
             outline: None,
             bevels: Vec::new(),
             trims: PanelTrims::ZERO,
+            bend: None,
+            edge_band: None,
+            finish: None,
         })
     }
 }
@@ -823,7 +862,25 @@ pub(super) fn create_panel(
     params: PanelCreate,
 ) -> Result<Id, CommandError> {
     params.validate_name()?;
+    if let Some(form) = params.bend {
+        let size = form
+            .nominal_size()
+            .map_err(|error| CommandError::InvalidParams { command: CREATE_ID, message: error.to_string() })?;
+        if size != params.nominal_size {
+            return Err(CommandError::InvalidParams {
+                command: CREATE_ID,
+                message: "the bend form and the nominal size do not describe the same panel".to_owned(),
+            });
+        }
+    }
     let material = catalog.board(params.material).ok_or(CommandError::UnknownMaterial { material: params.material })?;
+    let edge_band = match params.edge_band {
+        Some(id) => {
+            let banding = catalog.banding(id).ok_or(CommandError::UnknownMaterial { material: id })?;
+            Some((id, banding))
+        }
+        None => None,
+    };
     let thickness = material.thickness;
     let before = project.revision();
     let id = match params.outline.as_ref() {
@@ -886,6 +943,21 @@ pub(super) fn create_panel(
             }
         }
     };
+    if let Some(class) = params.class {
+        project.set_property(id, SYSTEM_CLASS, PropertyValue::class(class))?;
+        // The role is part of the act of making the part, not a second change to it: the class is
+        // written by the same command, so the document moves one revision and one undo entry covers
+        // the board and its role — a create that took a class was two revisions before this
+        // (ADR 0238, ADR 0234's rule applied to a creation rather than a batch).
+        project.settle_revision(before);
+    }
+    if let Some(form) = params.bend {
+        // The bend is the operation applied to the straight developed body, in the same revision
+        // and the same undo entry as the panel's creation. It runs after the class so a bent panel
+        // always carries its bent furnType `10.16`, never an explicit class passed beside the form.
+        project.set_panel_bend(id, form)?;
+        project.settle_revision(before);
+    }
     if let Some(trims) = (!params.trims.is_zero()).then_some(params.trims) {
         // The trims belong to the act of making the part: the plan's board already has the size and
         // the placement its ends describe, so the record rides in the same revision and the same
@@ -893,12 +965,18 @@ pub(super) fn create_panel(
         project.set_panel_trims(id, trims)?;
         project.settle_revision(before);
     }
-    if let Some(class) = params.class {
-        project.set_property(id, SYSTEM_CLASS, PropertyValue::class(class))?;
-        // The role is part of the act of making the part, not a second change to it: the class is
-        // written by the same command, so the document moves one revision and one undo entry covers
-        // the board and its role — a create that took a class was two revisions before this
-        // (ADR 0238, ADR 0234's rule applied to a creation rather than a batch).
+    if let Some((material, banding)) = edge_band
+        && project.panel(id).is_some_and(|panel| !panel.is_contour())
+    {
+        for edge in RectEdge::ALL {
+            let band = EdgeBanding::new(edge.id(), material, false, banding.thickness, banding.width)
+                .map_err(|error| CommandError::Model(ProjectError::PanelDimension(error)))?;
+            project.set_edge_banding(id, band)?;
+        }
+        project.settle_revision(before);
+    }
+    if let Some(finish) = params.finish {
+        project.set_node_material(id, Some(Appearance::base_only(finish)))?;
         project.settle_revision(before);
     }
     Ok(id)
@@ -1695,6 +1773,9 @@ mod tests {
             outline: Some(PanelOutline::Contour { contour: anchored }),
             bevels: Vec::new(),
             trims: PanelTrims::ZERO,
+            bend: None,
+            edge_band: None,
+            finish: None,
         };
         let panel = session
             .dispatch(CREATE_ID, &params(&request))
@@ -1779,5 +1860,194 @@ mod tests {
         assert_eq!((min, max), (Panel::MIN_THICKNESS, Panel::MAX_THICKNESS));
         assert_eq!(session.project().revision(), revision, "a refused write is no change");
         assert_eq!(session.project().panel(panel).expect("the panel").material(), Some(record));
+    }
+
+    #[test]
+    fn a_bend_gives_the_panel_the_bent_furniture_type_in_the_same_undo_entry() {
+        // U223: a bent panel always carries `10.16` bent-panel, even when a create passes another
+        // class beside the form; a conversion on a flat panel sets it, and clearing removes it, in
+        // the same revision and undo entry.
+        let (project, product) = testkit::sample_product_project();
+        let mut session = Session::with_directory(project, sample_catalog());
+        assert!(session.open_product(product), "the sample product opens");
+        let leg = Length::from_millimetres(200).expect("leg");
+        let angle = Degrees::from_millidegrees(90_000);
+        let width = Length::from_millimetres(500).expect("width");
+        let form = BentForm::Wall {
+            leg_a: leg,
+            leg_b: leg,
+            angle,
+            radius: Length::from_millimetres(150).expect("radius"),
+            width,
+            symmetric: true,
+            axis: model::BendAxis::Y,
+            concave: false,
+        };
+        let size = form.nominal_size().expect("developed size");
+        let request = PanelCreate {
+            parent: product,
+            name: "Bent panel".to_owned(),
+            nominal_size: size,
+            material: testkit::sample_material_id(),
+            kind: PanelType::Shelf,
+            placement: Placement::IDENTITY,
+            class: Some(ClassCode::HORIZONTAL_PANEL),
+            outline: None,
+            bevels: Vec::new(),
+            trims: PanelTrims::ZERO,
+            bend: Some(form),
+            edge_band: None,
+            finish: None,
+        };
+        let before = session.project().revision();
+        let created =
+            session.dispatch(CREATE_ID, &params(&request)).expect("a bent panel creates").created_id().expect("an id");
+        assert_eq!(session.project().revision().get(), before.get() + 1, "the create is one entry");
+        assert_eq!(
+            session.project().class(created),
+            Some(ClassCode::BENT_PANEL),
+            "the bend wins the bent furnType over an explicit class"
+        );
+
+        // Applying a second form on the same panel keeps the bent class in the same undo entry.
+        let wider = BentForm::Wall {
+            leg_a: leg,
+            leg_b: leg,
+            angle,
+            radius: Length::from_millimetres(180).expect("radius"),
+            width,
+            symmetric: true,
+            axis: model::BendAxis::Y,
+            concave: false,
+        };
+        session
+            .dispatch(BEND_SET_ID, &params(&PanelBendSet { panel: created, form: wider }))
+            .expect("replace the form");
+        assert_eq!(session.project().class(created), Some(ClassCode::BENT_PANEL));
+        // Clearing the bend removes the class in the same entry and undo restores both.
+        session.dispatch(BEND_CLEAR_ID, &params(&PanelBendClear { panel: created })).expect("clear the bend");
+        assert!(
+            session.project().class(created).is_none_or(ClassCode::is_unclassified),
+            "a flat panel loses the bent class"
+        );
+        session.undo().expect("undo clear");
+        assert_eq!(session.project().class(created), Some(ClassCode::BENT_PANEL), "undo restores bend and class");
+        assert_eq!(session.project().panel(created).and_then(Panel::bend), Some(wider));
+
+        // Converting a flat panel through the command sets the bent class in one revision.
+        let flat = params(&PanelCreate {
+            parent: product,
+            name: "Flat".to_owned(),
+            nominal_size: size,
+            material: testkit::sample_material_id(),
+            kind: PanelType::Shelf,
+            placement: Placement::IDENTITY,
+            class: None,
+            outline: None,
+            bevels: Vec::new(),
+            trims: PanelTrims::ZERO,
+            bend: None,
+            edge_band: None,
+            finish: None,
+        });
+        let flat_id = session.dispatch(CREATE_ID, &flat).expect("flat create").created_id().expect("id");
+        let revision = session.project().revision();
+        session
+            .dispatch(BEND_SET_ID, &params(&PanelBendSet { panel: flat_id, form }))
+            .expect("bend the flat panel through the command");
+        assert_eq!(session.project().revision().get(), revision.get() + 1, "one revision for form and class");
+        assert_eq!(session.project().class(flat_id), Some(ClassCode::BENT_PANEL));
+    }
+    #[test]
+    fn panel_creation_uses_the_scene_defaults_and_falls_back_deterministically_when_stale() {
+        // U225, ADR 0391: a created panel takes the scene's board, edge band and render finish in one
+        // revision; a stale setting falls back to the first catalogue board by id, bare edges and no
+        // render appearance instead of picking an arbitrary record or refusing the act.
+        let mm = |value: i64| Length::from_millimetres(value).expect("a length");
+        let directory = catalog::Starter::new()
+            .board("chipboard", 1, "First board", "chipboard", mm(16))
+            .board("chipboard", 2, "Second board", "chipboard", mm(18))
+            .decor("white")
+            .banding(101, "PVC edge", "pvc", mm(2), mm(22))
+            .decor("white")
+            .currency(catalog::Currency::new("RUB", 100).ok())
+            .catalogue()
+            .expect("two boards and one band");
+        let (project, product) = testkit::sample_product_project();
+        let mut session = Session::with_directory(project, directory);
+        assert!(session.open_product(product), "the fixture product opens");
+        let base = materials::Base::matte([0.6, 0.4, 0.2]).expect("a matte finish");
+        let record =
+            materials::Material::of_base(materials::MaterialId::new(1).expect("finish id"), "Oak finish", base)
+                .expect("a finish record");
+        session.set_materials(std::sync::Arc::new(materials::Catalog::from(
+            materials::Library::new([record]).expect("one finish"),
+        )));
+        let boards: Vec<_> = session.catalogue().boards().collect();
+        assert_eq!(boards.len(), 2, "two boards are offered");
+        let first = boards[0].id;
+        let second = boards[1].id;
+        let edge = session.catalogue().bandings().next().expect("the edge band").id;
+        let finish = MaterialRef::new(1).expect("render material");
+        session.set_panel_defaults(model::PanelMaterialDefaults {
+            board: Some(second),
+            edge: Some(edge),
+            finish: Some(finish),
+        });
+        assert_eq!(session.default_panel_board().map(|board| board.id), Some(second));
+        assert_eq!(session.default_panel_edge().map(|band| band.id), Some(edge));
+        assert_eq!(session.default_panel_finish(), Some(finish));
+
+        let parent = session.active_product().expect("open product");
+        let request = PanelCreate {
+            parent,
+            name: "With defaults".to_owned(),
+            nominal_size: testkit::sample_panel_nominal_size(),
+            material: second,
+            kind: PanelType::Shelf,
+            placement: Placement::IDENTITY,
+            class: None,
+            outline: None,
+            bevels: Vec::new(),
+            trims: PanelTrims::ZERO,
+            bend: None,
+            edge_band: Some(edge),
+            finish: Some(finish),
+        };
+        let before = session.project().revision();
+        let id =
+            session.dispatch(CREATE_ID, &params(&request)).expect("the panel lands").created_id().expect("panel id");
+        let panel = session.project().panel(id).expect("created panel");
+        assert_eq!(panel.material(), Some(second), "the configured board is used");
+        assert_eq!(panel.edge_banding().len(), 4, "the configured edge covers all four rectangle ends");
+        assert!(panel.edge_banding().iter().all(|band| band.material() == edge));
+        assert_eq!(panel.render_material(), Some(finish), "the configured finish is assigned");
+        assert_eq!(
+            session.project().revision().get(),
+            before.get() + 1,
+            "board, bands and finish are one creation revision"
+        );
+        session.undo().expect("one undo takes the whole panel");
+        assert!(session.project().panel(id).is_none());
+
+        session.set_panel_defaults(model::PanelMaterialDefaults {
+            board: Some(ItemId::new(1, 999).expect("missing board")),
+            edge: Some(ItemId::new(1, 998).expect("missing edge")),
+            finish: Some(MaterialRef::new(999).expect("missing finish")),
+        });
+        assert_eq!(session.default_panel_board().map(|board| board.id), Some(first), "deterministic board fallback");
+        assert_eq!(session.default_panel_edge(), None, "a stale edge leaves the ends bare");
+        assert_eq!(session.default_panel_finish(), None, "a stale finish leaves the placeholder tone");
+        let fallback =
+            PanelCreate { name: "Fallback".to_owned(), material: first, edge_band: None, finish: None, ..request };
+        let fallback_id = session
+            .dispatch(CREATE_ID, &params(&fallback))
+            .expect("fallback panel lands")
+            .created_id()
+            .expect("panel id");
+        let panel = session.project().panel(fallback_id).expect("fallback panel");
+        assert_eq!(panel.material(), Some(first));
+        assert!(panel.edge_banding().is_empty());
+        assert_eq!(panel.render_material(), None);
     }
 }

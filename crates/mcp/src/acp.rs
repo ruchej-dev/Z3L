@@ -36,7 +36,7 @@ use std::thread::JoinHandle;
 
 use serde_json::{Value, json};
 
-use crate::chat::{BackendError, ChatBackend, Conversation, Line, Reply, Speaker};
+use crate::chat::{BackendError, ChatBackend, Conversation, Line, Reply, Speaker, Usage};
 
 /// The protocol version this build speaks: ACP's major version, one integer.
 pub const PROTOCOL_VERSION: u64 = 1;
@@ -208,6 +208,9 @@ enum Waiting {
 pub struct Acp {
     events: Sender<Event>,
     answers: Receiver<Result<Reply, BackendError>>,
+    /// The sender end of the same answer channel, so a request refused before reaching the process
+    /// (an image attachment this backend does not carry) is answered like any other failure (J38).
+    outbox: Sender<Result<Reply, BackendError>>,
     /// The answer taken out of the channel by a `waiting` question, kept for `take`.
     peeked: std::sync::Mutex<Option<Result<Reply, BackendError>>>,
     worker: Option<JoinHandle<()>>,
@@ -234,13 +237,14 @@ impl Acp {
     pub fn with_spawner(spawner: Box<dyn Spawner>) -> Self {
         let (events, inbox) = mpsc::channel();
         let (outbox, answers) = mpsc::channel();
+        let keep = outbox.clone();
         let server = mcp_server();
         let asks = events.clone();
         let worker = std::thread::Builder::new().name("z3l-acp".to_owned()).spawn(move || {
             let mut driver = Driver::new(spawner, asks, outbox, server);
             driver.run(inbox);
         });
-        Self { events, answers, peeked: std::sync::Mutex::new(None), worker: worker.ok() }
+        Self { events, answers, outbox: keep, peeked: std::sync::Mutex::new(None), worker: worker.ok() }
     }
 
     /// Sends one event to the worker, which is the only thing this side does to the process.
@@ -270,6 +274,15 @@ impl Acp {
 
 impl ChatBackend for Acp {
     fn ask(&mut self, transcript: &Conversation) {
+        // Image attachments are not carried by this wire: the process would receive only the text
+        // and silently miss the picture, so it is refused plainly instead (J38).
+        if !transcript.last_person_images().is_empty() {
+            let _ = self.outbox.send(Err(BackendError::new(
+                "this agent process backend does not accept image attachments: remove the images or use an \
+                 OpenAI-compatible endpoint whose model accepts images",
+            )));
+            return;
+        }
         // The agent is told the message, not the history: ACP's own conversation lives in the
         // process, which is the point of this backend (ADR 0230).
         let said = transcript
@@ -344,6 +357,10 @@ struct Driver {
     titles: BTreeMap<String, String>,
     /// The plan the agent last sent, which the panel draws beside the conversation.
     checklist: Vec<String>,
+    /// Usage the process reported for the turn in flight (J39).
+    usage: Option<Usage>,
+    /// Reasoning/thinking the process streamed for the turn in flight (J40).
+    thought: String,
 }
 
 impl Driver {
@@ -369,6 +386,8 @@ impl Driver {
             pending: String::new(),
             titles: BTreeMap::new(),
             checklist: Vec::new(),
+            usage: None,
+            thought: String::new(),
         }
     }
 
@@ -491,6 +510,8 @@ impl Driver {
         self.prompting = true;
         self.pending.clear();
         self.titles.clear();
+        self.usage = None;
+        self.thought.clear();
         let params = json!({
             "sessionId": session,
             "prompt": [{ "type": "text", "text": text }],
@@ -566,8 +587,13 @@ impl Driver {
     /// The message's answer: what the agent stopped for, and the last of what it said.
     fn answered(&mut self, result: &Value) {
         self.prompting = false;
-        let mut reply =
-            Reply { lines: self.flush(), checklist: std::mem::take(&mut self.checklist), ..Reply::default() };
+        let mut reply = Reply {
+            lines: self.flush(),
+            reasoning: std::mem::take(&mut self.thought),
+            checklist: std::mem::take(&mut self.checklist),
+            usage: self.usage.take(),
+            ..Reply::default()
+        };
         if let Some(reason) = result.get("stopReason").and_then(Value::as_str)
             && reason == "refusal"
         {
@@ -588,6 +614,12 @@ impl Driver {
             Some("agent_message_chunk") => {
                 if let Some(text) = content_text(update) {
                     self.pending.push_str(&text);
+                }
+            }
+            Some("agent_thought_chunk") => {
+                if let Some(text) = content_text(update) {
+                    self.thought.push_str(&text);
+                    self.emit(Reply { reasoning: self.thought.clone(), more: true, ..Reply::default() });
                 }
             }
             Some("tool_call") => {
@@ -615,9 +647,14 @@ impl Driver {
             Some("plan") => {
                 self.checklist = plan_entries(update);
             }
-            // Species of update this build does not draw: a notice, a usage report, the list of the
-            // agent's own commands, a compaction. Ignoring one costs nothing a person can see, and
-            // the protocol says a client must ignore what it does not know.
+            Some("usage_update") => {
+                if let Some(usage) = Usage::from_wire(update) {
+                    self.usage = Some(usage);
+                }
+            }
+            // Species of update this build does not draw: a notice, the list of the agent's own
+            // commands, a compaction. Ignoring one costs nothing a person can see, and the protocol
+            // says a client must ignore what it does not know.
             _ => {}
         }
     }
@@ -848,6 +885,17 @@ mod tests {
                 "method": "session/update",
                 "params": {
                     "sessionId": session,
+                    "update": {
+                        "sessionUpdate": "agent_thought_chunk",
+                        "content": { "type": "text", "text": "Check the shelf." },
+                    },
+                },
+            }));
+            peer.send(json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": session,
                     "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "Let me " } },
                 },
             }));
@@ -903,6 +951,19 @@ mod tests {
                     },
                 },
             }));
+            peer.send(json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": session,
+                    "update": {
+                        "sessionUpdate": "usage_update",
+                        "inputTokens": 100,
+                        "outputTokens": 20,
+                        "totalTokens": 120,
+                    },
+                },
+            }));
             peer.answer(&prompt, json!({ "stopReason": "end_turn" }));
         });
         let mut backend = Acp::with_spawner(Box::new(spawner));
@@ -931,6 +992,21 @@ mod tests {
         );
         let last = finished.expect("the turn ended with an answer of its own");
         assert_eq!(last.checklist, vec!["rename the side".to_owned()], "the plan is the panel's checklist");
+        let usage = last.usage.expect("the process reported usage for the turn");
+        assert_eq!(
+            (usage.prompt_tokens, usage.completion_tokens, usage.total_tokens),
+            (Some(100), Some(20), Some(120))
+        );
+        assert_eq!(last.reasoning, "Check the shelf.", "the process's thought arrives separately");
+        let mut thought_conversation = Conversation::new();
+        thought_conversation.push_answer(&last);
+        assert!(
+            thought_conversation
+                .lines()
+                .iter()
+                .any(|line| line.speaker == Speaker::Reasoning && line.text == "Check the shelf."),
+            "the conversation draws it as reasoning"
+        );
 
         // The wire itself: the client named version one, opened a session with the window's bridge
         // as its one server, and sent the person's words as the prompt.
@@ -1115,6 +1191,26 @@ mod tests {
             "the words after the program are its arguments, and the spacing is the typist's"
         );
         assert_eq!(Program::parse("   "), None, "an empty line is no agent process at all");
+    }
+
+    #[test]
+    fn an_attached_image_is_refused_with_a_clear_sentence_before_the_process_is_asked() {
+        let (spawner, _seen) = process(|_peer| {});
+        let mut backend = Acp::with_spawner(Box::new(spawner));
+        let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+        bytes.extend_from_slice(&13u32.to_be_bytes());
+        bytes.extend_from_slice(b"IHDR");
+        bytes.extend_from_slice(&32u32.to_be_bytes());
+        bytes.extend_from_slice(&24u32.to_be_bytes());
+        bytes.extend_from_slice(&[8, 6, 0, 0, 0]);
+        let image = crate::ImageAttachment::from_bytes("shot.png", bytes).expect("a PNG");
+        let mut conversation = Conversation::new();
+        conversation.push_with_images(Speaker::Person, "look", &[image]).expect("one image");
+        backend.ask(&conversation);
+        let answer = backend.take().expect("the refusal is immediate");
+        let error = answer.expect_err("the process backend refuses images");
+        assert!(error.sentence().contains("image attachments"), "{}", error.sentence());
+        assert!(error.sentence().contains("OpenAI-compatible"), "and names the alternative: {}", error.sentence());
     }
 
     #[test]

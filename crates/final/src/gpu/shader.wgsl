@@ -41,8 +41,12 @@ const T_MIN: f32 = 0.05;
 // How far a ray may travel before it hits nothing, which is also the distance a background pixel's
 // guide reports (`crate::denoise::FAR_AWAY`).
 const FAR_AWAY: f32 = 1.0e7;
-// How far off a surface a secondary ray starts, so it does not meet the face it left.
+// How far off a surface a secondary ray starts, so it does not meet the face it left. The floor is
+// 0.1 mm, `SURFACE_BIAS_SCALE` times the incoming ray's distance grows it with the precision lost
+// over that travel, and `SURFACE_BIAS_MAX` keeps it below a thirty-second of a 16 mm panel (Y38).
 const SURFACE_BIAS: f32 = 0.1;
+const SURFACE_BIAS_SCALE: f32 = 1.0e-4;
+const SURFACE_BIAS_MAX: f32 = 0.5;
 const TILE: u32 = 8u;
 // The most one sample may contribute, which is where an `f32` accumulator is stopped before it overflows.
 const MAX_SAMPLE_RADIANCE: f32 = 1.0e6;
@@ -56,7 +60,12 @@ const DIMENSIONS: u32 = 8u;
 const ENERGY_STEPS: u32 = 16u;
 // The static tables buffer (Y27): the energy table's words first, then the Sobol directions.
 const ENERGY_BASE: u32 = 0u;
-const SOBOL_BASE: u32 = 288u;
+const SOBOL_BASE: u32 = 1088u;
+// One anisotropy layer of the energy table: sixteen rows of sixteen cells and sixteen averages.
+const ENERGY_LAYER_STRIDE: u32 = 272u;
+const ENERGY_ANISOTROPY_LAST: u32 = 3u;
+// The largest per-channel index offset glass dispersion carries (Y34).
+const MAX_DISPERSION: f32 = 0.5;
 // The most light-mix channels one sample carries: the world plus eight scene lights (Y27).
 const MIX_CHANNELS: u32 = 9u;
 // The smallest roughness the lobes are evaluated at, which is `bsdf::MIN_ROUGHNESS`.
@@ -70,6 +79,7 @@ const NO_LIGHT: u32 = 4294967295u;
 const LIGHT_EXPOSURE: f32 = 0.006;
 
 struct Face {
+    // The vertex positions; each `w` carries one component of the world grain axis (Y34).
     a: vec4<f32>,
     b: vec4<f32>,
     c: vec4<f32>,
@@ -109,8 +119,14 @@ struct Face {
     emitter: vec4<u32>,
     // The generated emboss map's coordinate at the first two corners: xy the first, zw the second.
     emboss_uv_a: vec4<f32>,
-    // The third corner's emboss coordinate in xy; z: the third corner's normal-map V (U205).
+    // The third corner's emboss coordinate in xy; z: the third corner's normal-map V (U205);
+    // w: the coat's GGX anisotropy (Y34).
     emboss_uv_b: vec4<f32>,
+    // x: subsurface weight, y: subsurface radius in millimetres, z: base GGX anisotropy,
+    // w: glass dispersion (Y34).
+    optics: vec4<f32>,
+    // x: one when a primary camera ray passes through the face instead of shading it (U211); yzw unused.
+    flags: vec4<u32>,
 };
 
 // One picture: where its texels start in `decor_texels`, and how many wide and high it is.
@@ -139,7 +155,8 @@ struct Pixel {
     // xyz: the linear albedo of the face the ray met, or the studio where it met nothing;
     // w: how far the ray travelled in millimetres, or FAR_AWAY.
     albedo: vec4<f32>,
-    // xyz: the shading normal that faced the ray, or the ray's own direction where it met nothing.
+    // xyz: the shading normal that faced the ray, or the ray's own direction where it met nothing;
+    // w: the surface's roughness after decor and noise (Y41).
     normal: vec4<f32>,
     // xyz: the sum of the direct light of each sample; w: how many samples (Y21).
     direct: vec4<f32>,
@@ -149,6 +166,13 @@ struct Pixel {
     indirect: vec4<f32>,
     // xyz: the sum of the squares of the diffuse indirect light; w: unused.
     indirect_squares: vec4<f32>,
+    // x: the sum of the primary-vertex shadow visibility; y: how many shadow rays were averaged;
+    // z and w unused (Y40).
+    visibility: vec4<f32>,
+    // xyz: the geometric normal of the face the ray met; w: unused (Y41).
+    geometric: vec4<f32>,
+    // x: a stable id of the face's material; yzw: unused (Y41).
+    material: vec4<u32>,
 };
 
 struct Uniform {
@@ -161,11 +185,13 @@ struct Uniform {
     view: vec4<f32>,
     // x: the face count; y: the node count; z: the sample index; w: the point-light count.
     counts: vec4<u32>,
-    // x: the first image row of this strip; y: its row count; z and w: unused.
+    // x: the first image row of this strip; y: its row count; z: one when early retirement is
+    // enabled and zero when every pixel takes every sample (Y39); w: unused.
     strip: vec4<u32>,
     // x: the fewest samples a pixel takes before it may retire; y: the relative error a finished image
-    // is held to; z: the dimmest light a relative error is measured against (`crate::denoise::MIN_SAMPLES`,
-    // `TARGET_RELATIVE_ERROR` and `LIGHT_FLOOR`); w: unused.
+    // is held to; z: the dimmest light a relative error is measured against; w: the wider standard-
+    // error bar a retired pixel must fall under (`crate::denoise::MIN_SAMPLES`, `TARGET_RELATIVE_ERROR`,
+    // `LIGHT_FLOOR` and `RETIRE_ERROR_BAR`).
     denoise: vec4<f32>,
     // xyz: the key light's irradiance; w: one when it exists.
     key: vec4<f32>,
@@ -202,12 +228,9 @@ struct Uniform {
     // xy: the full frame's width and height in pixels; z: most bounces one path takes; w: radiance
     // ceiling of one sample.
     frame: vec4<f32>,
-    // The rectangular lights' portals (Y24): the aperture each light is sampled through. `xyz` is its
-    // centre and both half-edges lie in its plane, in the same winding as the light face. A light with
-    // no portal leaves its slot zero and its bit clear.
-    portal_origin: array<vec4<f32>, 4>,
-    portal_half_width: array<vec4<f32>, 4>,
-    portal_half_height: array<vec4<f32>, 4>,
+    // The portals' triangle meshes in `decor_data` (Y42): x first word, y triangle count, z total
+    // area bits, w unused. A light with no portal leaves its slot zero and its bit clear.
+    portal_table: array<vec4<u32>, 4>,
     // x: bit `i` is set when the compacted area light `i` has a portal.
     portal_mask: vec4<u32>,
     // x: the word the decor entries start at, y: how many entries there are, z and w: unused (Y26).
@@ -228,6 +251,12 @@ struct Uniform {
     photon_key_v: vec4<f32>,
     // x: how many photons the pass emits, the rest unused.
     photon_control: vec4<u32>,
+    // x: the emitting faces' class share of a photon draw, y: the HDR environment's (Y33).
+    photon_classes: vec4<f32>,
+    // xyz: the centre of the emission sphere around the bounds, w: its radius (Y33).
+    photon_bounds: vec4<f32>,
+    // x: the compact hash table's bucket count (a power of two), y, z, w unused (Y33).
+    photon_hash: vec4<u32>,
     // The HDRI environment map (Y32): x rotation radians, y intensity, z one when active.
     environment_map: vec4<f32>,
     // x first texel word in decor_data, y width, z height, w alias table's first word.
@@ -253,6 +282,13 @@ struct Uniform {
     point_mix: array<vec4<u32>, 2>,
     // The channel of each compacted rectangular light, zero for a light folded into the world.
     area_mix: vec4<u32>,
+    // Reservoir (Y29): x the vec4 index in `light_mix` where this band's records start, y one when
+    // active, z fresh candidate draws per vertex, w vertex slots.
+    reservoir: vec4<u32>,
+    // x the point lights' class share of a draw, y the rectangles', z and w unused.
+    reservoir_share: vec4<f32>,
+    // Spectral transport (Y35): x one when the path samples a wavelength, the rest unused.
+    spectral: vec4<u32>,
 };
 
 @group(0) @binding(0) var<uniform> camera: Uniform;
@@ -274,6 +310,15 @@ struct Uniform {
 // is the count, and each slot after it is [face index, probability bits, the slot it aliases to,
 // share bits].
 @group(0) @binding(7) var<storage, read> emitters: array<vec4<u32>>;
+// Shared-geometry instances (Y48): the local axes of a template frame in world, its origin and its
+// template root / emitter base. Ordinary expanded frames bind one zeroed instance and never read it.
+struct Instance {
+    fwd_x: vec4<f32>,
+    fwd_y: vec4<f32>,
+    fwd_z: vec4<f32>,
+    translation: vec4<f32>,
+    info: vec4<u32>,
+};
 // One strip's pixels: their sums, their second moment and their guide, in one buffer.
 @group(1) @binding(0) var<storage, read_write> pixels: array<Pixel>;
 // Light mix (Y27): per pixel, `camera.mix.x` consecutive vec4 sums — the world channel first,
@@ -286,11 +331,14 @@ struct Ray {
     inverse: vec3<f32>,
 };
 
-// The nearest hit and the normal facing the ray; `t` is negative when nothing was met.
+// The nearest hit, the shading normal facing the ray and the face's own geometric normal on the
+// same side; `t` is negative when nothing was met.
 struct Hit {
     t: f32,
     normal: vec3<f32>,
+    geometric: vec3<f32>,
     face: u32,
+    instance: u32,
 };
 
 // What a surface is made of, in the shading frame.
@@ -319,11 +367,23 @@ struct Material {
     coat_alpha: f32,
     coat_ior: f32,
     coat_tint: vec3<f32>,
+    // The finish channels of Y34: bounded-diffusion subsurface scattering, GGX anisotropy along
+    // the grain axis and per-channel glass dispersion.
+    subsurface: f32,
+    subsurface_radius: f32,
+    anisotropy: f32,
+    dispersion: f32,
+    coat_anisotropy: f32,
+    // The anisotropy axis in the shading frame's XY plane, local +X by default.
+    axis: vec2<f32>,
+    // The dispersion channel this path carries (0..=2), or 3 when none was chosen yet (Y34).
+    channel: u32,
 };
 
 // The probability each lobe of one scattering event is drawn with, which adds up to one.
 struct Probabilities {
     diffuse: f32,
+    subsurface: f32,
     specular: f32,
     completion: f32,
     dielectric: f32,
@@ -340,6 +400,8 @@ struct Scatter {
     weight: vec3<f32>,
     pdf: f32,
     transmitted: bool,
+    // The dispersion channel this path carries (0..=2), or 3 when none was chosen (Y34).
+    channel: u32,
 };
 
 // The shading frame of one hit: the normal and two tangents, so a local direction becomes a world one.
@@ -431,6 +493,21 @@ fn make_ray(origin: vec3<f32>, direction: vec3<f32>) -> Ray {
     return ray;
 }
 
+// Where a secondary ray leaves a surface hit at `hit_distance`: along the face's geometric normal
+// on the side the incoming ray met (the side the new ray leaves from), never the shading normal a
+// bump or normal map bent across the face. The floor is `SURFACE_BIAS`, the scale one fraction of
+// the incoming hit distance and the ceiling `SURFACE_BIAS_MAX` (Y38).
+fn surface_offset(geometric: vec3<f32>, hit_distance: f32) -> vec3<f32> {
+    let distance = clamp(hit_distance * SURFACE_BIAS_SCALE, SURFACE_BIAS, SURFACE_BIAS_MAX);
+    return geometric * distance;
+}
+
+// How far the ray still has to travel to reach a point `distance` from the surface it left, now
+// that its origin moved by `offset` (exact to the point, and never a negative reach).
+fn surface_reach(distance: f32, offset: vec3<f32>, direction: vec3<f32>) -> f32 {
+    return max(distance - dot(offset, direction), T_MIN);
+}
+
 fn bounds_entry(ray: Ray, low: vec3<f32>, high: vec3<f32>, t_max: f32) -> f32 {
     var entry = T_MIN;
     var exit = t_max;
@@ -457,7 +534,9 @@ fn intersect_face(ray: Ray, face: Face, t_max: f32) -> Hit {
     var miss: Hit;
     miss.t = -1.0;
     miss.normal = vec3<f32>(0.0);
+    miss.geometric = vec3<f32>(0.0);
     miss.face = 0u;
+    miss.instance = 0u;
     let v0 = face.a.xyz;
     let edge1 = face.b.xyz - v0;
     let edge2 = face.c.xyz - v0;
@@ -482,6 +561,7 @@ fn intersect_face(ray: Ray, face: Face, t_max: f32) -> Hit {
         return miss;
     }
     var normal = safe_normalize(cross(edge1, edge2));
+    var geometric = normal;
     let shade = face.normal_a.xyz * (1.0 - u - v) + face.normal_b.xyz * u + face.normal_c.xyz * v;
     if (dot(shade, shade) > 1.0e-12) {
         normal = safe_normalize(shade);
@@ -489,27 +569,121 @@ fn intersect_face(ray: Ray, face: Face, t_max: f32) -> Hit {
     if (dot(normal, ray.direction) > 0.0) {
         normal = -normal;
     }
+    if (dot(geometric, ray.direction) > 0.0) {
+        geometric = -geometric;
+    }
     var hit: Hit;
     hit.t = t;
     hit.normal = normal;
+    hit.geometric = geometric;
     hit.face = 0u;
+    hit.instance = 0u;
     return hit;
 }
 
-fn trace(ray: Ray, t_max: f32) -> Hit {
+// The shared-geometry instance helpers: a rigid transform maps template points and directions to
+// world, and its inverse is the three dot products because the axes are orthonormal (Y48). The
+// instance records live at the end of `tables` (binding 3), because a compute stage already spends
+// all eight storage bindings on the frame's faces, nodes, tables, decors, photon grid, emitters,
+// accumulator and light mix.
+fn instance_word_f32(index: u32) -> f32 {
+    return bitcast<f32>(tables[index]);
+}
+
+fn instance_at(index: u32) -> Instance {
+    let base = camera.area_count.y + index * 20u;
+    var inst: Instance;
+    inst.fwd_x = vec4<f32>(
+        instance_word_f32(base),
+        instance_word_f32(base + 1u),
+        instance_word_f32(base + 2u),
+        instance_word_f32(base + 3u),
+    );
+    inst.fwd_y = vec4<f32>(
+        instance_word_f32(base + 4u),
+        instance_word_f32(base + 5u),
+        instance_word_f32(base + 6u),
+        instance_word_f32(base + 7u),
+    );
+    inst.fwd_z = vec4<f32>(
+        instance_word_f32(base + 8u),
+        instance_word_f32(base + 9u),
+        instance_word_f32(base + 10u),
+        instance_word_f32(base + 11u),
+    );
+    inst.translation = vec4<f32>(
+        instance_word_f32(base + 12u),
+        instance_word_f32(base + 13u),
+        instance_word_f32(base + 14u),
+        instance_word_f32(base + 15u),
+    );
+    inst.info = vec4<u32>(
+        tables[base + 16u],
+        tables[base + 17u],
+        tables[base + 18u],
+        tables[base + 19u],
+    );
+    return inst;
+}
+
+fn instance_point(inst: Instance, local: vec3<f32>) -> vec3<f32> {
+    return inst.fwd_x.xyz * local.x + inst.fwd_y.xyz * local.y + inst.fwd_z.xyz * local.z + inst.translation.xyz;
+}
+
+fn instance_direction(inst: Instance, local: vec3<f32>) -> vec3<f32> {
+    return inst.fwd_x.xyz * local.x + inst.fwd_y.xyz * local.y + inst.fwd_z.xyz * local.z;
+}
+
+fn instance_local_point(inst: Instance, world: vec3<f32>) -> vec3<f32> {
+    let relative = world - inst.translation.xyz;
+    return vec3<f32>(dot(relative, inst.fwd_x.xyz), dot(relative, inst.fwd_y.xyz), dot(relative, inst.fwd_z.xyz));
+}
+
+fn instance_local_direction(inst: Instance, world: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(dot(world, inst.fwd_x.xyz), dot(world, inst.fwd_y.xyz), dot(world, inst.fwd_z.xyz));
+}
+
+// The world-space view of a template face placed by an instance: positions, shading normals and the
+// grain axis turn by the rigid transform; UVs, material and finish are invariant under it.
+fn world_face(face_index: u32, instance_index: u32) -> Face {
+    if (camera.strip.w == 0u || instance_index >= camera.area_count.z) {
+        return faces[face_index];
+    }
+    let inst = instance_at(instance_index);
+    let face = faces[face_index];
+    var out = face;
+    let grain = instance_direction(inst, vec3<f32>(face.a.w, face.b.w, face.c.w));
+    out.a = vec4<f32>(instance_point(inst, face.a.xyz), grain.x);
+    out.b = vec4<f32>(instance_point(inst, face.b.xyz), grain.y);
+    out.c = vec4<f32>(instance_point(inst, face.c.xyz), grain.z);
+    out.normal_a = vec4<f32>(instance_direction(inst, face.normal_a.xyz), face.normal_a.w);
+    out.normal_b = vec4<f32>(instance_direction(inst, face.normal_b.xyz), face.normal_b.w);
+    out.normal_c = vec4<f32>(instance_direction(inst, face.normal_c.xyz), face.normal_c.w);
+    if (face.emitter.y > 0u) {
+        out.emitter = vec4<u32>(face.emitter.x, face.emitter.y + inst.info.y, face.emitter.z, face.emitter.w);
+    }
+    return out;
+}
+
+fn hit_face(hit: Hit) -> Face {
+    return world_face(hit.face, hit.instance);
+}
+
+// The nearest hit of one template subtree in its own frame.
+fn trace_template(template_root: u32, ray: Ray, t_max: f32, decline: bool) -> Hit {
     var miss: Hit;
     miss.t = -1.0;
     miss.normal = vec3<f32>(0.0);
+    miss.geometric = vec3<f32>(0.0);
     miss.face = 0u;
-    if (camera.counts.y == 0u) {
-        return miss;
-    }
+    miss.instance = 0u;
     var stack: array<u32, MAX_STACK>;
-    stack[0] = 0u;
+    stack[0] = template_root;
     var top = 1u;
     var best = t_max;
     var best_face = -1;
     var best_normal = vec3<f32>(0.0);
+    var best_geometric = vec3<f32>(0.0);
     while (top > 0u) {
         top = top - 1u;
         let index = stack[top];
@@ -523,11 +697,15 @@ fn trace(ray: Ray, t_max: f32) -> Hit {
         if (node.info.y > 0u) {
             let end = min(node.info.x + node.info.y, camera.counts.x);
             for (var face = node.info.x; face < end; face = face + 1u) {
+                if (decline && faces[face].flags.x != 0u) {
+                    continue;
+                }
                 let hit = intersect_face(ray, faces[face], best);
                 if (hit.t > 0.0) {
                     best = hit.t;
                     best_face = i32(face);
                     best_normal = hit.normal;
+                    best_geometric = hit.geometric;
                 }
             }
             continue;
@@ -566,12 +744,184 @@ fn trace(ray: Ray, t_max: f32) -> Hit {
     var hit: Hit;
     hit.t = best;
     hit.normal = best_normal;
+    hit.geometric = best_geometric;
     hit.face = u32(best_face);
+    hit.instance = 0u;
     return hit;
 }
 
-fn occluded(origin: vec3<f32>, direction: vec3<f32>, distance: f32) -> bool {
-    return trace(make_ray(origin, direction), distance).t > 0.0;
+// The nearest hit of the two-level instanced frame: walk the top-level instance tree in world space,
+// transform the ray into each candidate instance's template frame, traverse that template's tree,
+// and carry the hit back to world. The template face buffer holds each source geometry once.
+fn trace_instanced(ray: Ray, t_max: f32, decline: bool) -> Hit {
+    var miss: Hit;
+    miss.t = -1.0;
+    miss.normal = vec3<f32>(0.0);
+    miss.geometric = vec3<f32>(0.0);
+    miss.face = 0u;
+    miss.instance = 0u;
+    var stack: array<u32, MAX_STACK>;
+    stack[0] = 0u;
+    var top = 1u;
+    var best = t_max;
+    var best_face = -1;
+    var best_instance = 0u;
+    var best_normal = vec3<f32>(0.0);
+    var best_geometric = vec3<f32>(0.0);
+    let instance_count = camera.area_count.z;
+    while (top > 0u) {
+        top = top - 1u;
+        let index = stack[top];
+        if (index >= camera.counts.y) {
+            continue;
+        }
+        let node = nodes[index];
+        if (bounds_entry(ray, node.min.xyz, node.max.xyz, best) < 0.0) {
+            continue;
+        }
+        if (node.info.y > 0u) {
+            let end = min(node.info.x + node.info.y, instance_count);
+            for (var ii = node.info.x; ii < end; ii = ii + 1u) {
+                let inst = instance_at(ii);
+                var local_ray: Ray;
+                local_ray.origin = instance_local_point(inst, ray.origin);
+                local_ray.direction = instance_local_direction(inst, ray.direction);
+                local_ray.inverse = vec3<f32>(1.0) / local_ray.direction;
+                let local = trace_template(inst.info.x, local_ray, best, decline);
+                if (local.t > 0.0) {
+                    best = local.t;
+                    best_face = i32(local.face);
+                    best_instance = ii;
+                    best_normal = instance_direction(inst, local.normal);
+                    best_geometric = instance_direction(inst, local.geometric);
+                }
+            }
+            continue;
+        }
+        let left = node.info.x;
+        if (left + 1u >= camera.counts.y) {
+            continue;
+        }
+        if (top + 2u > MAX_STACK) {
+            break;
+        }
+        let left_entry = bounds_entry(ray, nodes[left].min.xyz, nodes[left].max.xyz, best);
+        let right_entry = bounds_entry(ray, nodes[left + 1u].min.xyz, nodes[left + 1u].max.xyz, best);
+        let left_hit = left_entry >= 0.0;
+        let right_hit = right_entry >= 0.0;
+        if (left_hit && right_hit) {
+            if (left_entry <= right_entry) {
+                stack[top] = left + 1u;
+                stack[top + 1u] = left;
+            } else {
+                stack[top] = left;
+                stack[top + 1u] = left + 1u;
+            }
+            top = top + 2u;
+        } else if (left_hit) {
+            stack[top] = left;
+            top = top + 1u;
+        } else if (right_hit) {
+            stack[top] = left + 1u;
+            top = top + 1u;
+        }
+    }
+    if (best_face < 0) {
+        return miss;
+    }
+    var hit: Hit;
+    hit.t = best;
+    hit.normal = best_normal;
+    hit.geometric = best_geometric;
+    hit.face = u32(best_face);
+    hit.instance = best_instance;
+    return hit;
+}
+
+fn trace(ray: Ray, t_max: f32, decline: bool) -> Hit {
+    var miss: Hit;
+    miss.t = -1.0;
+    miss.normal = vec3<f32>(0.0);
+    miss.geometric = vec3<f32>(0.0);
+    miss.face = 0u;
+    miss.instance = 0u;
+    if (camera.counts.y == 0u) {
+        return miss;
+    }
+    if (camera.strip.w != 0u) {
+        return trace_instanced(ray, t_max, decline);
+    }
+    var stack: array<u32, MAX_STACK>;
+    stack[0] = 0u;
+    var top = 1u;
+    var best = t_max;
+    var best_face = -1;
+    var best_normal = vec3<f32>(0.0);
+    var best_geometric = vec3<f32>(0.0);
+    while (top > 0u) {
+        top = top - 1u;
+        let index = stack[top];
+        if (index >= camera.counts.y) {
+            continue;
+        }
+        let node = nodes[index];
+        if (bounds_entry(ray, node.min.xyz, node.max.xyz, best) < 0.0) {
+            continue;
+        }
+        if (node.info.y > 0u) {
+            let end = min(node.info.x + node.info.y, camera.counts.x);
+            for (var face = node.info.x; face < end; face = face + 1u) {
+                if (decline && faces[face].flags.x != 0u) {
+                    continue;
+                }
+                let hit = intersect_face(ray, faces[face], best);
+                if (hit.t > 0.0) {
+                    best = hit.t;
+                    best_face = i32(face);
+                    best_normal = hit.normal;
+                    best_geometric = hit.geometric;
+                }
+            }
+            continue;
+        }
+        let left = node.info.x;
+        if (left + 1u >= camera.counts.y) {
+            continue;
+        }
+        if (top + 2u > MAX_STACK) {
+            break;
+        }
+        let left_entry = bounds_entry(ray, nodes[left].min.xyz, nodes[left].max.xyz, best);
+        let right_entry = bounds_entry(ray, nodes[left + 1u].min.xyz, nodes[left + 1u].max.xyz, best);
+        let left_hit = left_entry >= 0.0;
+        let right_hit = right_entry >= 0.0;
+        if (left_hit && right_hit) {
+            if (left_entry <= right_entry) {
+                stack[top] = left + 1u;
+                stack[top + 1u] = left;
+            } else {
+                stack[top] = left;
+                stack[top + 1u] = left + 1u;
+            }
+            top = top + 2u;
+        } else if (left_hit) {
+            stack[top] = left;
+            top = top + 1u;
+        } else if (right_hit) {
+            stack[top] = left + 1u;
+            top = top + 1u;
+        }
+    }
+    if (best_face < 0) {
+        return miss;
+    }
+    var hit: Hit;
+    hit.t = best;
+    hit.normal = best_normal;
+    hit.geometric = best_geometric;
+    hit.face = u32(best_face);
+    hit.instance = 0u;
+    return hit;
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -596,9 +946,75 @@ fn to_world(frame: Frame, local: vec3<f32>) -> vec3<f32> {
     return frame.tangent * local.x + frame.bitangent * local.y + frame.normal * local.z;
 }
 
+// The world grain axis projected into a hit's shading frame as a unit XY tangent (Y34). A zero
+// axis (a face with no grain direction) falls back to the frame's local X.
+fn axis_in_frame(world_axis: vec3<f32>, frame: Frame) -> vec2<f32> {
+    let along = dot(world_axis, frame.tangent);
+    let across = dot(world_axis, frame.bitangent);
+    let length = sqrt(along * along + across * across);
+    if (!(length > 1.0e-6)) {
+        return vec2<f32>(1.0, 0.0);
+    }
+    return vec2<f32>(along / length, across / length);
+}
+
 // One eight-bit sRGB channel as linear light, the curve the viewport's sampler applies for it.
 fn srgb_to_linear(channel: f32) -> f32 {
     return select(channel / 12.92, pow((channel + 0.055) / 1.055, 2.4), channel > 0.04045);
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Spectral transport (Y35): one wavelength per path, with a clipped RGB response normalised so the
+// unweighted mean over 380..780 nm is white. See `spectral.rs` for the CPU reading.
+// ---------------------------------------------------------------------------------------------------
+var<private> path_wavelength: f32 = 550.0;
+// Primary-vertex shadow visibility accumulated for one sample (Y40): the shadow rays of bounce 0
+// add their transmittance here while `guide_visibility_active` is set.
+var<private> guide_visibility_sum: f32 = 0.0;
+var<private> guide_visibility_count: f32 = 0.0;
+var<private> guide_visibility_active: bool = false;
+
+fn spectral_on() -> bool {
+    return camera.spectral.x != 0u;
+}
+
+fn spectral_lobe(wavelength: f32, mean: f32, left: f32, right: f32) -> f32 {
+    let width = select(right, left, wavelength < mean);
+    let t = (wavelength - mean) / width;
+    return exp(-0.5 * t * t);
+}
+
+fn spectral_rgb_response(wavelength: f32) -> vec3<f32> {
+    let x = 1.056 * spectral_lobe(wavelength, 599.8, 37.9, 31.0)
+        + 0.362 * spectral_lobe(wavelength, 442.0, 16.0, 26.7)
+        - 0.065 * spectral_lobe(wavelength, 501.1, 20.4, 26.2);
+    let y = 0.821 * spectral_lobe(wavelength, 568.8, 46.9, 40.5)
+        + 0.286 * spectral_lobe(wavelength, 530.9, 16.3, 31.1);
+    let z = 1.217 * spectral_lobe(wavelength, 437.0, 11.8, 36.0)
+        + 0.681 * spectral_lobe(wavelength, 459.0, 26.0, 13.8);
+    let r = max(0.0, 3.2406 * x - 1.5372 * y - 0.4986 * z) * 2.2703711;
+    let g = max(0.0, -0.9689 * x + 1.8758 * y + 0.0415 * z) * 3.466611;
+    let b = max(0.0, 0.0557 * x - 0.2040 * y + 1.0570 * z) * 3.6597808;
+    return vec3<f32>(r, g, b);
+}
+
+fn spectral_basis(wavelength: f32) -> vec3<f32> {
+    let t = clamp((wavelength - 380.0) / 400.0, 0.0, 1.0);
+    let blue = max(1.0 - 2.0 * t, 0.0);
+    let red = max(2.0 * t - 1.0, 0.0);
+    let green = 1.0 - blue - red;
+    return vec3<f32>(red, green, blue);
+}
+
+fn spectral_scalar(colour: vec3<f32>) -> f32 {
+    return dot(colour, spectral_basis(path_wavelength));
+}
+
+fn spectral_colour(colour: vec3<f32>) -> vec3<f32> {
+    if (!spectral_on()) {
+        return colour;
+    }
+    return vec3<f32>(spectral_scalar(colour));
 }
 
 // An integer wrapped into `0..size`, which is what a print does when the board outruns the sample.
@@ -930,6 +1346,25 @@ fn material_of(face: Face, point: vec3<f32>) -> Material {
     material.roughness_pattern = face.decor.z;
     material.roughness_strength = clamp(face.coat_tint.w, 0.0, 1.0);
     material.roughness_scale = max(face.sheen_tint.w, 0.001);
+    material.subsurface = clamp(face.optics.x, 0.0, 1.0);
+    material.subsurface_radius = max(face.optics.y, 0.0);
+    material.anisotropy = clamp(face.optics.z, 0.0, 1.0);
+    material.dispersion = clamp(face.optics.w, 0.0, MAX_DISPERSION);
+    material.coat_anisotropy = clamp(face.emboss_uv_b.w, 0.0, 1.0);
+    material.axis = vec2<f32>(1.0, 0.0);
+    material.channel = 3u;
+    if (spectral_on()) {
+        material.albedo = vec3<f32>(spectral_scalar(material.albedo));
+        material.absorption = vec3<f32>(spectral_scalar(material.absorption));
+        material.sheen_tint = vec3<f32>(spectral_scalar(material.sheen_tint));
+        material.coat_tint = vec3<f32>(spectral_scalar(material.coat_tint));
+        if (is_pane(material)) {
+            let ratio = 550.0 / max(path_wavelength, 380.0);
+            let curve = ratio * ratio - 1.0;
+            material.ior = max(material.ior + material.dispersion * curve, 1.0);
+        }
+        material.dispersion = 0.0;
+    }
     return material;
 }
 
@@ -1174,6 +1609,309 @@ fn ggx_eval_dielectric(wo: vec3<f32>, wi: vec3<f32>, alpha: f32, eta: f32) -> ve
     return vec3<f32>(f * (d * g / (4.0 * wo.z * wi.z)));
 }
 
+fn ggx_eval_dielectric_rgb(wo: vec3<f32>, wi: vec3<f32>, alpha: f32, material: Material, inside: bool) -> vec3<f32> {
+    if (wo.z <= 0.0 || wi.z <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let h = safe_normalize(wo + wi);
+    if (h.z <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let d = distribution(h.z, alpha);
+    if (d <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let g = masking(wo.z, wi.z, alpha);
+    let f = fresnel_dielectric_rgb(clamp(dot(wo, h), 0.0, 1.0), material, inside);
+    return f * (d * g / (4.0 * wo.z * wi.z));
+}
+
+// ---------------------------------------------------------------------------------------------------
+// The finish channels of Y34: anisotropic GGX, bounded-diffusion subsurface and dispersion.
+// ---------------------------------------------------------------------------------------------------
+
+fn anisotropic_alphas(alpha: f32, anisotropy: f32) -> vec2<f32> {
+    if (!(anisotropy > 0.0)) {
+        return vec2<f32>(alpha, alpha);
+    }
+    let a = clamp(anisotropy, 0.0, 1.0);
+    let aspect = sqrt(max(1.0 - 0.9 * a, 0.0));
+    if (aspect <= 0.0) {
+        return vec2<f32>(alpha, alpha);
+    }
+    return vec2<f32>(max(alpha / aspect, MIN_ROUGHNESS), max(alpha * aspect, MIN_ROUGHNESS));
+}
+
+fn axis_of(axis: vec2<f32>) -> vec2<f32> {
+    let length = max(length(axis), 1.0e-9);
+    return select(vec2<f32>(1.0, 0.0), axis / length, length > 1.0e-6 && axis.x == axis.x && axis.y == axis.y);
+}
+
+fn along_axis(v: vec3<f32>, axis: vec2<f32>) -> vec3<f32> {
+    let t = axis_of(axis);
+    return vec3<f32>(v.x * t.x + v.y * t.y, -v.x * t.y + v.y * t.x, v.z);
+}
+
+fn from_axis(v: vec3<f32>, axis: vec2<f32>) -> vec3<f32> {
+    let t = axis_of(axis);
+    return vec3<f32>(v.x * t.x - v.y * t.y, v.x * t.y + v.y * t.x, v.z);
+}
+
+fn distribution_anisotropic(h: vec3<f32>, alpha_t: f32, alpha_b: f32) -> f32 {
+    let a2 = alpha_t * alpha_t;
+    let b2 = alpha_b * alpha_b;
+    let d = (h.x * h.x) / a2 + (h.y * h.y) / b2 + h.z * h.z;
+    if (!(d > 0.0) || !(d < 3.0e38)) {
+        return 0.0;
+    }
+    let value = 1.0 / (PI * alpha_t * alpha_b * d * d);
+    return select(0.0, max(value, 0.0), value == value && value < 3.0e38);
+}
+
+fn lambda_anisotropic(v: vec3<f32>, alpha_t: f32, alpha_b: f32) -> f32 {
+    let z = clamp(abs(v.z), 1.0e-6, 1.0);
+    let ratio2 = (alpha_t * alpha_t * v.x * v.x + alpha_b * alpha_b * v.y * v.y) / (z * z);
+    let root = 1.0 + ratio2;
+    if (!(root < 3.0e38)) {
+        return 0.0;
+    }
+    return 0.5 * (sqrt(root) - 1.0);
+}
+
+fn masking_anisotropic(wo: vec3<f32>, wi: vec3<f32>, alpha_t: f32, alpha_b: f32) -> f32 {
+    let denominator = 1.0 + lambda_anisotropic(wo, alpha_t, alpha_b) + lambda_anisotropic(wi, alpha_t, alpha_b);
+    if (!(denominator > 0.0) || !(denominator < 3.0e38)) {
+        return 0.0;
+    }
+    return 1.0 / denominator;
+}
+
+fn ggx_aniso_shape(wo: vec3<f32>, wi: vec3<f32>, axis: vec2<f32>, alpha_t: f32, alpha_b: f32) -> f32 {
+    if (wo.z <= 0.0 || wi.z <= 0.0) {
+        return 0.0;
+    }
+    let wo_a = along_axis(wo, axis);
+    let wi_a = along_axis(wi, axis);
+    let h = safe_normalize(wo_a + wi_a);
+    if (h.z <= 0.0) {
+        return 0.0;
+    }
+    let d = distribution_anisotropic(h, alpha_t, alpha_b);
+    if (d <= 0.0) {
+        return 0.0;
+    }
+    let g = masking_anisotropic(wo_a, wi_a, alpha_t, alpha_b);
+    return d * g / (4.0 * wo.z * wi.z);
+}
+
+fn ggx_eval_anisotropic_metal(
+    wo: vec3<f32>,
+    wi: vec3<f32>,
+    axis: vec2<f32>,
+    alpha_t: f32,
+    alpha_b: f32,
+    f0: vec3<f32>,
+) -> vec3<f32> {
+    let shape = ggx_aniso_shape(wo, wi, axis, alpha_t, alpha_b);
+    if (shape <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let h = safe_normalize(wo + wi);
+    let f = fresnel_schlick(clamp(dot(wo, h), 0.0, 1.0), f0);
+    return f * shape;
+}
+
+fn ggx_eval_anisotropic_constant(
+    wo: vec3<f32>,
+    wi: vec3<f32>,
+    axis: vec2<f32>,
+    alpha_t: f32,
+    alpha_b: f32,
+    reflectance: vec3<f32>,
+) -> vec3<f32> {
+    let shape = ggx_aniso_shape(wo, wi, axis, alpha_t, alpha_b);
+    if (shape <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    return reflectance * shape;
+}
+
+fn ggx_pdf_anisotropic(wo: vec3<f32>, wi: vec3<f32>, axis: vec2<f32>, alpha_t: f32, alpha_b: f32) -> f32 {
+    let wo_a = along_axis(wo, axis);
+    let wi_a = along_axis(wi, axis);
+    let h = safe_normalize(wo_a + wi_a);
+    if (wo.z <= 0.0 || wi.z <= 0.0 || h.z <= 0.0) {
+        return 0.0;
+    }
+    let g1 = 1.0 / (1.0 + lambda_anisotropic(wo_a, alpha_t, alpha_b));
+    let density = distribution_anisotropic(h, alpha_t, alpha_b) * g1 * max(dot(wo_a, h), 0.0) / wo.z;
+    if (!(density > 0.0) || !(density < 3.0e38)) {
+        return 0.0;
+    }
+    return density / (4.0 * max(abs(dot(wo_a, h)), 1.0e-9));
+}
+
+fn anisotropic_keep(wo: vec3<f32>, wi: vec3<f32>, axis: vec2<f32>, alpha_t: f32, alpha_b: f32) -> f32 {
+    let wo_a = along_axis(wo, axis);
+    let wi_a = along_axis(wi, axis);
+    return masking_anisotropic(wo_a, wi_a, alpha_t, alpha_b) * (1.0 + lambda_anisotropic(wo_a, alpha_t, alpha_b));
+}
+
+fn sample_visible_normal_anisotropic(
+    wo: vec3<f32>,
+    axis: vec2<f32>,
+    alpha_t: f32,
+    alpha_b: f32,
+    u: vec2<f32>,
+) -> vec3<f32> {
+    let wo_a = along_axis(wo, axis);
+    let scaled = vec3<f32>(alpha_t * wo_a.x, alpha_b * wo_a.y, wo_a.z);
+    let length_scaled = length(scaled);
+    if (!(length_scaled > 0.0) || !(length_scaled < 3.0e38)) {
+        return vec3<f32>(0.0);
+    }
+    let vh = scaled / length_scaled;
+    let lensq = vh.x * vh.x + vh.y * vh.y;
+    var t1 = vec3<f32>(1.0, 0.0, 0.0);
+    if (lensq > 1.0e-12) {
+        t1 = vec3<f32>(-vh.y, vh.x, 0.0) / sqrt(lensq);
+    }
+    let t2 = cross(vh, t1);
+    let r = sqrt(u.x);
+    let phi = 2.0 * PI * u.y;
+    let first = r * cos(phi);
+    let s = 0.5 * (1.0 + vh.z);
+    let second = (1.0 - s) * sqrt(max(1.0 - first * first, 0.0)) + s * (r * sin(phi));
+    let last = sqrt(max(0.0, 1.0 - first * first - second * second));
+    let p = t1 * first + t2 * second + vh * last;
+    let h_a = safe_normalize(vec3<f32>(alpha_t * p.x, alpha_b * p.y, max(p.z, 1.0e-9)));
+    return safe_normalize(from_axis(h_a, axis));
+}
+
+fn kubelka_munk(a: f32) -> f32 {
+    if (!(a > 0.0)) {
+        return 0.0;
+    }
+    if (a >= 1.0) {
+        return 1.0;
+    }
+    let k = (1.0 - a) / a;
+    let value = 1.0 / (1.0 + k + sqrt(max(k * k + 2.0 * k, 0.0)));
+    return select(0.0, clamp(value, 0.0, 1.0), value == value && value < 3.0e38);
+}
+
+fn subsurface_reflectance(albedo: vec3<f32>, absorption: vec3<f32>, radius: f32) -> vec3<f32> {
+    let safe_radius = select(0.0, max(radius, 0.0), radius == radius && radius < 3.0e38);
+    let a = clamp(albedo, vec3<f32>(0.0), vec3<f32>(1.0)) * exp(-max(absorption, vec3<f32>(0.0)) * safe_radius);
+    return vec3<f32>(kubelka_munk(a.x), kubelka_munk(a.y), kubelka_munk(a.z));
+}
+
+fn fresnel_dielectric_rgb(cos: f32, material: Material, inside: bool) -> vec3<f32> {
+    let ior = max(material.ior, 1.0);
+    let dispersion = clamp(material.dispersion, 0.0, MAX_DISPERSION);
+    let red = max(ior - dispersion, 1.0);
+    let blue = max(ior + dispersion, 1.0);
+    let ratio_red = select(red, 1.0 / red, inside);
+    let ratio_green = select(ior, 1.0 / ior, inside);
+    let ratio_blue = select(blue, 1.0 / blue, inside);
+    return vec3<f32>(
+        fresnel_dielectric(cos, ratio_red),
+        fresnel_dielectric(cos, ratio_green),
+        fresnel_dielectric(cos, ratio_blue),
+    );
+}
+
+fn interface_ratio_channel(material: Material, inside: bool, channel: u32) -> f32 {
+    let ior = max(material.ior, 1.0);
+    let dispersion = clamp(material.dispersion, 0.0, MAX_DISPERSION);
+    var n = ior;
+    if (channel == 0u) {
+        n = max(ior - dispersion, 1.0);
+    } else if (channel == 2u) {
+        n = max(ior + dispersion, 1.0);
+    }
+    return select(n, 1.0 / n, inside);
+}
+
+// How much of the beam from `origin` along `direction` to `distance` survives the glazing it meets.
+//
+// An opaque face stops it. A transmissive face multiplies the running transmittance by the Fresnel
+// transmission for the ray's angle at that interface and by the material's own transmission; the
+// path through the solid then loses Beer-Lambert absorption over every millimetre it travels inside.
+// The ray keeps its straight line (ADR 0247's shadow ray learns what it crossed), and `inside` and
+// `absorption` are the medium the ray starts in: a shadow ray from a vertex inside a pane starts
+// inside it, one from the room starts in air. The distance the light travels in the glass is the
+// refracted one (`thickness / cos_t`, Snell), not the straight chord: at a grazing entry the beam
+// inside a parallel slab is steeper than the line that leaves it again.
+// Records one shadow ray's transmittance for the visibility AOV when the primary vertex is
+// active, and returns the value unchanged (Y40).
+fn note_visibility(value: vec3<f32>) -> vec3<f32> {
+    if (guide_visibility_active) {
+        let light = dot(clamp(value, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(0.2126, 0.7152, 0.0722));
+        guide_visibility_sum = guide_visibility_sum + light;
+        guide_visibility_count = guide_visibility_count + 1.0;
+    }
+    return value;
+}
+
+fn visibility(
+    origin: vec3<f32>,
+    direction: vec3<f32>,
+    distance: f32,
+    inside: bool,
+    absorption: vec3<f32>,
+) -> vec3<f32> {
+    var through = vec3<f32>(1.0);
+    var within = inside;
+    var tint = absorption;
+    // How much longer the refracted path inside the slab is than the straight chord between the two
+    // faces. A ray that starts inside already travels along the refracted direction, so its ratio is
+    // one until it crosses a new interface.
+    var scale = 1.0;
+    var travelled = 0.0;
+    for (var step = 0u; step < 32u; step = step + 1u) {
+        let remaining = distance - travelled;
+        if (!(remaining > T_MIN)) {
+            return note_visibility(through);
+        }
+        let ray = make_ray(origin + direction * travelled, direction);
+        let hit = trace(ray, remaining, false);
+        if (hit.t <= 0.0) {
+            return note_visibility(through);
+        }
+        if (within) {
+            through = through * exp(-tint * hit.t * scale);
+        }
+        let position = origin + direction * (travelled + hit.t);
+        let face = hit_face(hit);
+        let material = material_of(face, position);
+        if (!is_pane(material)) {
+            return note_visibility(vec3<f32>(0.0));
+        }
+        let cosine = clamp(-dot(hit.normal, direction), 0.0, 1.0);
+        // `intersect_face` turns every normal to face the ray, so this is the angle between the ray
+        // and the pane on either side. The shadow ray is not bent: both interfaces are priced at
+        // that same angle, which is the entry angle a parallel slab returns the beam at.
+        let reflectance = fresnel_dielectric_rgb(cosine, material, false);
+        through = through * material.transmission * (vec3<f32>(1.0) - reflectance);
+        if (!within) {
+            tint = material.absorption;
+            let ratio = max(material.ior, 1.0);
+            let sin2 = max(1.0 - cosine * cosine, 0.0) / (ratio * ratio);
+            let cos_t = sqrt(max(1.0 - sin2, 1.0e-8));
+            scale = cosine / max(cos_t, 1.0e-4);
+        }
+        within = !within;
+        travelled = travelled + hit.t;
+    }
+    return note_visibility(vec3<f32>(0.0));
+}
+
+// The medium a shadow ray leaves a vertex through: air, or the glass the path currently sits in.
+fn medium_absorption(material: Material, inside: bool) -> vec3<f32> {
+    return select(vec3<f32>(0.0), material.absorption, inside);
+}
+
 // The energy table's two indices around a value in `0..=1` and the weight between them.
 struct Steps {
     low: u32,
@@ -1193,28 +1931,66 @@ fn steps_of(value: f32) -> Steps {
 }
 
 fn energy_at(index: u32) -> f32 {
-    return bitcast<f32>(tables[ENERGY_BASE + min(index, 287u)]);
+    return bitcast<f32>(tables[ENERGY_BASE + min(index, 1087u)]);
 }
 
-fn energy_cell(row: u32, column: u32) -> f32 {
-    let index = min(row, ENERGY_STEPS - 1u) * ENERGY_STEPS + min(column, ENERGY_STEPS - 1u);
+fn energy_cell(layer: u32, row: u32, column: u32) -> f32 {
+    let base = min(layer, ENERGY_ANISOTROPY_LAST) * ENERGY_LAYER_STRIDE;
+    let index = base + min(row, ENERGY_STEPS - 1u) * ENERGY_STEPS + min(column, ENERGY_STEPS - 1u);
     return max(energy_at(index), 0.0);
 }
 
-fn energy_directional(cos: f32, roughness: f32) -> f32 {
+fn energy_directional_layer(layer: u32, cos: f32, roughness: f32) -> f32 {
     let rows = steps_of(roughness);
     let columns = steps_of(cos);
-    let near = mix(energy_cell(rows.low, columns.low), energy_cell(rows.low, columns.high), columns.between);
-    let far = mix(energy_cell(rows.high, columns.low), energy_cell(rows.high, columns.high), columns.between);
+    let near = mix(energy_cell(layer, rows.low, columns.low), energy_cell(layer, rows.low, columns.high), columns.between);
+    let far = mix(energy_cell(layer, rows.high, columns.low), energy_cell(layer, rows.high, columns.high), columns.between);
     return clamp(mix(near, far, rows.between), 0.0, 1.0);
 }
 
-fn energy_average(roughness: f32) -> f32 {
+fn energy_average_layer(layer: u32, roughness: f32) -> f32 {
     let rows = steps_of(roughness);
-    let base = ENERGY_STEPS * ENERGY_STEPS;
-    let near = max(energy_at(min(base + rows.low, base + ENERGY_STEPS - 1u)), 0.0);
-    let far = max(energy_at(min(base + rows.high, base + ENERGY_STEPS - 1u)), 0.0);
+    let base = min(layer, ENERGY_ANISOTROPY_LAST) * ENERGY_LAYER_STRIDE + ENERGY_STEPS * ENERGY_STEPS;
+    let near = max(energy_at(base + min(rows.low, ENERGY_STEPS - 1u)), 0.0);
+    let far = max(energy_at(base + min(rows.high, ENERGY_STEPS - 1u)), 0.0);
     return clamp(mix(near, far, rows.between), 0.0, 1.0);
+}
+
+fn anisotropy_steps_of(anisotropy: f32) -> Steps {
+    let last = ENERGY_ANISOTROPY_LAST;
+    let scaled = clamp(anisotropy, 0.0, 1.0) * f32(last);
+    let index = u32(clamp(floor(scaled), 0.0, f32(last)));
+    var result: Steps;
+    result.low = index;
+    result.high = min(index + 1u, last);
+    result.between = scaled - floor(scaled);
+    return result;
+}
+
+fn energy_directional(cos: f32, roughness: f32, anisotropy: f32) -> f32 {
+    if (anisotropy <= 0.0) {
+        return energy_directional_layer(0u, cos, roughness);
+    }
+    let layers = anisotropy_steps_of(anisotropy);
+    let near = energy_directional_layer(layers.low, cos, roughness);
+    if (layers.low == layers.high) {
+        return near;
+    }
+    let far = energy_directional_layer(layers.high, cos, roughness);
+    return clamp(mix(near, far, layers.between), 0.0, 1.0);
+}
+
+fn energy_average(roughness: f32, anisotropy: f32) -> f32 {
+    if (anisotropy <= 0.0) {
+        return energy_average_layer(0u, roughness);
+    }
+    let layers = anisotropy_steps_of(anisotropy);
+    let near = energy_average_layer(layers.low, roughness);
+    if (layers.low == layers.high) {
+        return near;
+    }
+    let far = energy_average_layer(layers.high, roughness);
+    return clamp(mix(near, far, layers.between), 0.0, 1.0);
 }
 
 fn luminance(colour: vec3<f32>) -> f32 {
@@ -1234,8 +2010,8 @@ fn multiple_scatter_colour(f0: vec3<f32>, average_albedo: f32) -> vec3<f32> {
     return colour;
 }
 
-fn multiple_scatter_probability(f0: vec3<f32>, roughness: f32) -> f32 {
-    let average = energy_average(roughness);
+fn multiple_scatter_probability(f0: vec3<f32>, roughness: f32, anisotropy: f32) -> f32 {
+    let average = energy_average(roughness, anisotropy);
     let colour = multiple_scatter_colour(f0, average);
     let lost = luminance(colour) * max(1.0 - average, 0.0);
     let kept = luminance(f0) * average;
@@ -1246,12 +2022,13 @@ fn multiple_scatter_probability(f0: vec3<f32>, roughness: f32) -> f32 {
     return clamp(lost / total, 0.0, 0.999);
 }
 
-fn multiple_scatter_eval(f0: vec3<f32>, cos_o: f32, cos_i: f32, roughness: f32) -> vec3<f32> {
-    let average = energy_average(roughness);
+fn multiple_scatter_eval(f0: vec3<f32>, cos_o: f32, cos_i: f32, roughness: f32, anisotropy: f32) -> vec3<f32> {
+    let average = energy_average(roughness, anisotropy);
     if (average >= 1.0 - 1.0e-6) {
         return vec3<f32>(0.0);
     }
-    let lost = (1.0 - energy_directional(cos_o, roughness)) * (1.0 - energy_directional(cos_i, roughness));
+    let lost = (1.0 - energy_directional(cos_o, roughness, anisotropy))
+        * (1.0 - energy_directional(cos_i, roughness, anisotropy));
     if (lost <= 0.0) {
         return vec3<f32>(0.0);
     }
@@ -1265,6 +2042,7 @@ fn interface_ratio(material: Material, inside: bool) -> f32 {
 fn probabilities_of(material: Material, wo: vec3<f32>, inside: bool) -> Probabilities {
     var probabilities: Probabilities;
     probabilities.diffuse = 0.0;
+    probabilities.subsurface = 0.0;
     probabilities.specular = 0.0;
     probabilities.completion = 0.0;
     probabilities.dielectric = 0.0;
@@ -1282,7 +2060,7 @@ fn probabilities_of(material: Material, wo: vec3<f32>, inside: bool) -> Probabil
     let metal = material.metallic;
     var multiple = 0.0;
     if (metal > 0.0) {
-        multiple = multiple_scatter_probability(material.albedo, material.roughness);
+        multiple = multiple_scatter_probability(material.albedo, material.roughness, material.anisotropy);
     }
     // The coat takes the share of the draws its own reflectance names and leaves the base the rest.
     let coat = coat_reflectance(material, wo.z);
@@ -1291,7 +2069,10 @@ fn probabilities_of(material: Material, wo: vec3<f32>, inside: bool) -> Probabil
     let spec_share = dielectric_specular(material);
     let after_spec = 1.0 - spec_share;
     let sheen = clamp(sheen_share(material), 0.0, 1.0);
-    probabilities.diffuse = nonmetal * after_spec * (1.0 - sheen);
+    let diffuse_share = nonmetal * after_spec * (1.0 - sheen);
+    let subsurface = diffuse_share * clamp(material.subsurface, 0.0, 1.0);
+    probabilities.diffuse = diffuse_share - subsurface;
+    probabilities.subsurface = subsurface;
     probabilities.specular = metal * (1.0 - multiple) * base;
     probabilities.completion = metal * multiple * base;
     probabilities.dielectric = nonmetal * spec_share;
@@ -1306,6 +2087,9 @@ fn bsdf_eval(material: Material, wo: vec3<f32>, wi: vec3<f32>, inside: bool) -> 
     }
     let alpha = alpha_of(material);
     if (is_pane(material)) {
+        if (material.dispersion > 0.0) {
+            return ggx_eval_dielectric_rgb(wo, wi, alpha, material, inside);
+        }
         return ggx_eval_dielectric(wo, wi, alpha, interface_ratio(material, inside));
     }
     let metal = material.metallic;
@@ -1317,11 +2101,26 @@ fn bsdf_eval(material: Material, wo: vec3<f32>, wi: vec3<f32>, inside: bool) -> 
     let sheen = clamp(sheen_share(material), 0.0, 1.0);
     var total = vec3<f32>(0.0);
     if (metal > 0.0) {
-        total = total + ggx_eval(wo, wi, alpha, material.albedo) * (metal * transmittance);
-        total = total + multiple_scatter_eval(material.albedo, wo.z, wi.z, material.roughness) * (metal * transmittance);
+        if (material.anisotropy > 0.0) {
+            let alphas = anisotropic_alphas(alpha, material.anisotropy);
+            total = total + ggx_eval_anisotropic_metal(wo, wi, material.axis, alphas.x, alphas.y, material.albedo)
+                * (metal * transmittance);
+        } else {
+            total = total + ggx_eval(wo, wi, alpha, material.albedo) * (metal * transmittance);
+        }
+        total = total + multiple_scatter_eval(material.albedo, wo.z, wi.z, material.roughness, material.anisotropy)
+            * (metal * transmittance);
     }
     if (metal < 1.0) {
-        total = total + material.albedo * (nonmetal * after_spec * (1.0 - sheen) / PI);
+        let diffuse_share = nonmetal * after_spec * (1.0 - sheen);
+        let scatter_share = clamp(material.subsurface, 0.0, 1.0);
+        if (scatter_share <= 0.0) {
+            total = total + material.albedo * (diffuse_share / PI);
+        } else {
+            total = total + material.albedo * (diffuse_share * (1.0 - scatter_share) / PI);
+            let subsurface = subsurface_reflectance(material.albedo, material.absorption, material.subsurface_radius);
+            total = total + subsurface * (diffuse_share * scatter_share / PI);
+        }
         if (spec_share > 0.0) {
             total = total + ggx_eval_dielectric(wo, wi, alpha, material.ior) * material.specular * nonmetal;
         }
@@ -1333,7 +2132,14 @@ fn bsdf_eval(material: Material, wo: vec3<f32>, wi: vec3<f32>, inside: bool) -> 
     // The coat's own reflection, at its own width and with one Fresnel for the whole event.
     if (material.coat_weight > 0.0) {
         let reflectance = coat_reflectance_rgb(material, wo.z);
-        total = total + ggx_eval_constant(wo, wi, coat_alpha_of(material), reflectance);
+        if (material.coat_anisotropy > 0.0) {
+            let alphas = anisotropic_alphas(coat_alpha_of(material), material.coat_anisotropy);
+            total = total + ggx_eval_anisotropic_constant(
+                wo, wi, material.axis, alphas.x, alphas.y, reflectance,
+            );
+        } else {
+            total = total + ggx_eval_constant(wo, wi, coat_alpha_of(material), reflectance);
+        }
     }
     return total;
 }
@@ -1350,11 +2156,20 @@ fn bsdf_pdf(material: Material, wo: vec3<f32>, wi: vec3<f32>, inside: bool) -> f
     }
     let alpha = alpha_of(material);
     let probabilities = probabilities_of(material, wo, inside);
-    let cosine = (probabilities.diffuse + probabilities.completion + probabilities.sheen) * wi.z / PI;
-    // The dielectric lobe shares the base's roughness; the coat has its own width.
-    let density = (probabilities.specular + probabilities.dielectric) * ggx_pdf(wo, wi, alpha)
-        + probabilities.coat * ggx_pdf(wo, wi, coat_alpha_of(material))
-        + cosine;
+    let cosine = (probabilities.diffuse + probabilities.subsurface + probabilities.completion + probabilities.sheen)
+        * wi.z / PI;
+    var metal_pdf = (probabilities.specular + probabilities.dielectric) * ggx_pdf(wo, wi, alpha);
+    if (material.metallic > 0.0 && material.anisotropy > 0.0) {
+        let alphas = anisotropic_alphas(alpha, material.anisotropy);
+        metal_pdf = probabilities.specular * ggx_pdf_anisotropic(wo, wi, material.axis, alphas.x, alphas.y)
+            + probabilities.dielectric * ggx_pdf(wo, wi, alpha);
+    }
+    var coat_pdf = probabilities.coat * ggx_pdf(wo, wi, coat_alpha_of(material));
+    if (material.coat_anisotropy > 0.0) {
+        let alphas = anisotropic_alphas(coat_alpha_of(material), material.coat_anisotropy);
+        coat_pdf = probabilities.coat * ggx_pdf_anisotropic(wo, wi, material.axis, alphas.x, alphas.y);
+    }
+    let density = metal_pdf + coat_pdf + cosine;
     if (!(density > 0.0)) {
         return 0.0;
     }
@@ -1367,6 +2182,111 @@ fn sample_cosine(u: vec2<f32>) -> vec3<f32> {
     return safe_normalize(vec3<f32>(radius * cos(phi), radius * sin(phi), sqrt(max(0.0, 1.0 - u.x))));
 }
 
+fn sample_pane_dispersed(material: Material, wo: vec3<f32>, u: vec2<f32>, pick: f32, inside: bool) -> Scatter {
+    var scatter: Scatter;
+    scatter.valid = false;
+    scatter.direction = vec3<f32>(0.0);
+    scatter.weight = vec3<f32>(0.0);
+    scatter.pdf = 0.0;
+    scatter.transmitted = false;
+    scatter.channel = material.channel;
+    let alpha = alpha_of(material);
+    let probabilities = probabilities_of(material, wo, inside);
+    let reflected = pick < probabilities.specular;
+    var channel = material.channel;
+    var factor = 1.0;
+    if (channel >= 3u) {
+        var relative = 0.0;
+        if (reflected) {
+            relative = pick / max(probabilities.specular, 1.0e-9);
+        } else {
+            relative = (pick - probabilities.specular) / max(probabilities.transmitted, 1.0e-9);
+        }
+        channel = u32(clamp(floor(relative * 3.0), 0.0, 2.0));
+        factor = 3.0;
+    }
+    scatter.channel = channel;
+    let ratio = interface_ratio_channel(material, inside, channel);
+    if (reflected) {
+        let h = sample_visible_normal(wo, alpha, u);
+        let dot_oh = dot(wo, h);
+        if (dot_oh <= 0.0) {
+            return scatter;
+        }
+        let wi = h * (2.0 * dot_oh) - wo;
+        if (wi.z <= 0.0) {
+            return scatter;
+        }
+        let reflectance = fresnel_dielectric(clamp(dot_oh, 0.0, 1.0), ratio);
+        let keep = masking(wo.z, wi.z, alpha) * (1.0 + lambda_(wo.z, alpha));
+        let value = factor * reflectance * keep / max(probabilities.specular, 1.0e-9);
+        var weight = vec3<f32>(0.0);
+        if (channel == 0u) {
+            weight.x = value;
+        } else if (channel == 1u) {
+            weight.y = value;
+        } else {
+            weight.z = value;
+        }
+        scatter.valid = true;
+        scatter.direction = wi;
+        scatter.weight = weight;
+        scatter.pdf = probabilities.specular * ggx_pdf(wo, wi, alpha);
+        return scatter;
+    }
+    if (!(probabilities.transmitted > 0.0)) {
+        return scatter;
+    }
+    let transmission = material.transmission;
+    if (material.roughness <= 0.0) {
+        let wi = refract(wo, ratio);
+        let value = factor * transmission * ratio * ratio;
+        var weight = vec3<f32>(0.0);
+        if (channel == 0u) {
+            weight.x = value;
+        } else if (channel == 1u) {
+            weight.y = value;
+        } else {
+            weight.z = value;
+        }
+        scatter.valid = true;
+        scatter.direction = wi;
+        scatter.weight = weight;
+        scatter.pdf = max(probabilities.transmitted, 1.0e-9);
+        scatter.transmitted = true;
+        return scatter;
+    }
+    let h = sample_visible_normal(wo, alpha, u);
+    let cos_h = dot(wo, h);
+    if (cos_h <= 0.0) {
+        return scatter;
+    }
+    let wi = refract_about(wo, h, ratio);
+    if (dot(wi, wi) <= 0.0 || wi.z >= 0.0) {
+        return scatter;
+    }
+    let crossing = 1.0 - fresnel_dielectric(clamp(cos_h, 0.0, 1.0), ratio);
+    if (!(crossing > 0.0)) {
+        return scatter;
+    }
+    let keep = masking(wo.z, wi.z, alpha) * (1.0 + lambda_(wo.z, alpha));
+    let value = factor * transmission * crossing * ratio * ratio * keep / max(probabilities.transmitted, 1.0e-9);
+    var weight = vec3<f32>(0.0);
+    if (channel == 0u) {
+        weight.x = value;
+    } else if (channel == 1u) {
+        weight.y = value;
+    } else {
+        weight.z = value;
+    }
+    scatter.valid = true;
+    scatter.direction = wi;
+    scatter.weight = weight;
+    scatter.pdf = probabilities.transmitted * transmission_pdf(wo, wi, alpha, ratio);
+    scatter.transmitted = true;
+    return scatter;
+}
+
 fn sample_bsdf(material: Material, wo: vec3<f32>, u: vec2<f32>, pick: f32, inside: bool) -> Scatter {
     var scatter: Scatter;
     scatter.valid = false;
@@ -1374,12 +2294,16 @@ fn sample_bsdf(material: Material, wo: vec3<f32>, u: vec2<f32>, pick: f32, insid
     scatter.weight = vec3<f32>(0.0);
     scatter.pdf = 0.0;
     scatter.transmitted = false;
+    scatter.channel = material.channel;
     if (wo.z <= 0.0 || pick < 0.0 || pick >= 1.0) {
         return scatter;
     }
     let alpha = alpha_of(material);
     let probabilities = probabilities_of(material, wo, inside);
     if (is_pane(material)) {
+        if (material.dispersion > 0.0) {
+            return sample_pane_dispersed(material, wo, u, pick, inside);
+        }
         let ratio = interface_ratio(material, inside);
         if (pick < probabilities.specular) {
             let h = sample_visible_normal(wo, alpha, u);
@@ -1444,7 +2368,7 @@ fn sample_bsdf(material: Material, wo: vec3<f32>, u: vec2<f32>, pick: f32, insid
     // and only decides how often the lobe is drawn.
     var multiple = 0.0;
     if (metal > 0.0) {
-        multiple = multiple_scatter_probability(material.albedo, material.roughness);
+        multiple = multiple_scatter_probability(material.albedo, material.roughness, material.anisotropy);
     }
     let after_spec = max(1.0 - dielectric_specular(material), 1.0e-9);
     if (pick < probabilities.diffuse) {
@@ -1455,9 +2379,18 @@ fn sample_bsdf(material: Material, wo: vec3<f32>, u: vec2<f32>, pick: f32, insid
         scatter.pdf = probabilities.diffuse * wi.z / PI;
         return scatter;
     }
-    if (pick < probabilities.diffuse + probabilities.completion) {
+    let after_diffuse = probabilities.diffuse + probabilities.subsurface;
+    if (probabilities.subsurface > 0.0 && pick < after_diffuse) {
         let wi = sample_cosine(u);
-        let value = multiple_scatter_eval(material.albedo, wo.z, wi.z, material.roughness);
+        scatter.valid = true;
+        scatter.direction = wi;
+        scatter.weight = subsurface_reflectance(material.albedo, material.absorption, material.subsurface_radius);
+        scatter.pdf = probabilities.subsurface * wi.z / PI;
+        return scatter;
+    }
+    if (pick < after_diffuse + probabilities.completion) {
+        let wi = sample_cosine(u);
+        let value = multiple_scatter_eval(material.albedo, wo.z, wi.z, material.roughness, material.anisotropy);
         let share = metal * multiple;
         scatter.valid = true;
         scatter.direction = wi;
@@ -1465,7 +2398,7 @@ fn sample_bsdf(material: Material, wo: vec3<f32>, u: vec2<f32>, pick: f32, insid
         scatter.pdf = probabilities.completion * wi.z / PI;
         return scatter;
     }
-    if (pick < probabilities.diffuse + probabilities.completion + probabilities.sheen) {
+    if (pick < after_diffuse + probabilities.completion + probabilities.sheen) {
         let wi = sample_cosine(u);
         let weight = sheen_weight(material, wo.z) * sheen_weight(material, wi.z);
         scatter.valid = true;
@@ -1474,7 +2407,7 @@ fn sample_bsdf(material: Material, wo: vec3<f32>, u: vec2<f32>, pick: f32, insid
         scatter.pdf = probabilities.sheen * wi.z / PI;
         return scatter;
     }
-    if (pick < probabilities.diffuse + probabilities.completion + probabilities.sheen + probabilities.dielectric) {
+    if (pick < after_diffuse + probabilities.completion + probabilities.sheen + probabilities.dielectric) {
         let h = sample_visible_normal(wo, alpha, u);
         let dot_oh = dot(wo, h);
         if (dot_oh <= 0.0) {
@@ -1493,7 +2426,7 @@ fn sample_bsdf(material: Material, wo: vec3<f32>, u: vec2<f32>, pick: f32, insid
         scatter.pdf = probabilities.dielectric * ggx_pdf(wo, wi, alpha);
         return scatter;
     }
-    let coat_turn = probabilities.diffuse
+    let coat_turn = after_diffuse
         + probabilities.completion
         + probabilities.sheen
         + probabilities.dielectric
@@ -1502,7 +2435,11 @@ fn sample_bsdf(material: Material, wo: vec3<f32>, u: vec2<f32>, pick: f32, insid
         // The layer's own reflection, at its own width: the same visible-normal draw and the same
         // masking the conductor uses, weighted by the layer's Fresnel and the share it covers.
         let coat_alpha = coat_alpha_of(material);
-        let h = sample_visible_normal(wo, coat_alpha, u);
+        var h = sample_visible_normal(wo, coat_alpha, u);
+        if (material.coat_anisotropy > 0.0) {
+            let alphas = anisotropic_alphas(coat_alpha, material.coat_anisotropy);
+            h = sample_visible_normal_anisotropic(wo, material.axis, alphas.x, alphas.y, u);
+        }
         let dot_oh = dot(wo, h);
         if (dot_oh <= 0.0) {
             return scatter;
@@ -1511,12 +2448,38 @@ fn sample_bsdf(material: Material, wo: vec3<f32>, u: vec2<f32>, pick: f32, insid
         if (wi.z <= 0.0) {
             return scatter;
         }
-        let keep = masking(wo.z, wi.z, coat_alpha) * (1.0 + lambda_(wo.z, coat_alpha));
+        var keep = masking(wo.z, wi.z, coat_alpha) * (1.0 + lambda_(wo.z, coat_alpha));
+        var pdf = probabilities.coat * ggx_pdf(wo, wi, coat_alpha);
+        if (material.coat_anisotropy > 0.0) {
+            let alphas = anisotropic_alphas(coat_alpha, material.coat_anisotropy);
+            keep = anisotropic_keep(wo, wi, material.axis, alphas.x, alphas.y);
+            pdf = probabilities.coat * ggx_pdf_anisotropic(wo, wi, material.axis, alphas.x, alphas.y);
+        }
         let reflectance = coat_reflectance_rgb(material, wo.z);
         scatter.valid = true;
         scatter.direction = wi;
         scatter.weight = reflectance * (keep / max(probabilities.coat, 1.0e-9));
-        scatter.pdf = probabilities.coat * ggx_pdf(wo, wi, coat_alpha);
+        scatter.pdf = pdf;
+        return scatter;
+    }
+    if (material.anisotropy > 0.0) {
+        let alphas = anisotropic_alphas(alpha, material.anisotropy);
+        let h = sample_visible_normal_anisotropic(wo, material.axis, alphas.x, alphas.y, u);
+        let dot_oh = dot(wo, h);
+        if (dot_oh <= 0.0) {
+            return scatter;
+        }
+        let wi = h * (2.0 * dot_oh) - wo;
+        if (wi.z <= 0.0) {
+            return scatter;
+        }
+        let fresnel = fresnel_schlick(clamp(dot_oh, 0.0, 1.0), material.albedo);
+        let keep = anisotropic_keep(wo, wi, material.axis, alphas.x, alphas.y);
+        let base = metal * (1.0 - multiple);
+        scatter.valid = true;
+        scatter.direction = wi;
+        scatter.weight = fresnel * (keep * metal / max(base, 1.0e-9));
+        scatter.pdf = probabilities.specular * ggx_pdf_anisotropic(wo, wi, material.axis, alphas.x, alphas.y);
         return scatter;
     }
     let h = sample_visible_normal(wo, alpha, u);
@@ -1863,41 +2826,49 @@ fn environment_light(
     env_pick: vec2<f32>,
     env_uv: vec2<f32>,
     inside: bool,
+    geometric: vec3<f32>,
+    hit_distance: f32,
 ) -> vec3<f32> {
     var result = vec3<f32>(0.0);
-    let origin = position + frame.normal * SURFACE_BIAS;
+    let absorption = medium_absorption(material, inside);
     if (camera.sky_zenith.w > 0.5) {
         // The sky's sun is a delta emitter, traced at every vertex with no share to divide by.
         let to_sun = safe_normalize(camera.sky_sun.xyz);
         if (dot(to_sun, to_sun) > 0.5) {
             let local = to_local(frame, to_sun);
-            if (local.z > 0.0 && !occluded(origin, to_sun, 1.0e7)) {
+            if (local.z > 0.0) {
+                let origin = position + surface_offset(geometric, hit_distance);
+                let through = visibility(origin, to_sun, 1.0e7, inside, absorption);
                 let value = bsdf_eval(material, wo, local, inside);
-                result = result + value * local.z * camera.sky_sun_irradiance.xyz;
+                result = result + value * through * local.z * spectral_colour(camera.sky_sun_irradiance.xyz);
             }
         }
         // The sky dome: a cosine-weighted direction around the shading normal.
         let local_dir = sample_cosine(env_uv);
         if (local_dir.z > 0.0) {
             let direction = to_world(frame, local_dir);
-            let radiance = sky_dome_radiance(direction);
+            let radiance = spectral_colour(sky_dome_radiance(direction));
             let pdf = local_dir.z / PI;
-            if (pdf > 0.0 && !occluded(origin, direction, 1.0e7)) {
+            if (pdf > 0.0) {
+                let origin = position + surface_offset(geometric, hit_distance);
+                let through = visibility(origin, direction, 1.0e7, inside, absorption);
                 let value = bsdf_eval(material, wo, local_dir, inside);
                 let bsdf_density = bsdf_pdf(material, wo, local_dir, inside);
                 let mis = select(balance(pdf, bsdf_density), 1.0, direct_only(material));
-                result = result + value * local_dir.z * radiance * (mis / pdf);
+                result = result + value * through * local_dir.z * radiance * (mis / pdf);
             }
         }
     } else if (camera.environment_map.z > 0.5) {
         let sample = sample_environment_map(env_pick, env_uv);
         if (sample.valid && sample.pdf > 0.0) {
             let local = to_local(frame, sample.direction);
-            if (local.z > 0.0 && !occluded(origin, sample.direction, 1.0e7)) {
+            if (local.z > 0.0) {
+                let origin = position + surface_offset(geometric, hit_distance);
+                let through = visibility(origin, sample.direction, 1.0e7, inside, absorption);
                 let value = bsdf_eval(material, wo, local, inside);
                 let bsdf_density = bsdf_pdf(material, wo, local, inside);
                 let mis = select(balance(sample.pdf, bsdf_density), 1.0, direct_only(material));
-                result = result + value * local.z * sample.radiance * (mis / sample.pdf);
+                result = result + value * through * local.z * spectral_colour(sample.radiance) * (mis / sample.pdf);
             }
         }
     }
@@ -2071,34 +3042,144 @@ fn trace_area(ray: Ray, t_max: f32) -> i32 {
 }
 
 // ---------------------------------------------------------------------------------------------------
-// The portals: an aperture in an occluder between a rectangular light and the room (Y24).
+// The portals: an aperture in an occluder between a rectangular light and the room (Y24, Y42).
 // ---------------------------------------------------------------------------------------------------
+
+// One triangle of a portal's aperture in the shared scene-data buffer: its three world vertices
+// and the cumulative area of the aperture up to and including it, ten words in all (Y42).
+const PORTAL_TRIANGLE_WORDS: u32 = 10u;
+const PORTAL_CDF_OFFSET: u32 = 9u;
+
+struct PortalTri {
+    a: vec3<f32>,
+    b: vec3<f32>,
+    c: vec3<f32>,
+};
 
 fn portal_has(index: u32) -> bool {
     return index < MAX_AREA_LIGHTS && (camera.portal_mask.x & (1u << index)) != 0u;
 }
 
-fn portal_normal(index: u32) -> vec3<f32> {
-    return safe_normalize(cross(camera.portal_half_height[index].xyz, camera.portal_half_width[index].xyz));
+fn portal_f32(word: u32) -> f32 {
+    return bitcast<f32>(decor_data[word]);
+}
+
+fn portal_count(index: u32) -> u32 {
+    if (!portal_has(index)) {
+        return 0u;
+    }
+    return camera.portal_table[index].y;
 }
 
 fn portal_area(index: u32) -> f32 {
-    return 4.0 * length(cross(camera.portal_half_width[index].xyz, camera.portal_half_height[index].xyz));
+    if (!portal_has(index)) {
+        return 0.0;
+    }
+    let area = bitcast<f32>(camera.portal_table[index].z);
+    if (!(area > 0.0)) {
+        return 0.0;
+    }
+    return area;
 }
 
-// One point of the opening, uniform over its area.
-fn portal_point(index: u32, u: vec2<f32>) -> vec3<f32> {
-    let across = camera.portal_half_width[index].xyz * (2.0 * u.x - 1.0);
-    let down = camera.portal_half_height[index].xyz * (2.0 * u.y - 1.0);
-    return camera.portal_origin[index].xyz + across + down;
+fn portal_triangle(base: u32, tri: u32) -> PortalTri {
+    let off = base + tri * PORTAL_TRIANGLE_WORDS;
+    let a = vec3<f32>(portal_f32(off), portal_f32(off + 1u), portal_f32(off + 2u));
+    let b = vec3<f32>(portal_f32(off + 3u), portal_f32(off + 4u), portal_f32(off + 5u));
+    let c = vec3<f32>(portal_f32(off + 6u), portal_f32(off + 7u), portal_f32(off + 8u));
+    return PortalTri(a, b, c);
+}
+
+fn portal_normal(index: u32) -> vec3<f32> {
+    let count = portal_count(index);
+    if (count == 0u) {
+        return vec3<f32>(0.0, 0.0, 1.0);
+    }
+    let tri = portal_triangle(camera.portal_table[index].x, 0u);
+    return safe_normalize(cross(tri.b - tri.a, tri.c - tri.a));
+}
+
+fn portal_plane_point(index: u32) -> vec3<f32> {
+    return portal_triangle(camera.portal_table[index].x, 0u).a;
+}
+
+// One point of the aperture, uniform over its area: `pick` binary-searches the cumulative area table
+// for a triangle and `u` is the barycentric pair inside it (Y42).
+fn portal_point(index: u32, pick: f32, u: vec2<f32>) -> vec3<f32> {
+    let count = portal_count(index);
+    let area = portal_area(index);
+    if (count == 0u || !(area > 0.0)) {
+        return vec3<f32>(0.0);
+    }
+    let base = camera.portal_table[index].x;
+    let goal = clamp(pick, 0.0, 1.0) * area;
+    var lo = 0u;
+    var hi = count - 1u;
+    loop {
+        if (lo >= hi) {
+            break;
+        }
+        let mid = lo + (hi - lo) / 2u;
+        let cumulative = portal_f32(base + mid * PORTAL_TRIANGLE_WORDS + PORTAL_CDF_OFFSET);
+        if (cumulative > goal) {
+            hi = mid;
+        } else {
+            lo = mid + 1u;
+        }
+    }
+    let tri = portal_triangle(base, lo);
+    let root = sqrt(clamp(u.x, 0.0, 1.0));
+    let b0 = 1.0 - root;
+    let b1 = root * u.y;
+    let b2 = 1.0 - b0 - b1;
+    return tri.a * b0 + tri.b * b1 + tri.c * b2;
+}
+
+fn portal_triangle_contains(tri: PortalTri, point: vec3<f32>) -> bool {
+    let e0 = tri.b - tri.a;
+    let e1 = tri.c - tri.a;
+    let v = point - tri.a;
+    let d00 = dot(e0, e0);
+    let d01 = dot(e0, e1);
+    let d11 = dot(e1, e1);
+    let denominator = d00 * d11 - d01 * d01;
+    if (abs(denominator) <= 1.0e-12) {
+        return false;
+    }
+    let d20 = dot(v, e0);
+    let d21 = dot(v, e1);
+    let beta = (d11 * d20 - d01 * d21) / denominator;
+    let gamma = (d00 * d21 - d01 * d20) / denominator;
+    let alpha = 1.0 - beta - gamma;
+    let epsilon = -1.0e-4;
+    return alpha >= epsilon && beta >= epsilon && gamma >= epsilon;
+}
+
+fn portal_contains(index: u32, point: vec3<f32>) -> bool {
+    let count = portal_count(index);
+    if (count == 0u) {
+        return false;
+    }
+    let base = camera.portal_table[index].x;
+    for (var tri = 0u; tri < count; tri = tri + 1u) {
+        if (portal_triangle_contains(portal_triangle(base, tri), point)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 // The solid-angle density the portal strategy gives the direction from `seen_from` to `point`: the
-// portal point is uniform over the opening and converted through the geometry, exactly as the
-// rectangle's own `area_pdf` is. It is zero for a direction that misses the opening or meets the
-// light before it, so a BSDF ray outside the aperture is never charged to the portal.
+// portal point is uniform over the aperture's area and converted through the geometry, exactly as the
+// rectangle's own `area_pdf` is. It is zero for a direction that misses the aperture mesh or meets the
+// light before it, so a BSDF ray outside the opening is never charged to the portal.
 fn portal_pdf(index: u32, point: vec3<f32>, seen_from: vec3<f32>) -> f32 {
     if (!portal_has(index)) {
+        return 0.0;
+    }
+    let count = portal_count(index);
+    let area = portal_area(index);
+    if (count == 0u || !(area > 0.0)) {
         return 0.0;
     }
     let to_point = point - seen_from;
@@ -2113,29 +3194,24 @@ fn portal_pdf(index: u32, point: vec3<f32>, seen_from: vec3<f32>) -> f32 {
     if (abs(denominator) <= 1.0e-9) {
         return 0.0;
     }
-    let t = dot(camera.portal_origin[index].xyz - seen_from, normal) / denominator;
+    let plane_point = portal_plane_point(index);
+    let t = dot(plane_point - seen_from, normal) / denominator;
     if (!(t > 0.0) || !(t < distance)) {
         return 0.0;
     }
     let hit = seen_from + direction * t;
-    let local = hit - camera.portal_origin[index].xyz;
-    let across = camera.portal_half_width[index].xyz;
-    let down = camera.portal_half_height[index].xyz;
-    let a = dot(local, across) / max(dot(across, across), 1.0e-9);
-    let b = dot(local, down) / max(dot(down, down), 1.0e-9);
-    if (abs(a) > 1.0 || abs(b) > 1.0) {
+    if (!portal_contains(index, hit)) {
         return 0.0;
     }
-    let area = portal_area(index);
     let cosine = abs(denominator);
-    if (!(area > 0.0) || !(cosine > 1.0e-6)) {
+    if (!(cosine > 1.0e-6)) {
         return 0.0;
     }
     return t * t / (area * cosine);
 }
 
-// One portal sample: a point on the opening, the ray through it to the light's plane, and the
-// contribution of the light it meets. It is rejected when the light is not behind the opening or
+// One portal sample: a point on the aperture, the ray through it to the light's plane, and the
+// contribution of the light it meets. It is rejected when the light is not behind the aperture or
 // the ray leaves the light's face; the three strategies share the path with the power heuristic
 // against the rectangle's own area sample and the surface's BSDF sample.
 fn portal_light(
@@ -2145,10 +3221,13 @@ fn portal_light(
     position: vec3<f32>,
     picked: u32,
     share: f32,
+    portal_pick: f32,
     portal_uv: vec2<f32>,
     inside: bool,
+    geometric: vec3<f32>,
+    hit_distance: f32,
 ) -> vec3<f32> {
-    let point = portal_point(picked, portal_uv);
+    let point = portal_point(picked, portal_pick, portal_uv);
     let to_portal = point - position;
     let distance_squared = dot(to_portal, to_portal);
     if (!(distance_squared > 0.0)) {
@@ -2188,17 +3267,22 @@ fn portal_light(
     if (!(portal_density > 0.0)) {
         return vec3<f32>(0.0);
     }
-    let origin = position + frame.normal * SURFACE_BIAS;
-    if (occluded(origin, direction, t - SURFACE_BIAS)) {
+    let offset = surface_offset(geometric, hit_distance);
+    let origin = position + offset;
+    let reach = surface_reach(t, offset, direction);
+    let through = visibility(origin, direction, reach, inside, medium_absorption(material, inside));
+    if (!(through.r > 0.0 || through.g > 0.0 || through.b > 0.0)) {
         return vec3<f32>(0.0);
     }
     let value = bsdf_eval(material, wo, local, inside);
     let light_pdf = share * portal_density;
     let area_density = share * area_pdf(picked, hit, position);
     let bsdf_density = bsdf_pdf(material, wo, local, inside);
+    // The shadow ray crosses a pane now, so the rectangle and portal strategies can find the same
+    // light the BSDF sample finds; their densities belong in this vertex's weight.
     let mis = select(power_three(light_pdf, area_density, bsdf_density), 1.0, direct_only(material));
     let ies = area_ies_weight(picked, -direction);
-    return value * local.z * camera.area_radiance[picked].rgb * LIGHT_EXPOSURE * ies * (mis / light_pdf);
+    return value * local.z * spectral_colour(camera.area_radiance[picked].rgb) * LIGHT_EXPOSURE * ies * through * (mis / light_pdf);
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -2211,19 +3295,23 @@ fn emitter_count() -> u32 {
 }
 
 fn emitter_face(slot: u32) -> u32 {
-    return emitters[slot].x;
+    return emitters[slot * 2u].x;
+}
+
+fn emitter_instance(slot: u32) -> u32 {
+    return emitters[slot * 2u + 1u].x;
 }
 
 fn emitter_probability(slot: u32) -> f32 {
-    return bitcast<f32>(emitters[slot].y);
+    return bitcast<f32>(emitters[slot * 2u].y);
 }
 
 fn emitter_alias(slot: u32) -> u32 {
-    return emitters[slot].z;
+    return emitters[slot * 2u].z;
 }
 
 fn emitter_share(slot: u32) -> f32 {
-    return bitcast<f32>(emitters[slot].w);
+    return bitcast<f32>(emitters[slot * 2u].w);
 }
 
 // The same alias draw the point lights and rectangles use, over the emitting faces' power.
@@ -2293,6 +3381,9 @@ fn emitted_radiance(face: Face, point: vec3<f32>, to_viewer: vec3<f32>, distance
     if (face.emitter.x > 0u) {
         radiance = radiance * decor_sample(face.emitter.x - 1u, decor_uv(face, point));
     }
+    if (spectral_on()) {
+        radiance = vec3<f32>(spectral_scalar(radiance));
+    }
     return radiance;
 }
 
@@ -2331,6 +3422,8 @@ fn emitter_light(
     pick: vec2<f32>,
     corners: vec2<f32>,
     inside: bool,
+    geometric: vec3<f32>,
+    hit_distance: f32,
 ) -> vec3<f32> {
     let slot = pick_emitter(pick);
     if (slot == NO_LIGHT || slot > emitter_count()) {
@@ -2340,7 +3433,7 @@ fn emitter_light(
     if (!(share > 0.0)) {
         return vec3<f32>(0.0);
     }
-    let face = faces[emitter_face(slot)];
+    let face = world_face(emitter_face(slot), emitter_instance(slot));
     if (!(face_area(face) > 0.0)) {
         return vec3<f32>(0.0);
     }
@@ -2367,14 +3460,15 @@ fn emitter_light(
     // The shadow ray runs to a point a hair in front of the sampled one: the emitter itself is in
     // the tree, and a ray to a point on its face would meet that face at the ray's own far end
     // whenever the sampled point sits off the receiver's normal.
-    let origin = position + frame.normal * SURFACE_BIAS;
+    let origin = position + surface_offset(geometric, hit_distance);
     let near_point = light_point - direction * SURFACE_BIAS;
     let shadow = near_point - origin;
     let shadow_distance = length(shadow);
     if (!(shadow_distance > 0.0)) {
         return vec3<f32>(0.0);
     }
-    if (occluded(origin, shadow / shadow_distance, shadow_distance - 0.01)) {
+    let through = visibility(origin, shadow / shadow_distance, shadow_distance - 0.01, inside, medium_absorption(material, inside));
+    if (!(through.r > 0.0 || through.g > 0.0 || through.b > 0.0)) {
         return vec3<f32>(0.0);
     }
     let value = bsdf_eval(material, wo, local, inside);
@@ -2383,7 +3477,7 @@ fn emitter_light(
         return vec3<f32>(0.0);
     }
     let mis = select(balance(pdf, bsdf_pdf(material, wo, local, inside)), 1.0, direct_only(material));
-    return value * local.z * emitted * (mis / pdf);
+    return value * local.z * emitted * through * (mis / pdf);
 }
 
 // The five parts of one vertex's direct light (Y27), kept apart so the light-mix path can tag
@@ -2407,7 +3501,9 @@ fn mix_add(mix: ptr<function, array<vec3<f32>, MIX_CHANNELS>>, channel: u32, val
 
 // The direct light one vertex receives from the key light, one point light drawn by emitted power,
 // one rectangle drawn by emitted power and sampled by solid angle, and one emitting face drawn by
-// emitted power.
+// emitted power. `skip_light_samples` keeps the key light, the emitting faces and the environment
+// and leaves the point and rectangular draws out: a reservoir vertex estimates those itself (Y29),
+// and the draws above are still taken so the sampler's sequence is the same either way.
 fn direct_light(
     material: Material,
     frame: Frame,
@@ -2416,12 +3512,16 @@ fn direct_light(
     u: vec2<f32>,
     pick: vec2<f32>,
     across_down: vec2<f32>,
+    portal_pick: f32,
     portal_uv: vec2<f32>,
     emitter_pick: vec2<f32>,
     emitter_corners: vec2<f32>,
     env_pick: vec2<f32>,
     env_uv: vec2<f32>,
     inside: bool,
+    skip_light_samples: bool,
+    geometric: vec3<f32>,
+    hit_distance: f32,
 ) -> DirectLight {
     var key_term = vec3<f32>(0.0);
     // The sun: a delta emitter, traced at every vertex, with no share to divide by.
@@ -2429,46 +3529,66 @@ fn direct_light(
         let local = to_local(frame, camera.key_direction.xyz);
         if (local.z > 0.0) {
             let value = bsdf_eval(material, wo, local, inside);
-            let origin = position + frame.normal * SURFACE_BIAS;
-            if (!occluded(origin, camera.key_direction.xyz, 1.0e7)) {
-                key_term = value * local.z * camera.key.xyz;
-            }
+            let origin = position + surface_offset(geometric, hit_distance);
+            let through = visibility(origin, camera.key_direction.xyz, 1.0e7, inside, medium_absorption(material, inside));
+            key_term = value * through * local.z * spectral_colour(camera.key.xyz);
         }
     }
     var point_term = vec3<f32>(0.0);
     // One point light, drawn by emitted power. Every way out of this block is a *continue*, not a
     // return: the rectangles below are a second strategy and must run whatever the draw landed on.
-    let picked = pick_point_light(u);
-    if (picked != NO_LIGHT && picked < camera.counts.w) {
-        let share = point_share(picked);
-        let to_light = camera.point_position[picked].xyz - position;
-        let distance_squared = dot(to_light, to_light);
-        if (share > 0.0 && distance_squared > 0.0) {
-            let distance = sqrt(distance_squared);
-            let direction = to_light / distance;
-            let local = to_local(frame, direction);
-            let origin = position + frame.normal * SURFACE_BIAS;
-            if (local.z > 0.0 && !occluded(origin, direction, distance - SURFACE_BIAS)) {
-                let value = bsdf_eval(material, wo, local, inside);
-                // A point light's radiant power is watts: the irradiance it gives a surface is
-                // `power / (4 PI d^2)`, and it is never cut off at a range (ADR 0039).
-                // The distance is in millimetres and the power in watts over square metres: the
-                // exposure converts one square metre to a million square millimetres and brings the
-                // key light and the lamps to one scale (`scene::LIGHT_EXPOSURE`).
-                let irradiance = LIGHT_EXPOSURE * camera.point_colour[picked].a * 1.0e6
-                    / (4.0 * PI * distance_squared);
-                let ies = point_ies_weight(picked, -direction);
-                let mis = balance(1.0 / share, 0.0);
-                point_term = value * local.z * camera.point_colour[picked].rgb * irradiance * ies * (mis / share);
+    if (!skip_light_samples) {
+        let picked = pick_point_light(u);
+        if (picked != NO_LIGHT && picked < camera.counts.w) {
+            let share = point_share(picked);
+            let to_light = camera.point_position[picked].xyz - position;
+            let distance_squared = dot(to_light, to_light);
+            if (share > 0.0 && distance_squared > 0.0) {
+                let distance = sqrt(distance_squared);
+                let direction = to_light / distance;
+                let local = to_local(frame, direction);
+                if (local.z > 0.0) {
+                    let offset = surface_offset(geometric, hit_distance);
+                    let origin = position + offset;
+                    let reach = surface_reach(distance, offset, direction);
+                    let through = visibility(origin, direction, reach, inside, medium_absorption(material, inside));
+                    let value = bsdf_eval(material, wo, local, inside);
+                    // A point light's radiant power is watts: the irradiance it gives a surface is
+                    // `power / (4 PI d^2)`, and it is never cut off at a range (ADR 0039).
+                    // The distance is in millimetres and the power in watts over square metres: the
+                    // exposure converts one square metre to a million square millimetres and brings the
+                    // key light and the lamps to one scale (`scene::LIGHT_EXPOSURE`).
+                    let irradiance = LIGHT_EXPOSURE * camera.point_colour[picked].a * 1.0e6
+                        / (4.0 * PI * distance_squared);
+                    let ies = point_ies_weight(picked, -direction);
+                    let mis = balance(1.0 / share, 0.0);
+                    point_term = value * through * local.z * spectral_colour(camera.point_colour[picked].rgb) * irradiance * ies * (mis / share);
+                }
             }
         }
+    }
+    var area_term = vec3<f32>(0.0);
+    if (!skip_light_samples) {
+        area_term = area_light(
+            material,
+            frame,
+            wo,
+            position,
+            pick,
+            across_down,
+            portal_pick,
+            portal_uv,
+            inside,
+            geometric,
+            hit_distance,
+        );
     }
     return DirectLight(
         key_term,
         point_term,
-        area_light(material, frame, wo, position, pick, across_down, portal_uv, inside),
-        emitter_light(material, frame, wo, position, emitter_pick, emitter_corners, inside),
-        environment_light(material, frame, wo, position, env_pick, env_uv, inside),
+        area_term,
+        emitter_light(material, frame, wo, position, emitter_pick, emitter_corners, inside, geometric, hit_distance),
+        environment_light(material, frame, wo, position, env_pick, env_uv, inside, geometric, hit_distance),
     );
 }
 
@@ -2482,8 +3602,11 @@ fn area_light(
     position: vec3<f32>,
     pick: vec2<f32>,
     across_down: vec2<f32>,
+    portal_pick: f32,
     portal_uv: vec2<f32>,
     inside: bool,
+    geometric: vec3<f32>,
+    hit_distance: f32,
 ) -> vec3<f32> {
     let picked = pick_area_light(pick);
     if (picked == NO_LIGHT || picked >= min(camera.area_count.x, MAX_AREA_LIGHTS)) {
@@ -2498,7 +3621,19 @@ fn area_light(
     // draw or the portal estimator would be biased by the wall's acceptance (Y24).
     var portal_part = vec3<f32>(0.0);
     if (portal_has(picked)) {
-        portal_part = portal_light(material, frame, wo, position, picked, share, portal_uv, inside);
+        portal_part = portal_light(
+            material,
+            frame,
+            wo,
+            position,
+            picked,
+            share,
+            portal_pick,
+            portal_uv,
+            inside,
+            geometric,
+            hit_distance,
+        );
     }
     let point = area_point(picked, across_down);
     let to_light = point - position;
@@ -2520,8 +3655,11 @@ fn area_light(
     if (!(density > 0.0)) {
         return portal_part;
     }
-    let origin = position + frame.normal * SURFACE_BIAS;
-    if (occluded(origin, direction, distance - SURFACE_BIAS)) {
+    let offset = surface_offset(geometric, hit_distance);
+    let origin = position + offset;
+    let reach = surface_reach(distance, offset, direction);
+    let through = visibility(origin, direction, reach, inside, medium_absorption(material, inside));
+    if (!(through.r > 0.0 || through.g > 0.0 || through.b > 0.0)) {
         return portal_part;
     }
     let value = bsdf_eval(material, wo, local, inside);
@@ -2529,14 +3667,14 @@ fn area_light(
     let pdf = share * density;
     if (!portal_has(picked)) {
         let mis = select(balance(pdf, bsdf_pdf(material, wo, local, inside)), 1.0, direct_only(material));
-        return value * local.z * camera.area_radiance[picked].rgb * LIGHT_EXPOSURE * ies * (mis / pdf);
+        return value * local.z * spectral_colour(camera.area_radiance[picked].rgb) * LIGHT_EXPOSURE * ies * through * (mis / pdf);
     }
     // A light with a portal keeps this area sample and adds the portal sample beside it, both
     // sharing one path with the BSDF sample by the three-way power heuristic (Y24).
     let bsdf_density = bsdf_pdf(material, wo, local, inside);
     let portal_density = share * portal_pdf(picked, point, position);
     let mis = select(power_three(pdf, portal_density, bsdf_density), 1.0, direct_only(material));
-    let area_part = value * local.z * camera.area_radiance[picked].rgb * LIGHT_EXPOSURE * ies * (mis / pdf);
+    let area_part = value * local.z * spectral_colour(camera.area_radiance[picked].rgb) * LIGHT_EXPOSURE * ies * through * (mis / pdf);
     return area_part + portal_part;
 }
 
@@ -2616,8 +3754,12 @@ fn luminance_of(colour: vec3<f32>) -> f32 {
 }
 
 // Whether a pixel has taken enough samples and has a small enough error to stop being traced:
-// `crate::denoise::retires`, whose threshold arrives in `camera.denoise`.
+// `crate::denoise::retires`, whose wider bound arrives in `camera.denoise.w`. The switch-off run
+// (`camera.strip.z == 0u`, `--no-retire`, Y39) never retires a pixel before the last sample.
 fn retires(pixel: u32) -> bool {
+    if (camera.strip.z == 0u) {
+        return false;
+    }
     let count = pixels[pixel].sum.w;
     if (count < camera.denoise.x) {
         return false;
@@ -2636,11 +3778,50 @@ fn retires(pixel: u32) -> bool {
     return width / light < camera.denoise.w;
 }
 
-// What the primary ray meets, as the filter reads it: the surface's albedo, the normal facing the ray
-// and the distance. One ray, from the pixel's centre, and the same three answers the path's first
-// bounce would give — a light's face, a body, or the studio (Y4, Y6).
+// A stable id of the face's material (Y41): the finish, coat, decor pictures, relief and optics
+// that `material_of` reads. Two neighbouring pixels belong to one material only when the same id
+// comes back; the albedo and geometry stops stay beside it.
+fn mix_material(current: u32, value: u32) -> u32 {
+    return hash(current ^ (value + 0x9e3779b9u + (current << 6u) + (current >> 2u)));
+}
+
+fn material_id_of(face: Face) -> u32 {
+    var id = 0x811c9dc5u;
+    id = mix_material(id, bitcast<u32>(face.finish.x));
+    id = mix_material(id, bitcast<u32>(face.finish.y));
+    id = mix_material(id, bitcast<u32>(face.finish.z));
+    id = mix_material(id, bitcast<u32>(face.finish.w));
+    id = mix_material(id, bitcast<u32>(face.colour.w));
+    id = mix_material(id, bitcast<u32>(face.tint.x));
+    id = mix_material(id, bitcast<u32>(face.tint.y));
+    id = mix_material(id, bitcast<u32>(face.tint.z));
+    id = mix_material(id, bitcast<u32>(face.tint.w));
+    id = mix_material(id, bitcast<u32>(face.uv_b.z));
+    id = mix_material(id, bitcast<u32>(face.uv_b.w));
+    id = mix_material(id, face.decor.x);
+    id = mix_material(id, face.decor.y);
+    id = mix_material(id, face.decor.z);
+    id = mix_material(id, face.decor.w);
+    id = mix_material(id, bitcast<u32>(face.sheen.x));
+    id = mix_material(id, bitcast<u32>(face.sheen.y));
+    id = mix_material(id, bitcast<u32>(face.sheen.z));
+    id = mix_material(id, bitcast<u32>(face.sheen.w));
+    id = mix_material(id, bitcast<u32>(face.sheen_tint.w));
+    id = mix_material(id, bitcast<u32>(face.coat_tint.w));
+    id = mix_material(id, bitcast<u32>(face.optics.x));
+    id = mix_material(id, bitcast<u32>(face.optics.y));
+    id = mix_material(id, bitcast<u32>(face.optics.z));
+    id = mix_material(id, bitcast<u32>(face.optics.w));
+    id = mix_material(id, bitcast<u32>(face.emboss_uv_b.w));
+    return select(id, 1u, id == 0u);
+}
+
+// What the primary ray meets, as the filter reads it: the surface's albedo, shading and geometric
+// normals, distance, roughness, material and shadow visibility. One ray, from the pixel's centre, and
+// the same answers the path's first bounce would give — a light's face, a body, or the studio (Y4,
+// Y6, Y41).
 fn write_guide(pixel: u32, guide_ray: Ray) {
-    let hit = trace(guide_ray, FAR_AWAY);
+    let hit = trace(guide_ray, FAR_AWAY, false);
     let face_of_light = trace_area(guide_ray, select(FAR_AWAY, hit.t, hit.t > 0.0));
     if (face_of_light >= 0) {
         let index = u32(face_of_light);
@@ -2649,18 +3830,25 @@ fn write_guide(pixel: u32, guide_ray: Ray) {
         // The guide faces the ray, exactly as a body's hit normal does, so the filter compares two
         // normals written the same way. A back face never reaches here: it is not a surface.
         pixels[pixel].albedo = vec4<f32>(camera.area_radiance[index].rgb, distance);
-        pixels[pixel].normal = vec4<f32>(-normal, 0.0);
+        pixels[pixel].normal = vec4<f32>(-normal, 1.0);
+        pixels[pixel].geometric = vec4<f32>(-normal, 0.0);
+        pixels[pixel].material = vec4<u32>(4294967294u, 0u, 0u, 0u);
         return;
     }
     if (hit.t > 0.0) {
         let point = guide_ray.origin + guide_ray.direction * hit.t;
-        let material = material_of(faces[hit.face], point);
+        let face = hit_face(hit);
+        let material = material_of(face, point);
         pixels[pixel].albedo = vec4<f32>(material.albedo, hit.t);
-        pixels[pixel].normal = vec4<f32>(hit.normal, 0.0);
+        pixels[pixel].normal = vec4<f32>(hit.normal, material.roughness);
+        pixels[pixel].geometric = vec4<f32>(hit.geometric, 0.0);
+        pixels[pixel].material = vec4<u32>(material_id_of(face), 0u, 0u, 0u);
         return;
     }
     pixels[pixel].albedo = vec4<f32>(camera.environment.xyz, FAR_AWAY);
-    pixels[pixel].normal = vec4<f32>(-guide_ray.direction, 0.0);
+    pixels[pixel].normal = vec4<f32>(-guide_ray.direction, 1.0);
+    pixels[pixel].geometric = vec4<f32>(-guide_ray.direction, 0.0);
+    pixels[pixel].material = vec4<u32>(1u, 0u, 0u, 0u);
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -2691,50 +3879,171 @@ fn diffuse_radiance_factor(material: Material, cos_o: f32) -> vec3<f32> {
     let nonmetal = (1.0 - metal) * transmittance;
     let spec_share = dielectric_specular(material);
     let sheen = clamp(sheen_share(material), 0.0, 1.0);
-    return material.albedo * (nonmetal * (1.0 - spec_share) * (1.0 - sheen) / PI);
+    let diffuse_share = nonmetal * (1.0 - spec_share) * (1.0 - sheen);
+    let scatter_share = clamp(material.subsurface, 0.0, 1.0);
+    if (scatter_share <= 0.0) {
+        return material.albedo * (diffuse_share / PI);
+    }
+    let subsurface = subsurface_reflectance(material.albedo, material.absorption, material.subsurface_radius);
+    return (material.albedo * (1.0 - scatter_share) + subsurface * scatter_share) * (diffuse_share / PI);
 }
 
-// One cell's index in the grid, or NO_LIGHT when the map is inactive. A position on the frame's
-// boundary is clamped to the edge cell: a hit has a few ULPs of float error around a plane, and a
-// surface sitting on the grid's minimum corner must not lose the half of its photons that fell a
-// hair below the corner.
-fn photon_cell_of(position: vec3<f32>) -> u32 {
+// The compact hash grid (Y33): every entry is a cell and one of six normal bins, keyed by an
+// open-addressing hash of the cell and bin. The table is sized by the grid resolution, not by the
+// photon count, and holds fixed-point flux sums so integer additions stay exact and independent of
+// thread order. Photon records carry the surface normal binned to one of six axis-and-sign bins:
+// a receiver weights each bin by the cosine between its normal and the bin's axis (normalised on
+// the dominant axis), so two parallel plates facing opposite ways no longer share each other's flux.
+
+const PHOTON_ENTRY_WORDS: u32 = 5u;
+const PHOTON_BINS: u32 = 6u;
+const PHOTON_BIN_MASK: u32 = 5u;
+
+// The cell coordinates of a world position, clamped to the grid's edge cells. A hit has a few ULPs
+// of float error around a plane, and a surface sitting on the grid's minimum corner must not lose
+// the half of its photons that fell a hair below the corner.
+fn photon_cell_coords(position: vec3<f32>) -> vec3<i32> {
+    let h = camera.photon_grid.w;
+    let coord = (position - camera.photon_grid.xyz) / h;
+    let dims = vec3<i32>(camera.photon_cells.xyz);
+    return vec3<i32>(clamp(floor(coord), vec3<f32>(0.0), vec3<f32>(dims - vec3<i32>(1))));
+}
+
+// A cell's 24-bit code: eight bits per axis, enough for every grid the resolution cap allows.
+fn photon_cell_code(cell: vec3<i32>) -> u32 {
+    return (u32(cell.x) & 255u) | ((u32(cell.y) & 255u) << 8u) | ((u32(cell.z) & 255u) << 16u);
+}
+
+// The key of one cell and normal bin; the shader adds one so zero means an empty bucket.
+fn photon_key(cell_code: u32, bin: u32) -> u32 {
+    return cell_code | ((bin & PHOTON_BIN_MASK) << 24u);
+}
+
+// The normal bin of a shading normal: the axis with the largest absolute component and its sign.
+fn photon_normal_bin(normal: vec3<f32>) -> u32 {
+    let n = safe_normalize(normal);
+    let a = abs(n);
+    if (a.x >= a.y && a.x >= a.z) {
+        return select(1u, 0u, n.x >= 0.0);
+    }
+    if (a.y >= a.z) {
+        return select(3u, 2u, n.y >= 0.0);
+    }
+    return select(5u, 4u, n.z >= 0.0);
+}
+
+// The representative axis of one normal bin: +X, -X, +Y, -Y, +Z, -Z.
+fn photon_bin_axis(bin: u32) -> vec3<f32> {
+    if (bin == 0u) {
+        return vec3<f32>(1.0, 0.0, 0.0);
+    }
+    if (bin == 1u) {
+        return vec3<f32>(-1.0, 0.0, 0.0);
+    }
+    if (bin == 2u) {
+        return vec3<f32>(0.0, 1.0, 0.0);
+    }
+    if (bin == 3u) {
+        return vec3<f32>(0.0, -1.0, 0.0);
+    }
+    if (bin == 4u) {
+        return vec3<f32>(0.0, 0.0, 1.0);
+    }
+    return vec3<f32>(0.0, 0.0, -1.0);
+}
+
+// The normal-aware weight of one bin at a receiver with `normal`: cosine between the bin's axis
+// and the receiver normal when they face the same way, normalised on the dominant component so a
+// flat surface whose normal falls inside a bin keeps weight one.
+fn photon_bin_weight(bin: u32, normal: vec3<f32>, max_component: f32) -> f32 {
+    let cosine = dot(photon_bin_axis(bin), normal);
+    if (cosine <= 0.0 || !(max_component > 0.0)) {
+        return 0.0;
+    }
+    return min(cosine / max_component, 1.0);
+}
+
+// Where the key hashes in the table: Wang's hash over the key, masked to the power-of-two size.
+fn photon_bucket(key: u32, mask: u32) -> u32 {
+    return hash(key * 0x9e3779b9u) & mask;
+}
+
+// Quantises `flux` into the grid's fixed-point channel units and adds it to the photon's cell and
+// normal bin, claiming an empty bucket by compare-exchange when the key is new.
+fn store_photon(position: vec3<f32>, normal: vec3<f32>, flux: vec3<f32>) {
     if (camera.photon_cells.w == 0u) {
-        return NO_LIGHT;
+        return;
     }
     let h = camera.photon_grid.w;
     if (!(h > 0.0)) {
-        return NO_LIGHT;
+        return;
     }
     let coord = (position - camera.photon_grid.xyz) / h;
     if (coord.x != coord.x || coord.y != coord.y || coord.z != coord.z) {
-        return NO_LIGHT;
-    }
-    let dims = vec3<i32>(camera.photon_cells.xyz);
-    let c = vec3<i32>(clamp(floor(coord), vec3<f32>(0.0), vec3<f32>(dims - vec3<i32>(1))));
-    return u32((c.z * dims.y + c.y) * dims.x + c.x);
-}
-
-// Quantises `flux` into the grid's fixed-point channel units and adds it to the photon's cell.
-fn store_photon(position: vec3<f32>, flux: vec3<f32>) {
-    let cell = photon_cell_of(position);
-    if (cell == NO_LIGHT) {
         return;
     }
+    let cell = photon_cell_coords(position);
+    let key = photon_key(photon_cell_code(cell), photon_normal_bin(normal)) + 1u;
+    let mask = camera.photon_hash.x - 1u;
+    var slot = photon_bucket(key, mask);
+    var attempts = 0u;
+    loop {
+        attempts = attempts + 1u;
+        if (attempts > 4096u) {
+            return;
+        }
+        let base = slot * PHOTON_ENTRY_WORDS;
+        let existing = atomicLoad(&photon_grid[base]);
+        if (existing == key) {
+            break;
+        }
+        if (existing == 0u) {
+            let result = atomicCompareExchangeWeak(&photon_grid[base], 0u, key);
+            if (result.exchanged || result.old_value == key) {
+                break;
+            }
+            if (result.old_value == 0u) {
+                continue;
+            }
+        }
+        slot = (slot + 1u) & mask;
+    }
+    let base = slot * PHOTON_ENTRY_WORDS;
     let safe = select(vec3<f32>(0.0), flux, flux >= vec3<f32>(0.0));
     let scaled = min(safe * camera.photon_scale.xyz, vec3<f32>(1073741824.0));
     let q = vec3<u32>(floor(scaled + vec3<f32>(0.5)));
-    let base = cell * 4u;
     if (q.x > 0u) {
-        atomicAdd(&photon_grid[base], q.x);
+        atomicAdd(&photon_grid[base + 1u], q.x);
     }
     if (q.y > 0u) {
-        atomicAdd(&photon_grid[base + 1u], q.y);
+        atomicAdd(&photon_grid[base + 2u], q.y);
     }
     if (q.z > 0u) {
-        atomicAdd(&photon_grid[base + 2u], q.z);
+        atomicAdd(&photon_grid[base + 3u], q.z);
     }
-    atomicAdd(&photon_grid[base + 3u], 1u);
+    atomicAdd(&photon_grid[base + 4u], 1u);
+}
+
+// Finds the base word of `key` in the open-addressing table, or NO_LIGHT when it is absent.
+fn lookup_photon(key: u32, mask: u32) -> u32 {
+    var slot = photon_bucket(key, mask);
+    var attempts = 0u;
+    loop {
+        attempts = attempts + 1u;
+        if (attempts > 4096u) {
+            return NO_LIGHT;
+        }
+        let base = slot * PHOTON_ENTRY_WORDS;
+        let existing = atomicLoad(&photon_grid[base]);
+        if (existing == key) {
+            return base;
+        }
+        if (existing == 0u) {
+            return NO_LIGHT;
+        }
+        slot = (slot + 1u) & mask;
+    }
+    return NO_LIGHT;
 }
 
 // The quadratic B-spline weight of one of the three cells around the sample on one axis.
@@ -2748,10 +4057,36 @@ fn photon_weight(offset: i32, fraction: f32) -> f32 {
     return 0.5 * fraction * fraction;
 }
 
+// The sum of fixed-point flux over the normal bins compatible with `normal` in one cell, weighted
+// by the normal-aware kernel. Bins are visited in ascending order and each reads one entry, so the
+// floating-point sum is independent of thread order.
+fn photon_cell_flux(cell: vec3<i32>, normal: vec3<f32>, max_component: f32, mask: u32) -> vec3<f32> {
+    let code = photon_cell_code(cell);
+    var value = vec3<f32>(0.0);
+    for (var bin = 0u; bin < PHOTON_BINS; bin = bin + 1u) {
+        let normal_weight = photon_bin_weight(bin, normal, max_component);
+        if (!(normal_weight > 0.0)) {
+            continue;
+        }
+        let base = lookup_photon(photon_key(code, bin) + 1u, mask);
+        if (base == NO_LIGHT) {
+            continue;
+        }
+        let flux = vec3<f32>(
+            f32(atomicLoad(&photon_grid[base + 1u])),
+            f32(atomicLoad(&photon_grid[base + 2u])),
+            f32(atomicLoad(&photon_grid[base + 3u])),
+        );
+        value = value + flux * normal_weight;
+    }
+    return value;
+}
+
 // The irradiance at `position` estimated from the cells around it on the surface's tangent plane,
 // in the tracer's own units: a 3x3 B-spline kernel over the two tangent axes of the dominant face
-// axis, on the one cell layer that holds the surface. The tangent weights sum to one, so the flux
-// sum divided by the cell's area `h²` is irradiance without a factor lost along the normal.
+// axis on the one cell layer that holds the surface, summed over the normal-aware bins. The
+// tangent weights sum to one, so the flux sum divided by the cell's area `h²` is irradiance without
+// a factor lost along the normal.
 fn gather_photons(position: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
     if (camera.photon_cells.w == 0u) {
         return vec3<f32>(0.0);
@@ -2765,7 +4100,13 @@ fn gather_photons(position: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
     let floor_coord = floor(coord);
     let frac = coord - floor_coord;
     let base = vec3<i32>(floor_coord);
-    let absn = abs(normal);
+    let unit = safe_normalize(normal);
+    let absn = abs(unit);
+    let max_component = max(absn.x, max(absn.y, absn.z));
+    if (!(max_component > 0.0)) {
+        return vec3<f32>(0.0);
+    }
+    let mask = camera.photon_hash.x - 1u;
     var sum = vec3<f32>(0.0);
     var weight_sum = 0.0;
     // The kernel is normalised over the cells inside the grid: a truncated B-spline near the frame's
@@ -2782,7 +4123,7 @@ fn gather_photons(position: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
                     if (cy >= 0 && cy < dims.y) {
                         let w = wi * photon_weight(j, frac.y);
                         weight_sum = weight_sum + w;
-                        sum = sum + w * photon_flux(u32((cz * dims.y + cy) * dims.x + cx) * 4u);
+                        sum = sum + w * photon_cell_flux(vec3<i32>(cx, cy, cz), unit, max_component, mask);
                     }
                 }
             }
@@ -2798,7 +4139,7 @@ fn gather_photons(position: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
                     if (cz >= 0 && cz < dims.z) {
                         let w = wi * photon_weight(j, frac.z);
                         weight_sum = weight_sum + w;
-                        sum = sum + w * photon_flux(u32((cz * dims.y + cy) * dims.x + cx) * 4u);
+                        sum = sum + w * photon_cell_flux(vec3<i32>(cx, cy, cz), unit, max_component, mask);
                     }
                 }
             }
@@ -2814,7 +4155,7 @@ fn gather_photons(position: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
                     if (cz >= 0 && cz < dims.z) {
                         let w = wi * photon_weight(j, frac.z);
                         weight_sum = weight_sum + w;
-                        sum = sum + w * photon_flux(u32((cz * dims.y + cy) * dims.x + cx) * 4u);
+                        sum = sum + w * photon_cell_flux(vec3<i32>(cx, cy, cz), unit, max_component, mask);
                     }
                 }
             }
@@ -2833,13 +4174,324 @@ fn gather_photons(position: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
     return density * camera.photon_scale.w;
 }
 
-// The fixed-point flux of one cell, as decoded fixed-point counts.
-fn photon_flux(cell: u32) -> vec3<f32> {
-    return vec3<f32>(
-        f32(atomicLoad(&photon_grid[cell])),
-        f32(atomicLoad(&photon_grid[cell + 1u])),
-        f32(atomicLoad(&photon_grid[cell + 2u])),
+// ---------------------------------------------------------------------------------------------------
+// The direct-light reservoir (Y29): a weighted reservoir of a light sample carried across neighbour
+// pixels. `plan/notes/Y29.md` carries the measurement and the MIS derivation.
+// ---------------------------------------------------------------------------------------------------
+
+// The light word's top bit marks a rectangular light; its low bits are the light's index. A point
+// light carries its index plus one, so zero can mean "no sample" (a fresh buffer's zeros too).
+const RESERVOIR_AREA_BIT: u32 = 2147483648u;
+const RESERVOIR_INVALID: u32 = 0u;
+
+// What a pixel leaves for its neighbours: up to five source samples, each a light index plus the
+// uniform point on its face, drawn from the pixel-independent light distribution (Y29).
+struct ReservoirRecord {
+    words: array<u32, 5>,
+    uvs: array<vec2<f32>, 5>,
+    count: u32,
+};
+
+struct ReservoirCandidate {
+    word: u32,
+    uv: vec2<f32>,
+};
+
+// The target of one light sample at the current vertex: the contribution with its source-pdf MIS
+// weight, its luminance (the scalar the reservoir resamples by), and its source density.
+struct ReservoirTarget {
+    colour: vec3<f32>,
+    p_hat: f32,
+    source: f32,
+};
+
+struct ReservoirLight {
+    colour: vec3<f32>,
+};
+
+// One uniform draw from a seed, for the reservoir's own candidates (not the Sobol sampler: the
+// reservoir is randomised by design and its seeds are hashed from the pixel, sample and depth).
+fn rand01(seed: u32) -> f32 {
+    return fraction(hash(seed));
+}
+
+fn reservoir_load(index: u32) -> ReservoirRecord {
+    let a = light_mix[index];
+    let b = light_mix[index + 1u];
+    let c = light_mix[index + 2u];
+    let d = light_mix[index + 3u];
+    let words = array<u32, 5>(
+        bitcast<u32>(a.x),
+        bitcast<u32>(a.w),
+        bitcast<u32>(b.z),
+        bitcast<u32>(c.y),
+        bitcast<u32>(d.x),
     );
+    let uvs = array<vec2<f32>, 5>(
+        a.yz,
+        vec2<f32>(b.x, b.y),
+        vec2<f32>(b.w, c.x),
+        vec2<f32>(c.z, c.w),
+        d.yz,
+    );
+    var count = 0u;
+    for (var k = 0u; k < 5u; k = k + 1u) {
+        if (words[k] != RESERVOIR_INVALID) {
+            count = count + 1u;
+        }
+    }
+    return ReservoirRecord(words, uvs, count);
+}
+
+// Five source samples are packed into four `vec4` words per pixel: `[word0, u0, v0, word1]`,
+// `[u1, v1, word2, u2]`, `[v2, word3, u3, v3]`, `[word4, u4, v4, 0]`.
+fn reservoir_store(index: u32, words: array<u32, 5>, uvs: array<vec2<f32>, 5>) {
+    light_mix[index] = vec4<f32>(bitcast<f32>(words[0]), uvs[0].x, uvs[0].y, bitcast<f32>(words[1]));
+    light_mix[index + 1u] = vec4<f32>(uvs[1].x, uvs[1].y, bitcast<f32>(words[2]), uvs[2].x);
+    light_mix[index + 2u] = vec4<f32>(uvs[2].y, bitcast<f32>(words[3]), uvs[3].x, uvs[3].y);
+    light_mix[index + 3u] = vec4<f32>(bitcast<f32>(words[4]), uvs[4].x, uvs[4].y, 0.0);
+}
+
+// The target of `word`/`uv` seen from the vertex at `position`: the light's contribution times its
+// multiple-importance weight against BSDF sampling, where the weight uses the source density the
+// light distribution samples from (the class share times the light's share times the area
+// density). A point light is a delta, so its BSDF density is zero and its weight is one; a diffuse
+// surface under the photon map ends on this vertex (`direct_only`), so its weight is one too. The
+// visibility is retraced here at every vertex, so a neighbour's sample is charged only where it is
+// actually seen. A rectangular light is sampled uniformly over its face when the reservoir is on
+// (not through its portal): every candidate then has the same source distribution at every vertex.
+fn reservoir_target(
+    material: Material,
+    frame: Frame,
+    wo: vec3<f32>,
+    position: vec3<f32>,
+    inside: bool,
+    word: u32,
+    uv: vec2<f32>,
+    geometric: vec3<f32>,
+    hit_distance: f32,
+) -> ReservoirTarget {
+    let zero = ReservoirTarget(vec3<f32>(0.0), 0.0, 0.0);
+    if (word == 0u) {
+        return zero;
+    }
+    if ((word & RESERVOIR_AREA_BIT) == 0u) {
+        let index = word - 1u;
+        if (index >= camera.counts.w) {
+            return zero;
+        }
+        let share = point_share(index);
+        let source = camera.reservoir_share.x * share;
+        if (!(share > 0.0) || !(source > 0.0)) {
+            return zero;
+        }
+        let to_light = camera.point_position[index].xyz - position;
+        let distance_squared = dot(to_light, to_light);
+        if (!(distance_squared > 0.0)) {
+            return zero;
+        }
+        let distance = sqrt(distance_squared);
+        let direction = to_light / distance;
+        let local = to_local(frame, direction);
+        if (!(local.z > 0.0)) {
+            return zero;
+        }
+        let offset = surface_offset(geometric, hit_distance);
+        let origin = position + offset;
+        let reach = surface_reach(distance, offset, direction);
+        let through = visibility(origin, direction, reach, inside, medium_absorption(material, inside));
+        let value = bsdf_eval(material, wo, local, inside);
+        let irradiance = LIGHT_EXPOSURE * camera.point_colour[index].a * 1.0e6 / (4.0 * PI * distance_squared);
+        let ies = point_ies_weight(index, -direction);
+        let colour = value * through * local.z * camera.point_colour[index].rgb * irradiance * ies;
+        return ReservoirTarget(colour, luminance_of(colour), source);
+    }
+    let index = word & 2147483647u;
+    if (index >= min(camera.area_count.x, MAX_AREA_LIGHTS)) {
+        return zero;
+    }
+    let share = area_share_of(index);
+    if (!(share > 0.0)) {
+        return zero;
+    }
+    let point = area_point(index, uv);
+    let to_light = point - position;
+    let distance_squared = dot(to_light, to_light);
+    if (!(distance_squared > 0.0)) {
+        return zero;
+    }
+    let distance = sqrt(distance_squared);
+    let direction = to_light / distance;
+    if (dot(area_normal(index), direction) >= 0.0) {
+        return zero;
+    }
+    let local = to_local(frame, direction);
+    if (!(local.z > 0.0)) {
+        return zero;
+    }
+    let area_density = area_pdf(index, point, position);
+    let source = camera.reservoir_share.y * share * area_density;
+    if (!(source > 0.0)) {
+        return zero;
+    }
+    let offset = surface_offset(geometric, hit_distance);
+    let origin = position + offset;
+    let reach = surface_reach(distance, offset, direction);
+    let through = visibility(origin, direction, reach, inside, medium_absorption(material, inside));
+    let value = bsdf_eval(material, wo, local, inside);
+    let ies = area_ies_weight(index, -direction);
+    let unweighted = value * through * local.z * camera.area_radiance[index].rgb * LIGHT_EXPOSURE * ies;
+    let bsdf_density = bsdf_pdf(material, wo, local, inside);
+    let mis = select(balance(source, bsdf_density), 1.0, direct_only(material));
+    let colour = unweighted * mis;
+    return ReservoirTarget(colour, luminance_of(colour), source);
+}
+
+// One fresh candidate: a class (point or rectangle) by emitted power, a light inside the class by
+// its alias table, and for a rectangle a uniform point on its face. The draws are arguments so the
+// first candidate of a sample can take the Sobol sequence's own dimensions and keep the
+// low-discrepancy stratification the plain light draw had.
+fn reservoir_candidate(position: vec3<f32>, class_u: f32, pick_u: f32, uv: vec2<f32>) -> ReservoirCandidate {
+    let invalid = ReservoirCandidate(RESERVOIR_INVALID, vec2<f32>(0.0));
+    if (class_u < camera.reservoir_share.x) {
+        let picked = pick_point_light(vec2<f32>(pick_u, 0.0));
+        if (picked == NO_LIGHT || picked >= camera.counts.w) {
+            return invalid;
+        }
+        return ReservoirCandidate(picked + 1u, vec2<f32>(0.0));
+    }
+    let picked = pick_area_light(vec2<f32>(pick_u, 0.0));
+    if (picked == NO_LIGHT || picked >= min(camera.area_count.x, MAX_AREA_LIGHTS)) {
+        return invalid;
+    }
+    return ReservoirCandidate(picked | RESERVOIR_AREA_BIT, uv);
+}
+
+// The reservoir-lighting estimator at one vertex of a reservoir depth: a weighted reservoir over a
+// pool of source samples — fresh draws of this sample plus the eight neighbour pixels' stored
+// source samples from the previous sample, each evaluated at this vertex with the source weight
+// (visibility included). Every candidate is a light sample drawn from the same pixel-independent
+// distribution, so its target/source weight is an unbiased estimate of this vertex's direct light
+// and their mean carries the reservoir's result, even where a neighbour's visibility differs. The
+// five samples the pool draws are stored for the next sample's neighbours, so the reuse stays
+// spatially local and deterministic.
+fn reservoir_light(
+    material: Material,
+    frame: Frame,
+    wo: vec3<f32>,
+    position: vec3<f32>,
+    inside: bool,
+    coords: vec2<u32>,
+    pixel: u32,
+    sample: u32,
+    full_pixel: u32,
+    bounce: u32,
+    sobol_u: vec2<f32>,
+    sobol_area_uv: vec2<f32>,
+    geometric: vec3<f32>,
+    hit_distance: f32,
+) -> ReservoirLight {
+    let zero = ReservoirLight(vec3<f32>(0.0));
+    let width = u32(camera.view.z);
+    let rows = camera.strip.y;
+    let band_pixels = width * rows;
+    let base = camera.reservoir.x;
+    let half = sample & 1u;
+    let previous = 1u - half;
+    let base_seed = hash(
+        hash(full_pixel * 0x9e3779b9u) ^ hash(sample * 0x85ebca6bu + bounce * 0x1b873593u + 0x165667b1u),
+    );
+    let lights = max(camera.reservoir.z, 1u);
+    var colour_sum = vec3<f32>(0.0);
+    var count = 0.0;
+    var store_words = array<u32, 5>(
+        RESERVOIR_INVALID,
+        RESERVOIR_INVALID,
+        RESERVOIR_INVALID,
+        RESERVOIR_INVALID,
+        RESERVOIR_INVALID,
+    );
+    var store_uvs = array<vec2<f32>, 5>(
+        vec2<f32>(0.0),
+        vec2<f32>(0.0),
+        vec2<f32>(0.0),
+        vec2<f32>(0.0),
+        vec2<f32>(0.0),
+    );
+    for (var k = 0u; k < lights; k = k + 1u) {
+        let seed = hash(base_seed ^ hash(k * 0x9e3779b9u + 0x7f4a7c15u));
+        var class_u = sobol_u.y;
+        var pick_u = sobol_u.x;
+        var uv = sobol_area_uv;
+        if (k > 0u) {
+            class_u = rand01(seed ^ 0x68e31da4u);
+            pick_u = rand01(seed ^ 0x1b56c4e9u);
+            uv = vec2<f32>(rand01(seed ^ 0x846ca68bu), rand01(seed ^ 0x9e3779b9u));
+        }
+        let candidate = reservoir_candidate(position, class_u, pick_u, uv);
+        if (k < 5u) {
+            store_words[k] = candidate.word;
+            store_uvs[k] = candidate.uv;
+        }
+        let seen = reservoir_target(
+            material,
+            frame,
+            wo,
+            position,
+            inside,
+            candidate.word,
+            candidate.uv,
+            geometric,
+            hit_distance,
+        );
+        if (seen.source > 0.0 && seen.p_hat > 0.0) {
+            colour_sum = colour_sum + seen.colour / seen.source;
+        }
+        count = count + 1.0;
+    }
+    let offsets = array<vec2<i32>, 8>(
+        vec2<i32>(1, 0),
+        vec2<i32>(-1, 0),
+        vec2<i32>(0, 1),
+        vec2<i32>(0, -1),
+        vec2<i32>(1, 1),
+        vec2<i32>(-1, 1),
+        vec2<i32>(1, -1),
+        vec2<i32>(-1, -1),
+    );
+    for (var n = 0u; n < 8u; n = n + 1u) {
+        let nx = i32(coords.x) + offsets[n].x;
+        let ny = i32(coords.y) + offsets[n].y;
+        if (nx < 0 || ny < 0 || nx >= i32(width) || ny >= i32(rows)) {
+            continue;
+        }
+        let neighbour = u32(ny) * width + u32(nx);
+        let record = reservoir_load(base + (previous * band_pixels + neighbour) * 4u);
+        for (var k = 0u; k < record.count; k = k + 1u) {
+            let word = record.words[k];
+            let seen = reservoir_target(
+                material,
+                frame,
+                wo,
+                position,
+                inside,
+                word,
+                record.uvs[k],
+                geometric,
+                hit_distance,
+            );
+            if (seen.source > 0.0 && seen.p_hat > 0.0) {
+                colour_sum = colour_sum + seen.colour / seen.source;
+            }
+            count = count + 1.0;
+        }
+    }
+    let current = base + (half * band_pixels + pixel) * 4u;
+    reservoir_store(current, store_words, store_uvs);
+    if (!(count > 0.0)) {
+        return zero;
+    }
+    return ReservoirLight(colour_sum / count);
 }
 
 // The photon pass: one thread per photon, emitted from a point light, a rectangular light or the
@@ -2857,17 +4509,23 @@ fn photons(@builtin(global_invocation_id) id: vec3<u32>) {
     let p_point = camera.photon_weights.x;
     let p_area = camera.photon_weights.y;
     let p_key = camera.photon_weights.z;
+    let p_emitter = camera.photon_classes.x;
+    let p_env = camera.photon_classes.y;
+    let c_key = p_key;
+    let c_area = c_key + p_area;
+    let c_point = c_area + p_point;
+    let c_emitter = c_point + p_emitter;
     var origin = vec3<f32>(0.0);
     var direction = vec3<f32>(0.0);
     var flux = vec3<f32>(0.0);
     var valid = false;
-    if (class_u < p_key && p_key > 0.0) {
+    if (class_u < c_key && p_key > 0.0) {
         let u = sample_pair(1u, index, seed) * 2.0 - vec2<f32>(1.0);
         origin = camera.photon_key_origin.xyz + camera.photon_key_u.xyz * u.x + camera.photon_key_v.xyz * u.y;
         direction = -camera.key_direction.xyz;
         flux = camera.key.xyz * (camera.photon_weights.w / (total * p_key));
         valid = true;
-    } else if (class_u < p_key + p_area && p_area > 0.0) {
+    } else if (class_u < c_area && p_area > 0.0) {
         let on = sample_pair(1u, index, seed);
         let picked = pick_area_light(sample_pair(3u, index, seed));
         if (picked != NO_LIGHT && picked < min(camera.area_count.x, MAX_AREA_LIGHTS)) {
@@ -2877,14 +4535,14 @@ fn photons(@builtin(global_invocation_id) id: vec3<u32>) {
                 let normal = area_normal(picked);
                 let frame = frame_of(normal);
                 let hemi = sample_cosine(sample_pair(2u, index, seed));
-                origin = point + normal * SURFACE_BIAS;
                 direction = to_world(frame, hemi);
+                origin = point + surface_offset(normal, 0.0);
                 let emitted = camera.area_radiance[picked].rgb * camera.area_radiance[picked].w * PI;
                 flux = emitted * LIGHT_EXPOSURE * area_ies_weight(picked, direction) / (total * p_area * share);
                 valid = true;
             }
         }
-    } else if (p_point > 0.0) {
+    } else if (class_u < c_point && p_point > 0.0) {
         let picked = pick_point_light(sample_pair(3u, index, seed));
         if (picked != NO_LIGHT && picked < camera.counts.w) {
             let share = point_share(picked);
@@ -2901,6 +4559,54 @@ fn photons(@builtin(global_invocation_id) id: vec3<u32>) {
                 valid = true;
             }
         }
+    } else if (class_u < c_emitter && p_emitter > 0.0) {
+        let corners = sample_pair(1u, index, seed);
+        let hemi = sample_pair(2u, index, seed);
+        let pick = sample_pair(3u, index, seed);
+        let slot = pick_emitter(pick);
+        if (slot != NO_LIGHT && slot <= emitter_count()) {
+            let share = emitter_share(slot);
+            let face = world_face(emitter_face(slot), emitter_instance(slot));
+            let area = face_area(face);
+            if (share > 0.0 && area > 0.0) {
+                let root = sqrt(clamp(corners.x, 0.0, 1.0));
+                let second = clamp(corners.y, 0.0, 1.0);
+                let first = 1.0 - root;
+                let point =
+                    face.a.xyz * first + face.b.xyz * (root * (1.0 - second)) + face.c.xyz * (root * second);
+                var side_normal = face_normal(face);
+                let two_sided = face.light.w > 0.5;
+                if (two_sided && pick.y >= 0.5) {
+                    side_normal = -side_normal;
+                }
+                let frame = frame_of(side_normal);
+                let out = to_world(frame, sample_cosine(hemi));
+                let emitted = emitted_radiance(face, point, out, FAR_AWAY);
+                if (emitted.r > 0.0 || emitted.g > 0.0 || emitted.b > 0.0) {
+                    let sides = select(1.0, 2.0, two_sided);
+                    flux = emitted * (area * PI * sides / (total * p_emitter * share));
+                    direction = out;
+                    origin = point + surface_offset(side_normal, 0.0);
+                    valid = true;
+                }
+            }
+        }
+    } else if (p_env > 0.0) {
+        let env_pick = sample_pair(1u, index, seed);
+        let env_jitter = sample_pair(2u, index, seed);
+        let offset = sample_pair(3u, index, seed) * 2.0 - vec2<f32>(1.0);
+        let sampled = sample_environment_map(env_pick, env_jitter);
+        if (sampled.valid && sampled.pdf > 0.0) {
+            let radius = camera.photon_bounds.w;
+            let across = frame_of(sampled.direction);
+            origin = camera.photon_bounds.xyz
+                + across.tangent * (offset.x * radius)
+                + across.bitangent * (offset.y * radius)
+                + sampled.direction * (2.0 * radius + SURFACE_BIAS);
+            direction = -sampled.direction;
+            flux = sampled.radiance * (4.0 * radius * radius / (total * p_env * sampled.pdf));
+            valid = true;
+        }
     }
     if (!valid) {
         return;
@@ -2909,40 +4615,47 @@ fn photons(@builtin(global_invocation_id) id: vec3<u32>) {
     var ray = make_ray(origin, direction);
     var extinction = vec3<f32>(0.0);
     var inside = false;
+    var spectral_channel = 3u;
     let max_bounces = clamp(camera.frame.z, 1.0, f32(MAX_BOUNCE_LIMIT));
     var bounce = 0u;
     loop {
-        let hit = trace(ray, FAR_AWAY);
+        let hit = trace(ray, FAR_AWAY, false);
         if (hit.t <= 0.0) {
             break;
         }
         weight = weight * exp(-extinction * hit.t);
-        let face = faces[hit.face];
+        let face = hit_face(hit);
         let position = ray.origin + ray.direction * hit.t;
-        let material = material_of(face, position);
+        var material = material_of(face, position);
         let shading = shading_normal(face, position, hit.normal, material);
         let frame = frame_of(shading);
+        material.axis = axis_in_frame(vec3<f32>(face.a.w, face.b.w, face.c.w), frame);
         let wo = to_local(frame, -ray.direction);
         if (wo.z <= 0.0) {
             break;
         }
         if (bounce > 0u && is_diffuse_surface(material)) {
-            store_photon(position, flux * weight);
+            store_photon(position, shading, flux * weight);
         }
         let bounce_seed = hash(seed ^ hash(bounce * 2u + 13u));
         let u = sample_pair(0u, index, bounce_seed);
         let pick = sample_1d(2u, index, bounce_seed);
+        material.channel = spectral_channel;
         let scatter = sample_bsdf(material, wo, u, pick, inside);
         if (!scatter.valid) {
             break;
         }
+        spectral_channel = scatter.channel;
         weight = weight * scatter.weight;
         if (scatter.transmitted) {
             inside = !inside;
             extinction = select(vec3<f32>(0.0), material.absorption, inside);
         }
         let out = to_world(frame, scatter.direction);
-        ray = make_ray(position + out * SURFACE_BIAS, out);
+        // A transmitted BSDF ray crosses to the other side of the face it leaves; every other
+        // scatter stays on the side the incoming ray met, so a below-plane bump sample is blocked.
+        let side = select(hit.geometric, -hit.geometric, scatter.transmitted);
+        ray = make_ray(position + surface_offset(side, hit.t), out);
         bounce = bounce + 1u;
         if (f32(bounce) >= max_bounces) {
             break;
@@ -2968,6 +4681,9 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     if (pixel >= arrayLength(&pixels)) {
         return;
     }
+    guide_visibility_sum = 0.0;
+    guide_visibility_count = 0.0;
+    guide_visibility_active = false;
     // A converged pixel costs nothing from here on: the sample it would take cannot move its mean
     // further than the image tolerates, and the count it stops at is the divisor the host averages by.
     if (retires(pixel)) {
@@ -2990,6 +4706,12 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     // The scramble is per pixel and constant across its samples: changing it with `sample` would
     // move every point independently and destroy the Sobol net's stratification (`sampler.rs`).
     let pixel_seed = hash(full_pixel * 0x9e3779b9u);
+    var spectral_response_value = vec3<f32>(1.0);
+    if (spectral_on()) {
+        let wavelength_u = rand01(hash(pixel_seed ^ hash(sample * 0x9e3779b1u + 0x7f4a7c15u)));
+        path_wavelength = 380.0 + 400.0 * wavelength_u;
+        spectral_response_value = spectral_rgb_response(path_wavelength);
+    }
     let jitter = sample_pair(0u, sample, pixel_seed) - vec2<f32>(0.5);
     // The lens of one sample is the sampler's second pair, which is the eye's own: the pixel's jitter
     // and the point on the lens are the two draws a person notices first, so they keep the
@@ -3012,8 +4734,11 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
 
     var throughput = vec3<f32>(1.0);
     var radiance = vec3<f32>(0.0);
-    // The same samples split into direct light and diffuse indirect light (Y21). `radiance` stays
-    // the single sum it always was, so a render with no time budget is the picture of before.
+    // The same samples split into direct and indirect light by vertex (Y21, Y41). `indirect_path`
+    // turns on at the first diffuse vertex of the path rather than being decided by the first bounce
+    // alone, so a mirror or a pane keeps its own transmitted or reflected image in the direct part
+    // while a bounce off any diffuse surface — even one reached through glazing — is indirect.
+    // `radiance` stays the one total sum of the sample.
     var direct_sum = vec3<f32>(0.0);
     var indirect_sum = vec3<f32>(0.0);
     var indirect_path = false;
@@ -3035,6 +4760,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     // material's own tint inside it.
     var extinction = vec3<f32>(0.0);
     var inside = false;
+    var spectral_channel = 3u;
     var bounce = 0u;
     // The shading normal of the vertex the current ray was scattered from, for the sky's
     // cosine-weighted NEE density when this ray escapes (Y32).
@@ -3042,8 +4768,12 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     // The density of the surface sample that produced the current ray, which is what a rectangle the
     // ray walks into is weighted against: the path could have been found by a light sample too (L2).
     var previous_pdf = 0.0;
+    // The direct-light reservoir (Y29): active when the uniform says so; the switch-off run never
+    // reads the buffer and takes the old path byte for byte.
+    let reservoir_active = camera.reservoir.y != 0u;
+    let reservoir_slots = camera.reservoir.w;
     loop {
-        let hit = trace(ray, FAR_AWAY);
+        let hit = trace(ray, FAR_AWAY, bounce == 0u);
         let face_of_light = trace_area(ray, select(FAR_AWAY, hit.t, hit.t > 0.0));
         if (face_of_light >= 0) {
             // A rectangle is one-sided and emits from the side it faces: `intersect_area` has already
@@ -3053,15 +4783,21 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             let distance = intersect_area(ray, index, FAR_AWAY);
             let point = ray.origin + ray.direction * distance;
             // What a light sample would have paid for this path: the face's own density times the
-            // share the alias table gave it, so the two strategies share one path exactly.
-            let light_pdf = area_share_of(index) * area_pdf(index, point, ray.origin);
+            // share the alias table gave it, so the two strategies share one path exactly. A vertex
+            // that estimated its light with a reservoir (Y29) sampled the same face with the class
+            // share and the portal mixture density, so the two weights add to one pointwise.
+            let area_density = area_pdf(index, point, ray.origin);
+            var light_pdf = area_share_of(index) * area_density;
             var weight = select(1.0, balance(previous_pdf, light_pdf), bounce > 0u);
-            if (bounce > 0u && portal_has(index)) {
+            if (reservoir_active && bounce >= 1u && bounce <= reservoir_slots) {
+                light_pdf = area_share_of(index) * camera.reservoir_share.y * area_density;
+                weight = balance(previous_pdf, light_pdf);
+            } else if (bounce > 0u && portal_has(index)) {
                 let portal_pdf_value = area_share_of(index) * portal_pdf(index, point, ray.origin);
                 weight = power_three(previous_pdf, light_pdf, portal_pdf_value);
             }
             let ies = area_ies_weight(index, -ray.direction);
-            let term = throughput * camera.area_radiance[index].rgb * LIGHT_EXPOSURE * ies * weight;
+            let term = throughput * spectral_colour(camera.area_radiance[index].rgb) * LIGHT_EXPOSURE * ies * weight;
             radiance = radiance + term;
             if (indirect_path) { indirect_sum = indirect_sum + term; } else { direct_sum = direct_sum + term; }
             if (mix_count > 0u) {
@@ -3081,7 +4817,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                     env_weight = balance(previous_pdf, sky_pdf);
                 }
             }
-            let term = throughput * environment_radiance(ray.direction) * env_weight;
+            let term = throughput * spectral_colour(environment_radiance(ray.direction)) * env_weight;
             radiance = radiance + term;
             if (indirect_path) { indirect_sum = indirect_sum + term; } else { direct_sum = direct_sum + term; }
             if (mix_count > 0u) {
@@ -3091,9 +4827,9 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         }
         // Beer and Lambert: the beam lost this much on the way to the surface it just met.
         throughput = throughput * exp(-extinction * hit.t);
-        let face = faces[hit.face];
+        let face = hit_face(hit);
         let position = ray.origin + ray.direction * hit.t;
-        let material = material_of(face, position);
+        var material = material_of(face, position);
         // The emitted light the path meets: the camera sees the emitter itself, untouched by the near
         // fade, and a scattered ray weighs its own sample against the emitting-face light strategy.
         if (bounce == 0u) {
@@ -3115,6 +4851,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         }
         let shading = shading_normal(face, position, hit.normal, material);
         let frame = frame_of(shading);
+        material.axis = axis_in_frame(vec3<f32>(face.a.w, face.b.w, face.c.w), frame);
         let wo = to_local(frame, -ray.direction);
         if (wo.z <= 0.0) {
             break;
@@ -3132,9 +4869,12 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         let emitter_corners = sample_pair(1u, sample, emitter_seed);
         // The portal's point on the opening is drawn only when the frame carries an aperture, so a
         // scene with no portal takes the same draws and the same arithmetic it always did (Y24).
+        var portal_pick = 0.0;
         var portal_uv = vec2<f32>(0.0);
         if (camera.portal_mask.x != 0u) {
-            portal_uv = sample_pair(0u, sample, hash(bounce_seed ^ 0xc2b2ae35u));
+            let portal_seed = hash(bounce_seed ^ 0xc2b2ae35u);
+            portal_uv = sample_pair(0u, sample, portal_seed);
+            portal_pick = sample_1d(2u, sample, portal_seed);
         }
         var env_pick = vec2<f32>(0.0);
         var env_uv = vec2<f32>(0.5);
@@ -3143,6 +4883,8 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             env_pick = sample_pair(0u, sample, env_seed);
             env_uv = sample_pair(1u, sample, env_seed);
         }
+        let use_reservoir = reservoir_active && bounce < reservoir_slots;
+        guide_visibility_active = bounce == 0u;
         let direct_light_parts = direct_light(
             material,
             frame,
@@ -3151,35 +4893,68 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             u,
             area_pick,
             area_point_uv,
+            portal_pick,
             portal_uv,
             emitter_pick,
             emitter_corners,
             env_pick,
             env_uv,
             inside,
+            use_reservoir,
+            hit.geometric,
+            hit.t,
         );
-        let direct_unscaled = ((((vec3<f32>(0.0) + direct_light_parts.key) + direct_light_parts.point)
-            + direct_light_parts.area) + direct_light_parts.emitter) + direct_light_parts.environment;
+        guide_visibility_active = false;
+        // The reservoir replaces the point and rectangle terms at its two vertex depths (Y29); the
+        // key light, the emitting faces and the environment keep their own terms above.
+        var point_part = direct_light_parts.point;
+        var area_part = direct_light_parts.area;
+        if (use_reservoir) {
+            let reservoir = reservoir_light(
+                material,
+                frame,
+                wo,
+                position,
+                inside,
+                vec2<u32>(id.x, id.y),
+                pixel,
+                sample,
+                full_pixel,
+                bounce,
+                u,
+                area_point_uv,
+                hit.geometric,
+                hit.t,
+            );
+            point_part = reservoir.colour;
+            area_part = vec3<f32>(0.0);
+        }
+        let direct_unscaled = ((((vec3<f32>(0.0) + direct_light_parts.key) + point_part)
+            + area_part) + direct_light_parts.emitter) + direct_light_parts.environment;
         let direct = throughput * direct_unscaled;
         radiance = radiance + direct;
         if (indirect_path) { indirect_sum = indirect_sum + direct; } else { direct_sum = direct_sum + direct; }
         if (mix_count > 0u) {
             mix_add(&mix_sums, camera.mix.y, throughput * direct_light_parts.key);
-            let point_picked = pick_point_light(u);
-            if (point_picked != NO_LIGHT && point_picked < camera.counts.w) {
-                mix_add(
-                    &mix_sums,
-                    camera.point_mix[point_picked / 4u][point_picked % 4u],
-                    throughput * direct_light_parts.point,
-                );
+            if (use_reservoir) {
+                mix_add(&mix_sums, 0u, throughput * point_part);
             } else {
-                mix_add(&mix_sums, 0u, throughput * direct_light_parts.point);
-            }
-            let area_picked = pick_area_light(area_pick);
-            if (area_picked != NO_LIGHT && area_picked < min(camera.area_count.x, MAX_AREA_LIGHTS)) {
-                mix_add(&mix_sums, camera.area_mix[area_picked % 4u], throughput * direct_light_parts.area);
-            } else {
-                mix_add(&mix_sums, 0u, throughput * direct_light_parts.area);
+                let point_picked = pick_point_light(u);
+                if (point_picked != NO_LIGHT && point_picked < camera.counts.w) {
+                    mix_add(
+                        &mix_sums,
+                        camera.point_mix[point_picked / 4u][point_picked % 4u],
+                        throughput * direct_light_parts.point,
+                    );
+                } else {
+                    mix_add(&mix_sums, 0u, throughput * direct_light_parts.point);
+                }
+                let area_picked = pick_area_light(area_pick);
+                if (area_picked != NO_LIGHT && area_picked < min(camera.area_count.x, MAX_AREA_LIGHTS)) {
+                    mix_add(&mix_sums, camera.area_mix[area_picked % 4u], throughput * direct_light_parts.area);
+                } else {
+                    mix_add(&mix_sums, 0u, throughput * direct_light_parts.area);
+                }
             }
             mix_add(&mix_sums, 0u, throughput * direct_light_parts.emitter);
             mix_add(&mix_sums, 0u, throughput * direct_light_parts.environment);
@@ -3198,14 +4973,16 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             break;
         }
         last_normal = frame.normal;
+        material.channel = spectral_channel;
         let scatter = sample_bsdf(material, wo, u, pick, inside);
         if (!scatter.valid) {
             break;
         }
-        if (bounce == 0u) {
-            // A diffuse first bounce carries the indirect light; a mirror or a pane keeps its own
-            // reflection in the direct part, where the filter treats it like any other edge.
-            indirect_path = material.transmission <= 0.01 && material.metallic <= 0.01 && material.roughness >= 0.35;
+        spectral_channel = scatter.channel;
+        if (is_diffuse_surface(material)) {
+            // The diffuse vertex has now sent the path into the indirect part: every contribution
+            // from the next vertex on is indirect light, whatever the first bounce was.
+            indirect_path = true;
         }
         previous_pdf = scatter.pdf;
         throughput = throughput * scatter.weight;
@@ -3214,7 +4991,8 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             extinction = select(vec3<f32>(0.0), material.absorption, inside);
         }
         let direction = to_world(frame, scatter.direction);
-        ray = make_ray(position + direction * SURFACE_BIAS, direction);
+        let side = select(hit.geometric, -hit.geometric, scatter.transmitted);
+        ray = make_ray(position + surface_offset(side, hit.t), direction);
         bounce = bounce + 1u;
         if (f32(bounce) >= max_bounces) {
             break;
@@ -3230,6 +5008,14 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             throughput = throughput / keep;
         }
     }
+    if (spectral_on()) {
+        radiance = radiance * spectral_response_value;
+        direct_sum = direct_sum * spectral_response_value;
+        indirect_sum = indirect_sum * spectral_response_value;
+        for (var channel = 0u; channel < mix_count; channel = channel + 1u) {
+            mix_sums[channel] = mix_sums[channel] * spectral_response_value;
+        }
+    }
     // One clamp, documented rather than felt: a pane can concentrate a light into a number an `f32`
     // accumulator has no room for. Its bias is measured against an unclamped reference in the note.
     radiance = clamp(radiance, vec3<f32>(0.0), vec3<f32>(sample_ceiling));
@@ -3242,6 +5028,8 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     pixels[pixel].indirect = pixels[pixel].indirect + vec4<f32>(indirect_radiance, 1.0);
     pixels[pixel].indirect_squares =
         pixels[pixel].indirect_squares + vec4<f32>(indirect_radiance * indirect_radiance, 0.0);
+    pixels[pixel].visibility =
+        pixels[pixel].visibility + vec4<f32>(guide_visibility_sum, guide_visibility_count, 0.0, 0.0);
     // The per-light sums of this sample (Y27). Each channel is bounded by the same ceiling the
     // combined sample is clamped to, and a mix-off run stores nothing here.
     if (mix_count > 0u) {

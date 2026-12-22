@@ -61,6 +61,60 @@ impl Project {
         object.geometry().as_path().ok_or(ProjectError::NotAPathObject { id })
     }
 
+    /// Adds a new ordinary group under `parent` holding `drafts` objects, in one revision (N46).
+    ///
+    /// The group is a plain container at `placement`; every draft is validated before the tree
+    /// moves or an id is allocated, so a refused draft leaves the document, its revision and the id
+    /// counter untouched. One command's shell is one revision and one undo entry. Returns the
+    /// group's id and the objects' ids in draft order.
+    pub fn add_group_with_objects(
+        &mut self,
+        parent: Id,
+        name: impl Into<String>,
+        placement: Placement,
+        drafts: &[ObjectDraft],
+    ) -> Result<(Id, Vec<Id>), ProjectError> {
+        let Some((depth, _)) = self.container_with_depth(parent) else {
+            return Err(ProjectError::ContainerNotFound { id: parent });
+        };
+        let needed = if drafts.is_empty() { 1 } else { 2 };
+        if depth.saturating_add(needed) > Self::MAX_ASSEMBLY_DEPTH {
+            return Err(ProjectError::TooDeep { max: Self::MAX_ASSEMBLY_DEPTH });
+        }
+        let name = name.into();
+        let probe = Id::new(1).ok_or(ProjectError::IdSpaceExhausted)?;
+        for draft in drafts {
+            let mut object = Object::new(probe, draft.name.clone(), draft.placement, draft.geometry.clone());
+            if draft.cutaway {
+                object.set_property(SYSTEM_CUTAWAY, PropertyValue::bool(true))?;
+            }
+        }
+        let next_revision = self.next_revision()?;
+        let count = u64::try_from(drafts.len()).map_err(|_| ProjectError::IdSpaceExhausted)?.saturating_add(1);
+        let ids = self.allocate_ids(count)?;
+        let Some((&group_id, object_ids)) = ids.split_first() else {
+            return Err(ProjectError::IdSpaceExhausted);
+        };
+        let group = Container::new(group_id, name, placement, Vec::new());
+        if self.attach(parent, None, Node::Container(group)).is_none() {
+            return Err(ProjectError::ContainerNotFound { id: parent });
+        }
+        let mut added = Vec::with_capacity(object_ids.len());
+        for (id, draft) in object_ids.iter().copied().zip(drafts) {
+            let mut object = Object::new(id, draft.name.clone(), draft.placement, draft.geometry.clone());
+            object.set_render_material(draft.render_material);
+            if draft.cutaway {
+                object.set_property(SYSTEM_CUTAWAY, PropertyValue::bool(true))?;
+            }
+            if self.attach(group_id, None, Node::Object(object)).is_none() {
+                return Err(ProjectError::ContainerNotFound { id: group_id });
+            }
+            added.push(id);
+        }
+        self.revision = next_revision;
+        Ok((group_id, added))
+    }
+
     /// Replaces a path object's drawing and bumps the revision once.
     ///
     /// A node that is not a path object is [`ProjectError::NotAPathObject`]; the id, name,
@@ -444,6 +498,74 @@ impl Project {
         };
         if constructive.sweep_feature().is_none() {
             return Err(ProjectError::NotASweepObject { id });
+        }
+        change(constructive)?;
+        self.revision = next_revision;
+        Ok(next_revision)
+    }
+
+    /// The loft feature an object carries, when its body is built on a loft.
+    ///
+    /// A missing node and an object of another payload are errors the user can read.
+    pub fn object_loft(&self, id: Id) -> Result<&Loft, ProjectError> {
+        let object = self.object(id).ok_or(ProjectError::NodeNotFound { id })?;
+        let constructive = object.geometry().as_constructive().ok_or(ProjectError::NotALoftObject { id })?;
+        constructive.loft_feature().ok_or(ProjectError::NotALoftObject { id })
+    }
+
+    /// Inserts one placed section of a loft body and bumps the revision once.
+    pub fn add_object_loft_section(
+        &mut self,
+        id: Id,
+        index: usize,
+        section: LoftSection,
+    ) -> Result<Revision, ProjectError> {
+        self.change_loft(id, |constructive| constructive.add_loft_section(index, section))
+    }
+
+    /// Removes one section of a loft body and bumps the revision once.
+    pub fn remove_object_loft_section(&mut self, id: Id, index: usize) -> Result<Revision, ProjectError> {
+        self.change_loft(id, |constructive| constructive.remove_loft_section(index))
+    }
+
+    /// Reorders a loft body's sections by a full permutation and bumps the revision once.
+    pub fn reorder_object_loft_sections(&mut self, id: Id, order: &[usize]) -> Result<Revision, ProjectError> {
+        self.change_loft(id, |constructive| constructive.reorder_loft_sections(order))
+    }
+
+    /// Replaces one section of a loft body and bumps the revision once.
+    pub fn set_object_loft_section(
+        &mut self,
+        id: Id,
+        index: usize,
+        section: LoftSection,
+    ) -> Result<Revision, ProjectError> {
+        self.change_loft(id, |constructive| constructive.set_loft_section(index, section))
+    }
+
+    /// Replaces the end treatments of a loft body and bumps the revision once.
+    pub fn set_object_loft_ends(&mut self, id: Id, ends: SweepEnds) -> Result<Revision, ProjectError> {
+        self.change_loft(id, |constructive| constructive.set_loft_ends(ends))
+    }
+
+    /// Applies one validated change to a loft body and bumps the revision once.
+    fn change_loft(
+        &mut self,
+        id: Id,
+        change: impl FnOnce(&mut Constructive) -> Result<(), ConstructiveError>,
+    ) -> Result<Revision, ProjectError> {
+        let next_revision = self.next_revision()?;
+        let Some(node) = self.node_mut(id) else {
+            return Err(ProjectError::NodeNotFound { id });
+        };
+        let Some(object) = node.as_object_mut() else {
+            return Err(ProjectError::NotALoftObject { id });
+        };
+        let Some(constructive) = object.geometry_mut().as_constructive_mut() else {
+            return Err(ProjectError::NotALoftObject { id });
+        };
+        if constructive.loft_feature().is_none() {
+            return Err(ProjectError::NotALoftObject { id });
         }
         change(constructive)?;
         self.revision = next_revision;

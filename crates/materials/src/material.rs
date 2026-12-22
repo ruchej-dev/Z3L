@@ -47,6 +47,21 @@ pub const MAX_EMISSION_STRENGTH: f32 = 1000.0;
 /// past it a flat board turns into noise, so the record refuses the outer end.
 pub const MAX_NORMAL_STRENGTH: f32 = 2.0;
 
+/// The default mean penetration depth of subsurface scattering: one millimetre.
+pub const DEFAULT_SUBSURFACE_RADIUS: Length = Length::from_micrometres(1_000);
+
+/// The largest mean penetration depth a record may name: one hundred millimetres.
+///
+/// A subsurface radius past that describes no furniture finish; the record refuses it by name
+/// rather than letting a hostile file carry an unbounded number into the tracer.
+pub const MAX_SUBSURFACE_RADIUS: Length = Length::from_micrometres(100_000);
+
+/// The largest per-channel index offset glass dispersion may name.
+///
+/// Real flint glass is a few hundredths; half an index is an extreme prism and past it a channel
+/// would sit at or below a vacuum, so the record refuses the value by name.
+pub const MAX_DISPERSION: f32 = 0.5;
+
 /// The largest width or height one decor tile may span: a hundred metres of board.
 ///
 /// A tile bigger than that is a picture nobody can read and a number that would overflow a frame's
@@ -787,6 +802,10 @@ pub struct Base {
     bump: f32,
     normal: Option<NormalMap>,
     roughness_noise: Option<RoughnessNoise>,
+    subsurface: f32,
+    subsurface_radius: Length,
+    anisotropy: f32,
+    dispersion: f32,
 }
 
 impl Base {
@@ -821,6 +840,10 @@ impl Base {
             bump: 0.0,
             normal: None,
             roughness_noise: None,
+            subsurface: 0.0,
+            subsurface_radius: DEFAULT_SUBSURFACE_RADIUS,
+            anisotropy: 0.0,
+            dispersion: 0.0,
         })
     }
 
@@ -936,6 +959,58 @@ impl Base {
         self.roughness_noise
     }
 
+    /// The same base with its subsurface scattering weight, `0..=1`.
+    pub fn with_subsurface(mut self, subsurface: f32) -> Result<Self, MaterialError> {
+        self.subsurface = channel("base subsurface", subsurface, 0.0, 1.0)?;
+        Ok(self)
+    }
+
+    /// The same base with its subsurface mean penetration depth, `0..=100 mm`.
+    pub fn with_subsurface_radius(mut self, radius: Length) -> Result<Self, MaterialError> {
+        if radius < Length::ZERO || radius > MAX_SUBSURFACE_RADIUS {
+            return Err(MaterialError::LengthField {
+                field: "base subsurface radius",
+                value: radius.micrometres(),
+                min: 0,
+                max: MAX_SUBSURFACE_RADIUS.micrometres(),
+            });
+        }
+        self.subsurface_radius = radius;
+        Ok(self)
+    }
+
+    /// The same base with its GGX metal anisotropy, `0..=1`.
+    pub fn with_anisotropy(mut self, anisotropy: f32) -> Result<Self, MaterialError> {
+        self.anisotropy = channel("base anisotropy", anisotropy, 0.0, 1.0)?;
+        Ok(self)
+    }
+
+    /// The same base with its glass dispersion per-channel index offset, `0..=0.5`.
+    pub fn with_dispersion(mut self, dispersion: f32) -> Result<Self, MaterialError> {
+        self.dispersion = channel("base dispersion", dispersion, 0.0, MAX_DISPERSION)?;
+        Ok(self)
+    }
+
+    /// The subsurface scattering weight, `0..=1`.
+    pub const fn subsurface(&self) -> f32 {
+        self.subsurface
+    }
+
+    /// The subsurface mean penetration depth.
+    pub const fn subsurface_radius(&self) -> Length {
+        self.subsurface_radius
+    }
+
+    /// The GGX metal anisotropy, `0..=1`.
+    pub const fn anisotropy(&self) -> f32 {
+        self.anisotropy
+    }
+
+    /// The glass per-channel index offset, `0..=0.5`.
+    pub const fn dispersion(&self) -> f32 {
+        self.dispersion
+    }
+
     /// Painted or veneered board: opaque, dielectric, as rough as a sample gets.
     ///
     /// The five channels a record usually leaves out are the tracer's own defaults — matte, not
@@ -1028,6 +1103,7 @@ pub struct Coat {
     gloss: f32,
     ior: f32,
     tint: [f32; 3],
+    anisotropy: f32,
 }
 
 impl Coat {
@@ -1045,6 +1121,7 @@ impl Coat {
             gloss: channel("coat gloss", gloss, 0.0, 100.0)?,
             ior: channel("coat ior", ior, 1.0, MAX_IOR)?,
             tint: [1.0; 3],
+            anisotropy: 0.0,
         })
     }
 
@@ -1072,6 +1149,12 @@ impl Coat {
         Ok(self)
     }
 
+    /// The same coat with its GGX anisotropy, `0..=1`.
+    pub fn with_anisotropy(mut self, anisotropy: f32) -> Result<Self, MaterialError> {
+        self.anisotropy = channel("coat anisotropy", anisotropy, 0.0, 1.0)?;
+        Ok(self)
+    }
+
     /// A full coat at `gloss` percent and the default index.
     pub fn glossed(gloss: f32) -> Result<Self, MaterialError> {
         Self::new(1.0, gloss, Self::IOR)
@@ -1095,6 +1178,11 @@ impl Coat {
     /// The coat's linear RGB tint.
     pub const fn tint(&self) -> [f32; 3] {
         self.tint
+    }
+
+    /// The coat's GGX anisotropy, `0..=1`.
+    pub const fn anisotropy(&self) -> f32 {
+        self.anisotropy
     }
 }
 

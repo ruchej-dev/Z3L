@@ -32,6 +32,8 @@ const PACKAGES_DIR: &str = "packages";
 /// first costs one `open` of the part file, which the session's own cache then keeps.
 pub(crate) struct PackageParts {
     root: PathBuf,
+    /// The folder the workspace's interior asset library lives in, when the shell installed one.
+    interior: Option<PathBuf>,
     /// The package number → folder name map, read on the first read and kept for this source.
     packages: OnceLock<Result<BTreeMap<u32, String>, String>>,
 }
@@ -39,7 +41,13 @@ pub(crate) struct PackageParts {
 impl PackageParts {
     /// A reader over the directory at `root`: the folder the catalogue is read from.
     pub(crate) fn at(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into(), packages: OnceLock::new() }
+        Self { root: root.into(), interior: None, packages: OnceLock::new() }
+    }
+
+    /// The same reader also opening the workspace's interior asset library at `root` (N45).
+    pub(crate) fn with_interior(mut self, root: impl Into<PathBuf>) -> Self {
+        self.interior = Some(root.into());
+        self
     }
 
     /// The package folder names by number, or the sentence saying why they could not be listed.
@@ -70,8 +78,28 @@ fn read_packages(root: &Path) -> Result<BTreeMap<u32, String>, String> {
     Ok(packages)
 }
 
+/// Reads one part document from disk, returning its digest and checking the part contract.
+fn read_file(path: &Path) -> PartRead {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return PartRead::Missing,
+        Err(error) => return PartRead::Refused(format!("{} could not be read: {error}", path.display())),
+    };
+    let hash = ContentHash::of_bytes(&bytes);
+    match project::parse_part(&bytes, path) {
+        Ok(scene) => PartRead::Document { document: Box::new(scene.into_document()), hash },
+        Err(refusal) => PartRead::Refused(refusal.to_string()),
+    }
+}
+
 impl PartSource for PackageParts {
     fn read(&self, item: ItemId, part: &PartRef) -> PartRead {
+        if item.is_interior_asset() {
+            let Some(root) = &self.interior else {
+                return PartRead::Missing;
+            };
+            return read_file(&root.join(part.path().as_str()));
+        }
         let name = match self.packages() {
             Ok(packages) => match packages.get(&item.package()) {
                 Some(name) => name.clone(),
@@ -82,16 +110,7 @@ impl PartSource for PackageParts {
             Err(refusal) => return PartRead::Refused(refusal),
         };
         let path = self.root.join(PACKAGES_DIR).join(&name).join(part.path().as_str());
-        let bytes = match std::fs::read(&path) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return PartRead::Missing,
-            Err(error) => return PartRead::Refused(format!("{} could not be read: {error}", path.display())),
-        };
-        let hash = ContentHash::of_bytes(&bytes);
-        match project::parse_part(&bytes, &path) {
-            Ok(scene) => PartRead::Document { document: Box::new(scene.into_document()), hash },
-            Err(refusal) => PartRead::Refused(refusal.to_string()),
-        }
+        read_file(&path)
     }
 }
 

@@ -24,6 +24,7 @@ impl Editor {
     /// writes nothing, so leaving a draft costs no undo entry.
     pub fn arm_measure(&mut self) {
         self.leave_pointer_modes();
+        self.clear_selection_for_fresh_tool();
         self.measure = Some(Measure::new());
     }
 

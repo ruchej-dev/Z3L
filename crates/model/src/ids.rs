@@ -196,6 +196,14 @@ stable_id!(
     "edge id"
 );
 stable_id!(
+    /// A stable id of one contact plane inside a body's plane set.
+    ///
+    /// Ids are unique inside the set and stable across edits, so a host binding or a command can
+    /// name one plane of a body while the body carries several.
+    ContactPlaneId,
+    "contact plane id"
+);
+stable_id!(
     /// A stable id of one segment of a constructive contour.
     ///
     /// Ids are unique inside their ring and never reused, so a command can name a segment while the
@@ -230,6 +238,14 @@ impl ItemId {
     /// whose manifest claims it is refused when the directory loads (O36).
     pub const BUILT_IN_PACKAGE: u32 = u32::MAX;
 
+    /// The package number the workspace's interior asset library travels in (N45).
+    ///
+    /// An interior asset is not a nomenclature record: it lives in the workspace's own library and
+    /// is never written into a package, so its id needs a number outside the space a manifest
+    /// allocates itself. The value sits in the reserved top nibble, distinct from the plain boards
+    /// and from the temporary edge bands whose widths pack into the low bits of their package.
+    pub const INTERIOR_PACKAGE: u32 = 0xF100_0000;
+
     /// The first package number the program reserves for its own records.
     ///
     /// The whole top nibble `0xF000_0000..=0xFFFF_FFFF` belongs to the build: the plain boards use
@@ -262,6 +278,12 @@ impl ItemId {
     /// Whether the record is the program's own rather than a package's row (O36).
     pub const fn is_built_in(self) -> bool {
         self.package >= Self::RESERVED_PACKAGE_BASE
+    }
+
+    /// Whether the id names an interior asset of the workspace library rather than a catalogue
+    /// record (N45).
+    pub const fn is_interior_asset(self) -> bool {
+        self.package == Self::INTERIOR_PACKAGE
     }
 
     /// Whether a package number belongs to the build rather than to a workshop.

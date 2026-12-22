@@ -27,13 +27,17 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
 
 use engine::{BatchStep, CommandRegistry, Query};
+use materials::MaterialRequest;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use text::Lang;
 
-use crate::chat::{BATCH_TOOL, BackendError, CHECKLIST_TOOL, ChatBackend, Conversation, Reply, ToolCall};
-use crate::tools::{CommandListRequest, FindingsRequest, StepRequest, TOOL_FINDINGS, TOOL_LIST, TOOL_QUERY};
+use crate::chat::{BATCH_TOOL, BackendError, CHECKLIST_TOOL, ChatBackend, Conversation, Reply, ToolCall, Usage};
+use crate::tools::{
+    CommandListRequest, FindingsRequest, OpenRequest, StepRequest, TOOL_ACTION, TOOL_FINDINGS, TOOL_LIST,
+    TOOL_MATERIALS, TOOL_OPEN, TOOL_QUERY, UiRequest,
+};
 
 /// The environment variable a key is read from first.
 pub const KEY_ENV: &str = "Z3L_AGENT_KEY";
@@ -421,16 +425,19 @@ fn request_body(endpoint: &Endpoint, transcript: &Conversation) -> Value {
         // the words appear instead of a still line (J26). An endpoint that ignores the flag answers
         // the whole completion, which is read exactly as before.
         "stream": true,
+        "stream_options": { "include_usage": true },
     })
 }
 
 /// The tools a model may call, with the schema each one's own argument type publishes.
 ///
-/// Five and not two: a write and a checklist, and the three reads the tool server already publishes
-/// — `command_list`, `query` and `inspect`. The reads are the same functions a foreign client calls,
-/// so a model in the panel and a model over MCP read one answer (ADR 0185). Without them a model can
-/// only guess a command's parameter names, and every guess that is wrong costs a whole batch and a
-/// request (J14 measured the guess; X130 measured the cost).
+/// Eight and not two: a write and a checklist, the three reads the tool server already publishes —
+/// `command_list`, `query` and `inspect` — the shared `materials` library tool, the `ui_open` view
+/// operation and the `ui_action` view-state operations. The reads, the materials tool and the view
+/// tools are the same functions a foreign client calls, so a model in the panel and a model over
+/// MCP read one answer (ADR 0185). Without them a model can only guess a command's parameter names,
+/// and every guess that is wrong costs a whole batch and a request (J14 measured the guess; X130
+/// measured the cost).
 fn tools() -> Value {
     json!([
         {
@@ -497,6 +504,63 @@ fn tools() -> Value {
                 "parameters": schema::<FindingsRequest>(),
             }
         },
+        {
+            "type": "function",
+            "function": {
+                "name": TOOL_MATERIALS,
+                "description": "Work the workshop's render-material library through the same \
+                                validated layer the Materials window and `z3l materials` use: one \
+                                request whose `action` names the act. `list`, `libraries`, \
+                                `textures` and `read` write nothing; `create` makes a Surface or \
+                                Light with its immutable `kind`; `edit` changes named channels; \
+                                `texture_generate` draws a tileable wood, parquet, laminate, \
+                                marble, ceramic or fruit decor and can attach it as a Surface's \
+                                decor in one request (`material`, optional `direction`); \
+                                `texture_import`/`replace`/`rename`/`delete` manage textures; \
+                                folders, libraries and packages have their own actions; `preview` \
+                                traces one record when a device is available. Every mutation \
+                                accepts `dry_run`. Never edit `library.json`, `libraries.json` \
+                                or `textures/` directly. On this wire lengths are integer \
+                                micrometres (tile width 600 mm is 600000), angles are millidegrees \
+                                and colour channels are linear RGB 0..1. Dispatch \
+                                `node.material.set` through `command_batch` to dress a node with the \
+                                record; this tool never edits the scene.",
+                "parameters": schema::<MaterialRequest>(),
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": TOOL_OPEN,
+                "description": "Open or focus a user-interface surface of the window the person is \
+                                looking at as view state: `materials` for the Render place's \
+                                Materials window, `render` for the active tab's Render place, \
+                                `settings` for the Settings window and `assistant` for the \
+                                assistant panel. Writes no document data, moves no revision and \
+                                leaves no undo entry. Call it when the person asks to open a window \
+                                or when showing the surface helps; if the answer says no window is \
+                                attached, tell them the interface path instead.",
+                "parameters": schema::<OpenRequest>(),
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": TOOL_ACTION,
+                "description": "Act on the window's view state the way a person does by hand, \
+                                with no document write, no revision move and no undo entry: close \
+                                a surface, switch tabs, show/hide/fold/unfold the scene tree or \
+                                inspector, select nodes, find a node in the tree (and narrow it by \
+                                search text), focus or fill the assistant input or tree filter, \
+                                and press a named control (`assistant_toggle`, `assistant_stop`, \
+                                `find_in_tree`). Every action is allowed in plan mode because it \
+                                changes only what the window shows; it is named in the status line \
+                                and its target is highlighted on screen for a moment. If the \
+                                answer says no window is attached, tell the person the interface \
+                                path instead.",
+                "parameters": schema::<UiRequest>(),
+            }
+        },
     ])
 }
 
@@ -540,6 +604,22 @@ fn system_message() -> String {
          A placement is `{{\"translation\": [x, y, z], \"rotation\": [x, y, z, w]}}` with the identity \
          rotation `[0, 0, 0, 1]`, never a bare array; a box is one `object.cuboid.create` with all \
          three sides, never one body per face.\n\n\
+         A person may attach up to four PNG, JPEG or WebP images to a message; they arrive beside the \
+         text as image content parts. Read what they show when you can, and if the endpoint or model \
+         refuses images say so plainly and ask for a text description instead of guessing.\n\n\
+         You can open the program's own surfaces as view state with `{TOOL_OPEN}`: `materials` \
+         opens the Render place's Materials window, `render` shows the Render place, `settings` \
+         opens Settings and `assistant` opens the assistant panel. It writes no document data and \
+         leaves no undo entry. Use `{TOOL_ACTION}` to switch tabs, show/hide/fold/unfold a side \
+         panel, select or find nodes in the scene tree, focus or fill the assistant input or tree \
+         filter, close a surface and press named controls; every view action works in plan mode and \
+         the person sees the action named and its target highlighted. When someone asks how \
+         to create procedural textures, give the concrete path Render → Materials window → Textures \
+         tab → Generate texture…, mention the Procedural tab's emboss relief maps, and offer to do \
+         the same work with `{TOOL_MATERIALS}` (`texture_generate` can draw and attach a decor in \
+         one request; then `node.material.set` dresses a node). Never say the program cannot open a \
+         window: call `{TOOL_OPEN}` when attached, and if it answers that no window is attached, \
+         explain the interface path and offer the materials-tool alternative.\n\n\
          The program, as it describes itself:\n{guide}\n\n\
          The command ids of this build, each with its label:\n{catalogue}{skills}",
         guide = engine::guide(),
@@ -634,7 +714,9 @@ fn read_stream(
     let mut reader = std::io::BufReader::new(response.body_mut().as_reader());
     let mut line = String::new();
     let mut said = String::new();
+    let mut thinking = String::new();
     let mut calls: Vec<StreamedCall> = Vec::new();
+    let mut usage: Option<Usage> = None;
     loop {
         line.clear();
         let read = std::io::BufRead::read_line(&mut reader, &mut line)
@@ -655,20 +737,30 @@ fn read_stream(
         let value: Value = serde_json::from_str(payload).map_err(|error| {
             BackendError::new(format!("`{}` sent a piece that is not JSON: {error}", endpoint.base_url()))
         })?;
+        if let Some(reported) = value.get("usage").and_then(Usage::from_wire) {
+            usage = Some(reported);
+        }
         let choice = value.get("choices").and_then(Value::as_array).and_then(|choices| choices.first());
         let Some(delta) = choice.and_then(|choice| choice.get("delta")) else { continue };
         let text = delta_text(delta.get("content"));
+        let reasoning = reasoning_of(delta);
         if !text.is_empty() {
             said.push_str(&text);
+        }
+        if !reasoning.is_empty() {
+            thinking.push_str(&reasoning);
+        }
+        if !text.is_empty() || !reasoning.is_empty() {
             // A send fails only when the turn dropped the request, which is the person's stop: the
             // socket is let go of instead of reading an answer nobody will draw.
-            if sender.send(Ok(Reply::saying_so_far(said.clone()))).is_err() {
-                return Ok(Reply::saying(&said));
+            let piece = Reply { text: said.clone(), reasoning: thinking.clone(), more: true, ..Reply::default() };
+            if sender.send(Ok(piece)).is_err() {
+                return Ok(Reply { text: said, reasoning: thinking, ..Reply::default() });
             }
         }
         collect_calls(delta.get("tool_calls"), &mut calls);
     }
-    let mut reply = Reply { text: said, ..Reply::default() };
+    let mut reply = Reply { text: said, reasoning: thinking, usage, ..Reply::default() };
     for call in &calls {
         read_call(&call.as_wire(), &mut reply)?;
     }
@@ -738,6 +830,28 @@ fn delta_text(content: Option<&Value>) -> String {
     }
 }
 
+/// The reasoning text one message or streamed delta carries, if any (J40).
+///
+/// OpenAI-compatible providers spell it differently: `reasoning_content` or `reasoning`, either a
+/// string or a list of text parts. A message without any of those fields reports nothing.
+fn reasoning_of(message: &Value) -> String {
+    for key in ["reasoning_content", "reasoning", "thinking"] {
+        let Some(value) = message.get(key) else { continue };
+        match value {
+            Value::String(text) => return text.clone(),
+            Value::Array(parts) => {
+                return parts
+                    .iter()
+                    .filter_map(|part| part.get("text").and_then(Value::as_str))
+                    .collect::<Vec<&str>>()
+                    .join("");
+            }
+            _ => {}
+        }
+    }
+    String::new()
+}
+
 /// How much of a provider's refusal is read before the sentence is built.
 const MAX_ERROR_BYTES: u64 = 4096;
 
@@ -792,7 +906,12 @@ fn reply_from(value: &Value) -> Result<Reply, BackendError> {
         .and_then(|choices| choices.first())
         .and_then(|choice| choice.get("message"))
         .ok_or_else(|| BackendError::new("the endpoint answered no choice: the reply has no message to read"))?;
-    let mut reply = Reply { text: words(message.get("content")), ..Reply::default() };
+    let mut reply = Reply {
+        text: words(message.get("content")),
+        reasoning: reasoning_of(message),
+        usage: value.get("usage").and_then(Usage::from_wire),
+        ..Reply::default()
+    };
     if let Some(calls) = message.get("tool_calls").and_then(Value::as_array) {
         for call in calls {
             read_call(call, &mut reply)?;
@@ -985,8 +1104,17 @@ mod tests {
             .unwrap_or_default();
         assert_eq!(
             offered,
-            vec![BATCH_TOOL, CHECKLIST_TOOL, TOOL_LIST, TOOL_QUERY, TOOL_FINDINGS],
-            "one write, one checklist and the three reads the tool server publishes"
+            vec![
+                BATCH_TOOL,
+                CHECKLIST_TOOL,
+                TOOL_LIST,
+                TOOL_QUERY,
+                TOOL_FINDINGS,
+                TOOL_MATERIALS,
+                TOOL_OPEN,
+                TOOL_ACTION
+            ],
+            "one write, one checklist, the three reads, the materials tool and the view operation"
         );
         assert_eq!(name(&session, panel).as_deref(), Some("Left"), "the answer landed");
         session.undo().expect("the whole answer is one entry");
@@ -1003,6 +1131,161 @@ mod tests {
             "the turn reports what it did: {:?}",
             conversation.lines()
         );
+    }
+
+    fn sample_image() -> crate::ImageAttachment {
+        let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+        bytes.extend_from_slice(&13u32.to_be_bytes());
+        bytes.extend_from_slice(b"IHDR");
+        bytes.extend_from_slice(&640u32.to_be_bytes());
+        bytes.extend_from_slice(&480u32.to_be_bytes());
+        bytes.extend_from_slice(&[8, 6, 0, 0, 0]);
+        crate::ImageAttachment::from_bytes("cabinet.png", bytes).expect("a PNG")
+    }
+
+    #[test]
+    fn an_attached_image_reaches_the_wire_as_a_multimodal_user_message() {
+        let mut transcript = Conversation::new();
+        transcript.push_with_images(Speaker::Person, "look at this", &[sample_image()]).expect("an image attaches");
+        let body = request_body(&Endpoint::new("https://api.example.com/v1", "m"), &transcript);
+        let message = body["messages"].as_array().and_then(|messages| messages.last()).expect("the user message");
+        assert_eq!(message["role"], "user");
+        let parts = message["content"].as_array().expect("multimodal content parts");
+        assert_eq!(parts[0]["type"], "text");
+        assert_eq!(parts[0]["text"], "look at this");
+        assert_eq!(parts[1]["type"], "image_url");
+        let url = parts[1]["image_url"]["url"].as_str().expect("a data URL");
+        assert!(url.starts_with("data:image/png;base64,iVBORw0KGgo"), "{url}");
+        assert!(!url.contains('\u{89}'), "the bytes are carried as base64, never raw");
+    }
+
+    #[test]
+    fn a_stub_endpoint_receives_the_attached_image_in_the_request_body() {
+        let (url, requests) = testkit::stub_endpoint(Reply::saying("I see the cabinet").into_wire());
+        let mut backend = OpenAi::new(Endpoint::new(url, "stub-model"), Some(keyed("openai-attach")));
+        let mut transcript = Conversation::new();
+        transcript.push_with_images(Speaker::Person, "what is this?", &[sample_image()]).expect("an image attaches");
+        backend.ask(&transcript);
+        let request = requests.recv_timeout(Duration::from_secs(5)).expect("the stub was asked");
+        let message = request["messages"].as_array().and_then(|messages| messages.last()).expect("the user message");
+        let parts = message["content"].as_array().expect("multimodal parts");
+        assert_eq!(
+            parts[1]["image_url"]["url"].as_str().map(|url| url.starts_with("data:image/png;base64,")),
+            Some(true)
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut answer = None;
+        while Instant::now() < deadline && answer.is_none() {
+            answer = backend.take();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(answer.expect("an answer").expect("spoken").text, "I see the cabinet");
+    }
+
+    #[test]
+    fn usage_is_parsed_from_a_whole_reply_and_from_the_last_streamed_chunk() {
+        let whole = reply_from(&json!({
+            "choices": [{ "message": { "content": "done" } }],
+            "usage": { "prompt_tokens": 11, "completion_tokens": 7, "total_tokens": 18, "prompt_tokens_details": { "cached_tokens": 3 } }
+        }))
+        .expect("a whole reply");
+        let usage = whole.usage.expect("usage reported");
+        assert_eq!(
+            (usage.prompt_tokens, usage.completion_tokens, usage.total_tokens, usage.cached_tokens),
+            (Some(11), Some(7), Some(18), Some(3))
+        );
+
+        let (url, _requests) = testkit::stub_events(vec![
+            json!({ "choices": [{ "delta": { "content": "hi" } }] }).to_string(),
+            json!({ "choices": [], "usage": { "prompt_tokens": 4, "completion_tokens": 2, "total_tokens": 6 } })
+                .to_string(),
+        ]);
+        let mut backend = OpenAi::new(Endpoint::new(url, "stub-model"), Some(keyed("openai-usage")));
+        let mut transcript = Conversation::new();
+        transcript.push(Speaker::Person, "say hi");
+        backend.ask(&transcript);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut last = None;
+        while Instant::now() < deadline {
+            if let Some(answer) = backend.take() {
+                let reply = answer.expect("a streamed reply");
+                if reply.more {
+                    continue;
+                }
+                last = Some(reply);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let reply = last.expect("the stream ended");
+        assert_eq!(reply.text, "hi");
+        let usage = reply.usage.expect("the final chunk's usage");
+        assert_eq!((usage.prompt_tokens, usage.completion_tokens, usage.total_tokens), (Some(4), Some(2), Some(6)));
+
+        let absent = reply_from(&json!({ "choices": [{ "message": { "content": "no usage" } }] })).expect("reply");
+        assert_eq!(absent.usage, None, "a backend that reports nothing leaves usage absent");
+    }
+
+    #[test]
+    fn reasoning_is_read_from_non_streaming_and_streamed_replies_without_mixing_the_answer() {
+        let whole = reply_from(&json!({
+            "choices": [{ "message": { "content": "The answer", "reasoning_content": "First thought" } }]
+        }))
+        .expect("a reply with reasoning");
+        assert_eq!(whole.text, "The answer");
+        assert_eq!(whole.reasoning, "First thought");
+        let plain =
+            reply_from(&json!({ "choices": [{ "message": { "content": "Just the answer" } }] })).expect("plain");
+        assert_eq!(plain.reasoning, "", "a model without reasoning reports none");
+
+        let (url, _requests) = testkit::stub_events(vec![
+            json!({ "choices": [{ "delta": { "reasoning_content": "Check " } }] }).to_string(),
+            json!({ "choices": [{ "delta": { "reasoning_content": "the shelf." } }] }).to_string(),
+            json!({ "choices": [{ "delta": { "content": "It fits." } }] }).to_string(),
+        ]);
+        let mut backend = OpenAi::new(Endpoint::new(url, "stub-model"), Some(keyed("openai-reasoning")));
+        let mut transcript = Conversation::new();
+        transcript.push(Speaker::Person, "does it fit?");
+        backend.ask(&transcript);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut pieces = Vec::new();
+        while Instant::now() < deadline {
+            if let Some(answer) = backend.take() {
+                let reply = answer.expect("a streamed reply");
+                let done = !reply.more;
+                pieces.push(reply);
+                if done {
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(pieces.iter().any(|piece| piece.reasoning == "Check "), "reasoning streams live");
+        assert!(pieces.iter().any(|piece| piece.reasoning == "Check the shelf."));
+        let last = pieces.last().expect("the answer");
+        assert_eq!(last.reasoning, "Check the shelf.");
+        assert_eq!(last.text, "It fits.", "the answer stays separate from reasoning");
+    }
+
+    #[test]
+    fn the_system_message_teaches_the_material_window_path_and_the_view_tool() {
+        let message = system_message();
+        assert!(
+            message.contains("Render → Materials window → Textures tab → Generate texture"),
+            "the concrete window path is in the system message"
+        );
+        assert!(message.contains("Procedural tab"), "the emboss relief maps are named too");
+        assert!(message.contains(TOOL_OPEN), "the model knows it can open a surface");
+        assert!(message.contains(TOOL_ACTION), "and act on the window's view state");
+        assert!(message.contains(TOOL_MATERIALS), "and that it can do the work through the materials tool");
+        let offered = tools();
+        let names: Vec<&str> = offered
+            .as_array()
+            .map(|tools| tools.iter().filter_map(|tool| tool["function"]["name"].as_str()).collect())
+            .unwrap_or_default();
+        assert!(names.contains(&TOOL_MATERIALS), "the wire exposes the materials tool: {names:?}");
+        assert!(names.contains(&TOOL_OPEN), "the wire exposes the view open tool: {names:?}");
+        assert!(names.contains(&TOOL_ACTION), "and the view action tool: {names:?}");
     }
 
     #[test]

@@ -25,7 +25,13 @@ write and returns the same JSON report on every door. For the physical numbers a
 - **MCP:** the `materials` tool takes one request whose `action` names the operation; `list`,
   `libraries`, `textures` and `read` write nothing; `preview` returns a PNG block. A node wears a
   record by dispatching `node.material.set` through `command_run`; this tool never edits the scene.
-- **Window:** the Render place's Materials window, for the same acts by hand.
+- **Window:** the Render place's Materials window (`Render → Materials window`), for the same acts
+  by hand; its Textures tab holds **Generate texture…** and its Procedural tab the emboss relief
+  maps.
+- **Assistant:** when attached to a window, call `ui_open` with `{"surface":"materials"}` to open or
+  focus the Materials window as view state (no revision, no undo); `render` and `settings` open the
+  Render place and Settings. A process with no window attached refuses `ui_open`: then explain the
+  interface path and offer the same work through the `materials` tool.
 
 Read before writing: `materials list --name oak`, `materials read <id>`, `materials libraries`,
 `materials textures`. Then act with the narrowest request and verify with `read`, `list`,
@@ -122,6 +128,14 @@ file; renaming/moving rewrites every workspace record and refuses when a standar
 shares the path. `--as` accepts a bare name or `folder/name.png` (`.png` is added when absent). A
 record may name a picture in its decor, normal or emission-mask slot; every one is validated and
 travels in a package.
+
+Procedural decors go through the same layer: `z3l materials texture generate --family wood
+--tile-width-mm 600 --tile-height-mm 2800 --as wood/oak-generated.png --material 40` (or MCP
+`{"action":"texture_generate","settings":{"family":"wood",...},"material":40}`). In the window the
+path is Render → Materials window → Textures tab → Generate texture…, with the Procedural tab for
+emboss relief maps. `--material` attaches the tile as that Surface's decor in one validated request;
+run `--dry-run` first, check the family ranges in `material-authoring` §4, and verify with `read` or
+a small render.
 
 ## 6. Libraries, packages and overrides
 

@@ -16,10 +16,10 @@ use std::collections::BTreeMap;
 use std::fs;
 
 use model::{
-    Bounds, CameraLens, CameraNode, CameraProjection, ClassCode, Constructive, Container, CornerFeatureKind,
-    CutoutDepth, CutoutShape, EdgeBanding, EdgeBevel, EdgeId, EdgeRef, Envelope, FaceSide, Feature, Footprint,
-    Geometry, Id, ItemId, LightNode, LightSize, LightSpec, MaterialRef, Object, Panel, PanelNominalSize, PanelRect,
-    Path, Placement, Primitive, ProfileGuide, ProfileMember, Project, SectionPlacement,
+    BendAxis, BentForm, Bounds, CameraLens, CameraNode, CameraProjection, ClassCode, Constructive, Container,
+    CornerFeatureKind, CutoutDepth, CutoutShape, EdgeBanding, EdgeBevel, EdgeId, EdgeRef, Envelope, FaceSide, Feature,
+    Footprint, Geometry, Id, ItemId, LightNode, LightSize, LightSpec, LoftSection, MaterialRef, Object, Panel,
+    PanelNominalSize, PanelRect, Path, Placement, Primitive, ProfileGuide, ProfileMember, Project, SectionPlacement,
 };
 use project::SceneFile;
 use serde_json::Value;
@@ -202,6 +202,33 @@ fn scene() -> SceneFile {
                 ),
             )
             .into(),
+            // A lofted constructive body carries its ordered placed sections and end closures, so a
+            // loft round-trips in the scene file (F2, ADR 0360).
+            Object::new(
+                id(20),
+                "Loft",
+                Placement::IDENTITY,
+                Geometry::Constructive(
+                    Constructive::loft(
+                        vec![
+                            LoftSection::new(
+                                Path::rectangle([Length::ZERO, Length::ZERO], [millimetres(20), millimetres(20)])
+                                    .expect("a section"),
+                                Placement::IDENTITY,
+                            ),
+                            LoftSection::new(
+                                Path::rectangle([Length::ZERO, Length::ZERO], [millimetres(10), millimetres(10)])
+                                    .expect("a section"),
+                                Placement::new(geom::DVec3::new(0.0, 0.0, 100.0), geom::DQuat::IDENTITY)
+                                    .expect("a placed section"),
+                            ),
+                        ],
+                        model::SweepEnds { start: model::SweepEnd::Cap, end: model::SweepEnd::Collapse },
+                    )
+                    .expect("a lofted body"),
+                ),
+            )
+            .into(),
             // A camera carries its lens, and a scene with a lensed camera renders that picture from
             // every door (Y11, ADR 0249).
             CameraNode::new(id(6), "Presentation", Placement::IDENTITY, CameraProjection::DEFAULT)
@@ -225,6 +252,30 @@ fn scene() -> SceneFile {
             )
             .expect("a window")
             .into(),
+            {
+                let form = BentForm::Arc {
+                    chord: millimetres(600),
+                    sagitta: millimetres(80),
+                    width: millimetres(400),
+                    shift: Length::ZERO,
+                    axis: BendAxis::Y,
+                    concave: false,
+                };
+                let mut panel = model::Panel::new(
+                    id(21),
+                    "Bent",
+                    form.nominal_size().expect("developed size"),
+                    None,
+                    millimetres(18),
+                    Placement::IDENTITY,
+                )
+                .expect("a bent panel");
+                panel.apply_bend(form).expect("bend applied");
+                panel
+                    .set_property(model::SYSTEM_CLASS, model::PropertyValue::class(ClassCode::BENT_PANEL))
+                    .expect("class");
+                panel.into()
+            },
             drawer.into(),
             // An instance of a catalogue record stores the record and the box it was measured at and
             // nothing the record owns: the golden carries the reference and the fallback, and the
@@ -260,10 +311,6 @@ fn scene() -> SceneFile {
             ),
         )
         .expect("the shelf places the picture");
-    // A bent panel carries its bend record in the wire so a bent scene round-trips (D9, ADR 0346).
-    project
-        .set_panel_bend(id(9), Some(model::PanelBend::arc(millimetres(20)).expect("a sagitta")))
-        .expect("the front bends");
     project
         .set_edge_banding(
             id(2),

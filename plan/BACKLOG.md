@@ -47,35 +47,64 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[ ]` **F2** A solid is lofted through two or more ordered closed planar sections, with caps and editable section data
-  Why: Observation: `model.create.loft` is a planned cell in the Create group and U102 kept the
-   selection order in the session explicitly so "a loft through several sections needs to know
-   which profile came first", but no `Feature::Loft` exists and the body only extrudes one flat
-   contour along Z. The owner asked for a realistic flame/plume tool after the kitchen flame
-   was built from cones; a loft through teardrop sections along a curved spine gives a shaped
-   tongue that a sweep with one section cannot express alone, and the same tool builds tapered
-   legs, handles, bottles and transition pieces. D9 and N42 cover bent panels and furniture
-   profile members, not a geometry-body loft through arbitrary ordered sections.
-  Shape: Add `Feature::Loft` to a constructive body in `crates/model/src/object.rs`: two or
-   more closed planar section contours (captured from selected contour/path objects in the
-   session selection order, frozen into the feature like a boolean tool), each with its
-   placement/frame, winding and stable segment ids, an optional cap flag at each end and an
-   optional guide/spine; define the correspondence between consecutive rings and the refusal
-   rules (fewer than two sections, self-crossing rings, incompatible winding or an empty
-   result) in an ADR before the first edit. Extend the kernel port and truck adapter with loft,
-   build the mesh in `crates/param`, include sections in the mesh cache revision inputs, add
-   `object.loft.create` and section add/remove/reorder/edit commands (one undo entry each),
-   expose the feature in query and the scene file, and wire the planned `model.create.loft`
-   cell to a tool/card that shows the section order, caps and a live preview with Enter/Escape.
-   Reuse the sweep frame and ring sampling where they meet.
-  Done: Tests loft through two and three ordered teardrop/circle sections along a curved spine
-   and assert a closed solid, bounds, volume and caps; reversing the section order changes the
-   solid and a single-section loft is refused by name; an incompatible winding, self-crossing
-   section or empty loft is a named refusal; section reorder/edit is one undo entry, an edit
-   rebuilds only that mesh cache entry, the structure round-trips in the scene file, and
-   viewport and final tracer draw the same solid; the UI card shows the ordered sections and a
-   live preview; cargo xtask ci is green.
-  `files: crates/model/src/object.rs,crates/geom/src,crates/kernel/src/lib.rs,crates/kernel-truck/src/lib.rs,crates/param/src/lib.rs,crates/mesh/src/lib.rs,crates/engine/src,crates/ui/src/draw.rs,crates/ui/src/toolbars/spec.rs`
+- `[ ]` **U232** Camera visibility, selection halo, focus/render and focus target gizmo work on the still life, and camera presets are a dropdown
+  Why: Owner report after U227/U228, reproduced on
+   app/tests/recipes/studio/studio-still-life.z3l: the authored camera icon sometimes
+   disappears from the viewport or turns invisible; selecting a camera draws no selection halo;
+   focus is confusing and wrong — lowering the focus distance changes nothing, Pick focus
+   writes the card value but the final render still uses the old focus, and on the studio still
+   life sphere 2 cannot be brought into focus (rendered blurred while sphere 1 stays sharp);
+   the camera focus-centre marker only changes the distance number when dragged instead of
+   moving and catching the object in front, and there is no separate draggable target marker
+   shown only while a camera is selected; camera presets are a folded section with a search
+   table rather than an ordinary dropdown list.
+  Shape: Fix the camera object and focus end to end, driven by reproduction on
+   studio-still-life.z3l: (1) make the authored camera draw reliably in the viewport — never
+   missing or invisible — and give a selected camera the same selection outline/halo as other
+   selected objects, with picking still hitting the solid camera mesh; (2) trace focus from
+   CameraLens::focus through scene_build lens packing, the render frame/cache and the shader
+   focal plane, so lowering the distance changes the rendered focus, Pick focus/Auto-focus
+   updates the render (no stale cached lens or focus), and a chosen still-life sphere (sphere
+   2) can be focused sharply; cover the pick depth and focal-plane geometry with a regression
+   test; (3) make the camera view focus-centre marker drag move continuously along the aim axis
+   and snap/catch onto the solid surface in front of it (not just bump a number), and add a
+   separate draggable aim-target marker (handle) that appears only when a camera is selected
+   (and in its camera view) and can be dragged to focus on the object under/in front of it
+   through the existing camera.lens.set one-undo path, with live distance label and both-theme
+   visual check; (4) replace the folded Camera presets section/table with a normal
+   dropdown/combo list of the presets placed in the camera card, keeping search only if it
+   lives inside the dropdown, apply-in-one-undo and Custom readout; update messages and tests;
+   follow ui-design skill (audit, inventory/place check, both-theme shots).
+  Done: On studio-still-life.z3l the camera icon stays visible in the viewport and a selected
+   camera shows its selection halo; lowering focus distance visibly moves the focal plane and
+   changes the final render, Pick focus and Auto-focus update the render without stale focus,
+   and sphere 2 can be focused sharply while sphere 1 is outside the plane; the focus-centre
+   marker drags continuously, catches the object in front and a separate target marker appears
+   only with a selected camera and drags focus in one undo entry; camera presets are a normal
+   dropdown list in the camera card (no folded preset section/table), applying in one undo
+   entry with Custom readout; headless and visual tests cover every case and cargo xtask ci is
+   green.
+  `files: app/src/scene_build.rs,app/src/scene_gizmo.rs,app/src/focus_gizmo.rs,app/src/document.rs,crates/ui/src/camera_card.rs,crates/model/src/camera.rs,crates/engine/src/scene_cmds.rs,crates/scene/src/camera.rs,crates/final/src/gpu/shader.wgsl,app/src/ui_shots.rs,app/tests/recipes/studio/studio-still-life.z3l`
+- `[ ]` **U233** A render window keeps the view switcher and a way back to the scene view and other layouts
+  Why: Owner report: when a viewport leaf is switched to the render window
+   (LeafContent::Render), the window offers no buttons to switch that leaf back to another view
+   or content (Scene) or to change the view layout — the normal view/layout cluster and its
+   switcher are unavailable from the render pane, so the person gets stuck in the render
+   window.
+  Shape: Restore access to the view switcher and exit from a render leaf: draw the view/layout
+   cluster (or an equivalent compact bar) over a render pane so the person can switch its
+   content back to Scene, change the layout/view kind, and return to another view exactly as
+   from a scene viewport; keep the existing live render pane controls and picture area clear of
+   the switcher, ensure the action is view state (no document revision or undo entry), works
+   for every layout/leaf and when the render pane is the only or active leaf, and add
+   headless/egui tests plus both-theme visual shots covering switching render->scene and
+   changing layout from a render window; follow ui-design skill (audit, placement, messages in
+   both languages).
+  Done: From a render window the person can see and use the view-content switcher and return to
+   the scene view or another layout/view without leaving the render pane; the control stays
+   clear of the picture and live render controls, works for all layouts and leaf states, is
+   view state only, and has tests and both-theme visual checks; cargo xtask ci is green.
+  `files: app/src/view_cluster.rs,app/src/document.rs,app/src/view_layout.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,crates/text/src/messages.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
 
 ## Bugs
 
@@ -115,21 +144,878 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    whose runner record is missing is refused with both names; a new prototype is authored from
    the window and used without a code change; `cargo xtask ci` is green.
   `files: docs/domain/prototypes.md,docs/domain/classes.md,crates/model/src/class.rs,crates/catalog/src`
-- `[ ]` **Y29** Reservoir light-sample reuse for many lights and partially occluded windows
-  Why: Many lights and partially occluded windows produce noisy direct lighting because each
-   pixel draws one light per sample. ReSTIR-style reservoir reuse (Talbot 2005, Bitterli 2020)
-   shares candidate light samples across pixels and reduces variance without post-filtering,
-   complementing the portal and irradiance cache work.
-  Shape: Add spatial reservoir sampling over point and rectangular lights for direct lighting
-   at primary and secondary vertices: weighted reservoir of light, point and visibility carried
-   across neighbour pixels, with MIS against BSDF sampling and a deterministic seed; keep it
-   behind a Settings switch defaulting off so current output stays byte-identical, record an
-   ADR.
-  Done: On a fixture with several lights and a partially occluded window the switch on lowers
-   raw error at 32 samples against a high-sample reference; switch off stays byte-identical; a
-   hostile light count is refused by name; cargo xtask ci is green.
-  `files: crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/gpu/mod.rs`
-- `[ ]` **O46** A catalogue record names its render material in the window and headless authoring, so an edge band wears the facade finish
+- `[ ]` **I9** K3 bent panels, profiles and plinths and Basis bent panels import as those entities instead of being refused or baked
+  Why: Observation: `plan/questions.md` keeps a Basis `Bent` panel refused with a sentence
+   until the bend exists and `crates/import/src/basis/scene.rs` refuses a node with `Bent` or
+   `BentContour`; the K3 project import maps boards to panels and has no path for a K3 bent
+   panel, a profile linear member or a profile plinth as K3 stores them. Once D9, N42 and N43
+   land, an imported file keeps those shapes as the entities they are instead of refusing them
+   or baking them to a mesh. Owner decision, 2026-12-19: these entities exist as in K3.
+  Shape: Map a K3 file's bent panel and its profile/plinth linear members onto D9/N42/N43 with
+   the file's numbers (bend form and radius or sagitta, section record, length X and Y, end
+   cuts, plinth type), and map a Basis `Bent`/`BentContour`/`BentDirection` node to a bent
+   panel; update the import report and the open question, and keep a named refusal only for a
+   shape the entities cannot express.
+  Done: Tests import a K3 project with a bent panel and a profile plinth and a Basis scene with
+   a bent panel and assert the nodes are the new entities carrying the file's bend, section and
+   end numbers with no refusal counted; an unrepresentable bend is still refused naming its
+   object; cargo xtask ci is green.
+  `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
+
+## Done
+
+- `[x]` **J42** Chat workflow polish: message actions, retry, timestamps and quick context
+  Why: Beyond the explicitly requested items the owner asks the session to think through what a
+   comfortable agent workflow needs; the current panel lacks per-message actions,
+   retry/regenerate, timestamps, quick viewport context and other standard chat conveniences.
+  Shape: Audit the chat panel for missing workflow comforts and implement the high-value
+   low-risk ones: per-message actions (copy message, retry/regenerate the last assistant answer
+   or edit/resend where safe), timestamps and turn duration, scroll-to-bottom/new-output
+   affordance, quick model/endpoint indicator with shortcut to settings, error/refusal
+   presentation with retry, keyboard shortcuts and focus handling, and an optional
+   attach-current-viewport/render-snapshot action if J38's image path exists; keep one turn at
+   a time, one undo rule and chat-state-only storage intact; record in the note what was added
+   and what was deliberately deferred; add tests and visual checks.
+  Done: The note lists the added conveniences and deferrals; per-message copy/retry,
+   timestamps, scroll affordance and clear error recovery work and are tested; shortcuts and
+   focus do not steal typing; visual checks pass; cargo xtask ci is green.
+  `files: app/src/chat.rs,crates/mcp/src/chat.rs,crates/mcp/src/openai.rs,app/src/file_picker.rs,crates/text/src/messages.rs` — `7169d3b`
+
+- `[x]` **J41** Chat presentation: coloured dialogue blocks and multi-line input
+  Why: The chat window shows only plain text lines for assistant and user answers with no
+   visual distinction, and its input is a single-line field that makes typing long multi-line
+   messages awkward; the owner asks for chat colours and a comfortable multi-line input.
+  Shape: Redesign the chat transcript and input for comfortable conversation: visually separate
+   speakers/dialogues using theme inks/backgrounds (person, agent, tool/work, note, and
+   reasoning from J40) with clear alignment/spacing, timestamps/role labels where useful,
+   comfortable wrapping of long text and code; replace the single-line field with an
+   auto-growing multi-line text area up to a sensible cap with internal scrolling for long
+   drafts, Enter to send and Shift+Enter for a newline (and visible hint), preserving draft
+   while a turn runs; keep the panel resizable and bounded as X131 requires, use only theme
+   colours via ui-design skill/ui-rules, and add both-theme offscreen visual checks and
+   interaction tests.
+  Done: The chat clearly distinguishes speakers/blocks with theme colours in both themes, long
+   messages wrap readably, and the input is a multi-line auto-growing area supporting
+   Enter/Shift+Enter and scrolling; tests and visual checks pass; cargo xtask ci is green.
+  `files: app/src/chat.rs,crates/ui/src/theme.rs,crates/text/src/messages.rs,app/src/ui_shots.rs` — `e40e6b8`
+
+- `[x]` **J40** Show agent reasoning/thinking in the chat
+  Why: The main chat shows only the assistant's final answers and the person's messages; the
+   owner wants to be able to open and see the agent's reasoning/thinking instead of it being
+   hidden.
+  Shape: Capture reasoning/thinking output from backends where provided (OpenAI-compatible
+   streaming/non-streaming fields such as reasoning_content/reasoning and any ACP thought/plan
+   updates), keep it separate from the spoken answer and tool lines, and display it in a
+   collapsible thinking/reasoning block per assistant turn with a show/hide toggle and a clear
+   indication when the model reports none; ensure streaming updates grow the reasoning block
+   without corrupting the answer, it never enters the document or logs, and limiting/rolling
+   partial reasoning does not break turns; add tests for streaming and non-streaming reasoning,
+   multiple turns and collapse state.
+  Done: Reasoning/thinking reported by the model is shown in an expandable per-turn section,
+   streamed live and kept separate from the final answer; models without reasoning show nothing
+   confusing; tests cover openai/stream and conversation paths; cargo xtask ci is green.
+  `files: crates/mcp/src/chat.rs,crates/mcp/src/openai.rs,crates/mcp/src/acp.rs,app/src/chat.rs,crates/text/src/messages.rs` — `7d944eb`
+
+- `[x]` **J39** Chat clear-session control and token/usage info panel
+  Why: The assistant panel has no visible way to clear the conversation/session and no
+   information about tokens, context, model or usage; the owner cannot find a clear-session
+   button and wants an info control showing tokens and related session data.
+  Shape: Add a clear/new-session control in the chat panel with a clear button and safe
+   behaviour (refused or confirmed while a turn runs, resetting conversation, context brief,
+   session id, checklist and input as appropriate; keep settings untouched); add an info button
+   opening a concise popover/panel with model/endpoint or process, message/turn counts, calls
+   used, elapsed time, and token/usage/context figures when the backend reports them. Parse and
+   accumulate usage from OpenAI streaming/non-streaming responses (prompt/completion/total,
+   cached tokens if reported) and ACP usage updates without inventing numbers when absent; show
+   session totals and last turn clearly, all chat state only. Add tests for clearing,
+   active-turn guard, usage parsing/accumulation and info display in both languages.
+  Done: The chat header has a clear-session button and an info button; clearing resets the
+   conversation/session safely and info shows model/usage/tokens/context when available; usage
+   parsed from real response fields and tested; messages and tooltips translated; cargo xtask
+   ci is green.
+  `files: app/src/chat.rs,crates/mcp/src/chat.rs,crates/mcp/src/openai.rs,crates/mcp/src/acp.rs,crates/text/src/messages.rs` — `8228b58`
+
+- `[x]` **J38** Chat image attachments and multimodal sending
+  Why: The owner asks for a button to attach an image to a chat message and whether images can
+   be sent to the agent; the chat currently sends text only and the OpenAI wire builds string
+   content, so there is no attachment path.
+  Shape: Add image attachment to the chat input: a paperclip/image icon button (plus
+   drag-drop/paste if the window supports it) opening the existing file picker for
+   PNG/JPEG/WebP, with a thumbnail/chip and remove action before sending; carry attachments
+   through Conversation/Reply into the OpenAI-compatible request as multimodal content parts
+   (image_url data URL) alongside text, and through the ACP/other backend where supported with
+   a clear refusal when the backend/model cannot accept images; enforce file
+   size/count/type/dimension limits with readable errors, read images outside the document
+   (never stored in scene/repo/log), and allow optional 'attach viewport/render snapshot' if
+   cheap; tests for encoding/limits/errors and a scripted backend receiving an image; document
+   vision support/limitations.
+  Done: A user can attach one or more images to a chat message, see them as removable previews,
+   and send them; the model receives them as multimodal content on supported backends and
+   unsupported backends say so plainly; no image bytes leak into the document/logs; tests cover
+   the transport and limits; cargo xtask ci is green.
+  `files: app/src/chat.rs,app/src/file_picker.rs,crates/mcp/src/chat.rs,crates/mcp/src/openai.rs,crates/mcp/src/acp.rs,crates/text/src/messages.rs` — `2582e2f`
+
+- `[x]` **Y53** Standard built-in HDRI map set in the environment picker
+  Why: The owner moved the eight standard equirectangular HDRI maps into assets/hdr and wants
+   them offered as a built-in standard set in addition to choosing a custom .hdr file; today
+   the Render place only accepts a typed or browsed file path, so the bundled maps cannot be
+   picked and a scene with a built-in map would depend on a disk path.
+  Shape: Use the committed assets/hdr set (fourteen maps in two sets: eight basic lighting, six
+   reflection/material studio maps, 2048x1024 RGBE, provenance and names in
+   assets/hdr/README.md): expose them as a standard HDRI selection in the Render place
+   environment card beside the custom path/Browse control (a named list/picker with human
+   labels for each map and clear selection, keeping rotation and intensity); make the
+   document's HDRI reference able to name a built-in map so a saved scene reloads it without
+   the external folder (embed the bytes or resolve the bundled asset table, with a stable
+   identifier and backward compatibility for ordinary file paths; record an ADR if the scene
+   schema/reference changes, otherwise keep the path-string rule documented); update
+   environment loading to decode built-in maps from the binary/bundle and keep
+   relative/absolute custom .hdr files working; ensure the file picker still filters custom
+   .hdr, selection applies in one undo entry, refusals are readable, and add tests that all
+   fourteen bundled maps decode and round-trip through save/load and picker selection.
+  Done: The Render environment card lists all eight built-in standard HDRI maps as an
+   alternative to a custom .hdr path; selecting one applies it in one undo entry and reloads
+   from the bundle regardless of the scene folder; custom files still work; every bundled map
+   decodes in tests; docs/ADR/attribution updated; cargo xtask ci is green.
+  `files: app/src/environment_load.rs,crates/ui/src/render_page.rs,crates/model/src/environment.rs,crates/text/src/messages.rs,assets/hdr` — `6d622f0`
+
+- `[x]` **J37** Assistant UI control with visible clicks and plan-mode navigation
+  Why: The owner wants the in-app agent to work like a person at the program: open windows and
+   panels, navigate and operate controls while the person sees where it clicks or types; plan
+   mode must forbid document changes but still allow reads, opening windows and navigating.
+   Today the agent has only document commands/queries and a read-only ui_inspect, no UI action
+   channel and no visible action feedback.
+  Shape: Build a session view/UI operation layer for the assistant that works through the
+   attached window host and mirrors actions reachable by hand: open/focus/close windows and
+   places (materials, render, settings, assistant), switch tabs/panels, select nodes/find in
+   tree, focus controls/fields and type/click named UI actions where the action exists,
+   extending J36's ui_open into a coherent set; keep all UI operations view state with no
+   document revision or undo entry, and allow them in plan mode while every document-mutating
+   command and field edit remains refused in plan mode (read/navigation/show only). Make each
+   assistant UI action visible to the person: emit an action event to the shell that highlights
+   the target control/region with a short-lived accent outline/pulse, shows a subtle
+   pointer/click marker over the viewport or panel, and shows typed text/field focus while the
+   assistant fills it; keep an event log/status line naming the action and clear the highlight
+   when done or stopped. Handle no-window/headless mode with a clean refusal and test both plan
+   and build modes: plan can open/navigate/read but refuses edits, build can act; tests cover
+   highlight geometry/events, focus/typing feedback and plan-mode navigation; follow ui-design
+   skill.
+  Done: The assistant can open/navigate UI surfaces and operate controls through a documented
+   UI operation surface; plan mode permits navigation/reads/opening while refusing all changes;
+   the person sees each assistant click/focus/typing with a visible highlight/marker and the
+   action is named in the panel/status; tests cover plan/build behavior and visual feedback;
+   cargo xtask ci is green.
+  `files: crates/mcp/src/tools.rs,crates/mcp/src/openai.rs,crates/mcp/src/chat.rs,app/src/chat.rs,app/src/main.rs,app/src/document.rs,crates/text/src/messages.rs` — `9412db9`
+
+- `[x]` **U231** Settings window audit: fixed geometry, semantic collapsible layout and icon buttons
+  Why: The Settings window jumps in size when switching sections and mixes high- and
+   low-frequency controls in a chaotic order; the owner asks to audit it, fix its
+   width/geometry, reorganise by semantic grouping and user expectation, keep frequent settings
+   visible and fold rare ones at the bottom, and replace text buttons by icons with clear
+   tooltips where sensible.
+  Shape: Audit every control of crates/ui/src/settings.rs and the settings modal host in
+   app/src/main.rs (the window currently sets width 760 with a 150 nav and variable
+   min-height/scroll max-height per page, so content length/scrollbars change the modal size).
+   Fix the modal to one stable width and stable height clamped to the screen, with fixed nav
+   width, reserved scroll/gutter space and an internal scroll area so switching sections,
+   changing language or showing a scrollbar never moves or resizes the window; add geometry
+   tests that drive every section in En/Ru and assert identical outer rect. Reorganise settings
+   by semantic/frequency: General/Appearance (theme, palette, accent, language, UI scale, icon
+   display, panel visibility/opacity — most frequent, open), Viewport & snapping (display
+   style, grid, opening view, snap modes/steps/tolerance and kinds open near the top; gizmo,
+   cursor, display strengths, camera size, selection and diagnostic all-edges in lower
+   collapsed blocks), Scene & files (active scene factory material defaults, import weld
+   tolerance folded as rare), Shortcuts (searchable reference), Assistant (connection/process
+   frequent part open, consent list and advanced details collapsed); use collapsible sections
+   so only important/frequent groups start open and rare/advanced groups start closed; replace
+   text buttons with icons where the meaning is standard (Done/check, resets, copy/clear/remove
+   etc.) with hover tooltips, keep text where an icon would be ambiguous or destructive; record
+   the full audit and the before/after mapping in plan/notes/U231.md; follow ui-design skill,
+   add interaction and visual checks in both themes.
+  Done: The Settings window has a fixed width and stable height across sections, languages and
+   scrollbar appearance; controls are grouped semantically with frequent groups open at the top
+   and rare/advanced groups collapsed at the bottom; standard text buttons are icons with
+   tooltips; the audit/proposal mapping is in plan/notes/U231.md; geometry, interaction and
+   visual tests pass; cargo xtask ci is green.
+  `files: crates/ui/src/settings.rs,app/src/main.rs,crates/ui/src/section.rs,crates/ui/src/icons.rs,crates/text/src/messages.rs,app/src/frame_tests.rs` — `dd15b93`
+
+- `[x]` **U230** Material window: Scene materials filter
+  Why: The material manager lists the whole library, so finding materials actually used in the
+   current scene among hundreds of records is hard; the owner asks for a Scene materials
+   button/filter or checkbox that shows only materials present in the scene.
+  Shape: Add a Scene materials filter toggle/button in the material window (and material picker
+   where shared): when active, the materials list/folders show only material records referenced
+   by nodes in the open document (panel base/edge/banding, object/instance materials, finishes
+   as applicable), with an empty-state sentence when the scene uses none; combine correctly
+   with the search text and folder tree; recompute from the document without per-frame document
+   scans beyond what the window already does; add tests for only-in-scene filtering, search
+   combination, refresh after assignment/removal and both empty states; follow ui-design skill.
+  Done: The material window offers a Scene materials filter that lists only records used in the
+   current scene, works with search and folders, updates after assignments, and explains the
+   empty case; tests and visual check pass; cargo xtask ci is green.
+  `files: crates/ui/src/material_window.rs,crates/ui/src/material_picker.rs,crates/engine/src/read.rs,crates/text/src/messages.rs` — `a7d9217`
+
+- `[x]` **Y52** Render start: no mosaic/distorted first frame and no Settled badge over the picture
+  Why: During the first render start the picture shows a mosaic/distorted image that reads as a
+   bug (likely an unconverted/low-resolution first snapshot or draft being displayed), and a
+   'Готово/Settled' field/badge hangs in the left corner of the picture area and gets in the
+   way; the owner asks to fix both.
+  Shape: Reproduce the render-start artifact on a real scene and in tests; identify whether the
+   mosaic/distorted first frame comes from a raw first-sample snapshot, a draft/picture size or
+   texture-update mismatch, or an incorrect aspect/upscale path, and fix the
+   publication/display path so the first visible frame is a readable correct-aspect image (or
+   keep the previous/empty state until a clean frame is available); remove the Settled/Готово
+   overlay badge from the picture corner (move any needed state to the status bar or
+   unobtrusive place that never covers the image), and cover both defects with tests plus a
+   visual check of render start and finish.
+  Done: Starting a render no longer shows a mosaic or distorted first image — the picture
+   transitions cleanly to a correct-aspect render; the Settled/Готово badge no longer overlays
+   the picture; regression tests and visual check pass; cargo xtask ci is green.
+  `files: app/src/render_place.rs,crates/ui/src/render_page.rs,app/src/scene_build.rs,crates/final/src/lib.rs,crates/final/src/soup.rs,crates/text/src/messages.rs` — `f01ad41`
+
+- `[x]` **Y51** Show progressive intermediate render results while a render runs
+  Why: During a render the user sees only a progress bar, not intermediate image results; the
+   owner wants to watch the image emerge while rendering, like progressive previews in modern
+   renderers.
+  Shape: Audit how the tracer publishes snapshots/checkpoints and how the live render pane and
+   Render place consume them; show intermediate image results during a render
+   (progressive/accumulated or denoised periodic checkpoints) in the picture area, updating at
+   a readable throttle without hurting render throughput; make sure the final result replaces
+   the intermediate cleanly, Cancel stops updates, camera draft and full run paths both work,
+   and large images do not cause stalls; add tests for publishing/consuming intermediate frames
+   and a visual/manual check of progressive display.
+  Done: While a render runs the picture area shows evolving intermediate results instead of
+   only a bar; intermediate frames update cleanly and are replaced by the final image; tests
+   cover the publication/display path and cancellation; cargo xtask ci is green.
+  `files: app/src/render_place.rs,crates/ui/src/render_page.rs,crates/final/src/lib.rs,app/src/scene_build.rs,crates/text/src/messages.rs` — `9c28703`
+
+- `[x]` **Y50** Render settings window redesign, region UX, camera settings and copy feedback
+  Why: The Render place/card still reads like a draft: Atmosphere sits above the Global light
+   checkbox that enables it, the Light mix checkbox is unclear (owner asks for Maxwell-like
+   naming), the selected camera's settings cannot be changed there, choosing a render-object
+   node from a dropdown is unusable in a thousand-object scene, the Area/Region controls live
+   at the bottom with unnecessary coordinates/sizes and an object picker, the header shows a
+   pointless 'Scene: Untitled', and the copy-path button shows a 'Path copied' line that breaks
+   layout instead of using an icon and the status bar.
+  Shape: Redesign the main render card/settings window using established 3D render-window
+   conventions (e.g. Maxwell/Corona/Blender): group sections clearly and put the region/area
+   controls at the top; fix the Atmosphere vs Global light hierarchy and rename Light mix and
+   related controls to clear, informative labels; make the selected camera's settings editable
+   in the render settings (reuse camera card/commands or a camera section) including focus;
+   remove the need to pick a render object node from a dropdown — the render form offers whole
+   scene vs drawn frame/region only, with region defined by the viewport-dragged frame, and
+   remove region coordinates/sizes from the card; while choosing a region frame keep a dimmed
+   full-scene draft visible in the viewport so the maker sees where the frame is drawn; remove
+   the header scene-name clutter and move any useful info to the status bar; replace Copy path
+   with an icon button and report 'copied' in the status bar instead of adding a line under it;
+   audit every control/label, add tests for actions and layout, and record the UX decisions in
+   the note.
+  Done: The render settings window is organised by real render-workflow sections with clear
+   light/environment naming, editable selected-camera settings, top region controls, no region
+   numbers or object-node dropdown, dimmed full-scene draft during region selection, no
+   scene-name header clutter, icon-based copy with status-bar feedback; tests and visual check
+   pass; cargo xtask ci is green.
+  `files: crates/ui/src/render_page.rs,app/src/render_place.rs,app/src/document.rs,app/src/render_plan.rs,crates/ui/src/camera_card.rs,crates/text/src/messages.rs` — `1eeee89`
+
+- `[x]` **U229** Material window: pick an object and assign the selected material
+  Why: Assigning a material to an object currently requires selecting the object first and
+   using its node/panel card; the owner asks to adopt the 3D-application workflow where the
+   material window can pick an object and assign the selected material to it directly.
+  Shape: Add an assign-to-object action to the material window: a button/eyedropper that arms
+   object picking in the viewport (and/or accepts the current selection, whichever the audit
+   shows as the standard workflow), picks a panel/object node and dispatches the existing
+   material-assignment command in one undo entry; show feedback for the assigned node and allow
+   cancelling the pick; handle all material-assignable node kinds (panel, object, instance) and
+   read-only/missing record refusals with clear messages; follow ui-design skill (audit,
+   icon/tooltip, place-capability if a new command is added), update inventory/messages/tests
+   and add a visual check.
+  Done: From the material window a user can arm object picking, click a node in the viewport
+   and assign the selected material in one undo entry; cancelling leaves the scene untouched;
+   refusal cases are explained; tests cover assign, cancel and pick on panel/object; visual
+   check passes; cargo xtask ci is green.
+  `files: crates/ui/src/material_window.rs,app/src/main.rs,app/src/document.rs,crates/engine/src/node_cmds.rs,crates/text/src/messages.rs` — `758f239`
+
+- `[x]` **J36** Assistant can open UI surfaces and answer procedural-texture requests
+  Why: In the live assistant dialogue the person asked to open the Materials window and show
+   how to create procedural textures; the assistant answered that it can open no window and
+   only has document commands, although the build already carries the materials tool (including
+   texture_generate) and the material-library skill. It neither explained the Material
+   window/Textures/Generate texture workflow nor offered to create and attach a procedural
+   texture, and there is no assistant-accessible session view operation to open a UI surface.
+  Shape: Fix the assistant's answer and capability for this class of request: update the
+   embedded system message/skills so the assistant knows the Material window path (Render →
+   Materials window → Textures tab → Generate texture… and the procedural map/emboss controls)
+   and can offer to perform the same work through the materials tool (texture_generate,
+   edit/attach as decor, node.material.set) without touching library.json/textures directly;
+   add an assistant-accessible session view operation (e.g. an attached-channel ui_open/view
+   request) that asks the host window to open or focus a UI surface such as the Materials
+   window, the Render place or Settings, implemented as view state with no document revision or
+   undo entry, refused cleanly when no window is attached, and exposed/described to the model
+   with the same action reachable from the UI; add tests driving the chat/tool path: asking to
+   open materials returns the open action (in attached mode) and a helpful procedural-texture
+   explanation plus optional tool call in headless mode; update the material-library skil
+  Done: Asking the in-app assistant to open the materials window opens it when attached and
+   otherwise explains the UI path; asking how to create procedural textures returns the
+   concrete Material window steps and the assistant can create/attach one through the materials
+   tool; the view operation writes no document data and has tests for attached and headless
+   refusal; skill/unit tests pass; cargo xtask ci is green.
+  `files: crates/mcp/src/tools.rs,crates/mcp/src/openai.rs,app/src/chat.rs,app/src/main.rs,.pi/skills/material-library/SKILL.md,.pi/skills/material-authoring/SKILL.md` — `f47654f`
+
+- `[x]` **Y49** Live render viewport pane: fast preview, centred minimal controls, settings button
+  Why: The viewport live render pane is awkward: its current controls are a crowded overlay
+   that collides with side panels and carries parameters not needed for a fast preview; the
+   owner wants a Blender-like live render viewport centred so panels do not cover it, with only
+   the essential preview controls and a button that opens the full render settings window.
+  Shape: Redesign the live render pane as a fast preview surface: draw the render image
+   centred/letterboxed in its viewport leaf with a compact centred control overlay or floating
+   bar that never collides with side panels (or docks clear of them), keeping only the
+   preview-essential controls (camera/view choice if needed, quick quality/samples/preset,
+   Render/Stop/Cancel, back to scene, and a Settings button opening the full render
+   place/settings window); remove unnecessary controls from the pane; keep live update on
+   camera move, draft preview and first-run behavior; follow ui-design skill, add icon
+   buttons/tooltips as appropriate, tests for layout rects at several viewport sizes and
+   interaction, and a visual check in both themes.
+  Done: The live render pane is centred/clear of side panels, shows a fast preview with only
+   essential controls and a Settings button that opens the full render settings; tests cover
+   rect geometry at narrow/wide leaves and the essential actions; visual check passes; cargo
+   xtask ci is green.
+  `files: app/src/render_place.rs,crates/ui/src/render_page.rs,app/src/view_layout.rs,crates/text/src/messages.rs` — `e0dd137`
+
+- `[x]` **U228** Camera lens presets for known cameras and phones
+  Why: The owner asks for camera presets of known camera brands and phone models so a user can
+   start from a familiar lens instead of typing numbers.
+  Shape: Add a camera preset library of recognisable camera models and phones with their
+   photographic numbers (sensor height, focal length/field of view, f-stop/aperture, focus
+   distance and optionally resolution/aspect), stored as data in the codebase without
+   third-party branding assets or copied data, exposed in the camera card as a preset
+   picker/search; choosing a preset applies its lens/projection through the existing camera
+   commands in one undo entry, keeping all values inside the model's validated bounds; allow
+   the maker's current values to remain editable and mark custom; add tests for preset
+   application, bounds, undo and unknown/empty values; document the preset source and any ADR
+   if stored as document data; update messages/map/kb.
+  Done: The camera card offers a searchable list of camera/phone presets and applies a chosen
+   preset in one undo entry; values are validated and editable afterwards; tests and both-theme
+   visual check pass; docs/map/kb updated; cargo xtask ci is green.
+  `files: crates/ui/src/camera_card.rs,crates/model/src/camera.rs,crates/engine/src/scene_cmds.rs,crates/text/src/messages.rs,app/src/ui_shots.rs` — `2c94087`
+
+- `[x]` **J35** The skills teach procedural materials, banding authoring, lighting parity and the new body families
+  Why: Observation: the 2026-12-19 kitchen session found the skills cover tuning an existing
+   material, headless recipe runs, photo staging and planar panel features, but not creating
+   materials from procedural or generated textures (nor the linear-RGB and Length units of the
+   materials surface), authoring edge-banding records with render appearances and replacing a
+   panel set's bands, diagnosing viewport-versus-render lighting parity, or adding a new
+   document body family (bent panel, profile, plinth) as K3 has it; `create-command` and
+   `panel-geometry-feature` stop at commands and planar machining. The live-window MCP workflow
+   gap is dropped because the owner disabled MCP in pi.
+  Shape: Update `.pi/skills/material-authoring/SKILL.md` with procedural textures, linear RGB,
+   Length scale units and banding render appearance; update
+   `.pi/skills/visual-render-check/SKILL.md` with the viewport-versus-final parity probe and
+   when to run it; update `.pi/skills/headless-recipe-workflow/SKILL.md` or
+   `scene-clean-materialize/SKILL.md` with material-swap and bulk banding recipes; and add or
+   extend a skill for a new document body family with the model, param, kernel, mesh, engine
+   and UI steps and the K3 prior-art citations; keep every SKILL.md under 200 lines and each
+   reference under 150.
+  Done: `cargo xtask skills` is green and every updated or new skill names the commands, unit
+   conventions, file anchors and diagnosis steps it teaches; no skill depends on a disabled pi
+   MCP configuration; a new interface skill is listed in `AGENTS.md` §1.3 as the gate requires.
+  `files: .pi/skills,crates/mcp/src/skills.rs,AGENTS.md` — `bf0ac07`
+
+- `[x]` **Y48** Array proxy instances in the final renderer
+  Why: The owner asks whether arrays use proxy objects to lighten the render; final render
+   currently expands each array member into its own soup/BVH work even when members share the
+   source geometry, so a large array multiplies memory and build time by its member count.
+  Shape: Coordinate with core U226's array proxy/instance contract in the scene frame; make the
+   final renderer accept shared-geometry instances (one unique mesh/soup structure plus
+   per-instance transforms and material overrides) so BVH/memory scales with unique geometry
+   and instance count rather than copied vertex data; audit the current cost in
+   plan/notes/Y48.md and record measurements; keep a fallback for copies mode and non-instanced
+   scenes; add tests comparing instanced and expanded renders for identical output and shared
+   geometry/memory.
+  Done: Final render consumes instance/proxy geometry from the scene frame with identical
+   pixels to the expanded path and without duplicating source geometry per member; measurements
+   recorded in plan/notes/Y48.md; tests cover instanced arrays and fallbacks; cargo xtask ci is
+   green.
+  `files: crates/final/src/bvh.rs,crates/final/src/soup.rs,crates/final/src/lib.rs` — `1926e7b`
+
+- `[x]` **U227** Camera focus viewport overlay, target gizmo and autofocus
+  Why: Camera focus is only a numeric focus-distance field in the camera card; the owner wants
+   the focus visible in the viewport only when looking through a camera, a clear focus setting,
+   and a focus-target gizmo (a ray with a cube that can be pulled onto an object) with
+   auto-focus on the nearest encountered object or a manually picked point/object.
+  Shape: Study the camera lens/focus model (CameraLens focus already stored), camera-view state
+   and viewport gizmos; add a viewport overlay drawn only in the camera view that shows where
+   the camera focuses and at what distance (focus plane/marker and readable distance), with no
+   overlay in free view; add a focus target gizmo: a ray from the camera along the aim/look
+   axis with a draggable cube handle whose placement adjusts focus distance (optionally
+   intersect target point), and a pick gesture that places the focus point at a picked surface
+   point/object; add an auto-focus action that finds the nearest surface hit along the view/aim
+   ray and writes the focus distance; keep all writes through existing camera lens commands in
+   one undo entry per edit, validate distances, and decide in the note whether the picked
+   target is stored document data or only used to derive focus (ADR if schema changes); make
+   the focus control in the camera card clear (distance + auto/pick buttons) and add tests for
+   autofocus, manual pick, gizmo drag, camera-view-only painting and bounds.
+  Done: In camera view the viewport shows a readable focus marker/distance that updates live
+   and is absent in free view; the target cube can be dragged/picked to set focus and
+   auto-focus lands on the nearest object; camera-card focus controls are clear; tests and
+   visual checks in both themes pass; cargo xtask ci is green.
+  `files: crates/ui/src/camera_card.rs,app/src/scene_gizmo.rs,app/src/document.rs,crates/engine/src/scene_cmds.rs,crates/model/src/camera.rs,app/src/ui_shots.rs` — `939caf8`
+
+- `[x]` **U226** Array proxy objects: share source geometry and instances in scene and evaluation
+  Why: The owner asks whether arrays use proxy-object technology to lighten the scene and the
+   render; today an array clones every member's full node tree, geometry and primitive data
+   into the document and scene frame, so memory and evaluation grow with the member count.
+  Shape: Audit the array representation and scene expansion in plan/notes/U226.md; for the
+   linked mode replace or augment full member clones with a proxy/instance reference to the
+   source plus per-member placement (keeping copies mode as independent content and preserving
+   stable ids, picking, bounds, undo and save compatibility as required by the schema rules);
+   let evaluation/scene building share one mesh/geometry per source instance and transform it
+   per member; define the scene-frame contract render can consume for shared geometry
+   instances; add tests for linked vs copies material edits, bounds, picking, round-trip and
+   mesh sharing.
+  Done: The audit records the current cost and chosen proxy design; linked array members share
+   source geometry via instances instead of duplicated full trees/meshes in scene and
+   evaluation; copies mode still keeps independent content; tests cover memory/geometry reuse
+   and round-trip; docs/map/kb updated; cargo xtask ci is green.
+  `files: crates/model/src/array.rs,crates/model/src/project/array_cmds.rs,crates/engine/src/array_cmds.rs,app/src/scene_build.rs,crates/scene/src/lib.rs` — `2fe1230`
+
+- `[x]` **U225** Deterministic panel materials, array material bug and factory default materials
+  Why: Created panels take an arbitrary/default material (observed as random and as a panel in
+   another frame changing material when an array was made), and the owner asks for factory
+   parameters that choose default materials from which panel creation takes its material.
+  Shape: Reproduce and fix the material mutation: creating or arraying a panel must never
+   change the material of any unrelated panel, with a regression test that arrays a panel and
+   asserts another frame's panel material is unchanged; make panel creation take a
+   deterministic material — never an arbitrary HashMap/first-order pick; add factory
+   default-material parameters (default board/edge/finish material selections per panel
+   kind/type as the domain needs) to the scene's factory settings or workshop standards, expose
+   them for editing in the appropriate settings surface, validate stale record ids with
+   readable fallbacks, and have panel creation read those defaults; document the shape in an
+   ADR if it changes data schema.
+  Done: A regression test proves arraying a panel leaves other panels' materials untouched;
+   newly created panels take the configured factory default deterministically; factory default
+   material parameters persist with the scene and are editable; schema/docs/tests cover the
+   change; cargo xtask ci is green.
+  `files: crates/ui/src/editor/creation.rs,crates/model/src/project/array_cmds.rs,crates/model/src/array.rs,crates/project/src/lib.rs,crates/ui/src/panel_card.rs,crates/ui/src/settings.rs` — `bff6fca`
+
+- `[x]` **U224** Bent-panel tool hints, tool-switch selection, frame-snap resize and status-bar refresh
+  Why: Activating the bent-panel tool (labelled By ends / «по торцам») gives no step hints;
+   choosing a new tool leaves the previously selected post selected; snapping to frame corners
+   while building a bent panel resized the frame as if its grip nodes were dragged; and the
+   status bar keeps old errors after later actions instead of changing after every action.
+  Shape: Give every active point/draw tool a clear step-hint sequence (what the next click
+   names, how many points remain, how to cancel) for the bent-panel By ends method and
+   siblings; define and implement the selection policy when a tool is chosen — a new tool
+   deactivates the previous object selection where the tool needs a fresh pick, and add a
+   regression test; make frame corner snapping during point picking win over frame resize
+   grips/node handles so the frame is never resized by a bent-panel pick, with a regression
+   test; make the status bar replace its message after every action and clear stale
+   errors/notices when a new action starts, with tests.
+  Done: Each of the four behaviours has a regression test or interaction test; step hints are
+   visible for the armed tool; selecting a tool deactivates the stale selection as specified;
+   snapping to a frame corner does not move or resize the frame; the status bar shows only the
+   current action's message; cargo xtask ci is green.
+  `files: app/src/points_gizmo.rs,app/src/status_bar.rs,crates/ui/src/toolbars.rs,crates/ui/src/panel_points.rs,app/src/document.rs` — `975ee5b`
+
+- `[x]` **U223** Panel card audit for all panel kinds and the bent-panel furtype
+  Why: A flat panel card still contains controls converting the panel to a bent panel, while
+   the owner requires a bent panel to have its own furnType when it becomes bent; the owner
+   also asks for a full audit of the cards of every panel type and kind, moving tool-like or
+   rare functions out of the card or into collapsed sections at the bottom.
+  Shape: Audit the cards of all panel types and kinds (straight, contour, bent, facade, plinth
+   and the rest the tree has) and record the findings in plan/notes/U223.md; remove the
+   make-bent conversion from the flat panel card and ensure a bent panel created by the bent
+   tool carries the bent furnType (if any conversion command remains it must set the bent
+   furnType in the same undo entry); order each card's sections by importance and frequency,
+   fold secondary and rare sections at the bottom in a collapsed state, and move controls that
+   are separate tools out of the card; add tests for the furtype change and card contents, and
+   a both-theme visual check.
+  Done: The audit note covers every panel kind; a flat panel card has no bent-conversion
+   control; a bent panel has the bent furnType; secondary sections are folded at the bottom of
+   panel cards; tests and visual check pass; cargo xtask ci is green.
+  `files: crates/ui/src/panel_card.rs,crates/ui/src/toolbars.rs,crates/model/src/panel_type.rs,crates/model/src/panel,app/src/document.rs` — `b02c804`
+
+- `[x]` **U222** Array is a standalone tool, not a section in any node card
+  Why: Array creation is drawn as a section inside every eligible node card (including the
+   frame card); the owner states that creating and editing an array is a standalone tool and
+   must not live in any node card.
+  Shape: Remove the Array section — create, edit settings and bake — from the placement card
+   for every node kind; introduce a standalone array tool in the tools/ribbon inventory with
+   its own activation, step hints, counts/spacing/mode fields and bake action, dispatching
+   node.array.create/set/bake in one undo entry per edit; update inventory rows, places,
+   icon/label messages and tests; keep array data and commands unchanged except the interface
+   location.
+  Done: No node card draws any array creation, setting or bake control; the standalone array
+   tool creates, edits and bakes an array with tests and a visual check; inventory and ui-rules
+   checks pass; cargo xtask ci is green.
+  `files: crates/ui/src/placement_card.rs,crates/ui/src/inventory.rs,crates/ui/src/toolbars.rs,crates/engine/src/array_cmds.rs,app/src/document.rs` — `87251a9`
+
+- `[x]` **U221** Frame card audit: dimensions, contact planes, container controls
+  Why: The selected product-frame card lacks editable envelope dimensions, still shows array
+   creation and a container/Create inside section of unclear purpose, and its contact-plane
+   (КТ) face pick sees only the inner side of the frame; the owner asks for an audit of the
+   frame functions and its card and whether a frame needs contact planes at all.
+  Shape: Audit every frame-card control against the frame's functions; show the frame envelope
+   dimensions (width, height, depth) as editable card fields through the existing product
+   commands in one undo entry per edit; remove the Array section from the frame card (U222
+   removes it from all cards); remove or relocate the container summary and Create inside
+   section where they do not serve frame-specific work, recording the decision in the note;
+   decide in the note whether a frame carries contact planes: if yes, fix the face pick so it
+   can name the outer side of the frame envelope as well as the inner side, if no, remove the
+   contact-plane controls for the frame and keep the shared panel for bodies that need it;
+   follow the ui-design skill audit and cover the card with tests.
+  Done: The frame card shows and edits its envelope dimensions, carries no Array section and no
+   confusing container/Create inside control without a stated purpose; the contact-plane
+   decision is recorded and works on both outer and inner faces when retained; tests cover the
+   card and the face pick; visual check in both themes; cargo xtask ci is green.
+  `files: crates/ui/src/container_card.rs,crates/ui/src/contact_card.rs,crates/ui/src/product_card.rs,app/src/document.rs,app/src/contact_gizmo.rs` — `e4dd0ba`
+
+- `[x]` **U220** A bent panel is a built straight panel plus a bend operation, with the full panel functionality the shape allows
+  Why: U218 introduced Node::BentPanel as a ready-made object created only whole; the owner
+   says this is wrong — the bent panel was moved from the straight panel crudely. A bent panel
+   must have the full panel functionality within what the bent shape allows: construction
+   methods, the panel card, edges/banding, holes/cutouts/machining, materials, order rows and
+   the rest. It must not be a separate create-as-finished object: it is essentially a built
+   straight panel (outline, edges, machining) to which a bend method is applied. If a bend tool
+   exists in the program it must appear as a geometric operation over bodies.
+  Shape: Study K3-Mebel wiki bent-panel construction methods (cargo xtask k3 for bent-panel
+   pages, including the way via ends, the bent wall and wall-arc point constructions, and their
+   parameters) and record the references in plan/notes/<ID>.md. Redesign a bent panel as a
+   construction over an ordinary panel body: panel outline, edges and machining remain the
+   panel's own data, and a bend operation (the bend method: wall with two straight legs and an
+   arc, arc by chord; axis, concavity, radius/sagitta etc.) is applied to the body as a
+   geometric operation, available both as a body operation/command (a bend tool on a
+   panel/body) and in the bent panel's own card sections. Propose an improved construction
+   method, e.g. interactive ends/points like K3 with clear parameters, and record it in the
+   ADR/note. A bent panel must expose the full functionality a straight panel has where the
+   shape allows it: panel card (dimensions, material, finish, edges/banding including bent
+   edges following the bend, holes/cutouts/machining, machining/orders, properties),
+   construction ways (from contour/rectangle or by specifying ends plus bend method),
+   ribbon/inventory/icon, and operations (move/rotate/delete/duplicate). Follow the pre-1.0
+   schema policy (bump and remove the old loader) and replace the U218 state so no dead old
+   bent type remains; update docs/domain/panels.md, classes, guide, plan/map.md, kb and skills,
+   with an ADR; add tests for construction, full panel card, edges/banding on bent edges and
+   the bend operation over a body in one undo entry, with named refusal messages, plus a
+   both-themes visual check; cargo xtask ci is green.
+  Done: A bent panel is constructed from a straight panel body plus a bend operation, and the
+   bend is available as a body geometric operation with one undo entry; the bent panel has the
+   full panel card, construction controls, ribbon/inventory entry, edges/banding on bent edges,
+   machining and operations the bent shape allows; schema, old U218 state, docs, map, kb,
+   skills and ADR are updated; tests and both-themes visual checks pass and cargo xtask ci is
+   green.
+  `files: crates/model/src/panel/bend.rs,crates/model/src/panel/mod.rs,crates/param/src/bend.rs,crates/engine/src/panel_cmds/panel.rs,crates/ui/src/panel_card.rs,crates/ui/src/inventory.rs,app/src/document.rs,app/src/contour_gizmo.rs,crates/ui/src/editor/creation.rs` — `f6a5a8d`
+
+- `[x]` **Y47** A saved render picture carries the render parameters as embedded metadata
+  Why: A rendered PNG/TIFF saved from the render place or z3l render has no record of how it
+   was made: resolution, samples, bounces, denoise level/applied filter, spectral mode, camera
+   and lens/projection, environment/HDRI and exposure, region/crop, seed/time and app version
+   are lost, so two saved renders cannot be compared or reproduced later.
+  Shape: When writing a render image (PNG 8/16-bit and TIFF 16-bit), embed a compact,
+   deterministic metadata block describing the render settings and the app version — e.g. PNG
+   tEXt/iTXt chunks (a named key such as z3l:render JSON plus a few human-readable text keys)
+   and the TIFF ImageDescription tag — with no new dependencies (pure Rust from the existing
+   PNG/TIFF writer); expose reading it back (a small API and, if practical, a CLI/info output
+   or --metadata dump) so a saved picture's parameters can be inspected; round-trip tests for
+   every format, stable ordering/format of the block, deterministic output (no timestamps that
+   break byte-identical goldens unless included deliberately); docs/help and CHANGELOG; cargo
+   xtask ci is green.
+  Done: PNG 8-bit, PNG 16-bit and TIFF 16-bit renders embed one deterministic render-metadata
+   block and the reader round-trips it in tests; z3l render and the render place both write it
+   and the parameters can be inspected from the command line; docs and CHANGELOG are updated
+   and cargo xtask ci is green.
+  `files: crates/final/src/image.rs,app/src/cli/render.rs,app/src/render_place.rs,crates/final/src/job.rs` — `9d37e17`
+
+- `[x]` **Y46** The HDRI environment choice sticks and its path edits survive frames until Apply
+  Why: In crates/ui/src/render_page.rs environment_card the HDRI mode is not saved when chosen
+   from None or Sky with an empty path (committed=false), and the path TextEdit loses the typed
+   text every frame; a person must be able to click HDRI, type a path and press Apply.
+  Shape: Keep a changed/committed state for the HDRI choice and path (like the card's other
+   edited fields) and call response.changed() on the path TextEdit so the mode and edit survive
+   frames; keep None/Sky applying immediately; Apply sends SetEnvironment(Hdri) only with a
+   non-empty path and sends nothing for an empty path; add tests that clicking HDRI from None
+   stays selected, typing a path survives frames, Apply sends SetEnvironment(Hdri), an empty
+   path does not send, and None/Sky apply immediately.
+  Done: The five behaviours above have tests, the HDRI selection and path persist across frames
+   until Apply, and cargo xtask ci is green.
+  `files: crates/ui/src/render_page.rs,crates/text/src/messages.rs` — `e47046a`
+
+- `[x]` **Y45** Bright firefly specks in the etalon scene render are a regression since Y37
+  Why: The owner reports that the render of the etalon scene
+   (local/scenes/etalon/etalon-scene.z3l, picture /home/alx/Pictures/etalon-scene.png) shows
+   many large white firefly specks across the ceiling, walls and floor. At one stage of the
+   render tasks there were no such specks — the known-good baseline is right after Y37 (dev
+   7c7527d, stream/render 37a8d13), where none were present. We must find why they appeared and
+   fix the regression.
+  Shape: Reproduce the etalon render with the same scene and settings; bisect or compare
+   against the Y37 known-good point to find which change introduced the fireflies (suspects:
+   Y39 retirement stopping early on heavy-tailed pixels, Y41 split filter/guide
+   misclassification on glass and highlights, Y42 portal sampling weighting, Y38
+   geometric-normal ray bias); explain the root cause in plan/notes/<ID>.md with evidence
+   (crops and measurements); fix it without regressing the improvements since Y37 (glazing
+   shadows Y37, ray bias Y38, bench Y36/Y41 metrics, live render Y43); add a regression test or
+   bench threshold that catches fireflies on the etalon/kitchen reference; verify visually with
+   a screenshot; add a CHANGELOG line; cargo xtask ci is green.
+  Done: The root cause is recorded in plan/notes/<ID>.md with evidence; the etalon render no
+   longer shows firefly specks while the Y37–Y44 behaviour and benches stay green; a firefly
+   regression test or bench threshold covers the etalon/kitchen reference; the visual
+   verification screenshot is looked at; CHANGELOG.md has its line and cargo xtask ci is green.
+  `files: crates/final/src/gpu/shader.wgsl,crates/final/src/denoise.rs,crates/final/src/job.rs,crates/final/src/gpu/layout.rs,app/src/cli/render.rs` — `fd1edbf`
+
+- `[x]` **U219** The Render place and its inspector card get a real hierarchy, and any viewport leaf can become a live render pane
+  Why: The owner dislikes the current Render window and inspector card (z3l render place): a
+   big empty dark canvas with a tiny 480x360 picture in the corner, no render status or
+   progress, a flat strip of View/Camera/Fit/1:1 text chips, and a right inspector that is a
+   uniform dump of cards (Frame, Save, Materials, Light) all at the same weight — Back to the
+   scene first, an amber Render button above the fields it uses, bare numbers without units or
+   hints (Width 948, Height 713, Samples 4, Time budget 0 s, Bounces 24, Sample clamp 0), no
+   presets explanation, Save with a long path and no open-folder/copy controls, sections cut
+   off by scroll, a single type size and weight, no empty state and no progress feedback. The
+   ui-design skill gives rules but no composition reference, so models produce correct but
+   bland screens. Separately, working on a scene and its render at once is impossible because
+   the Render place is a full separate page: a person must be able to turn one of the viewport
+   leaves into a render pane so one viewport edits the scene while another shows the render
+   live. A temporary owner audit brief sits at /tmp/z3l-render-ui/{glm,qwen}/BRIEF.md with
+   input/render-place.png; do not copy it into plan/notes, and the design attempts failed on
+   NVIDIA API errors, so this goes to core.
+  Shape: (1) Render place shell: a centred framed picture on a subtle backdrop
+   (checker/gradient) with padding, Fit/1:1 preserved; a top header with a Render title and
+   Back to scene breadcrumb/action; a bottom status strip with resolution, samples done/total,
+   elapsed time, a thin progress bar and a visible Stop/Cancel while rendering; obvious Draft
+   preview / Settled badges; and a clear empty state before the first render (prompt plus
+   camera/size summary) instead of a black rectangle. (2) Inspector card grouped into
+   collapsible sections with real hierarchy: Output (camera selector with preview,
+   resolution/aspect and region, preset cards Draft / Preview / Final with short descriptions);
+   Quality (samples, bounces, time budget and denoise as slider-plus-number pairs with units,
+   Advanced for sample clamp and similar); Save (format png/png16/tiff16, path with browse
+   button, Open folder, Copy, Save as…); Light/Environment (Sun / Environment / None / Sky /
+   HDRI map with path plus Apply and a picker/swatch; keep the HDRI map mode fix — clicking
+   HDRI must stay selected and path edits must persist until Apply); Materials…; a sticky
+   primary Render button at the bottom of the panel (or in the status strip) with Save as…
+   secondary; remove the stale host and disabled-text controls. (3) Typography and grid: clear
+   section headers (small caps/semibold), muted labels, values in one right-aligned column,
+   consistent row height and spacing, groups separated by spacing instead of nested boxes,
+   active tab with background and underline, consistent Title Case and units, both EN and RU
+   through Message. (4) A viewport leaf can become a live render pane: add a way (View menu,
+   viewport mode switch or command) to set a viewport leaf's content mode to Render; that leaf
+   shows the same live render pipeline (draft while navigating, settle, progress, region frame)
+   and its settings (camera/resolution/quality) while other leaves remain scene viewports
+   editing the same document; switching back restores the scene view; layout and split persist
+   in workspace view state; add tests and an offscreen visual check; update docs, skills, the
+   knowledge base and the plan map, with an ADR if needed.
+  Done: The Render place and its inspector card have the hierarchy above with empty, draft,
+   settled and rendering states covered by tests and offscreen screenshots in both themes; HDRI
+   mode clicks and path edits persist until Apply; a viewport leaf can be switched to a live
+   render pane and back while the other leaves stay interactive; docs, map and kb checks pass
+   and cargo xtask ci is green.
+  `files: app/src/render_place.rs,crates/ui/src/render_page.rs,app/src/document.rs,app/src/view_layout.rs,app/src/view_cluster.rs,crates/ui/src/settings.rs,app/src/cli/render.rs` — `2ec4265`
+
+- `[x]` **U218** A bent panel is its own panel entity with its own furnType, not a bend toggle on a straight panel
+  Why: a bent panel is currently made with a make-bent toggle/parameter on an ordinary straight
+   panel card; the owner wants it to be a distinct panel entity with its own furnType, as
+   K3-Mebel treats bent panels as a separate panel type (the panel Type field has its own bent
+   variants, with bend form/axis/chord/sagitta/angle/radius parameters and commands under a
+   bent-panel family; study cargo xtask k3 --titles and pages for bent panels and panel
+   parameters, cite them in the note and copy nothing).
+  Shape: Remove the make-bent action, toggle and bend parameter from the straight panel card
+   and ordinary panel record. Introduce a separate bent-panel entity/kind with its own furnType
+   and validated typed record: one form with two straight legs joined by an arc (leg lengths
+   L1/L2, angle A, bend radius R, width, symmetry, bend axis, concavity) and one form curved
+   over the full chord (chord C, sagitta H, width, shift T, bend axis, concavity), with hostile
+   sizes, radii and angles refused by name; its geometry builds a real curved slab through the
+   param/kernel/mesh path and keeps thickness, faces/edges, material, banding, cutouts and
+   order counts. Add a creation control for the new panel kind: a ribbon cell with a new SVG
+   icon (assets/icons/STYLE_GUIDE.md and README rules, place-capability skill and ui-design
+   audit), an inventory row, create command in one undo entry, palette access and a card that
+   shows only bent-panel fields. A straight panel stays an ordinary straight panel. Because the
+   old stored bend parameter disappears, follow the pre-1.0 policy: bump the schema, delete the
+   old loader/alias in the same change and regenerate golden and recipe fixtures. Update
+   docs/domain panels/classes/geometry, the guide, plan/map.md and docs/knowledge via kb
+   --write, plus the relevant skills and ADR.
+  Done: Tests create each bent-panel form through its ribbon cell/command in one undo and
+   assert a real curved solid with the stated thickness, bounds and order counts; a straight
+   panel card and record have no make-bent toggle or bend field; the new entity round-trips at
+   the bumped schema while an old parameter-bend file is refused by name; a hostile
+   radius/chord/sagitta is a named refusal; icon, inventory and palette tests pass; a
+   both-themes visual check shows the new cell and bent geometry; docs, map and kb --check are
+   green and cargo xtask ci is green.
+  `files: crates/model/src/panel/bend.rs,crates/model/src/panel/mod.rs,crates/param/src/bend.rs,crates/engine/src/panel_cmds/panel.rs,crates/ui/src/panel_card.rs,crates/ui/src/inventory.rs,crates/ui/src/toolbars/spec.rs,app/src/document.rs` — `b300439`
+
+- `[x]` **U217** Move, rotate and an explicit mate tool snap between contact planes with candidates and hysteresis
+  Why: the owner cannot tell which contact plane will catch a piece: a surface with a bottom
+   and a side plane and a cube with its own plane leaves several possible pairs, and carrying,
+   turning or explicitly choosing two planes must make plain which pair is active; contact
+   planes are movement and rotation freedom limiters, not a form.
+  Shape: Add `Consider contact planes` toggles to the Move and Rotate tools plus an explicit
+   `Mate by contact` sequence: pick a source plane on the moving body, then a target plane on
+   another body, both highlighted in distinct quiet styles, previewing the aligned ghost before
+   one confirm. Move collects valid (source, target) pairs within a pointer/catch radius,
+   scores by screen-space distance from the pointer to the target plane plus minimal rotation
+   and translation distance, previews the mate, snaps flush so normal translation and tilt are
+   locked while the body slides in the plane (and spins in Rotate), and writes one binding
+   (target node plus plane id) in one undo on release; leaving the catch zone or Escape
+   detaches or cancels with no revision. Rotate spins a bound body only around the contact
+   normal with other rings held and named, and for a free body with the toggle on
+   magnetic-snaps orientation when its plane becomes opposing a nearby target plane,
+   highlighting both; explicit mate aligns anti-parallel normals, flips a same-direction source
+   by 180 degrees about the plane frame axis, leaves spin free and is deterministic. When
+   several pairs compete: scoring selects one, 25 to 30 percent hysteresis prevents
+   flip-flopping, Tab/Shift+Tab or clicking a marker cycles remaining candidates, active and
+   other candidates are depth-tested outlines (no x-ray), a ghost and status sentence name the
+   chosen body and plane, and none snaps on a tie until the pointer is over one.
+   Multi-selection snaps only the primary or lead body and moves the rest rigidly or refuses
+   with a sentence. No new document fields beyond the plane set; one ADR records the gesture,
+   scoring and binding rules and the interface audit covers both themes.
+  Done: Tests pick a pair through the explicit tool and assert the same-direction flip, minimal
+   alignment, deterministic spin frame and one undo; moving a cube near a surface with bottom
+   and side planes chooses the expected plane, slides on it, resists flipping at an edge
+   (hysteresis), cycles to the second plane with Tab, breaks the catch at the threshold, and
+   shows both planes in depth-tested preview; rotate spins a bound item only about its normal
+   and magnetic-snaps a free plane; Escape and refused or multi-selection cases write nothing;
+   screenshots show no overlay; `cargo xtask ci` green.
+  `files: app/src/translate_gizmo.rs,app/src/rotate_gizmo.rs,app/src/gizmo_math.rs,app/src/contact_gizmo.rs,app/src/document.rs,app/src/status_bar.rs,crates/ui/src/editor/contact.rs,crates/ui/src/editor/ribbon.rs,crates/ui/src/toolbars.rs,crates/model/src/project/contact_cmds.rs` — `8bcd208`
+
+- `[x]` **U216** Contact planes are one shared body panel with a quiet depth-tested highlight, not model-card UI
+  Why: the owner wants the contact-plane panel to serve every body rather than the model card
+   only: panels, objects, groups, primitives, meshes, instances and interior assets all need
+   the same controls; the plane was drawn too bright over every body, and `host` wording did
+   not tell a maker what to click.
+  Shape: Extract one reusable `Contact planes` interface component from the kind cards and draw
+   it through the common card shell for every selected body or container regardless of class or
+   tab; the ribbon CONTACT SURFACE group and the inventory rows drive the same state and
+   commands. The panel lists the body's planes (select, add from a picked face, remove, set
+   primary, label), offers the session checkbox `Highlight contact plane` for the selected body
+   (view state, no document revision or undo), shows a bound target as body plus plane name
+   with Detach, and replaces every user-facing `host` sentence with plain step phrases naming
+   what to pick and what will happen (`Move to…`, `Target plane`, `Click to mate`, `Tab changes
+   plane`, `Esc cancels`) in English and Russian. Render planes as muted 3D geometry:
+   depth-tested quad/outline and a short normal arrow with depth bias and low-alpha tint,
+   accent only stronger for selected, hovered or active target, never an always-on-top overlay;
+   occluded planes stay hidden and the status bar names them. Record the shared-panel placement
+   and highlight rules in an ADR if they are a new interface pattern; run the ui-design audit
+   before/after and inspect offscreen shots in both themes.
+  Done: Every body card shows the same contact panel for a selected panel, object, group,
+   instance, primitive, mesh and product; the checkbox toggles only the selected body's plane
+   highlight without a revision and a plane behind geometry stays hidden; both themes and both
+   languages fit the narrowest inspector; no `host` wording remains in user strings; offscreen
+   shots are inspected; `cargo xtask ci` green.
+  `files: crates/ui/src/placement_card.rs,crates/ui/src/editor/cards.rs,crates/ui/src/editor/ribbon.rs,crates/ui/src/toolbars/spec.rs,crates/ui/src/toolbars/ready.rs,crates/ui/src/toolbars.rs,crates/ui/src/inventory.rs,app/src/contact_gizmo.rs,app/src/document.rs,crates/text/src/messages.rs,crates/ui/src/theme.rs,app/src/ui_shots.rs` — `617e6b0`
+
+- `[x]` **U215** Contact planes are a per-body set of frames and a target plane id, not one plane and a host node
+  Why: the owner needs a body to carry more than one contact plane (a cube top, a surface
+   bottom and a side face), while the model stores one `contact.plane` per node and a
+   `ContactHost` naming only a host node and face; mating consumes the planes as constraints —
+   normals opposing, origins coinciding, flipping the moving body when the normals point the
+   same way — and a binding must name the exact target plane so a host carrying several planes
+   is unambiguous.
+  Shape: Replace the single `contact.plane` property with a set of contact planes on any node
+   or part root, each with a stable `ContactPlaneId`, local origin, unit outward normal,
+   tangent frame (u/v), optional support outline and cutline, and an optional primary flag; add
+   validated add/set/remove/primary commands under `node.contact_plane.*` (one undo entry each)
+   and keep the part/asset and catalogue paths reading the set. A mating pair (source plane,
+   target plane) aligns the normals anti-parallel (`n_source -> -n_target`), coincides origins,
+   maps u/v deterministically (same-direction normals flip 180 degrees about the plane up/u
+   axis, otherwise minimal rotation), and leaves in-plane slide plus spin about the normal; the
+   mate math lives in `model` and is shared with the preview. `ContactHost` records the target
+   `ContactPlaneId`, keeps offset/u/v/rotation, propagates host motion, detaches on host or
+   target-plane removal, and cutline still derives the host cutout against the named plane.
+   Schema bump: old singular `contact.plane` files and the old loader leave the tree per ADR
+   0096; update the asset/instance/headless paths, class host and mount rules, domain docs and
+   an ADR for the per-body plane set and plane-pair constraint.
+  Done: Tests store two planes on one node and a plane on a part root through save/load, mate
+   against each target plane, assert the same-direction flip, minimal-rotation alignment,
+   in-plane slide/spin and identical world bounds under host motion; a binding names the target
+   plane id and two planes on one host stay distinct through host delete, cutout and undo;
+   hostile frame/pair values and a schema mismatch are named refusals; `cargo xtask ci` green.
+  `files: crates/model/src/contact.rs,crates/model/src/properties.rs,crates/model/src/project/contact_cmds.rs,crates/model/src/project/node_cmds.rs,crates/engine/src/node_cmds.rs,crates/engine/src/catalogue_cmds.rs,crates/engine/src/parts.rs,crates/engine/src/session.rs,app/src/interior_assets.rs,docs/domain/classes.md` — `984a974`
+
+- `[x]` **V7** Box and cylinder are ready primitive aliases, and a cone is drawn as a base circle, height and top radius
+  Why: The owner saw Box and Cylinder created through base drawing and extrusion and wants them
+   available as ready primitives by alias, while the cone phantom currently draws a sphere and
+   the cone gesture must ask base circle, height and apex radius in that order.
+  Shape: Keep Box and Cylinder stored as constructive bodies but add parameterised alias
+   commands (`object.cuboid.create` already exists; add `object.cylinder.create` with radius,
+   height and segments) and card fields/edit that present them as Box/Cylinder primitives;
+   expose them through the primitive cells and API. Draw a cone-specific phantom, and change
+   the cone tool to a three-step operation: base circle, height, top radius with live cone
+   preview, typed fields, Enter commit and Escape cancel in one edit scope. Amend ADR 0141 and
+   update inventory and UI audits.
+  Done: Tests create a box and cylinder from parameters and edit each in one undo entry with
+   card fields; the cone tool walks circle, height and top radius with the correct cone preview
+   at every step, cancels with no document left and commits one undo entry; the phantom is
+   never a sphere; ribbon/inventory tests and cargo xtask ci are green.
+  `files: crates/engine/src/object_cmds.rs,crates/ui/src/editor/drawing.rs,app/src/draw_gizmo.rs,app/src/extrude_gizmo.rs,crates/ui/src/draw.rs,crates/ui/src/toolbars/spec.rs,app/src/document.rs,crates/ui/src/object_card.rs` — `8beb9ae`
+
+- `[x]` **P36** A generated project knowledge base and capability lookup tells an agent every feature and where its detail lives
+  Why: The owner asked for a persistent project knowledge/RAG memory after an agent missed an
+   existing mechanism; the repository already has the map, decisions, domain docs, notes,
+   skills and generated command schemas, but no one complete validated index or deterministic
+   lookup that makes every capability findable without embedding infrastructure.
+  Shape: Add a generated and gate-checked knowledge index over every registered command id,
+   class row, plan map row, ADR, domain chapter and skill with stable anchors, plus a
+   deterministic `cargo xtask kb <query>` lookup that returns citations and paths; every new
+   command/class/map row must enter the index or the gate fails; add a `project-knowledge`
+   skill and AGENTS pointer telling agents to consult it before building. Keep it in-repo,
+   offline and std-only; evaluate vector embeddings only if lexical lookup proves insufficient.
+  Done: The index covers every command, class row and map row; a stale/missing entry fails the
+   gate; lookup finds the room shell, contact-plane and primitive mechanisms with file and doc
+   citations; the skill passes cargo xtask skills and AGENTS names it; cargo xtask ci is green.
+  `files: xtask/src/main.rs,plan/map.md,AGENTS.md,.pi/skills,docs/domain,plan/STATUS.md` — `1a48740`
+
+- `[x]` **N48** An array repeats one object with parametric count and spacing as linked instances or copies
+  Why: The owner planned an array feature for chairs, lamps, shelves and panels; today only
+   node.duplicate makes independent copies one at a time, with no parametric spacing or link
+   mode.
+  Shape: Add a typed array record or object command (parent, source node or asset/instance
+   reference, per-axis count and spacing, direction/frame, mode copies vs linked instances)
+   with validated limits, one preview and one undo entry; moving or editing the source updates
+   linked members, collapsing/baking copies materialises them; expose a tool/card with live
+   preview and inventory/UI audit; record an ADR.
+  Done: Tests create a 2 x 3 array from a chair, assert member positions and bounds, edit
+   count/spacing in one undo entry, verify linked members follow a source edit and copies do
+   not, refuse zero/negative counts and hostile totals, render/pick the result, and cargo xtask
+   ci is green.
+  `files: crates/model/src/project,crates/engine/src/node_cmds.rs,crates/engine/src/object_cmds.rs,crates/ui/src/placement_card.rs,crates/ui/src/scene_tree.rs,app/src/document.rs` — `4bbca74`
+
+- `[x]` **N47** A node moves to another group without moving in the world
+  Why: The owner reported that an object cannot be moved into another group; node.group wraps
+   siblings and node.ungroup flattens, but no command reparents an existing node while
+   preserving its world placement, and the debt file records the gap and the missing host check
+   on reparent.
+  Shape: Add `node.reparent` taking nodes, a target container and an optional order index:
+   preserve world placement by converting to the new parent frame, refuse the
+   root/self-descendant/cycle/depth overflow, apply class host and mount rules, support
+   multiple nodes as one undo entry and update the scene tree UI with drag/drop and a Move to
+   group action. Add the missing host/class guards recorded in plan/debt.md.
+  Done: Tests move a panel and a multi-selection between groups with identical world bounds,
+   refuse reparenting a container into its own descendant and root, enforce host/class rules,
+   undo restores the old parent and order; the tree action dispatches the command and the
+   inventory/UI tests are green; cargo xtask ci is green.
+  `files: crates/model/src/project/node_cmds.rs,crates/engine/src/node_cmds.rs,crates/ui/src/scene_tree.rs,crates/ui/src/inventory.rs,app/src/document.rs` — `cf09f2a`
+
+- `[x]` **Y43** Live viewport render is sluggish when orbiting, zooming and starting a render
+  Why: in the live render mode orbiting the camera is heavy and wheel zoom stutters so the
+   result only appears after the render ends, and the first render start is slow; Blender's
+   rendered viewport keeps the scene rendering while the camera orbits quickly.
+  Shape: Make live viewport camera move/rotate and wheel zoom responsive while a live render
+   runs: while a mouse gesture is active use a fast interactive pass (a cheap preview or the
+   existing accumulated picture) and debounce the full-quality refresh until about a second
+   after release, like Blender's rendered viewport; make the first render start faster;
+   rotation, pan and zoom must stay responsive during the render without blocking the UI.
+  Done: Tests or measurements of the response time during orbit/zoom and of the first-render
+   start meet thresholds stated in the note; a visual check confirms the interactive picture
+   and the settled render; cargo xtask ci is green.
+  `files: app/src/render_place.rs,app/src/preview.rs,app/src/document.rs,crates/final/src/job.rs,crates/final/src/lib.rs` — `d75817b`
+
+- `[x]` **Y44** Render region is drawn with a viewport frame, not only typed numbers
+  Why: the render region is currently set only by numeric fields in the UI; in Blender the
+   region is dragged directly in the viewport.
+  Shape: Add render-region selection by dragging a rectangle directly in the render viewport
+   rather than only typing numbers; the drawn frame marks the area that will be rendered or
+   re-rendered, and the existing numeric fields stay and stay synchronized with the frame.
+  Done: Tests cover the region frame geometry and the region commands and state; a visual check
+   screenshot shows the dragged frame in the render view; cargo xtask ci is green.
+  `files: app/src/render_place.rs,crates/ui/src/render_page.rs,app/src/document.rs` — `9c3b8b2`
+
+- `[x]` **O46** A catalogue record names its render material in the window and headless authoring, so an edge band wears the facade finish
   Why: Observation: the 2026-12-19 kitchen catalogue (`~/.config/z3l/nomenclature/packages/k3`)
    holds 2799 edge-banding items, none matching EGGER H1424 or H1713 and existing scenes use
    legacy 1 mm ids; a record already carries `render_material` in its envelope
@@ -151,8 +1037,323 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    new fields and the JSON carries `render_material`; the card edits and clears the appearance;
    a write naming a missing library number or an invalid width is a named refusal; headless
    list/read works; cargo xtask ci is green.
-  `files: crates/ui/src/catalogue.rs,crates/catalog/src/write.rs,crates/catalog/src/wire.rs,app/src/cli.rs`
-- `[ ]` **Y30** A procedural texture operation generates tileable decor pictures for the workshop material library
+  `files: crates/ui/src/catalogue.rs,crates/catalog/src/write.rs,crates/catalog/src/wire.rs,app/src/cli.rs` — `f668f01`
+
+- `[x]` **U214** Contact surfaces are an external tool with step guides and live highlights, not a card section
+  Why: the contact plane authoring/attach mechanism (H5, ADR 0369) sits inside the
+   placement/object cards; it is hard to understand (no visual step helpers) and placing one
+   object onto another by contact surface does not work; contact placement is essentially a
+   move/rotate gesture, not a card form.
+  Shape: Remove the contact-plane creation/placement mechanism from object/placement cards. Put
+   it into a dedicated thematic tools section (external tool group, e.g. ribbon tools for
+   contact surface): author/attach/place/clear/detach contact surfaces from there. Make
+   placement by contact surface work, extended into the object move and rotate tools: during a
+   move/rotate drag the contact surfaces are highlighted live so the person sees when they
+   touch; visual step assistants guide each step (which face/object to pick, where the contact
+   goes, confirm/cancel). Existing node.contact_plane.* / node.contact.place commands remain
+   the engine surface; the tool drives them (one undo per landing where applicable).
+  Done: Tests cover placing and turning an object onto another by contact surface through the
+   move/rotate tool path and the highlight/step states; the card no longer carries contact
+   authoring; a visual check screenshot; cargo xtask ci is green.
+  `files: crates/ui/src/placement_card.rs,crates/ui/src/inventory.rs,crates/ui/src/editor/insert.rs,app/src/translate_gizmo.rs,app/src/rotate_gizmo.rs,app/src/gizmo_math.rs,app/src/document.rs,crates/model/src/project/contact_cmds.rs` — `2ed3b78`
+
+- `[x]` **Y42** The opening is sampled as its own mesh, so a non-rectangular window lights the room without blotches
+  Why: The portal is one largest empty inscribed rectangle found by the heuristic in
+   `app/src/scene_build.rs`; a non-rectangular or mullioned opening is only approximated and
+   the rest of the aperture is reachable through area sampling alone, which is where the
+   remaining variance and blotchy penumbra come from: Y24 measured 0.144 to 0.0265 relative
+   RMSE at 32 samples with the rectangle, not to zero. The audit proposed triangulating the
+   actual opening with a CDF, which is the right development once the correctness fixes of Y37
+   and Y38 land.
+  Shape: Build the portal as a mesh from the aperture the wall leaves, triangulate it, build a
+   cumulative area table over its triangles, sample a point with a real pdf and feed the
+   existing three-strategy MIS with that pdf instead of the rectangle density; keep the
+   inscribed rectangle as the fallback when triangulation refuses. The three strategies stay
+   weighted by the power heuristic and the lights behind the opening keep the same ids Y24
+   persists.
+  Done: A test on an L-shaped and a mullioned aperture shows the sampled pdf integrates to one
+   and the strategy weights sum to one; the kitchen scene at 32 samples improves relative RMSE
+   against the no-portal run and does not regress against the rectangle, with both numbers in
+   the note; the rectangle fallback is exercised by a test.
+  `files: app/src/scene_build.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs` — `f07f46b`
+
+- `[x]` **U213** Live camera manipulation and a render frame — the camera and the view through it move live, and the camera shows its actual render field
+  Why: now moving or turning the camera gizmo does not show the result live: the camera and the
+   view only settle after the gesture ends, and the person cannot see what part of the scene
+   the camera will render at its resolution.
+  Shape: While the camera figure is dragged or rotated (any move or rotate gesture on the
+   camera node), the camera object moves and turns live and the viewport looking through that
+   active camera updates live in the same gesture (no wait for the gesture to end; a cheap
+   preview or frame is enough and the UI must not block). The camera view draws a frame
+   (passepartout) marking exactly the region rendered for the camera's configured resolution,
+   aspect and projection (perspective or orthographic), like Blender's dashed central rectangle
+   in the camera view (reference: /home/alx/Pictures/Screenshots/Screenshot from 2026-12-21
+   05-36-39.png), and the frame follows camera resolution, aspect and projection changes live.
+  Done: Tests cover the live view update during a camera drag or rotate gesture and the frame
+   geometry matching the camera's resolution aspect and projection; a visual check screenshot
+   shows the camera view with the frame; cargo xtask ci is green.
+  `files: app/src/scene_gizmo.rs,app/src/gizmo_math.rs,app/src/scene_build.rs` — `3071e5b`
+
+- `[x]` **Y41** Direct and indirect light are filtered apart and the guide carries geometry, material and visibility, so a shadow edge stays an edge
+  Why: In an ordinary run the a-trous filter sees direct and indirect light summed, so the
+   noisy indirect part decides how much a sharp direct shadow is blurred; the guide carries
+   albedo, shading normal and distance only, so on a uniform wall a light edge is not an edge;
+   the brightness stop `SIGMA_RADIANCE = 0.4` barely slows a 20 percent step; and the blend
+   `alpha = r2 / (r2 + t2)` with `t = 0.2` percent is about 1 at working sample counts, so the
+   filtered picture all but replaces the samples. The audit named the filter the first suspect
+   for the blotches, and the split with albedo demodulation is already written behind the time
+   budget (Y21).
+  Shape: Run the split demodulated filter always rather than only under a time budget, classify
+   by vertex rather than by the first bounce, and extend the guide with the geometric normal, a
+   material or object id, roughness and a visibility or shadow term so a shadow edge survives.
+   The radiance stop becomes a number with both ends written, and the level count is chosen by
+   measurement. Every step is compared on the Y36 bench or a fixed-seed matrix, never by taste.
+  Done: A test on a synthetic step edge shows the direct and indirect parts filtered apart and
+   the edge preserved within a stated tolerance; a test shows the blend gives the samples at
+   the target error and the filter below it; the kitchen crop at 32 samples with and without
+   the change is compared at 1:1 in the note; the gate is green.
+  `files: crates/final/src/denoise.rs,crates/final/src/gpu/layout.rs,crates/final/src/gpu/mod.rs` — `28aee00`
+
+- `[x]` **Y40** A render dumps its own guide, light and filter stages as linear pictures, so a defect is measured rather than guessed
+  Why: The audit of the blotches went in circles because raw Monte Carlo noise and a filter
+   smudge look alike: a run offers only the finished picture, with no way to see albedo,
+   normal, distance, variance, direct and indirect light apart, and no way to set how many
+   a-trous levels the filter runs. The split filter and its demodulation already exist but turn
+   on only with a time budget, so the ordinary run cannot show them. Every hypothesis then
+   costs a render and a guess, which is exactly how the reports disagreed.
+  Shape: A `--aov` option on `z3l render` writes one linear picture per named channel (raw,
+   direct, indirect, albedo, normal, distance, variance, visibility); `--denoise-levels 0..3`
+   sets the filter depth; and the note documents one fixed-seed matrix of samples, denoise,
+   levels and retire states. The pictures are diagnostic files with a stated scale, not a
+   document type and not an interface surface, so 16-bit linear output stays with Y35.
+  Done: Each AOV writes a picture whose channel a test reads back within rounding;
+   `--denoise-levels 0` returns the samples unchanged; the matrix runs from one documented
+   command and its pictures are attached to the note; the render help names both options.
+  `files: app/src/cli.rs,crates/final/src/denoise.rs,crates/final/src/image.rs,crates/final/src/gpu/layout.rs` — `709a3b8`
+
+- `[x]` **U212** Redo the camera as a Blender-style depth-tested object: a pyramid with a rectangular base and a shaded direction triangle, fixed world size, photographic default aim
+  `files: app/src/scene_build.rs` — `0b7533f`
+
+- `[x]` **Y39** Sampling stops only when a pixel is converged, and a switch can turn the early stop off for an experiment
+  Why: A pixel retires when its own estimate of the relative error falls under 1 percent after
+   32 samples (`retires`, `shader.wgsl`, `RETIRE_RELATIVE_ERROR`), and nothing can turn that
+   off: not `Settings`, not the CLI, not the Render place. With a heavy tail, such as light
+   through an opening, 32 samples underestimate the variance, so the pixel stops with a wrong
+   mean and a higher requested sample count never touches it, which is one credible reading of
+   the report that more samples do not help. The audit asked for the experiment and the tracer
+   cannot run it.
+  Shape: A `--no-retire` flag on the render and render-batch lines carried through `Settings`
+   into the dispatch loop as one boolean, plus a revisit of the estimate: variance from the
+   accumulator is biased low on a heavy tail, so either the minimum sample count rises, or the
+   test uses a wider confidence bound or a running maximum. The switch is diagnostic first; the
+   policy change waits for the measurement.
+  Done: A render with `--no-retire` traces the full requested sample count and a test reads the
+   per-pixel counters to prove every pixel reached it; a test on a synthetic heavy-tail pixel
+   set shows the revised estimate retires it later than the current one and a smooth pixel no
+   earlier; the command help line names the flag.
+  `files: crates/final/src/gpu/shader.wgsl,app/src/cli.rs,crates/final/src/gpu/mod.rs` — `5a95f8a`
+
+- `[x]` **Y36** A converged reference bench measures final-render quality with stated error metrics
+  Why: The owner wants Maxwell quality, and that is measurable only against a converged
+   reference. Device tests check fixtures for specific effects, but no shared benchmark tracks
+   noise, bias and regressions across lighting, material and camera changes.
+  Shape: Add an in-tree reference bench of small fixtures: interior daylight through glass,
+   glossy metal and lacquer, a caustic through a pane, and wood and parquet textures. Each
+   fixture has a stored high-sample reference and per-image RMSE and PSNR against it,
+   thresholds per fixture, and a headless report from a test or CLI; no timing dependency.
+   Record the refresh procedure for references in an ADR or note.
+  Done: The bench runs headlessly through the GPU device tests, prints per-fixture error and
+   passes on the current tree; a deliberate change (photon map on, denoise off, one light off)
+   moves the metric in the expected direction; the refresh procedure is documented; cargo xtask
+   ci is green.
+  `files: crates/final/src/device_tests.rs,crates/final/src/denoise.rs,crates/final/src/lib.rs` — `9e0ed1b`
+
+- `[x]` **Y35** A spectral transport mode and 16-bit image output complete the colour pipeline
+  Why: Maxwell is spectral: wavelength-dependent refraction, absorption, dispersion and light
+   spectra, and a photographic pipeline writes more than 8-bit PNG. Our tracer is RGB and
+   writes 8-bit PNG, which caps glass, dispersion and colour fidelity and leaves no headroom
+   for grading.
+  Shape: Add an opt-in spectral mode that samples a wavelength per path and converts emitted
+   spectra through CIE XYZ to linear sRGB, evaluating light spectra and glass absorption and
+   dispersion per wavelength, while RGB mode stays the default and byte-identical. Add 16-bit
+   PNG and TIFF (or a pure-Rust EXR encoder within the licence budget) beside the 8-bit PNG,
+   validate format and size; record an ADR for the cost and the colour pipeline.
+  Done: Tests render the same fixture in RGB and spectral modes and compare within a stated
+   tolerance at the mode switch; a dispersed glass prism produces ordered spectral fringes only
+   in spectral mode; 16-bit output round-trips linear values at the expected bit depth; hostile
+   formats or spectral settings are named refusals; cargo xtask ci is green.
+  `files: crates/final/src/gpu/shader.wgsl,crates/final/src/look.rs,crates/final/src/image.rs,crates/final/src/job.rs,crates/final/src/bsdf.rs` — `e45e83a`
+
+- `[x]` **Y38** A secondary ray leaves a surface along its geometric normal and a scaled offset, so contacts do not leak
+  Why: The secondary ray starts `SURFACE_BIAS = 0.1` mm along `frame.normal`, which is the
+   shading normal after bump and normal maps; on a 16 mm panel, a tight gap or a textured board
+   the offset can point across the surface and either miss the face it left or leave the
+   geometric surface, which shows as light leaks at contacts and dots along a terminator. The
+   audit raised it as a correctness item, not a look item.
+  Shape: Offset along the geometric normal on the side the ray leaves, scaled by the hit
+   distance and clamped to a fraction of the smallest panel thickness, or a self-intersection
+   test that retries with a growing offset. The same rule serves the shadow ray, the BSDF ray
+   and the photon gather; the constant stays as the floor and the scale is one number with both
+   ends written first.
+  Done: A panel test at 16 mm with a bump map traces 4096 samples and shows no leak or dot in a
+   stated A/B against the no-bump render; the grazing-incidence test that reproduced the leak
+   passes; no ray offset is larger than a stated fraction of the shortest panel edge.
+  `files: crates/final/src/gpu/shader.wgsl` — `5c2ea14`
+
+- `[x]` **Y37** A shadow ray passes through glazing with its Fresnel and absorption, so a window lights the room
+  Why: The audit of 2026-12-20 named the first correctness gap: `occluded()` in the tracer is a
+   plain `trace()` over every face, so a pane lies in the BVH as an opaque wall and every
+   next-event-estimation shadow ray to a light behind glass returns blocked (`plan/debt.md`,
+   ADR 0247). The light then arrives only through rare BSDF paths, whose MIS weight still
+   divides by the area and portal densities that cannot produce the path, so a window is both
+   dimmer and noisier than it should be: Y26 measured about 3 percent of missing light and the
+   kitchen scene loses almost all of it.
+  Shape: A visibility function that carries transmittance instead of a boolean: at a
+   transmissive face it multiplies the running throughput by the Fresnel term for the ray angle
+   and by Beer-Lambert absorption over the path inside the panel, continues along the same
+   straight line and returns the product; an opaque face still stops it. The three strategies
+   in `area_light`/`portal_light` are re-weighted so a strategy that cannot realize a path
+   through the pane does not sit in the denominator, or the pane becomes a fourth sampling
+   strategy; the choice is measured on the kitchen scene. Reflected and refracted branches of a
+   specular path keep their own MIS.
+  Done: A test traces next-event estimation through a 16 mm pane at normal and grazing
+   incidence and its radiance matches the analytic Fresnel times Beer-Lambert value within
+   tolerance; the floor luminance under the kitchen window at 4096 samples matches the no-pane
+   render within a stated percentage; the glass-casts-a-black-shadow debt entry is removed.
+  `files: crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/mod.rs,app/src/cli.rs` — `140bc18`
+
+- `[x]` **U211** Room walls, floor and ceiling hide only in the viewport from their outer side while staying solid for light
+  Why: The owner needs to orbit the viewport without near walls, ceiling or floor blocking the
+   interior; the existing saved cutaway removes a node from the final frame entirely and is
+   API-only, so it also stops lighting and has no card control, and the floor orientation
+   currently points inward.
+  Shape: Split cutaway into a viewport camera-visibility rule and a light/GI rule: a shell node
+   carries the saved mode, viewport frame building omits a surface whose outer side faces the
+   viewport eye, while final rendering keeps its faces in the BVH for shadows and secondary
+   bounces and skips them only on primary camera rays; mark every room shell surface, orient
+   the floor outward, handle box/object shells as well as panels, and expose the toggle in the
+   node card with one undo entry. Amends U175 and records an ADR.
+  Done: Tests orbit a room from inside, each side, above and below and assert only the surfaces
+   between the eye and interior are absent in the viewport frame; a wall hidden from camera
+   still casts its shadow and lights the final image; toggling the property on a selected
+   panel/object is one undo entry and survives reopen; the UI card shows it; cargo xtask ci is
+   green.
+  `files: crates/model/src/properties.rs,crates/model/src/project/query.rs,crates/engine/src/node_cmds.rs,app/src/scene_build.rs,crates/final/src/gpu/shader.wgsl,crates/scene/src/lib.rs,crates/ui/src/panel_card.rs,crates/ui/src/object_card.rs` — `9828934`
+
+- `[x]` **H5** A contact plane is authored, attached and carried from the interface, so a maker binds an asset without the API
+  Why: H3 gave a node a contact plane and a host binding and the insertion arm reads the plane,
+   but node.contact_plane.set, node.contact_plane.clear and node.contact.place sit in
+   Place::Api only: no control creates a plane, the translate tool does not constrain a bound
+   item to its host face or jump it to another valid host during the drag (only the write guard
+   refuses at commit), and deleting a host leaves a dangling binding whose item then refuses to
+   move with a non-finite error until detached.
+  Shape: A contact-plane section on the placement card creates the plane by an armed gesture: a
+   click on the object surface sets the origin and outward normal with a flip, a preview draws
+   the plane, and one undo writes node.contact_plane.set; a clear button writes
+   node.contact_plane.clear. An attach action picks an opposing allowed host face and writes
+   node.contact.place in one undo, and the translate tool keeps a bound item on its host face
+   and jumps it to another opposing allowed host face under the pointer, showing the face and
+   committing one undo on release while a lift is refused with a sentence. Deleting a host
+   detaches every item bound to it in the same revision, keeping each placement. The inventory
+   rows name the new places and the ui-design audit is recorded in the task note.
+  Done: A test arms the gesture on a picked face and asserts the plane origin and normal
+   round-trip and one undo restores the node without a plane; a bound item dragged along its
+   host slides and stays on the face, lifting is refused with the reason named, and a drag onto
+   a second opposing host writes one binding and one undo; removing a host detaches its bound
+   items keeping their placement; the inventory rows show the new places; cargo xtask ci is
+   green.
+  `files: crates/ui/src/placement_card.rs,crates/ui/src/inventory.rs,crates/ui/src/editor/insert.rs,crates/model/src/project/contact_cmds.rs,crates/model/src/project/node_cmds.rs,app/src/translate_gizmo.rs,app/src/gizmo_math.rs,app/src/document.rs` — `bcb641e`
+
+- `[x]` **Y34** Furniture finishes gain subsurface scattering, anisotropic metal and glass dispersion
+  Why: Maxwell material realism comes from more than Lambert, GGX metal, glass and coat.
+   Upholstery, plastics and organic skins need subsurface scattering, brushed and turned metal
+   needs anisotropy, and thick glass needs dispersion; our BSDF has four isotropic lobes and
+   RGB absorption only.
+  Shape: Add three optional material channels to the BSDF and the scene appearance: subsurface
+   scattering (a bounded diffusion or random-walk model with named parameters and radius),
+   anisotropy on GGX metal and coat (direction tied to the fibre axis or decor direction), and
+   dispersion as a per-channel index offset on glass. Default values leave existing materials
+   and renders byte-identical; validate parameters by name; add material-library and
+   material-window fields; record an ADR.
+  Done: Tests check each new lobe against a converged analytic or Monte Carlo reference (energy
+   conservation and white furnace); defaults stay byte-identical; an anisotropic highlight
+   stretches along the fibre direction; dispersion spreads a bright edge into an ordered
+   spectrum; hostile parameters are named refusals; cargo xtask ci is green.
+  `files: crates/final/src/bsdf.rs,crates/final/src/gpu/shader.wgsl,crates/scene/src/lib.rs,crates/model/src/appearance.rs,crates/materials/src,crates/ui/src/material_window.rs` — `c0981ab`
+
+- `[x]` **N46** The room shell is built from constructive bodies, not furniture panels
+  Why: scene.room.create currently builds floor, ceiling and walls as furniture Panels; the
+   owner asked why a room is made from cabinet panels when constructive extrusions exist, and
+   room surfaces must not carry furniture board, banding or catalogue semantics.
+  Shape: Rewrite scene.room.create so floor, ceiling and walls are constructive extrusion
+   bodies (rectangular boxes with height), wall openings are boolean subtract cuts of opening
+   boxes, window frames are bodies and glass is a thin body with the room glass material; keep
+   standard room render materials and the cutaway property on shell pieces. Keep one command
+   and one undo entry; expose the same geometry/query data and remove the panel-based room
+   builder.
+  Done: Tests build a room with a framed glass window and assert every piece is a constructive
+   Object with the expected bounds, one hole in the wall, no panel kind/material/banding
+   semantics, valid export and no coplanar findings; the room still round-trips and renders;
+   cargo xtask ci is green.
+  `files: crates/engine/src/scene_cmds.rs,crates/model/src/project/mod.rs,crates/model/src/object.rs,crates/param/src/lib.rs,crates/mesh/src/lib.rs,docs/domain/document.md` — `983739d`
+
+- `[x]` **N45** An interior asset library holds one origin-zero asset per item and can promote an asset to a nomenclature item
+  Why: The reference props are raw mesh objects in the scene with duplicate copies and grid
+   coordinates; the owner wants a separate interior asset library with folder tree by meaning,
+   one model per kind at world zero, class and contact metadata, while any asset (such as a
+   sink) can also become a nomenclature commodity item as in K3.
+  Shape: Add a workspace interior asset library separate from nomenclature packages, using the
+   part-document contract with category folders, metadata (class, contact planes, cutlines,
+   render material) and optional thumbnail; save/publish from a scene selection and
+   load/instantiate into a scene with one geometry source and asset references. Add an
+   operation to promote or link an asset to a nomenclature item (or link an existing item/part
+   document) so a commodity unit shares the same part, while placing a pure interior item adds
+   no order line. Add headless commands, a UI surface and tests; ADR.
+  Done: Tests save a chair once at origin, organize assets in semantic folders and reload them;
+   instancing the asset four times produces four scene instances naming one geometry; promoting
+   a sink creates or links a nomenclature item with the same part document; placing an
+   interior-only item adds no order line while the linked commodity does; hostile/corrupt
+   metadata is a named refusal; the `interior-assets` skill describes authoring and promoting
+   an asset and passes cargo xtask skills; cargo xtask ci is green.
+  `files: crates/catalog/src/lib.rs,crates/catalog/src/write.rs,crates/project/src/part.rs,app/src/part_source.rs,crates/engine/src/catalogue_cmds.rs,crates/ui/src/scene_tree.rs,app/src/document.rs` — `ecb4182`
+
+- `[x]` **Y33** The photon map becomes production quality and path guiding cleans hard indirect light
+  Why: Y26 proved a photon map prototype for diffuse indirect light and glass caustics behind a
+   switch, and the owner wants Maxwell-quality convergence without hiding noise behind the
+   denoiser. The prototype emits only from lights (not from emissive faces or the environment),
+   gathers with no normal restriction in a dense grid over the frame bounds, and path guiding
+   or adaptive sampling is absent.
+  Shape: Take the photon map out of prototype: a normal-aware kernel on a compact hash grid
+   over the scene bounds, photon emission from emissive faces and an HDR environment, a
+   deterministic photon count budget, and combined with path guiding or adaptive sampling (the
+   ADR names which, with measured variance); keep the switch-off path byte-identical and the
+   memory refusals named.
+  Done: On the reference bench a fixture with a glass ball and a window lowers raw RMSE at 32
+   samples against the converged reference; repeated renders are bit-identical; the switch off
+   stays byte-identical; normal weighting is fixed on the two-plate fixture; hostile counts and
+   resolutions are named refusals; cargo xtask ci is green.
+  `files: crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/gpu/mod.rs,crates/final/src/job.rs,crates/final/src/light.rs` — `5e6bd65`
+
+- `[x]` **H4** A panel or constructive body blocks by its real cutouts, and an item's cutline contour derives a cutout on its host panel
+  Why: Exact contact shapes exist only for Mesh and Primitive; Panel falls back to its box and
+   Constructive to nothing, so a sink inside a worktop cutout is refused as inside the panel.
+   K3's CutLine auto-cut is wanted in a better form: no hidden scene contour, with a derived
+   cutout that follows the item and a manual cut-by-contour tool for free cases.
+  Shape: Extend the contact port so a Panel with through cutouts and a Constructive body are
+   measured by their real surface (evaluation through the mesh/kernel cache or an injected
+   shape provider), letting a body pass through an opening and stop on its rim. A contact-plane
+   cutline derives a host panel cutout while mounted, follows the item on slide/rotate and
+   disappears on detach; expose a manual command and tool that cuts a panel by a closed
+   contour. Refuse outside, overlapping or invalid cutouts by name; record the owner decision
+   in an ADR.
+  Done: A sink seated in a cutout worktop is legal and a solid worktop refuses it; a ball
+   passes through a panel cutout and stops on the rim; moving and rotating a mounted sink moves
+   its derived cutout and detaching removes it in one undo entry; the manual cut-by-contour
+   command creates one cutout; invalid/overlapping/outside contours are named refusals; cargo
+   xtask ci is green.
+  `files: crates/model/src/project/contact_shape.rs,crates/model/src/project/move_query.rs,crates/model/src/project/panel_cmds.rs,crates/engine/src/panel_cmds/panel.rs,crates/engine/src/panel_cmds/machining.rs,crates/engine/src/session.rs,crates/mesh/src/lib.rs,crates/ui/src/panel_card.rs,app/src/document.rs` — `fb668a2`
+
+- `[x]` **Y30** A procedural texture operation generates tileable decor pictures for the workshop material library
   Why: Observation: the 2026-12-19 kitchen session needed light veined marble, 600 mm porcelain
    tile with grout and natural fruit skins for the workshop render library; the material
    library has base, decor import, emboss and roughness-noise channels, but no generator, so
@@ -181,125 +1382,24 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    a generated decor to a material and preview it; the CLI and the shared operation return the
    same report; a parameter outside its range is a named refusal; no third-party asset is
    added; cargo xtask ci is green.
-  `files: crates/materials/src,app/src/cli/material.rs,crates/ui/src/material_window.rs,crates/mcp/src/server.rs`
-- `[ ]` **I9** K3 bent panels, profiles and plinths and Basis bent panels import as those entities instead of being refused or baked
-  Why: Observation: `plan/questions.md` keeps a Basis `Bent` panel refused with a sentence
-   until the bend exists and `crates/import/src/basis/scene.rs` refuses a node with `Bent` or
-   `BentContour`; the K3 project import maps boards to panels and has no path for a K3 bent
-   panel, a profile linear member or a profile plinth as K3 stores them. Once D9, N42 and N43
-   land, an imported file keeps those shapes as the entities they are instead of refusing them
-   or baking them to a mesh. Owner decision, 2026-12-19: these entities exist as in K3.
-  Shape: Map a K3 file's bent panel and its profile/plinth linear members onto D9/N42/N43 with
-   the file's numbers (bend form and radius or sagitta, section record, length X and Y, end
-   cuts, plinth type), and map a Basis `Bent`/`BentContour`/`BentDirection` node to a bent
-   panel; update the import report and the open question, and keep a named refusal only for a
-   shape the entities cannot express.
-  Done: Tests import a K3 project with a bent panel and a profile plinth and a Basis scene with
-   a bent panel and assert the nodes are the new entities carrying the file's bend, section and
-   end numbers with no refusal counted; an unrepresentable bend is still refused naming its
-   object; cargo xtask ci is green.
-  `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
-- `[ ]` **J35** The skills teach procedural materials, banding authoring, lighting parity and the new body families
-  Why: Observation: the 2026-12-19 kitchen session found the skills cover tuning an existing
-   material, headless recipe runs, photo staging and planar panel features, but not creating
-   materials from procedural or generated textures (nor the linear-RGB and Length units of the
-   materials surface), authoring edge-banding records with render appearances and replacing a
-   panel set's bands, diagnosing viewport-versus-render lighting parity, or adding a new
-   document body family (bent panel, profile, plinth) as K3 has it; `create-command` and
-   `panel-geometry-feature` stop at commands and planar machining. The live-window MCP workflow
-   gap is dropped because the owner disabled MCP in pi.
-  Shape: Update `.pi/skills/material-authoring/SKILL.md` with procedural textures, linear RGB,
-   Length scale units and banding render appearance; update
-   `.pi/skills/visual-render-check/SKILL.md` with the viewport-versus-final parity probe and
-   when to run it; update `.pi/skills/headless-recipe-workflow/SKILL.md` or
-   `scene-clean-materialize/SKILL.md` with material-swap and bulk banding recipes; and add or
-   extend a skill for a new document body family with the model, param, kernel, mesh, engine
-   and UI steps and the K3 prior-art citations; keep every SKILL.md under 200 lines and each
-   reference under 150.
-  Done: `cargo xtask skills` is green and every updated or new skill names the commands, unit
-   conventions, file anchors and diagnosis steps it teaches; no skill depends on a disabled pi
-   MCP configuration; a new interface skill is listed in `AGENTS.md` §1.3 as the gate requires.
-  `files: .pi/skills,crates/mcp/src/skills.rs,AGENTS.md`
-- `[ ]` **Y33** The photon map becomes production quality and path guiding cleans hard indirect light
-  Why: Y26 proved a photon map prototype for diffuse indirect light and glass caustics behind a
-   switch, and the owner wants Maxwell-quality convergence without hiding noise behind the
-   denoiser. The prototype emits only from lights (not from emissive faces or the environment),
-   gathers with no normal restriction in a dense grid over the frame bounds, and path guiding
-   or adaptive sampling is absent.
-  Shape: Take the photon map out of prototype: a normal-aware kernel on a compact hash grid
-   over the scene bounds, photon emission from emissive faces and an HDR environment, a
-   deterministic photon count budget, and combined with path guiding or adaptive sampling (the
-   ADR names which, with measured variance); keep the switch-off path byte-identical and the
-   memory refusals named.
-  Done: On the reference bench a fixture with a glass ball and a window lowers raw RMSE at 32
-   samples against the converged reference; repeated renders are bit-identical; the switch off
-   stays byte-identical; normal weighting is fixed on the two-plate fixture; hostile counts and
-   resolutions are named refusals; cargo xtask ci is green.
-  `files: crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/gpu/mod.rs,crates/final/src/job.rs,crates/final/src/light.rs`
-- `[ ]` **Y34** Furniture finishes gain subsurface scattering, anisotropic metal and glass dispersion
-  Why: Maxwell material realism comes from more than Lambert, GGX metal, glass and coat.
-   Upholstery, plastics and organic skins need subsurface scattering, brushed and turned metal
-   needs anisotropy, and thick glass needs dispersion; our BSDF has four isotropic lobes and
-   RGB absorption only.
-  Shape: Add three optional material channels to the BSDF and the scene appearance: subsurface
-   scattering (a bounded diffusion or random-walk model with named parameters and radius),
-   anisotropy on GGX metal and coat (direction tied to the fibre axis or decor direction), and
-   dispersion as a per-channel index offset on glass. Default values leave existing materials
-   and renders byte-identical; validate parameters by name; add material-library and
-   material-window fields; record an ADR.
-  Done: Tests check each new lobe against a converged analytic or Monte Carlo reference (energy
-   conservation and white furnace); defaults stay byte-identical; an anisotropic highlight
-   stretches along the fibre direction; dispersion spreads a bright edge into an ordered
-   spectrum; hostile parameters are named refusals; cargo xtask ci is green.
-  `files: crates/final/src/bsdf.rs,crates/final/src/gpu/shader.wgsl,crates/scene/src/lib.rs,crates/model/src/appearance.rs,crates/materials/src,crates/ui/src/material_window.rs`
-- `[ ]` **Y35** A spectral transport mode and 16-bit image output complete the colour pipeline
-  Why: Maxwell is spectral: wavelength-dependent refraction, absorption, dispersion and light
-   spectra, and a photographic pipeline writes more than 8-bit PNG. Our tracer is RGB and
-   writes 8-bit PNG, which caps glass, dispersion and colour fidelity and leaves no headroom
-   for grading.
-  Shape: Add an opt-in spectral mode that samples a wavelength per path and converts emitted
-   spectra through CIE XYZ to linear sRGB, evaluating light spectra and glass absorption and
-   dispersion per wavelength, while RGB mode stays the default and byte-identical. Add 16-bit
-   PNG and TIFF (or a pure-Rust EXR encoder within the licence budget) beside the 8-bit PNG,
-   validate format and size; record an ADR for the cost and the colour pipeline.
-  Done: Tests render the same fixture in RGB and spectral modes and compare within a stated
-   tolerance at the mode switch; a dispersed glass prism produces ordered spectral fringes only
-   in spectral mode; 16-bit output round-trips linear values at the expected bit depth; hostile
-   formats or spectral settings are named refusals; cargo xtask ci is green.
-  `files: crates/final/src/gpu/shader.wgsl,crates/final/src/look.rs,crates/final/src/image.rs,crates/final/src/job.rs,crates/final/src/bsdf.rs`
-- `[ ]` **Y36** A converged reference bench measures final-render quality with stated error metrics
-  Why: The owner wants Maxwell quality, and that is measurable only against a converged
-   reference. Device tests check fixtures for specific effects, but no shared benchmark tracks
-   noise, bias and regressions across lighting, material and camera changes.
-  Shape: Add an in-tree reference bench of small fixtures: interior daylight through glass,
-   glossy metal and lacquer, a caustic through a pane, and wood and parquet textures. Each
-   fixture has a stored high-sample reference and per-image RMSE and PSNR against it,
-   thresholds per fixture, and a headless report from a test or CLI; no timing dependency.
-   Record the refresh procedure for references in an ADR or note.
-  Done: The bench runs headlessly through the GPU device tests, prints per-fixture error and
-   passes on the current tree; a deliberate change (photon map on, denoise off, one light off)
-   moves the metric in the expected direction; the refresh procedure is documented; cargo xtask
-   ci is green.
-  `files: crates/final/src/device_tests.rs,crates/final/src/denoise.rs,crates/final/src/lib.rs`
-- `[ ]` **T22** A class names the contact surface an object or fitting stands on, and interior objects carry their furntype
-  Why: The owner wants interior items and fittings (chair, pendant, sink, handle) to obey
-   placement by a contact plane, but the class registry has no lighting or decor classes and
-   its mount/attach traits only know floor/wall and fitting surfaces. Existing
-   chair/stool/table/sink/extractor rows are reused and missing interior classes must earn
-   their code where a rule differs.
-  Shape: Extend the class registry with the interior object and fixture rows the reference
-   scene needs (pendant/lamp, faucet, vase, plant, fruit bowl, books, and any other row whose
-   placement rule differs), reusing existing chair 80.01, stool 80.02, table 30.01.01, sink
-   60.01 and extractor 60.04. Replace the hard-coded placement assumptions with traits consumed
-   by insertion, move and reparent: floor, ceiling/underside and allowed host classes; drive
-   axis restriction and attachment from the class row, keep the registry append-only and update
-   docs/domain/classes.md and its tests.
-  Done: Registry tests resolve every new row, refuse an unknown class and check each trait; a
-   chair class moves only in the floor plane, a pendant class mounts on the ceiling and on a
-   permitted panel underside, a sink class accepts only a worktop host and a handle class a
-   facade face; the classes table renders in both languages; cargo xtask ci is green.
-  `files: crates/model/src/class.rs,docs/domain/classes.md,crates/engine/src/class_rules.rs,crates/model/src/project/move_query.rs,crates/ui/src/editor/insert.rs`
-- `[ ]` **H3** An asset's contact plane sticks to any allowed host surface with the opposing normal and slides or jumps in that plane
+  `files: crates/materials/src,app/src/cli/material.rs,crates/ui/src/material_window.rs,crates/mcp/src/server.rs` — `d6bb207`
+
+- `[x]` **Y29** Reservoir light-sample reuse for many lights and partially occluded windows
+  Why: Many lights and partially occluded windows produce noisy direct lighting because each
+   pixel draws one light per sample. ReSTIR-style reservoir reuse (Talbot 2005, Bitterli 2020)
+   shares candidate light samples across pixels and reduces variance without post-filtering,
+   complementing the portal and irradiance cache work.
+  Shape: Add spatial reservoir sampling over point and rectangular lights for direct lighting
+   at primary and secondary vertices: weighted reservoir of light, point and visibility carried
+   across neighbour pixels, with MIS against BSDF sampling and a deterministic seed; keep it
+   behind a Settings switch defaulting off so current output stays byte-identical, record an
+   ADR.
+  Done: On a fixture with several lights and a partially occluded window the switch on lowers
+   raw error at 32 samples against a high-sample reference; switch off stays byte-identical; a
+   hostile light count is refused by name; cargo xtask ci is green.
+  `files: crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/gpu/mod.rs` — `d664620`
+
+- `[x]` **H3** An asset's contact plane sticks to any allowed host surface with the opposing normal and slides or jumps in that plane
   Why: The owner proposed a contact plane: a chandelier can stick to the ceiling or to the
    underside of a cabinet, a handle slides on a facade and a chair stays on the floor; the
    existing attach/mount fields have no local geometry, normal matching or host binding, and
@@ -318,138 +1418,56 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    moving the item between two valid hosts is one preview and one undo entry; the
    `interior-placement` skill describes the contact-plane gesture and host binding and passes
    cargo xtask skills; cargo xtask ci is green.
-  `files: crates/model/src/class.rs,crates/model/src/project/move_query.rs,crates/model/src/project/node_cmds.rs,crates/project/src/part.rs,crates/engine/src/node_cmds.rs,crates/ui/src/editor/insert.rs,crates/ui/src/placement_card.rs,app/src/document.rs`
-- `[ ]` **H4** A panel or constructive body blocks by its real cutouts, and an item's cutline contour derives a cutout on its host panel
-  Why: Exact contact shapes exist only for Mesh and Primitive; Panel falls back to its box and
-   Constructive to nothing, so a sink inside a worktop cutout is refused as inside the panel.
-   K3's CutLine auto-cut is wanted in a better form: no hidden scene contour, with a derived
-   cutout that follows the item and a manual cut-by-contour tool for free cases.
-  Shape: Extend the contact port so a Panel with through cutouts and a Constructive body are
-   measured by their real surface (evaluation through the mesh/kernel cache or an injected
-   shape provider), letting a body pass through an opening and stop on its rim. A contact-plane
-   cutline derives a host panel cutout while mounted, follows the item on slide/rotate and
-   disappears on detach; expose a manual command and tool that cuts a panel by a closed
-   contour. Refuse outside, overlapping or invalid cutouts by name; record the owner decision
-   in an ADR.
-  Done: A sink seated in a cutout worktop is legal and a solid worktop refuses it; a ball
-   passes through a panel cutout and stops on the rim; moving and rotating a mounted sink moves
-   its derived cutout and detaching removes it in one undo entry; the manual cut-by-contour
-   command creates one cutout; invalid/overlapping/outside contours are named refusals; cargo
-   xtask ci is green.
-  `files: crates/model/src/project/contact_shape.rs,crates/model/src/project/move_query.rs,crates/model/src/project/panel_cmds.rs,crates/engine/src/panel_cmds/panel.rs,crates/engine/src/panel_cmds/machining.rs,crates/engine/src/session.rs,crates/mesh/src/lib.rs,crates/ui/src/panel_card.rs,app/src/document.rs`
-- `[ ]` **N45** An interior asset library holds one origin-zero asset per item and can promote an asset to a nomenclature item
-  Why: The reference props are raw mesh objects in the scene with duplicate copies and grid
-   coordinates; the owner wants a separate interior asset library with folder tree by meaning,
-   one model per kind at world zero, class and contact metadata, while any asset (such as a
-   sink) can also become a nomenclature commodity item as in K3.
-  Shape: Add a workspace interior asset library separate from nomenclature packages, using the
-   part-document contract with category folders, metadata (class, contact planes, cutlines,
-   render material) and optional thumbnail; save/publish from a scene selection and
-   load/instantiate into a scene with one geometry source and asset references. Add an
-   operation to promote or link an asset to a nomenclature item (or link an existing item/part
-   document) so a commodity unit shares the same part, while placing a pure interior item adds
-   no order line. Add headless commands, a UI surface and tests; ADR.
-  Done: Tests save a chair once at origin, organize assets in semantic folders and reload them;
-   instancing the asset four times produces four scene instances naming one geometry; promoting
-   a sink creates or links a nomenclature item with the same part document; placing an
-   interior-only item adds no order line while the linked commodity does; hostile/corrupt
-   metadata is a named refusal; the `interior-assets` skill describes authoring and promoting
-   an asset and passes cargo xtask skills; cargo xtask ci is green.
-  `files: crates/catalog/src/lib.rs,crates/catalog/src/write.rs,crates/project/src/part.rs,app/src/part_source.rs,crates/engine/src/catalogue_cmds.rs,crates/ui/src/scene_tree.rs,app/src/document.rs`
-- `[ ]` **N46** The room shell is built from constructive bodies, not furniture panels
-  Why: scene.room.create currently builds floor, ceiling and walls as furniture Panels; the
-   owner asked why a room is made from cabinet panels when constructive extrusions exist, and
-   room surfaces must not carry furniture board, banding or catalogue semantics.
-  Shape: Rewrite scene.room.create so floor, ceiling and walls are constructive extrusion
-   bodies (rectangular boxes with height), wall openings are boolean subtract cuts of opening
-   boxes, window frames are bodies and glass is a thin body with the room glass material; keep
-   standard room render materials and the cutaway property on shell pieces. Keep one command
-   and one undo entry; expose the same geometry/query data and remove the panel-based room
-   builder.
-  Done: Tests build a room with a framed glass window and assert every piece is a constructive
-   Object with the expected bounds, one hole in the wall, no panel kind/material/banding
-   semantics, valid export and no coplanar findings; the room still round-trips and renders;
-   cargo xtask ci is green.
-  `files: crates/engine/src/scene_cmds.rs,crates/model/src/project/mod.rs,crates/model/src/object.rs,crates/param/src/lib.rs,crates/mesh/src/lib.rs,docs/domain/document.md`
-- `[ ]` **U211** Room walls, floor and ceiling hide only in the viewport from their outer side while staying solid for light
-  Why: The owner needs to orbit the viewport without near walls, ceiling or floor blocking the
-   interior; the existing saved cutaway removes a node from the final frame entirely and is
-   API-only, so it also stops lighting and has no card control, and the floor orientation
-   currently points inward.
-  Shape: Split cutaway into a viewport camera-visibility rule and a light/GI rule: a shell node
-   carries the saved mode, viewport frame building omits a surface whose outer side faces the
-   viewport eye, while final rendering keeps its faces in the BVH for shadows and secondary
-   bounces and skips them only on primary camera rays; mark every room shell surface, orient
-   the floor outward, handle box/object shells as well as panels, and expose the toggle in the
-   node card with one undo entry. Amends U175 and records an ADR.
-  Done: Tests orbit a room from inside, each side, above and below and assert only the surfaces
-   between the eye and interior are absent in the viewport frame; a wall hidden from camera
-   still casts its shadow and lights the final image; toggling the property on a selected
-   panel/object is one undo entry and survives reopen; the UI card shows it; cargo xtask ci is
-   green.
-  `files: crates/model/src/properties.rs,crates/model/src/project/query.rs,crates/engine/src/node_cmds.rs,app/src/scene_build.rs,crates/final/src/gpu/shader.wgsl,crates/scene/src/lib.rs,crates/ui/src/panel_card.rs,crates/ui/src/object_card.rs`
-- `[ ]` **V7** Box and cylinder are ready primitive aliases, and a cone is drawn as a base circle, height and top radius
-  Why: The owner saw Box and Cylinder created through base drawing and extrusion and wants them
-   available as ready primitives by alias, while the cone phantom currently draws a sphere and
-   the cone gesture must ask base circle, height and apex radius in that order.
-  Shape: Keep Box and Cylinder stored as constructive bodies but add parameterised alias
-   commands (`object.cuboid.create` already exists; add `object.cylinder.create` with radius,
-   height and segments) and card fields/edit that present them as Box/Cylinder primitives;
-   expose them through the primitive cells and API. Draw a cone-specific phantom, and change
-   the cone tool to a three-step operation: base circle, height, top radius with live cone
-   preview, typed fields, Enter commit and Escape cancel in one edit scope. Amend ADR 0141 and
-   update inventory and UI audits.
-  Done: Tests create a box and cylinder from parameters and edit each in one undo entry with
-   card fields; the cone tool walks circle, height and top radius with the correct cone preview
-   at every step, cancels with no document left and commits one undo entry; the phantom is
-   never a sphere; ribbon/inventory tests and cargo xtask ci are green.
-  `files: crates/engine/src/object_cmds.rs,crates/ui/src/editor/drawing.rs,app/src/draw_gizmo.rs,app/src/extrude_gizmo.rs,crates/ui/src/draw.rs,crates/ui/src/toolbars/spec.rs,app/src/document.rs,crates/ui/src/object_card.rs`
-- `[ ]` **N47** A node moves to another group without moving in the world
-  Why: The owner reported that an object cannot be moved into another group; node.group wraps
-   siblings and node.ungroup flattens, but no command reparents an existing node while
-   preserving its world placement, and the debt file records the gap and the missing host check
-   on reparent.
-  Shape: Add `node.reparent` taking nodes, a target container and an optional order index:
-   preserve world placement by converting to the new parent frame, refuse the
-   root/self-descendant/cycle/depth overflow, apply class host and mount rules, support
-   multiple nodes as one undo entry and update the scene tree UI with drag/drop and a Move to
-   group action. Add the missing host/class guards recorded in plan/debt.md.
-  Done: Tests move a panel and a multi-selection between groups with identical world bounds,
-   refuse reparenting a container into its own descendant and root, enforce host/class rules,
-   undo restores the old parent and order; the tree action dispatches the command and the
-   inventory/UI tests are green; cargo xtask ci is green.
-  `files: crates/model/src/project/node_cmds.rs,crates/engine/src/node_cmds.rs,crates/ui/src/scene_tree.rs,crates/ui/src/inventory.rs,app/src/document.rs`
-- `[ ]` **N48** An array repeats one object with parametric count and spacing as linked instances or copies
-  Why: The owner planned an array feature for chairs, lamps, shelves and panels; today only
-   node.duplicate makes independent copies one at a time, with no parametric spacing or link
-   mode.
-  Shape: Add a typed array record or object command (parent, source node or asset/instance
-   reference, per-axis count and spacing, direction/frame, mode copies vs linked instances)
-   with validated limits, one preview and one undo entry; moving or editing the source updates
-   linked members, collapsing/baking copies materialises them; expose a tool/card with live
-   preview and inventory/UI audit; record an ADR.
-  Done: Tests create a 2 x 3 array from a chair, assert member positions and bounds, edit
-   count/spacing in one undo entry, verify linked members follow a source edit and copies do
-   not, refuse zero/negative counts and hostile totals, render/pick the result, and cargo xtask
-   ci is green.
-  `files: crates/model/src/project,crates/engine/src/node_cmds.rs,crates/engine/src/object_cmds.rs,crates/ui/src/placement_card.rs,crates/ui/src/scene_tree.rs,app/src/document.rs`
-- `[ ]` **P36** A generated project knowledge base and capability lookup tells an agent every feature and where its detail lives
-  Why: The owner asked for a persistent project knowledge/RAG memory after an agent missed an
-   existing mechanism; the repository already has the map, decisions, domain docs, notes,
-   skills and generated command schemas, but no one complete validated index or deterministic
-   lookup that makes every capability findable without embedding infrastructure.
-  Shape: Add a generated and gate-checked knowledge index over every registered command id,
-   class row, plan map row, ADR, domain chapter and skill with stable anchors, plus a
-   deterministic `cargo xtask kb <query>` lookup that returns citations and paths; every new
-   command/class/map row must enter the index or the gate fails; add a `project-knowledge`
-   skill and AGENTS pointer telling agents to consult it before building. Keep it in-repo,
-   offline and std-only; evaluate vector embeddings only if lexical lookup proves insufficient.
-  Done: The index covers every command, class row and map row; a stale/missing entry fails the
-   gate; lookup finds the room shell, contact-plane and primitive mechanisms with file and doc
-   citations; the skill passes cargo xtask skills and AGENTS names it; cargo xtask ci is green.
-  `files: xtask/src/main.rs,plan/map.md,AGENTS.md,.pi/skills,docs/domain,plan/STATUS.md`
+  `files: crates/model/src/class.rs,crates/model/src/project/move_query.rs,crates/model/src/project/node_cmds.rs,crates/project/src/part.rs,crates/engine/src/node_cmds.rs,crates/ui/src/editor/insert.rs,crates/ui/src/placement_card.rs,app/src/document.rs` — `2c363f5`
 
-## Done
+- `[x]` **T22** A class names the contact surface an object or fitting stands on, and interior objects carry their furntype
+  Why: The owner wants interior items and fittings (chair, pendant, sink, handle) to obey
+   placement by a contact plane, but the class registry has no lighting or decor classes and
+   its mount/attach traits only know floor/wall and fitting surfaces. Existing
+   chair/stool/table/sink/extractor rows are reused and missing interior classes must earn
+   their code where a rule differs.
+  Shape: Extend the class registry with the interior object and fixture rows the reference
+   scene needs (pendant/lamp, faucet, vase, plant, fruit bowl, books, and any other row whose
+   placement rule differs), reusing existing chair 80.01, stool 80.02, table 30.01.01, sink
+   60.01 and extractor 60.04. Replace the hard-coded placement assumptions with traits consumed
+   by insertion, move and reparent: floor, ceiling/underside and allowed host classes; drive
+   axis restriction and attachment from the class row, keep the registry append-only and update
+   docs/domain/classes.md and its tests.
+  Done: Registry tests resolve every new row, refuse an unknown class and check each trait; a
+   chair class moves only in the floor plane, a pendant class mounts on the ceiling and on a
+   permitted panel underside, a sink class accepts only a worktop host and a handle class a
+   facade face; the classes table renders in both languages; cargo xtask ci is green.
+  `files: crates/model/src/class.rs,docs/domain/classes.md,crates/engine/src/class_rules.rs,crates/model/src/project/move_query.rs,crates/ui/src/editor/insert.rs` — `2d563e8`
+
+- `[x]` **F2** A solid is lofted through two or more ordered closed planar sections, with caps and editable section data
+  Why: Observation: `model.create.loft` is a planned cell in the Create group and U102 kept the
+   selection order in the session explicitly so "a loft through several sections needs to know
+   which profile came first", but no `Feature::Loft` exists and the body only extrudes one flat
+   contour along Z. The owner asked for a realistic flame/plume tool after the kitchen flame
+   was built from cones; a loft through teardrop sections along a curved spine gives a shaped
+   tongue that a sweep with one section cannot express alone, and the same tool builds tapered
+   legs, handles, bottles and transition pieces. D9 and N42 cover bent panels and furniture
+   profile members, not a geometry-body loft through arbitrary ordered sections.
+  Shape: Add `Feature::Loft` to a constructive body in `crates/model/src/object.rs`: two or
+   more closed planar section contours (captured from selected contour/path objects in the
+   session selection order, frozen into the feature like a boolean tool), each with its
+   placement/frame, winding and stable segment ids, an optional cap flag at each end and an
+   optional guide/spine; define the correspondence between consecutive rings and the refusal
+   rules (fewer than two sections, self-crossing rings, incompatible winding or an empty
+   result) in an ADR before the first edit. Extend the kernel port and truck adapter with loft,
+   build the mesh in `crates/param`, include sections in the mesh cache revision inputs, add
+   `object.loft.create` and section add/remove/reorder/edit commands (one undo entry each),
+   expose the feature in query and the scene file, and wire the planned `model.create.loft`
+   cell to a tool/card that shows the section order, caps and a live preview with Enter/Escape.
+   Reuse the sweep frame and ring sampling where they meet.
+  Done: Tests loft through two and three ordered teardrop/circle sections along a curved spine
+   and assert a closed solid, bounds, volume and caps; reversing the section order changes the
+   solid and a single-section loft is refused by name; an incompatible winding, self-crossing
+   section or empty loft is a named refusal; section reorder/edit is one undo entry, an edit
+   rebuilds only that mesh cache entry, the structure round-trips in the scene file, and
+   viewport and final tracer draw the same solid; the UI card shows the ordered sections and a
+   live preview; cargo xtask ci is green.
+  `files: crates/model/src/object.rs,crates/geom/src,crates/kernel/src/lib.rs,crates/kernel-truck/src/lib.rs,crates/param/src/lib.rs,crates/mesh/src/lib.rs,crates/engine/src,crates/ui/src/draw.rs,crates/ui/src/toolbars/spec.rs` — `f48ee30`
 
 - `[x]` **F3** The Sweep tool takes a drawn profile and a trajectory, like 3ds Max, with a hint on every step
   Why: The Sweep cell stamps a hardcoded flame body, while the owner expects the 3ds Max sweep

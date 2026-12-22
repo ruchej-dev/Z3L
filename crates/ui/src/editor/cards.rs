@@ -13,9 +13,10 @@
 use egui::Ui;
 
 use engine::node_cmds::{
-    NODE_COMPONENT_CONVERT_TO_GROUP_ID, NODE_DELETE_ID, NODE_DUPLICATE_ID, NODE_GROUP_ID, NODE_UNGROUP_ID,
+    NODE_COMPONENT_CONVERT_TO_GROUP_ID, NODE_DELETE_ID, NODE_DUPLICATE_ID, NODE_GROUP_ID, NODE_REPARENT_ID,
+    NODE_UNGROUP_ID,
 };
-use engine::{NodeComponentConvertToGroup, NodeDelete, NodeDuplicate, NodeGroup, NodeUngroup, Session};
+use engine::{NodeComponentConvertToGroup, NodeDelete, NodeDuplicate, NodeGroup, NodeReparent, NodeUngroup, Session};
 use model::{Id, Placement, Project};
 use text::Message;
 
@@ -23,6 +24,7 @@ use super::Editor;
 use super::PanelBuild;
 use super::boolean::BooleanArm;
 use crate::command::{dispatch, json};
+use crate::contact_card::ContactAction;
 use crate::container_card::ContainerAction;
 use crate::contour_edit::{ContourEdit, ContourTarget};
 use crate::node_actions::{FillPick, NodeAction};
@@ -74,7 +76,13 @@ impl Editor {
     }
 
     /// Draws the scene tree and dispatches the tree actions.
-    pub fn show_scene_tree(&mut self, ui: &mut Ui, session: &mut Session, orientation: Orientation) {
+    pub fn show_scene_tree(
+        &mut self,
+        ui: &mut Ui,
+        session: &mut Session,
+        orientation: Orientation,
+        packages: &[String],
+    ) {
         self.selection.retain_existing(session.project());
         self.retain_open(session.project());
         self.retain_flags(session.project());
@@ -92,12 +100,29 @@ impl Editor {
             orientation,
             reveal: self.tree_reveal.take(),
         };
-        let actions = scene_tree::show(ui, session, &mut self.selection, &mut self.flags, &mut self.tree_filter, view);
-        if actions.is_empty() {
+        let outcome = scene_tree::show(
+            ui,
+            session,
+            &mut self.selection,
+            &mut self.flags,
+            &mut self.tree_filter,
+            view,
+            scene_tree::TreeExtras { assets: &mut self.asset_panel, packages },
+        );
+        for action in outcome.assets {
+            match action {
+                scene_tree::AssetAction::Insert { item } => {
+                    self.arm_insertion();
+                    self.set_insert_item(item);
+                }
+                other => self.asset_request = Some(other),
+            }
+        }
+        if outcome.actions.is_empty() {
             return;
         }
         self.error = None;
-        for action in actions {
+        for action in outcome.actions {
             if let Err(error) = self.apply_node_action(session, action, crate::language(ui.ctx())) {
                 self.error = Some(error);
                 break;
@@ -121,7 +146,7 @@ impl Editor {
         true
     }
 
-    /// Whether the primary selection is a panel whose card has the vertical category strip.
+    /// Whether the primary selection is a straight panel whose card has the vertical category strip.
     pub fn panel_card_selected(&self, session: &Session) -> bool {
         self.selection.primary().is_some_and(|id| session.project().panel(id).is_some())
     }
@@ -166,10 +191,12 @@ impl Editor {
     ) -> ToolOutcome {
         let mut outcome = ToolOutcome::default();
         self.view_camera_request = None;
+        self.focus_request = None;
         if let Some(view) = tool
-            && !view.rows.is_empty()
+            && !view.is_empty()
         {
-            outcome = crate::tool_card::section(ui, view, None, None);
+            let edit = session.edit_scope();
+            outcome = crate::tool_card::section(ui, view, None, Some(edit));
         }
         self.retain_mesh_edit(session.project());
         self.retain_contour_edit(session.project());
@@ -193,6 +220,30 @@ impl Editor {
         // The name is the card's first row for every kind, above the transform (U144).
         self.name_field.show(ui, session, primary);
         ui.separator();
+        // The cutaway toggle sits above every panel family so the category strip never hides it
+        // (U211): the viewport hides this surface from its outer side while the final render keeps
+        // it for its light. The object card draws the same row after its head.
+        if self.selection.ids().len() == 1
+            && session.project().panel(primary).is_some()
+            && let Some(error) = crate::cutaway_row::row(ui, session, primary)
+        {
+            self.card.set_error(error);
+        }
+        // The contact planes are the body's, not a card family's (U216): the shared panel is drawn
+        // once through the common card shell, so every eligible body and plain container sees the
+        // same rows on every class and every panel category (a product frame is an envelope, U221).
+        match self.contact_card.show(ui, session, primary) {
+            ContactAction::None => {}
+            ContactAction::ArmPlane(node) => self.arm_contact_plane(node),
+            ContactAction::ArmTarget(node) => self.arm_contact_host(node),
+        }
+        // A product frame's envelope is the piece's primary fact, so its dimension block stands
+        // above the transform rather than under the generic container card (U221).
+        let product_frame = session.project().container(primary).is_some_and(model::Container::is_product);
+        if product_frame {
+            self.container_card.show(ui, session, primary, false);
+            ui.separator();
+        }
         if session.project().panel(primary).is_some() {
             // While a move or turn is in flight the card shows the coordinates the hand is
             // changing, so the live readout stays in front of the person carrying the piece.
@@ -203,7 +254,9 @@ impl Editor {
                 PanelCategory::Placement => {
                     if session.project().parent_of(primary).is_some() {
                         let carried = live.filter(|(node, _)| *node == primary).map(|(_, at)| at);
-                        self.placement_card.show(ui, session, primary, carried);
+                        if let Some(created) = self.placement_card.show(ui, session, primary, carried) {
+                            self.selection.replace(created);
+                        }
                         self.pivot_card.show(ui, session, primary);
                     }
                 }
@@ -222,13 +275,16 @@ impl Editor {
                         PanelAction::StartCutoutContour { panel, machining } => {
                             self.start_contour_edit(session.project(), ContourTarget::Cutout { panel, machining });
                         }
+                        PanelAction::StartCutoutDrawing { panel } => self.start_cutout_drawing(panel),
                     }
                 }
             }
         } else {
             if session.project().parent_of(primary).is_some() {
                 let carried = live.filter(|(node, _)| *node == primary).map(|(_, at)| at);
-                self.placement_card.show(ui, session, primary, carried);
+                if let Some(created) = self.placement_card.show(ui, session, primary, carried) {
+                    self.selection.replace(created);
+                }
                 self.pivot_card.show(ui, session, primary);
             }
             if session.project().object(primary).is_some() {
@@ -270,12 +326,16 @@ impl Editor {
                 // placement's own switch, and edits neither the record nor the model (O39).
                 self.instance_card.show(ui, session, primary);
             } else if session.project().camera(primary).is_some() {
-                if let Some(request) = self.camera_card.show(ui, session, primary, self.view_camera) {
-                    self.view_camera_request = Some(request);
+                let request = self.camera_card.show(ui, session, primary, self.view_camera);
+                if let Some(view) = request.view {
+                    self.view_camera_request = Some(view);
+                }
+                if let Some(focus) = request.focus {
+                    self.focus_request = Some(focus);
                 }
             } else if session.project().light(primary).is_some() {
                 self.light_card.show(ui, session, primary);
-            } else if session.project().is_container(primary) {
+            } else if session.project().is_container(primary) && !product_frame {
                 // The arm that receives the next creation is this container's own view state, so
                 // the card is where it is read and where it is cleared: no second surface names it
                 // (U115).
@@ -287,6 +347,8 @@ impl Editor {
                     ContainerAction::ClearChild => self.clear_creation_parent(),
                     ContainerAction::None => {}
                 }
+            } else if product_frame {
+                // The frame card was drawn above the transform; no kind branch adds a second card.
             } else {
                 ui.label(Message::SelectNodeInTree.text(crate::language(ui.ctx())));
             }
@@ -318,12 +380,18 @@ impl Editor {
                 std::slice::from_ref(node)
             }
             NodeAction::Group { nodes } => nodes,
+            NodeAction::Reparent { nodes, .. } => nodes,
             _ => &[],
         };
         for node in targets {
             if let Some(refusal) = self.locked_refusal(session.project(), *node, lang) {
                 return Err(refusal);
             }
+        }
+        if let NodeAction::Reparent { parent, .. } = &action
+            && let Some(refusal) = self.locked_refusal(session.project(), *parent, lang)
+        {
+            return Err(refusal);
         }
         match action {
             NodeAction::AddChild { parent } => {
@@ -388,6 +456,10 @@ impl Editor {
                 let params = json(&NodeComponentConvertToGroup { node })?;
                 dispatch(session, NODE_COMPONENT_CONVERT_TO_GROUP_ID, &params)?;
                 self.after_node_removed(session, parent);
+            }
+            NodeAction::Reparent { nodes, parent } => {
+                let params = json(&NodeReparent { nodes, parent, index: None })?;
+                dispatch(session, NODE_REPARENT_ID, &params)?;
             }
             NodeAction::SetHidden { node, hidden } => {
                 self.flags.set_hidden(node, hidden);
@@ -466,8 +538,9 @@ mod tests {
 
     use super::*;
     use engine::Session;
-    use model::{Geometry, Placement};
+    use model::{ContactPlane, ContactPlaneId, Geometry, ItemId, Placement, Primitive};
     use testkit::{cube_mesh, millimetres, sample_catalog, sample_product_project};
+    use units::Length;
 
     /// A session with one of each kind the inspector picks a card for, and their ids.
     ///
@@ -540,6 +613,32 @@ mod tests {
             walk(&clipped.shape, &mut out);
         }
         out
+    }
+
+    #[test]
+    fn the_cutaway_toggle_is_on_the_panel_and_object_cards_above_every_panel_tab() {
+        // U211: the toggle is drawn above the panel's category bodies, so the strip never hides it,
+        // and the object card draws the same row after its head.
+        let (mut session, panel, cube, _) = three_kinds();
+        let mut editor = Editor::new();
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        crate::set_language(&ctx, crate::Lang::En);
+        editor.selection.replace(panel);
+        for category in crate::PanelCategory::ALL {
+            editor.set_panel_category(category);
+            let output = crate::section::opening::card(&ctx, card_screen(), |ui| {
+                let _ = editor.show_card(ui, &mut session, None, None, card_screen());
+            });
+            let texts = drawn_text(&output.shapes);
+            output.drop_without_applying_deltas();
+            assert!(
+                drew(&texts, "Cut away from the camera"),
+                "the panel card shows the toggle in {category:?}: {texts:?}"
+            );
+        }
+        let texts = inspector_texts(&mut editor, &mut session, cube);
+        assert!(drew(&texts, "Cut away from the camera"), "the object card shows the toggle: {texts:?}");
     }
 
     #[test]
@@ -738,6 +837,95 @@ mod tests {
     }
 
     #[test]
+    fn the_contact_planes_panel_is_one_shared_body_panel() {
+        // U216/U221: every body and plain container card draws the same Contact planes section —
+        // panel, mesh object, primitive, group and instance — and none of its words says host. A
+        // product frame is a reserved envelope, not a body, so it does not draw the panel.
+        let (mut project, product) = sample_product_project();
+        let root = project.root().id();
+        let panel = project.root().children()[0].id();
+        let cube = project
+            .add_object(root, "Cube", Placement::IDENTITY, Geometry::mesh(cube_mesh(millimetres(100))))
+            .expect("a mesh object");
+        let ball = project
+            .add_object(
+                root,
+                "Ball",
+                Placement::IDENTITY,
+                Geometry::Primitive(Primitive::sphere(millimetres(20), 16, 8).expect("a sphere")),
+            )
+            .expect("a primitive object");
+        let (group, _) =
+            project.add_group_with_objects(root, "Group", Placement::IDENTITY, &[]).expect("an empty group");
+        let instance = project
+            .add_instance(root, "Hinge", ItemId::new(2, 7).expect("an item id"), Placement::IDENTITY, None)
+            .expect("an instance");
+        let mut session = Session::with_directory(project, sample_catalog());
+        let mut editor = Editor::new();
+        for id in [panel, cube, ball, group, instance] {
+            let texts = inspector_texts(&mut editor, &mut session, id);
+            for label in [
+                Message::ContactPlanesTitle,
+                Message::ContactHighlight,
+                Message::ContactAddFromFace,
+                Message::CmdPlaceOnContact,
+            ] {
+                assert!(
+                    drew(&texts, label.text(crate::Lang::En)),
+                    "the shared contact panel shows `{}` on {id:?}: {texts:?}",
+                    label.text(crate::Lang::En)
+                );
+            }
+            for text in &texts {
+                let lower = text.to_lowercase();
+                assert!(!lower.contains("host") && !lower.contains("хост"), "no host wording: {text:?}");
+            }
+        }
+        let frame = inspector_texts(&mut editor, &mut session, product);
+        assert!(
+            !drew(&frame, Message::ContactPlanesTitle.text(crate::Lang::En)),
+            "a product frame is an envelope and draws no contact panel: {frame:?}"
+        );
+    }
+
+    #[test]
+    fn the_contact_panel_lists_planes_and_names_a_bound_target_without_host_wording() {
+        let mut project = testkit::sample_project();
+        let panel = Id::new(2).expect("shelf");
+        let host = Id::new(4).expect("front");
+        let pid = |value: u32| ContactPlaneId::new(value).expect("plane id");
+        let plane = |id, normal| ContactPlane::new(pid(id), [Length::ZERO; 3], normal).expect("a plane");
+        project.add_contact_plane(panel, plane(1, geom::DVec3::Z)).expect("first plane");
+        project.add_contact_plane(panel, plane(2, -geom::DVec3::Z)).expect("second plane");
+        project.add_contact_plane(host, plane(1, geom::DVec3::Z)).expect("host plane");
+        project
+            .attach_contact(panel, pid(1), host, pid(1), [Length::ZERO; 2], units::Degrees::default())
+            .expect("bind the shelf to the front");
+        let mut session = Session::with_directory(project, sample_catalog());
+        let mut editor = Editor::new();
+        let texts = inspector_texts(&mut editor, &mut session, panel);
+        for expected in [
+            "Contact planes",
+            "Highlight contact plane",
+            "Target plane",
+            "Front · Plane 1",
+            "Detach",
+            "Plane 1 · Primary",
+            "Plane 2",
+            "Add from face",
+            "Set primary",
+            "Remove plane",
+            "Move to…",
+        ] {
+            assert!(drew(&texts, expected), "the contact panel shows `{expected}`: {texts:?}");
+        }
+        for text in &texts {
+            let lower = text.to_lowercase();
+            assert!(!lower.contains("host") && !lower.contains("хост"), "no host wording: {text:?}");
+        }
+    }
+
+    #[test]
     fn the_inspector_draws_the_card_of_the_selected_kind_and_no_other() {
         let (mut session, panel, cube, product) = three_kinds();
         assert!(session.project().panel(panel).is_some(), "the fixture holds a panel");
@@ -758,10 +946,20 @@ mod tests {
         assert!(!drew(&object_card, "Create inside"), "nor is it the container card: {object_card:?}");
 
         let product_card = inspector_texts(&mut editor, &mut session, product);
-        assert!(drew(&product_card, "Container"), "a product frame is a container: {product_card:?}");
-        assert!(drew(&product_card, "Create inside"), "and the card offers to fill it: {product_card:?}");
+        assert!(drew(&product_card, "Dimensions"), "a product frame shows its envelope: {product_card:?}");
+        for side in ["Width", "Depth", "Height"] {
+            assert!(drew(&product_card, side), "the frame card edits its {side}: {product_card:?}");
+        }
+        assert!(
+            !drew(&product_card, "Create inside"),
+            "a frame card no longer shows the generic container arm: {product_card:?}"
+        );
+        assert!(!drew(&product_card, "Container"), "nor the container summary: {product_card:?}");
+        assert!(
+            !drew(&product_card, Message::ToolArray.text(crate::Lang::En)),
+            "and no array section: {product_card:?}"
+        );
         assert!(!drew(&product_card, "Edit mesh"), "a frame is not an object: {product_card:?}");
-        assert!(!drew(&product_card, "Dimensions"), "and it is not a panel: {product_card:?}");
 
         // One inspector is drawn per frame, so the three selections never bleed into each other.
         assert!(!drew(&object_card, "Container"), "the object card drew a container section: {object_card:?}");
@@ -859,9 +1057,9 @@ mod tests {
             "the Properties family opens its own body: {props:?}"
         );
         editor.set_panel_category(crate::PanelCategory::Dimensions);
+        let frame = folded_inspector_texts(&mut editor, &mut session, product);
+        assert!(drew(&frame, "Width"), "the frame dimensions are a primary block, visible without a press: {frame:?}");
         let cases = [
-            (product, "Container", "Children"),
-            (product, "Create inside", Message::TreeAddChild.text(crate::Lang::En)),
             (camera, "Projection", Message::LensFocalLength.text(crate::Lang::En)),
             (camera, "Lens", Message::LensFocus.text(crate::Lang::En)),
             (camera, "Render view", Message::RenderFromCamera.text(crate::Lang::En)),

@@ -39,16 +39,17 @@ use wgpu::util::DeviceExt as _;
 use geom::DVec3;
 use scene::{Camera, Lighting, SceneFrame};
 
-use crate::image::Image;
+use crate::image::{Aov, Image};
 use crate::soup::faces_of;
 use crate::{Bvh, FinalError, Request};
 
 /// The most pixels one accumulator buffer holds.
 ///
-/// A device's largest storage binding is 128 MB by default and the accumulator is 128 bytes per
-/// pixel — its sums, its second moment, the guide and the split direct/indirect light (Y21) — so half
-/// a million pixels is a band that fits on any device the editor runs on. The image is traced in bands of whole rows, which keeps
-/// the cap on the operator's paper rather than the binding.
+/// A device's largest storage binding is 128 MB by default and the accumulator is 176 bytes per
+/// pixel — its sums, its second moment, the guide with its geometric normal, roughness and material
+/// id (Y41), the split direct/indirect light (Y21) and the primary shadow visibility (Y40) — so half
+/// a million pixels is a band of 88 MB that fits on any device the editor runs on. The image is
+/// traced in bands of whole rows, which keeps the cap on the operator's paper rather than the binding.
 const MAX_STRIP_PIXELS: u64 = 500_000;
 
 /// The longest side of a snapshot, in pixels.
@@ -170,6 +171,11 @@ struct Uploaded {
     /// frame the tracer owns instead of inferring it from a reference count.
     _faces: wgpu::Buffer,
     _nodes: wgpu::Buffer,
+    /// Whether the frame uses the two-level instance layout (Y48).
+    instanced: bool,
+    /// Where the instance records start in `_tables` and how many there are (Y48).
+    instance_base: u32,
+    instance_count: u32,
     /// The static energy table and Sobol directions merged into one words buffer (Y27).
     _tables: wgpu::Buffer,
     /// The packed decor pictures and their table; the environment and IES tables are appended per
@@ -180,6 +186,9 @@ struct Uploaded {
     decor_base: [u32; 4],
     /// The frame's world bounds, which the photon grid spans when the map is on.
     bounds: Option<(DVec3, DVec3)>,
+    /// The emitting faces' total emitted flux per linear channel, for the photon map's class
+    /// shares (Y33).
+    emissive_flux: [f64; 3],
 }
 
 impl Tracer {
@@ -394,16 +403,25 @@ impl Tracer {
         }
         let soup = faces_of(frame)?;
         let decors = layout::decors(&soup.decors);
-        let tree = Bvh::build(soup.faces);
+        let tree = Bvh::from_soup(&soup);
         let emitters = layout::emitters(&tree)?;
         let faces = layout::faces(&tree, &emitters.slots)?;
         let nodes = layout::nodes(&tree)?;
+        let instances = layout::instances(&tree, &emitters);
+        let instanced = tree.is_instanced();
         let face_buffer = storage_buffer(device, "Z3L final render faces", &faces);
         let node_buffer = storage_buffer(device, "Z3L final render nodes", &nodes);
         let emitter_buffer = storage_buffer(device, "Z3L final render emitters", &emitters.table);
         // The two tables the shader transcribes rather than retypes — the sampler's direction
-        // numbers and the conductors' measured energy completion — travel in one buffer (Y27).
-        let tables_buffer = storage_buffer(device, "Z3L final render tables", &layout::tables());
+        // numbers and the conductors' measured energy completion — travel in one buffer (Y27); the
+        // shared-geometry instances are appended after them so the bindings stay at eight (Y48).
+        let mut tables_data = layout::tables();
+        let instance_base = u32::try_from(tables_data.len()).unwrap_or(u32::MAX);
+        let instance_count = if instanced { u32::try_from(instances.len()).unwrap_or(u32::MAX) } else { 0 };
+        if instanced {
+            tables_data.extend_from_slice(bytemuck::cast_slice(&instances));
+        }
+        let tables_buffer = storage_buffer(device, "Z3L final render tables", &tables_data);
         let bounds = tree.nodes().first().map(|node| {
             let bounds = node.bounds();
             (bounds.min(), bounds.max())
@@ -425,11 +443,15 @@ impl Tracer {
             node_count,
             _faces: face_buffer,
             _nodes: node_buffer,
+            instanced,
+            instance_base,
+            instance_count,
             _tables: tables_buffer,
             decor_table: decors,
             _emitters: emitter_buffer,
             decor_base,
             bounds,
+            emissive_flux: emitters.flux,
         });
         self.builds = self.builds.saturating_add(1);
         Ok(true)
@@ -463,14 +485,28 @@ impl Tracer {
         };
         // The light mix is laid out before any buffer is allocated: its caps are named refusals.
         let mix_layout = layout::mix_layout(lighting, watch.light_ids, request.pixels(), watch.light_mix)?;
+        // The direct-light reservoir's class shares and memory cap are settled before any buffer is
+        // allocated too (Y29).
+        let reservoir = layout::reservoir_setup(lighting, watch.reservoir, watch.reservoir_lights)?;
+        if reservoir.active {
+            layout::reservoir_memory(request.pixels())?;
+        }
         let photons = if watch.photon_map {
-            layout::photon_setup(uploaded.bounds, lighting, watch.photon_count, watch.photon_resolution)?
+            layout::photon_setup(
+                uploaded.bounds,
+                lighting,
+                watch.environment_map,
+                uploaded.emissive_flux,
+                watch.photon_count,
+                watch.photon_resolution,
+            )?
         } else {
             layout::PhotonSetup::default()
         };
-        // The grid is created per run, so the device's zeroed contents make every cell start empty
-        // without a clear pass. An inactive map still binds a small buffer the shader never reads.
-        let photon_bytes = if photons.cells[3] == 1 { u64::from(photons.total_cells.max(1)) * 16 } else { 16 };
+        // The compact hash table is created per run, so the device's zeroed contents make every
+        // bucket empty without a clear pass. An inactive map still binds a small buffer the shader
+        // never reads.
+        let photon_bytes = if photons.cells[3] == 1 { u64::from(photons.total_words.max(1)) * 4 } else { 16 };
         let photon_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Z3L final render photon grid"),
             size: photon_bytes,
@@ -479,8 +515,15 @@ impl Tracer {
         });
         let (tables_data, tables) = layout::scene_tables(&uploaded.decor_table.data, lighting, watch.environment_map)?;
         let scene_data = storage_buffer(device, "Z3L final render scene data", &tables_data);
-        let accumulators =
-            self.accumulate(device, uploaded, request, &photon_buffer, &scene_data, mix_layout.channels)?;
+        let accumulators = self.accumulate(
+            device,
+            uploaded,
+            request,
+            &photon_buffer,
+            &scene_data,
+            mix_layout.channels,
+            reservoir.active,
+        )?;
         self.trace(
             device,
             queue,
@@ -493,13 +536,28 @@ impl Tracer {
             watch,
             &photons,
             mix_layout,
+            reservoir,
         )?;
-        let split = watch.budget.is_some();
-        let neural_pass = if watch.neural { Some(crate::neural::NeuralPass::new(device)?) } else { None };
+        // A cancel that arrived on the last sample stops before any host filtering starts (Y43).
+        if watch.progress.cancelled() {
+            return Err(watch.progress.refusal());
+        }
+        let levels = watch.denoise_levels;
+        // The split direct/indirect filter runs for every ordinary render (Y41); a time budget keeps
+        // the single-buffer picture beside it only so a diagnostic can compare the two at one
+        // accumulation, and zero levels still returns the samples unchanged.
+        let keep_single = watch.budget.is_some();
+        let neural_pass = if watch.neural && levels > 0 { Some(crate::neural::NeuralPass::new(device)?) } else { None };
         let mut sums = vec![[0.0f32; 4]; capacity];
         let mut denoised = vec![[0.0f32; 3]; capacity];
         let mut wavelet = neural_pass.as_ref().map(|_| vec![[0.0f32; 3]; capacity]);
-        let mut single = split.then(|| vec![[0.0f32; 3]; capacity]);
+        let mut single = keep_single.then(|| vec![[0.0f32; 3]; capacity]);
+        let mut aov_values: Vec<(Aov, Vec<[f32; 3]>)> = Vec::new();
+        for &aov in watch.aovs {
+            if !aov_values.iter().any(|(seen, _)| *seen == aov) {
+                aov_values.push((aov, vec![[0.0f32; 3]; capacity]));
+            }
+        }
         let mut detail_samples = watch.keep_frames.then(|| vec![crate::denoise::Sample::default(); capacity]);
         let mut detail_guides = watch.keep_frames.then(|| vec![crate::denoise::Guide::default(); capacity]);
         let mix_on = mix_layout.channels > 0;
@@ -509,6 +567,9 @@ impl Tracer {
         let mut mix_variances = mix_on.then(|| vec![[0.0f32; 3]; capacity]);
         let mut mix_counts = mix_on.then(|| vec![0u32; capacity]);
         for band in &accumulators.bands {
+            if watch.progress.cancelled() {
+                return Err(watch.progress.refusal());
+            }
             // The rows this band owns, and the pad the filter's widest tap reaches into. The pad rows
             // are read from the band beside it: they were traced once, for that band.
             let start = band.first_row.saturating_sub(pad_rows());
@@ -516,6 +577,9 @@ impl Tracer {
             let rows = end.saturating_sub(start);
             let traced: Vec<layout::GpuPixel> =
                 read_rows(device, queue, &accumulators.bands, request.width(), start, rows)?;
+            if watch.progress.cancelled() {
+                return Err(watch.progress.refusal());
+            }
             if let Some(mix_channels) = mix_channels.as_mut()
                 && let (Some(guides), Some(variances), Some(counts)) =
                     (mix_guides.as_mut(), mix_variances.as_mut(), mix_counts.as_mut())
@@ -534,6 +598,9 @@ impl Tracer {
                 let band_base = usize::try_from(band.first_row).unwrap_or(0).saturating_mul(width);
                 let traced_base = usize::try_from(band.first_row - start).unwrap_or(0).saturating_mul(width);
                 for row in 0..usize::try_from(band.rows).unwrap_or(0) {
+                    if watch.progress.cancelled() {
+                        return Err(watch.progress.refusal());
+                    }
                     for column in 0..width {
                         let full = band_base + row * width + column;
                         let local = traced_base + row * width + column;
@@ -560,55 +627,82 @@ impl Tracer {
                 }
             }
             let frame = denoise_frame(request.width(), rows, &traced)?;
-            let plain = frame.denoise();
             let width = u64::from(request.width());
             let Ok(from) = usize::try_from(u64::from(band.first_row - start) * width) else { continue };
             let Ok(length) = usize::try_from(u64::from(band.rows) * width) else { continue };
             let Ok(into) = usize::try_from(u64::from(band.first_row) * width) else { continue };
             let to = from.saturating_add(length);
-            if let Some(target) = wavelet.as_mut().and_then(|target| target.get_mut(into..into.saturating_add(length)))
-                && let Some(plain) = plain.get(from..to)
-            {
-                target.copy_from_slice(plain);
-            }
-            let refined = match &neural_pass {
-                Some(pass) => {
-                    let prior = frame.denoise_learned();
-                    pass.refine(device, queue, &frame, &prior)?
+            if let Some(pixels) = traced.get(from..to) {
+                for (aov, values) in &mut aov_values {
+                    if let Some(destination) = values.get_mut(into..into.saturating_add(length)) {
+                        for (slot, pixel) in destination.iter_mut().zip(pixels) {
+                            *slot = aov_pixel(*aov, pixel);
+                        }
+                    }
                 }
-                None => plain,
-            };
-            if let Some(single) = single.as_mut()
-                && let Some(target) = single.get_mut(into..into.saturating_add(length))
-                && let Some(raw) = refined.get(from..to)
-            {
-                target.copy_from_slice(raw);
             }
-            let chosen = if split {
-                // Y21: the budget run filters the direct light and the diffuse indirect light apart,
-                // the indirect one demodulated by albedo and multiplied back after the filter.
+            // Zero levels is the samples themselves and runs no filter; a render with any levels
+            // filters direct and diffuse indirect light apart, the indirect one demodulated by
+            // albedo and multiplied back after the filter (Y21, Y41).
+            let combined = || -> Result<Vec<[f32; 3]>, FinalError> {
+                let plain = frame
+                    .denoise_with_progress(
+                        crate::denoise::SIGMA_RADIANCE,
+                        levels,
+                        crate::denoise::SIGMA_VARIANCE,
+                        watch.progress,
+                    )
+                    .ok_or_else(|| watch.progress.refusal())?;
+                match &neural_pass {
+                    Some(pass) => {
+                        if watch.progress.cancelled() {
+                            return Err(watch.progress.refusal());
+                        }
+                        let prior = frame.denoise_learned();
+                        let refined = pass.refine(device, queue, &frame, &prior)?;
+                        if watch.progress.cancelled() {
+                            return Err(watch.progress.refusal());
+                        }
+                        Ok(refined)
+                    }
+                    None => Ok(plain),
+                }
+            };
+            let split_plain = if levels > 0 {
+                if watch.progress.cancelled() {
+                    return Err(watch.progress.refusal());
+                }
                 let direct = split_frame(request.width(), rows, &traced, true)?;
                 let indirect = split_frame(request.width(), rows, &traced, false)?;
-                let direct_plain = direct.denoise();
-                let direct_final = match &neural_pass {
-                    Some(pass) => {
-                        let prior = direct.denoise_learned();
-                        pass.refine(device, queue, &direct, &prior)?
-                    }
-                    None => direct_plain,
-                };
+                let direct_plain = direct
+                    .denoise_with_progress(
+                        crate::denoise::SIGMA_RADIANCE,
+                        levels,
+                        crate::denoise::SIGMA_VARIANCE,
+                        watch.progress,
+                    )
+                    .ok_or_else(|| watch.progress.refusal())?;
+                if watch.progress.cancelled() {
+                    return Err(watch.progress.refusal());
+                }
                 let (demodulated, albedo) = indirect.demodulate();
-                let indirect_plain = demodulated.denoise_with_signal_sigma(crate::denoise::DEMODULATED_SIGNAL_SIGMA);
-                let indirect_final = match &neural_pass {
-                    Some(pass) => {
-                        let prior = demodulated.denoise_learned_demodulated();
-                        pass.refine(device, queue, &demodulated, &prior)?
-                    }
-                    None => indirect_plain,
-                };
-                direct_final
+                if watch.progress.cancelled() {
+                    return Err(watch.progress.refusal());
+                }
+                let indirect_plain = demodulated
+                    .denoise_with_progress(
+                        crate::denoise::DEMODULATED_SIGNAL_SIGMA,
+                        levels,
+                        crate::denoise::SIGMA_VARIANCE,
+                        watch.progress,
+                    )
+                    .ok_or_else(|| watch.progress.refusal())?;
+                if watch.progress.cancelled() {
+                    return Err(watch.progress.refusal());
+                }
+                let plain = direct_plain
                     .iter()
-                    .zip(&indirect_final)
+                    .zip(&indirect_plain)
                     .zip(&albedo)
                     .map(|((direct, indirect), albedo)| {
                         [
@@ -617,10 +711,43 @@ impl Tracer {
                             direct[2] + indirect[2] * albedo[2],
                         ]
                     })
-                    .collect()
+                    .collect::<Vec<_>>();
+                // The learned residual refines the filtered split picture itself, with the total
+                // sample's own features and guide: one pass over the picture a person compares it to
+                // (Y20, Y41).
+                let chosen = match &neural_pass {
+                    Some(pass) => {
+                        if watch.progress.cancelled() {
+                            return Err(watch.progress.refusal());
+                        }
+                        let refined = pass.refine(device, queue, &frame, &plain)?;
+                        if watch.progress.cancelled() {
+                            return Err(watch.progress.refusal());
+                        }
+                        refined
+                    }
+                    None => plain.clone(),
+                };
+                Some((plain, chosen))
             } else {
-                refined
+                None
             };
+            if let Some(target) = wavelet.as_mut().and_then(|target| target.get_mut(into..into.saturating_add(length)))
+                && let Some((plain, _)) = &split_plain
+                && let Some(plain) = plain.get(from..to)
+            {
+                target.copy_from_slice(plain);
+            }
+            let chosen = match split_plain {
+                Some((_, chosen)) => chosen,
+                None => combined()?,
+            };
+            if let Some(single) = single.as_mut()
+                && let Some(target) = single.get_mut(into..into.saturating_add(length))
+                && let Some(raw) = combined()?.get(from..to)
+            {
+                target.copy_from_slice(raw);
+            }
             if let (Some(target), Some(raw)) =
                 (denoised.get_mut(into..into.saturating_add(length)), chosen.get(from..to))
             {
@@ -667,6 +794,11 @@ impl Tracer {
             }
             _ => None,
         };
+        let mut aovs = Vec::with_capacity(aov_values.len());
+        for (aov, values) in aov_values {
+            // Normal components are signed; `from_signed` keeps them until the encoding maps them.
+            aovs.push((aov, Image::from_signed(request.width(), request.height(), &values)?));
+        }
         Ok(Accumulation {
             width: request.width(),
             height: request.height(),
@@ -678,6 +810,7 @@ impl Tracer {
             detail_samples,
             detail_guides,
             mix,
+            aovs,
         })
     }
 
@@ -687,6 +820,7 @@ impl Tracer {
     /// never across two, and the reduce pass can run band by band into the same picture buffer. The
     /// accumulators are never re-created during a run: a second allocation would throw away the
     /// samples a checkpoint is made of.
+    #[allow(clippy::too_many_arguments)]
     fn accumulate(
         &self,
         device: &wgpu::Device,
@@ -695,6 +829,7 @@ impl Tracer {
         photons: &wgpu::Buffer,
         scene_data: &wgpu::Buffer,
         mix_channels: u32,
+        reservoir: bool,
     ) -> Result<Accumulators, FinalError> {
         let snapshot = SnapshotShape::of(request.width(), request.height());
         let width = request.width().max(1);
@@ -709,8 +844,19 @@ impl Tracer {
             let rows = rows_per_band.min(request.height() - first_row);
             let pixels = u64::from(width) * u64::from(rows);
             let accumulator = strip_buffer(device, pixels);
-            // A mixed band carries one vec4 per pixel per channel; an off run binds a dummy.
-            let mix_bytes = pixels.saturating_mul(u64::from(mix_channels.max(1))) * 16;
+            // The extra buffer carries the mix channels first and the reservoir records after them
+            // (Y29); an off run binds a dummy and the shader reads neither.
+            let mix_vec4 = pixels.saturating_mul(u64::from(mix_channels));
+            let reservoir_vec4 =
+                if reservoir { pixels.saturating_mul(u64::from(layout::RESERVOIR_VEC4_PER_PIXEL)) } else { 0 };
+            let extra_vec4 = if reservoir {
+                mix_vec4.saturating_add(reservoir_vec4).max(1)
+            } else if mix_channels > 0 {
+                mix_vec4.max(1)
+            } else {
+                1
+            };
+            let mix_bytes = extra_vec4.saturating_mul(16);
             let mix = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Z3L final render light mix"),
                 size: if mix_bytes > 0 { mix_bytes } else { 16 },
@@ -799,6 +945,7 @@ impl Tracer {
         watch: Watch<'_>,
         photons: &layout::PhotonSetup,
         mix: layout::MixLayout,
+        reservoir: layout::ReservoirSetup,
     ) -> Result<(), FinalError> {
         let counts = (uploaded.face_count, uploaded.node_count);
         let quality = layout::Quality {
@@ -808,14 +955,31 @@ impl Tracer {
             decor_base: uploaded.decor_base,
             tables,
             mix,
+            reservoir,
+            reservoir_base: 0,
+            spectral: watch.spectral,
+            min_samples: watch.min_samples,
+            retire: watch.retire,
+            instanced: uploaded.instanced,
+            instance_base: uploaded.instance_base,
+            instance_count: uploaded.instance_count,
         };
         if photons.cells[3] == 1
             && let Some(first) = accumulators.bands.first()
         {
+            let mut first_quality = quality;
+            first_quality.reservoir_base = layout::reservoir_base(first.rows, request.width(), mix.channels);
             // The photon pass: one dispatch emits every photon into the world grid before the first
             // image sample, so all samples of the run gather the same frozen map.
-            let uniform =
-                layout::uniform_quality(camera, lighting, request, counts, (first.first_row, first.rows), 0, quality)?;
+            let uniform = layout::uniform_quality(
+                camera,
+                lighting,
+                request,
+                counts,
+                (first.first_row, first.rows),
+                0,
+                first_quality,
+            )?;
             queue.write_buffer(&first.uniform, 0, bytemuck::bytes_of(&uniform));
             let mut encoder = device
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("Z3L final render photons") });
@@ -843,6 +1007,8 @@ impl Tracer {
             // and one fence carry a sample: the driver no longer drains the pipe between bands, which
             // on an A4 plate was nine sync waits per sample (U165).
             for band in &accumulators.bands {
+                let mut band_quality = quality;
+                band_quality.reservoir_base = layout::reservoir_base(band.rows, request.width(), mix.channels);
                 let uniform = layout::uniform_quality(
                     camera,
                     lighting,
@@ -850,7 +1016,7 @@ impl Tracer {
                     counts,
                     (band.first_row, band.rows),
                     sample,
-                    quality,
+                    band_quality,
                 )?;
                 queue.write_buffer(&band.uniform, 0, bytemuck::bytes_of(&uniform));
             }
@@ -874,6 +1040,11 @@ impl Tracer {
                 reason: format!("the device did not finish a sample: {error}"),
             })?;
             watch.progress.advance();
+            // A cancel that arrived during the sample stops here, before the checkpoint's reduce and
+            // read-back pay for a picture nobody will use (Y43).
+            if watch.progress.cancelled() {
+                return Err(watch.progress.refusal());
+            }
             if !watch.snapshots.pending() && checkpoints.due(watch.progress.done(), watch.progress.total()) {
                 self.publish(device, queue, accumulators, watch.progress.done(), watch.snapshots)?;
             }
@@ -944,23 +1115,30 @@ struct Checkpoints {
     every: u32,
     /// When the last picture was published.
     last: Instant,
+    /// Whether the first sample's picture was already published (Y43).
+    first: bool,
 }
 
 impl Checkpoints {
     /// The checkpoints of a run of `samples` samples.
     fn new(samples: u32) -> Self {
-        Self { every: samples.div_ceil(MIN_CHECKPOINTS).max(1), last: Instant::now() }
+        Self { every: samples.div_ceil(MIN_CHECKPOINTS).max(1), last: Instant::now(), first: true }
     }
 
     /// Whether the picture after `done` samples is worth publishing.
     ///
-    /// Never the last one: the finished image follows it, and two pictures of the same sample count
-    /// would only teach a viewer that the number does not move.
+    /// The first sample publishes at once, so a render shows its first picture as soon as one
+    /// sample exists instead of waiting for the interval or the block (Y43). Never the last one:
+    /// the finished image follows it, and two pictures of the same sample count would only teach
+    /// a viewer that the number does not move.
     fn due(&mut self, done: u32, total: u32) -> bool {
         if done >= total {
             return false;
         }
-        if !done.is_multiple_of(self.every) && self.last.elapsed() < SNAPSHOT_INTERVAL {
+        if !std::mem::take(&mut self.first)
+            && !done.is_multiple_of(self.every)
+            && self.last.elapsed() < SNAPSHOT_INTERVAL
+        {
             return false;
         }
         self.last = Instant::now();
@@ -989,6 +1167,13 @@ pub struct Watch<'a> {
     /// The time budget of a run, when it has one: positive seconds after which the run stops on the
     /// samples it has (Y21). None is a fixed sample count with the picture of before.
     pub budget: Option<Duration>,
+    /// The fewest samples a pixel takes before early retirement, in samples (Y36); the default is
+    /// [`crate::denoise::MIN_SAMPLES`], and a reference run sets it to the request's count so every
+    /// pixel takes every sample and the stored reference is converged.
+    pub min_samples: u32,
+    /// Whether a pixel whose error bar converged may retire early (Y39); false traces every pixel
+    /// to the full requested sample count for a measurement.
+    pub retire: bool,
     /// The most light bounces one path takes (`crate::DEFAULT_BOUNCES` is the default).
     pub bounces: u32,
     /// The radiance ceiling of one sample, in linear units (`crate::MAX_SAMPLE_CLAMP` is off).
@@ -1004,6 +1189,16 @@ pub struct Watch<'a> {
     pub environment_map: Option<&'a scene::EnvironmentMap>,
     /// Whether the run keeps one radiance channel per scene light (Y27).
     pub light_mix: bool,
+    /// Whether direct light reuses weighted reservoirs across neighbour pixels (Y29).
+    pub reservoir: bool,
+    /// How many fresh light candidates one reservoir vertex draws per sample (Y29).
+    pub reservoir_lights: u32,
+    /// Whether the transport samples one wavelength per path (Y35).
+    pub spectral: bool,
+    /// How many à-trous filter levels run (Y40); zero leaves the samples unchanged.
+    pub denoise_levels: u32,
+    /// The diagnostic channels kept as linear pictures beside the render (Y40).
+    pub aovs: &'a [Aov],
     /// The caller's identity for each light the frame carries, for a mixed run (Y27).
     pub light_ids: &'a crate::job::LightIds,
 }
@@ -1017,6 +1212,8 @@ impl<'a> Watch<'a> {
             neural: false,
             keep_frames: false,
             budget: None,
+            min_samples: crate::denoise::MIN_SAMPLES,
+            retire: true,
             bounces: crate::DEFAULT_BOUNCES,
             sample_clamp: crate::MAX_SAMPLE_CLAMP,
             photon_map: false,
@@ -1024,6 +1221,11 @@ impl<'a> Watch<'a> {
             photon_resolution: crate::DEFAULT_PHOTON_RESOLUTION,
             environment_map: None,
             light_mix: false,
+            reservoir: false,
+            reservoir_lights: crate::DEFAULT_RESERVOIR_LIGHTS,
+            spectral: false,
+            denoise_levels: crate::denoise::LEVELS,
+            aovs: &[],
             light_ids: &NO_LIGHT_IDS,
         }
     }
@@ -1184,6 +1386,23 @@ fn denoise_frame(width: u32, height: u32, traced: &[layout::GpuPixel]) -> Result
     let pixels: Vec<crate::denoise::Sample> = traced.iter().map(layout::GpuPixel::sample).collect();
     let guides: Vec<crate::denoise::Guide> = traced.iter().map(layout::GpuPixel::guide).collect();
     crate::denoise::Frame::new(width, height, pixels, guides)
+}
+
+/// One pixel's value for one diagnostic AOV channel (Y40), in the channel's natural linear units.
+fn aov_pixel(aov: Aov, pixel: &layout::GpuPixel) -> [f32; 3] {
+    match aov {
+        Aov::Raw => pixel.sample().mean,
+        Aov::Direct => pixel.direct_sample().mean,
+        Aov::Indirect => pixel.indirect_sample().mean,
+        Aov::Albedo => pixel.guide().albedo,
+        Aov::Normal => pixel.guide().unit_normal(),
+        Aov::Distance => {
+            let distance = pixel.guide().distance;
+            [distance, distance, distance]
+        }
+        Aov::Variance => pixel.sample().variance,
+        Aov::Visibility => pixel.visibility_sample(),
+    }
 }
 
 /// One band's direct or diffuse indirect part as a frame of its own (Y21).
@@ -1442,6 +1661,7 @@ pub struct Accumulation {
     detail_samples: Option<Vec<crate::denoise::Sample>>,
     detail_guides: Option<Vec<crate::denoise::Guide>>,
     mix: Option<MixData>,
+    aovs: Vec<(Aov, Image)>,
 }
 
 /// The kept per-light radiance pictures of one mixed render (Y27): channel zero is the world,
@@ -1481,8 +1701,10 @@ impl Accumulation {
         &self.denoised
     }
 
-    /// The single-buffer picture of the same accumulation when the split direct/indirect filter ran
-    /// (Y21), so a test can compare the two at one sample count and one wall clock.
+    /// The single-buffer picture of the same accumulation when the run carried a time budget (Y21),
+    /// so a test can compare the split and single filters at one sample count and one wall clock.
+    /// The split filter is the default for every render since Y41; this diagnostic copy is kept only
+    /// for a budget run.
     pub fn single(&self) -> Option<&[[f32; 3]]> {
         self.single.as_deref()
     }
@@ -1492,7 +1714,8 @@ impl Accumulation {
         self.samples
     }
 
-    /// The à-trous picture beside the learned one, when the learned pass ran (Y20).
+    /// The plain filtered picture beside the learned one, when the learned pass ran (Y20); since Y41
+    /// it is the split direct/indirect picture the learned residual refines.
     pub fn wavelet(&self) -> Option<&[[f32; 3]]> {
         self.wavelet.as_deref()
     }
@@ -1528,6 +1751,11 @@ impl Accumulation {
     /// The image height in pixels.
     pub fn height(&self) -> u32 {
         self.height
+    }
+
+    /// The diagnostic AOV pictures the run was asked for, in first-seen channel order (Y40).
+    pub fn aovs(&self) -> &[(Aov, Image)] {
+        &self.aovs
     }
 
     /// The kept per-light pictures, when the run carried a light mix (Y27).
@@ -1618,7 +1846,8 @@ mod tests {
 
     #[test]
     fn a_run_publishes_the_frame_often_and_never_twice_at_one_sample_count() {
-        // Sixteen samples publish at every second one, and never at the last: the finished image
+        // Sixteen samples publish the first one at once so the picture appears as soon as there is
+        // a sample (Y43), then at every second one, and never at the last: the finished image
         // follows it with the same count (Y6).
         let mut checkpoints = Checkpoints::new(16);
         let mut published = Vec::new();
@@ -1627,7 +1856,7 @@ mod tests {
                 published.push(done);
             }
         }
-        assert_eq!(published, vec![2, 4, 6, 8, 10, 12, 14], "a draft publishes while it runs");
+        assert_eq!(published, vec![1, 2, 4, 6, 8, 10, 12, 14], "a draft publishes its first sample at once");
         // A run shorter than the interval still publishes a handful, from the sample count alone.
         let mut short = Checkpoints::new(4);
         let several: Vec<u32> = (1..=4).filter(|done| short.due(*done, 4)).collect();

@@ -19,9 +19,10 @@
 //! Changes when: the curve, the transfer function or the channel order of the file changes.
 
 use std::io::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::FinalError;
+use crate::metadata::RenderMetadata;
 
 /// One rendered image: linear RGB radiance per pixel, row-major, the first row at the top.
 #[derive(Clone, Debug, PartialEq)]
@@ -83,6 +84,25 @@ impl Image {
         let mut image = Self::new(width, height)?;
         for (pixel, value) in image.radiance.iter_mut().zip(radiance) {
             let channel = |channel: f32| if channel.is_finite() { channel.max(0.0) } else { 0.0 };
+            *pixel = [channel(value[0]), channel(value[1]), channel(value[2])];
+        }
+        Ok(image)
+    }
+
+    /// A diagnostic picture from signed linear values (Y40): every finite number is kept as it is.
+    ///
+    /// Radiance pictures go through [`Image::from_linear`], which clamps a negative sample to black.
+    /// A normal guide's components are signed, so the AOV writer needs the same pixel storage
+    /// without that clamp; the encoding maps the range, and this constructor keeps the signed
+    /// value until then.
+    pub fn from_signed(width: u32, height: u32, values: &[[f32; 3]]) -> Result<Self, FinalError> {
+        let expected = u64::from(width).checked_mul(u64::from(height));
+        if expected != Some(values.len() as u64) {
+            return Err(FinalError::Accumulation { pixels: values.len(), width, height, samples: 0 });
+        }
+        let mut image = Self::new(width, height)?;
+        for (pixel, value) in image.radiance.iter_mut().zip(values) {
+            let channel = |channel: f32| if channel.is_finite() { channel } else { 0.0 };
             *pixel = [channel(value[0]), channel(value[1]), channel(value[2])];
         }
         Ok(image)
@@ -161,6 +181,231 @@ impl Image {
     pub fn to_rgba8_with(&self, exposure: f32, look: &crate::look::Look) -> Vec<u8> {
         look.to_rgba8(self, exposure)
     }
+
+    /// Every pixel as sixteen-bit RGBA display values, row-major from the top, with alpha opaque.
+    ///
+    /// The picture is the same toned, display-referred image the eight-bit writer produces, only
+    /// retained at sixteen bits: the transfer function and the look run as usual, then the channel
+    /// is scaled to 0..=65535. The result is stored in native `u16` triples plus opaque alpha.
+    pub fn to_rgba16(&self, exposure: f32, look: &crate::look::Look) -> Vec<u16> {
+        let display = look.display(self, exposure);
+        let mut values = Vec::with_capacity(display.len().saturating_mul(4));
+        for pixel in display {
+            let quantise = |channel: f32| -> u16 {
+                let scaled = (channel.clamp(0.0, 1.0).max(0.0) * 65_535.0).round();
+                if scaled.is_finite() { scaled.clamp(0.0, 65_535.0) as u16 } else { 0 }
+            };
+            values.extend_from_slice(&[
+                quantise(srgb(pixel[0])),
+                quantise(srgb(pixel[1])),
+                quantise(srgb(pixel[2])),
+                65_535,
+            ]);
+        }
+        values
+    }
+}
+
+/// The file format a finished render is written in (Y35).
+///
+/// Eight-bit PNG is the default and the picture earlier builds wrote byte for byte. Sixteen-bit PNG
+/// and TIFF carry the same toned, display-referred picture at 65 536 levels per channel, so a grade
+/// or a print does not band on the eight-bit grid. The parser names the three forms and refuses
+/// anything else by name.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Format {
+    /// Eight-bit RGBA PNG, the default.
+    #[default]
+    Png8,
+    /// Sixteen-bit RGBA PNG.
+    Png16,
+    /// Sixteen-bit RGB uncompressed baseline TIFF.
+    Tiff16,
+}
+
+impl Format {
+    /// Parses the CLI's word for a format, refusing anything else with the accepted names.
+    pub fn parse(word: &str) -> Result<Self, FinalError> {
+        match word {
+            "png" | "png8" => Ok(Self::Png8),
+            "png16" => Ok(Self::Png16),
+            "tiff16" | "tiff" => Ok(Self::Tiff16),
+            other => Err(FinalError::OutputFormat { name: other.to_owned() }),
+        }
+    }
+
+    /// The word the CLI and a report print for this format.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Png8 => "png",
+            Self::Png16 => "png16",
+            Self::Tiff16 => "tiff16",
+        }
+    }
+}
+
+/// One diagnostic channel a final render can write beside the finished picture (Y40).
+///
+/// The pictures are linear data, not a document type and not an interface surface: each one is a
+/// diagnostic file with a stated scale (`Aov::unit_value`) encoded as an eight-bit linear PNG, while
+/// sixteen-bit display output stays with Y35. The order of this enum is the order the help and the
+/// tests print it in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Aov {
+    /// The samples' own mean linear radiance, before any filter.
+    Raw,
+    /// The direct-light part (emission and next-event direct light at bounce zero, plus specular
+    /// first bounces).
+    Direct,
+    /// The diffuse indirect-light part, everything after a diffuse first bounce.
+    Indirect,
+    /// The linear albedo of the surface the primary ray met, or the studio where it met none.
+    Albedo,
+    /// The shading normal that faced the primary ray, or the ray's own direction on a miss.
+    Normal,
+    /// How far the primary ray travelled in millimetres, or [`crate::denoise::FAR_AWAY`].
+    Distance,
+    /// The variance of each pixel's mean per linear channel.
+    Variance,
+    /// The average visibility of primary-vertex shadow rays, zero blocked to one clear.
+    Visibility,
+}
+
+/// The full-scale distance of the distance AOV, in millimetres: 10 000 mm maps to code 255.
+pub const AOV_DISTANCE_FULL_SCALE_MM: f32 = 10_000.0;
+
+/// The multiplier of the variance AOV before the eight-bit quantisation: a variance of 1/256 maps
+/// to code 255.
+pub const AOV_VARIANCE_SCALE: f32 = 256.0;
+
+impl Aov {
+    /// Every channel in the order the help names them.
+    pub const ALL: [Self; 8] = [
+        Self::Raw,
+        Self::Direct,
+        Self::Indirect,
+        Self::Albedo,
+        Self::Normal,
+        Self::Distance,
+        Self::Variance,
+        Self::Visibility,
+    ];
+
+    /// The word the CLI, the path and a report print for this channel.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Raw => "raw",
+            Self::Direct => "direct",
+            Self::Indirect => "indirect",
+            Self::Albedo => "albedo",
+            Self::Normal => "normal",
+            Self::Distance => "distance",
+            Self::Variance => "variance",
+            Self::Visibility => "visibility",
+        }
+    }
+
+    /// Parses one channel name, refusing an unknown word by name.
+    pub fn parse(word: &str) -> Result<Self, FinalError> {
+        match word {
+            "raw" => Ok(Self::Raw),
+            "direct" => Ok(Self::Direct),
+            "indirect" => Ok(Self::Indirect),
+            "albedo" => Ok(Self::Albedo),
+            "normal" => Ok(Self::Normal),
+            "distance" => Ok(Self::Distance),
+            "variance" => Ok(Self::Variance),
+            "visibility" => Ok(Self::Visibility),
+            other => Err(FinalError::AovName { name: other.to_owned() }),
+        }
+    }
+
+    /// Parses a comma-separated list of names, with `all` expanding to [`Aov::ALL`]. A repeated
+    /// channel is kept once in first-seen order so one file is written per named channel.
+    pub fn parse_list(text: &str) -> Result<Vec<Self>, FinalError> {
+        let mut channels = Vec::new();
+        for word in text.split(',').map(str::trim) {
+            if word.is_empty() {
+                return Err(FinalError::AovName { name: String::new() });
+            }
+            if word == "all" {
+                for channel in Self::ALL {
+                    if !channels.contains(&channel) {
+                        channels.push(channel);
+                    }
+                }
+                continue;
+            }
+            let channel = Self::parse(word)?;
+            if !channels.contains(&channel) {
+                channels.push(channel);
+            }
+        }
+        Ok(channels)
+    }
+
+    /// The linear value this AOV encodes, scaled so zero to one maps to code zero to 255.
+    ///
+    /// Radiance channels (`raw`, `direct`, `indirect`) and `albedo` use one linear radiance unit as
+    /// full scale; `normal` maps `-1..1` to `0..1` by `0.5 + 0.5 n`; `distance` divides millimetres
+    /// by [`AOV_DISTANCE_FULL_SCALE_MM`]; `variance` multiplies by [`AOV_VARIANCE_SCALE`]; and
+    /// `visibility` is already zero to one.
+    pub fn unit_value(self, value: [f32; 3]) -> [f32; 3] {
+        match self {
+            Self::Raw | Self::Direct | Self::Indirect | Self::Albedo | Self::Visibility => value,
+            Self::Normal => value.map(|channel| 0.5 + 0.5 * channel),
+            Self::Distance => value.map(|channel| channel / AOV_DISTANCE_FULL_SCALE_MM),
+            Self::Variance => value.map(|channel| channel * AOV_VARIANCE_SCALE),
+        }
+    }
+
+    /// The path a diagnostic AOV picture is written to beside `out`: `plate.png` becomes
+    /// `plate.<name>.png` in the same folder.
+    pub fn beside(self, out: &Path) -> PathBuf {
+        let stem = out.file_stem().map_or_else(|| "image".into(), |stem| stem.to_os_string());
+        let mut name = stem;
+        name.push(format!(".{}.png", self.name()));
+        out.with_file_name(name)
+    }
+}
+
+/// The linear AOV pixels of `image` as eight-bit RGBA: no transfer curve, no exposure and no look.
+///
+/// A channel is clamped to zero to one after [`Aov::unit_value`], scaled to 255 and rounded. A
+/// value that is not a number becomes zero, and alpha is opaque. This is the one encoder the AOV
+/// files and their tests read back.
+pub fn to_linear_aov8(image: &Image, aov: Aov) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(image.radiance.len().saturating_mul(4));
+    for pixel in &image.radiance {
+        let unit = aov.unit_value(*pixel);
+        let quantise = |channel: f32| -> u8 {
+            if !channel.is_finite() {
+                return 0;
+            }
+            (channel.clamp(0.0, 1.0) * 255.0).round() as u8
+        };
+        bytes.extend_from_slice(&[quantise(unit[0]), quantise(unit[1]), quantise(unit[2]), 255]);
+    }
+    bytes
+}
+
+/// Encodes one linear AOV diagnostic picture as an eight-bit RGBA PNG.
+pub fn encode_aov_png(image: &Image, aov: Aov) -> Result<Vec<u8>, FinalError> {
+    let pixels = to_linear_aov8(image, aov);
+    encode_rgba8(image.width, image.height, &pixels)
+}
+
+/// Writes one linear AOV diagnostic picture to `path` through the same atomic rename as `save`.
+pub fn save_aov(image: &Image, aov: Aov, path: &Path) -> Result<(), FinalError> {
+    let bytes = encode_aov_png(image, aov)?;
+    write_atomic(path, &bytes)
+}
+
+/// The tone-mapped display value of one linear channel, quantised to sixteen bits.
+pub fn display_u16(radiance: f32, exposure: f32) -> u16 {
+    let display = display_channel(radiance, exposure).clamp(0.0, 1.0);
+    let scaled = (display * 65_535.0).round();
+    if scaled.is_finite() { scaled.clamp(0.0, 65_535.0) as u16 } else { 0 }
 }
 
 /// The blend of the samples' own average and the filter's picture of them.
@@ -254,6 +499,20 @@ pub fn encode_png_with(image: &Image, exposure: f32, look: &crate::look::Look) -
     encode_rgba8(image.width, image.height, &pixels)
 }
 
+/// The image as the bytes of one eight-bit PNG under a look with the render metadata block (Y47).
+pub fn encode_png_with_metadata(
+    image: &Image,
+    exposure: f32,
+    look: &crate::look::Look,
+    metadata: &RenderMetadata,
+) -> Result<Vec<u8>, FinalError> {
+    if metadata.format != Format::Png8 {
+        return Err(metadata_format_mismatch(metadata.format, Format::Png8));
+    }
+    let pixels = image.to_rgba8_with(exposure, look);
+    encode_rgba8_inner(image.width, image.height, &pixels, Some(metadata))
+}
+
 /// The bytes of one PNG from pixels a caller already encoded: eight-bit RGBA, row-major, no
 /// interlacing, no metadata.
 ///
@@ -261,6 +520,16 @@ pub fn encode_png_with(image: &Image, exposure: f32, look: &crate::look::Look) -
 /// bytes, already gamma-corrected, so the tracer's curve must not run over them. One writer for the
 /// one format keeps the preview and the final render from encoding two different pictures.
 pub fn encode_rgba8(width: u32, height: u32, pixels: &[u8]) -> Result<Vec<u8>, FinalError> {
+    encode_rgba8_inner(width, height, pixels, None)
+}
+
+/// The eight-bit PNG writer with an optional render metadata block (Y47).
+fn encode_rgba8_inner(
+    width: u32,
+    height: u32,
+    pixels: &[u8],
+    metadata: Option<&RenderMetadata>,
+) -> Result<Vec<u8>, FinalError> {
     let expected = (width as usize).checked_mul(height as usize).and_then(|pixels| pixels.checked_mul(4));
     if width == 0 || height == 0 || expected != Some(pixels.len()) {
         return Err(FinalError::ImageSize { width, height });
@@ -270,11 +539,34 @@ pub fn encode_rgba8(width: u32, height: u32, pixels: &[u8]) -> Result<Vec<u8>, F
         let mut encoder = png::Encoder::new(&mut bytes, width, height);
         encoder.set_color(png::ColorType::Rgba);
         encoder.set_depth(png::BitDepth::Eight);
+        if let Some(metadata) = metadata {
+            add_png_metadata(&mut encoder, metadata)?;
+        }
         let mut writer = encoder.write_header().map_err(|error| FinalError::Image { reason: error.to_string() })?;
         writer.write_image_data(pixels).map_err(|error| FinalError::Image { reason: error.to_string() })?;
         writer.finish().map_err(|error| FinalError::Image { reason: error.to_string() })?;
     }
     Ok(bytes)
+}
+
+/// Adds the canonical record and its human-readable keys as PNG `tEXt` chunks.
+fn add_png_metadata<W: std::io::Write>(
+    encoder: &mut png::Encoder<'_, W>,
+    metadata: &RenderMetadata,
+) -> Result<(), FinalError> {
+    for (key, value) in crate::metadata::png_text_keys(metadata) {
+        encoder
+            .add_text_chunk(key.to_owned(), value)
+            .map_err(|error| FinalError::Image { reason: error.to_string() })?;
+    }
+    Ok(())
+}
+
+/// The refusal for a metadata block that names another format than the encoder writes.
+fn metadata_format_mismatch(metadata: Format, writer: Format) -> FinalError {
+    FinalError::Metadata {
+        reason: format!("the metadata names format {} and the writer writes {}", metadata.name(), writer.name()),
+    }
 }
 
 /// Writes `image` to `path` as one PNG at `exposure`.
@@ -291,6 +583,244 @@ pub fn save(image: &Image, exposure: f32, path: &Path) -> Result<(), FinalError>
 /// Writes `image` to `path` as one PNG at `exposure` under a look (Y22).
 pub fn save_with(image: &Image, exposure: f32, look: &crate::look::Look, path: &Path) -> Result<(), FinalError> {
     let bytes = encode_png_with(image, exposure, look)?;
+    write_atomic(path, &bytes)
+}
+
+/// Writes `image` to `path` as one eight-bit PNG under a look with its render metadata (Y47).
+pub fn save_with_metadata(
+    image: &Image,
+    exposure: f32,
+    look: &crate::look::Look,
+    metadata: &RenderMetadata,
+    path: &Path,
+) -> Result<(), FinalError> {
+    let bytes = encode_png_with_metadata(image, exposure, look, metadata)?;
+    write_atomic(path, &bytes)
+}
+
+/// The image as the bytes of one sixteen-bit RGBA PNG under a look (Y35).
+pub fn encode_png16(image: &Image, exposure: f32, look: &crate::look::Look) -> Result<Vec<u8>, FinalError> {
+    encode_png16_inner(image, exposure, look, None)
+}
+
+/// The image as the bytes of one sixteen-bit RGBA PNG with its render metadata block (Y47).
+pub fn encode_png16_with_metadata(
+    image: &Image,
+    exposure: f32,
+    look: &crate::look::Look,
+    metadata: &RenderMetadata,
+) -> Result<Vec<u8>, FinalError> {
+    if metadata.format != Format::Png16 {
+        return Err(metadata_format_mismatch(metadata.format, Format::Png16));
+    }
+    encode_png16_inner(image, exposure, look, Some(metadata))
+}
+
+/// The sixteen-bit PNG writer with an optional render metadata block (Y47).
+fn encode_png16_inner(
+    image: &Image,
+    exposure: f32,
+    look: &crate::look::Look,
+    metadata: Option<&RenderMetadata>,
+) -> Result<Vec<u8>, FinalError> {
+    let values = image.to_rgba16(exposure, look);
+    let mut pixels = Vec::with_capacity(values.len().saturating_mul(2));
+    for value in values {
+        pixels.extend_from_slice(&value.to_be_bytes());
+    }
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut bytes, image.width(), image.height());
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Sixteen);
+        if let Some(metadata) = metadata {
+            add_png_metadata(&mut encoder, metadata)?;
+        }
+        let mut writer = encoder.write_header().map_err(|error| FinalError::Image { reason: error.to_string() })?;
+        writer.write_image_data(&pixels).map_err(|error| FinalError::Image { reason: error.to_string() })?;
+        writer.finish().map_err(|error| FinalError::Image { reason: error.to_string() })?;
+    }
+    Ok(bytes)
+}
+
+/// The image as an uncompressed sixteen-bit RGB baseline TIFF under a look (Y35).
+///
+/// The encoder writes the little-endian baseline: one strip, three samples per pixel, RGB, no
+/// compression, tag values in one ten-entry IFD, or an eleventh entry for the `ImageDescription`
+/// metadata block when one is supplied (Y47). Sixteen bits per channel keep the toned picture at
+/// the depth the task asks for without a dependency or a codec stack.
+pub fn encode_tiff16(image: &Image, exposure: f32, look: &crate::look::Look) -> Result<Vec<u8>, FinalError> {
+    encode_tiff16_inner(image, exposure, look, None)
+}
+
+/// The image as the bytes of one sixteen-bit RGB baseline TIFF with its render metadata block (Y47).
+pub fn encode_tiff16_with_metadata(
+    image: &Image,
+    exposure: f32,
+    look: &crate::look::Look,
+    metadata: &RenderMetadata,
+) -> Result<Vec<u8>, FinalError> {
+    if metadata.format != Format::Tiff16 {
+        return Err(metadata_format_mismatch(metadata.format, Format::Tiff16));
+    }
+    encode_tiff16_inner(image, exposure, look, Some(metadata))
+}
+
+/// The sixteen-bit TIFF writer with an optional `ImageDescription` metadata block (Y47).
+fn encode_tiff16_inner(
+    image: &Image,
+    exposure: f32,
+    look: &crate::look::Look,
+    metadata: Option<&RenderMetadata>,
+) -> Result<Vec<u8>, FinalError> {
+    let width = image.width();
+    let height = image.height();
+    if width == 0 || height == 0 {
+        return Err(FinalError::ImageSize { width, height });
+    }
+    let values = image.to_rgba16(exposure, look);
+    if values.len() != (width as usize).saturating_mul(height as usize).saturating_mul(4) {
+        return Err(FinalError::ImageSize { width, height });
+    }
+    let pixel_bytes = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|pixels| pixels.checked_mul(6))
+        .ok_or(FinalError::ImageSize { width, height })?;
+    let description = metadata.map(RenderMetadata::encode);
+    let entries = if description.is_some() { 11u32 } else { 10u32 };
+    let ifd_offset = 8u32;
+    let ifd_bytes = 2u32
+        .checked_add(
+            entries
+                .checked_mul(12)
+                .ok_or_else(|| FinalError::Image { reason: "the TIFF directory is too large".to_owned() })?,
+        )
+        .and_then(|size| size.checked_add(4))
+        .ok_or_else(|| FinalError::Image { reason: "the TIFF directory is too large".to_owned() })?;
+    let bits_offset = ifd_offset
+        .checked_add(ifd_bytes)
+        .ok_or_else(|| FinalError::Image { reason: "the TIFF directory is too large".to_owned() })?;
+    let description_offset = bits_offset
+        .checked_add(6)
+        .ok_or_else(|| FinalError::Image { reason: "the TIFF offsets are too large".to_owned() })?;
+    let description_bytes = description.as_ref().map(|text| text.as_bytes().to_vec());
+    let description_count = match description_bytes.as_ref() {
+        Some(bytes) => Some(
+            bytes
+                .len()
+                .checked_add(1)
+                .and_then(|count| u32::try_from(count).ok())
+                .ok_or_else(|| FinalError::Image { reason: "the TIFF description is too long".to_owned() })?,
+        ),
+        None => None,
+    };
+    let raw_pixel_offset = match description_count {
+        Some(count) => description_offset
+            .checked_add(count)
+            .ok_or_else(|| FinalError::Image { reason: "the TIFF offsets are too large".to_owned() })?,
+        None => description_offset,
+    };
+    // Keep the sixteen-bit pixel strip on an even offset after the ASCII description.
+    let pixel_offset = raw_pixel_offset
+        .checked_add(raw_pixel_offset % 2)
+        .ok_or_else(|| FinalError::Image { reason: "the TIFF offsets are too large".to_owned() })?;
+    let total = (pixel_offset as usize)
+        .checked_add(pixel_bytes)
+        .ok_or_else(|| FinalError::Image { reason: "the TIFF is too large".to_owned() })?;
+    let mut bytes = Vec::with_capacity(total);
+    bytes.extend_from_slice(b"II");
+    bytes.extend_from_slice(&42u16.to_le_bytes());
+    bytes.extend_from_slice(&ifd_offset.to_le_bytes());
+    bytes.extend_from_slice(&(entries as u16).to_le_bytes());
+    let entry = |bytes: &mut Vec<u8>, tag: u16, kind: u16, count: u32, value: u32| {
+        bytes.extend_from_slice(&tag.to_le_bytes());
+        bytes.extend_from_slice(&kind.to_le_bytes());
+        bytes.extend_from_slice(&count.to_le_bytes());
+        bytes.extend_from_slice(&value.to_le_bytes());
+    };
+    entry(&mut bytes, 256, 3, 1, width);
+    entry(&mut bytes, 257, 3, 1, height);
+    entry(&mut bytes, 258, 3, 3, bits_offset);
+    entry(&mut bytes, 259, 3, 1, 1);
+    entry(&mut bytes, 262, 3, 1, 2);
+    if let Some(count) = description_count {
+        entry(&mut bytes, 270, 2, count, description_offset);
+    }
+    entry(&mut bytes, 273, 4, 1, pixel_offset);
+    entry(&mut bytes, 277, 3, 1, 3);
+    entry(&mut bytes, 278, 4, 1, height);
+    entry(&mut bytes, 279, 4, 1, u32::try_from(pixel_bytes).unwrap_or(u32::MAX));
+    entry(&mut bytes, 284, 3, 1, 1);
+    bytes.extend_from_slice(&0u32.to_le_bytes());
+    bytes.extend_from_slice(&16u16.to_le_bytes());
+    bytes.extend_from_slice(&16u16.to_le_bytes());
+    bytes.extend_from_slice(&16u16.to_le_bytes());
+    if let Some(description) = description_bytes {
+        bytes.extend_from_slice(&description);
+        bytes.push(0);
+        while bytes.len() < pixel_offset as usize {
+            bytes.push(0);
+        }
+    }
+    for pixel in values.as_chunks::<4>().0 {
+        bytes.extend_from_slice(&pixel[0].to_le_bytes());
+        bytes.extend_from_slice(&pixel[1].to_le_bytes());
+        bytes.extend_from_slice(&pixel[2].to_le_bytes());
+    }
+    Ok(bytes)
+}
+
+/// Encodes `image` in `format` under `look` at `exposure`.
+pub fn encode_with(
+    image: &Image,
+    exposure: f32,
+    look: &crate::look::Look,
+    format: Format,
+) -> Result<Vec<u8>, FinalError> {
+    match format {
+        Format::Png8 => encode_png_with(image, exposure, look),
+        Format::Png16 => encode_png16(image, exposure, look),
+        Format::Tiff16 => encode_tiff16(image, exposure, look),
+    }
+}
+
+/// Writes `image` to `path` in `format` under `look` at `exposure` (Y35).
+pub fn save_with_format(
+    image: &Image,
+    exposure: f32,
+    look: &crate::look::Look,
+    format: Format,
+    path: &Path,
+) -> Result<(), FinalError> {
+    let bytes = encode_with(image, exposure, look, format)?;
+    write_atomic(path, &bytes)
+}
+
+/// Encodes `image` in `format` under `look` with the render metadata block (Y47).
+pub fn encode_with_metadata(
+    image: &Image,
+    exposure: f32,
+    look: &crate::look::Look,
+    format: Format,
+    metadata: &RenderMetadata,
+) -> Result<Vec<u8>, FinalError> {
+    match format {
+        Format::Png8 => encode_png_with_metadata(image, exposure, look, metadata),
+        Format::Png16 => encode_png16_with_metadata(image, exposure, look, metadata),
+        Format::Tiff16 => encode_tiff16_with_metadata(image, exposure, look, metadata),
+    }
+}
+
+/// Writes `image` to `path` in `format` under `look` with its render metadata block (Y47).
+pub fn save_with_format_metadata(
+    image: &Image,
+    exposure: f32,
+    look: &crate::look::Look,
+    format: Format,
+    metadata: &RenderMetadata,
+    path: &Path,
+) -> Result<(), FinalError> {
+    let bytes = encode_with_metadata(image, exposure, look, format, metadata)?;
     write_atomic(path, &bytes)
 }
 
@@ -679,6 +1209,135 @@ mod tests {
     }
 
     #[test]
+    fn sixteen_bit_output_round_trips_linear_values_at_the_expected_bit_depth() {
+        let image = Image::from_linear(2, 1, &[[0.18, 0.5, 0.9], [0.18001, 0.50001, 0.90001]]).expect("two pixels");
+        let look = crate::look::Look::new();
+        let expected = image.to_rgba16(1.0, &look);
+        // Two linear values that the eight-bit grid collapses stay distinct at sixteen bits.
+        let eight = image.to_rgba8(1.0);
+        assert_eq!(eight[0], eight[4], "the eight-bit picture bands these two samples");
+        assert_ne!(expected[0], expected[4], "the sixteen-bit picture keeps them apart");
+
+        let bytes = encode_png16(&image, 1.0, &look).expect("a sixteen-bit PNG encodes");
+        let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+        let mut reader = decoder.read_info().expect("the bytes are a PNG");
+        let mut buffer = vec![0u8; reader.output_buffer_size().expect("a bounded image")];
+        let info = reader.next_frame(&mut buffer).expect("the frame decodes");
+        assert_eq!((info.width, info.height), (2, 1));
+        assert_eq!(info.bit_depth, png::BitDepth::Sixteen);
+        assert_eq!(info.color_type, png::ColorType::Rgba);
+        let decoded: Vec<u16> = buffer.as_chunks::<2>().0.iter().map(|pair| u16::from_be_bytes(*pair)).collect();
+        assert_eq!(decoded, expected, "the PNG carries the sixteen-bit pixel values exactly");
+
+        let tiff = encode_tiff16(&image, 1.0, &look).expect("a sixteen-bit TIFF encodes");
+        assert_eq!(&tiff[0..2], b"II", "little-endian TIFF header");
+        assert_eq!(u16::from_le_bytes([tiff[2], tiff[3]]), 42);
+        let ifd = u32::from_le_bytes([tiff[4], tiff[5], tiff[6], tiff[7]]) as usize;
+        let entries = u16::from_le_bytes([tiff[ifd], tiff[ifd + 1]]) as usize;
+        let mut pixel_offset = 0usize;
+        for index in 0..entries {
+            let at = ifd + 2 + index * 12;
+            let tag = u16::from_le_bytes([tiff[at], tiff[at + 1]]);
+            let value = u32::from_le_bytes([tiff[at + 8], tiff[at + 9], tiff[at + 10], tiff[at + 11]]) as usize;
+            if tag == 273 {
+                pixel_offset = value;
+            }
+        }
+        assert!(pixel_offset > 0, "the TIFF names its strip data");
+        let pixels = &tiff[pixel_offset..];
+        let mut decoded_tiff = Vec::new();
+        for pixel in pixels.as_chunks::<6>().0 {
+            for channel in pixel.as_chunks::<2>().0 {
+                decoded_tiff.push(u16::from_le_bytes(*channel));
+            }
+        }
+        let expected_rgb: Vec<u16> =
+            expected.as_chunks::<4>().0.iter().flat_map(|pixel| [pixel[0], pixel[1], pixel[2]]).collect();
+        assert_eq!(decoded_tiff, expected_rgb, "the TIFF carries the sixteen-bit RGB values exactly");
+        assert_eq!(display_u16(0.18, 1.0), expected[0], "the quantiser is the image's own");
+    }
+
+    #[test]
+    fn every_render_format_embeds_one_deterministic_metadata_block_that_reads_back() {
+        // Y47: PNG 8-bit, PNG 16-bit and TIFF 16-bit carry the same canonical record as a text
+        // chunk or ImageDescription, the string is deterministic and the reader round-trips it.
+        let picture = image();
+        let look = crate::look::Look::new();
+        let directory = scratch_dir("final-metadata");
+        for (format, extension) in
+            [(Format::Png8, "png"), (Format::Png16, "png16.png"), (Format::Tiff16, "tiff16.tiff")]
+        {
+            let request = crate::Request::new(16, 16, 16).expect("a request");
+            let settings = crate::Settings::new(request, 1.0).expect("settings");
+            let mut metadata = crate::RenderMetadata::from_settings(&settings, 16, format, &look)
+                .with_app("0.1.0", "abc123")
+                .with_camera(scene::Camera::new(geom::DVec3::new(10.0, 20.0, 30.0), 1200.0).expect("camera"), "fit")
+                .with_area("crop", Some([0, 0, 2, 2]), None)
+                .with_scene_revision(9);
+            metadata.width = picture.width();
+            metadata.height = picture.height();
+            metadata.frame_width = picture.width();
+            metadata.frame_height = picture.height();
+            let bytes = encode_with_metadata(&picture, 1.0, &look, format, &metadata).expect("encodes");
+            let again = encode_with_metadata(&picture, 1.0, &look, format, &metadata).expect("encodes again");
+            assert_eq!(bytes, again, "{extension}: the same render writes byte-identical bytes");
+            let path = directory.join(format!("plate.{extension}"));
+            save_with_format_metadata(&picture, 1.0, &look, format, &metadata, &path).expect("saves");
+            assert_eq!(
+                std::fs::read(&path).expect("the saved file"),
+                bytes,
+                "{extension}: the save is the encoder's bytes"
+            );
+            let read = crate::read_image_metadata(&path).expect("reads").expect("the record is present");
+            assert_eq!(read, metadata, "{extension}: every field round-trips");
+            assert_eq!(read.encode(), metadata.encode(), "{extension}: the block is canonical");
+        }
+        // A plain PNG without the record says so rather than inventing one.
+        let plain = directory.join("plain.png");
+        save(&picture, 1.0, &plain).expect("a plain PNG saves");
+        assert_eq!(crate::read_image_metadata(&plain).expect("reads"), None);
+        // A metadata block naming another format than the writer is refused by name.
+        let wrong = crate::RenderMetadata::from_settings(
+            &crate::Settings::new(crate::Request::new(16, 16, 1).expect("request"), 1.0).expect("settings"),
+            1,
+            Format::Png16,
+            &look,
+        );
+        let refusal = encode_with_metadata(&picture, 1.0, &look, Format::Png8, &wrong).expect_err("mismatch");
+        assert!(matches!(refusal, FinalError::Metadata { .. }), "{refusal}");
+        assert!(refusal.to_string().contains("png16") && refusal.to_string().contains("png"), "{refusal}");
+    }
+
+    #[test]
+    fn a_hostile_image_format_is_a_named_refusal_and_a_save_writes_the_chosen_one() {
+        for word in ["exr", "jpg", "tiff32", "PNG16"] {
+            let error = Format::parse(word).expect_err("an unknown format is refused");
+            assert!(matches!(error, FinalError::OutputFormat { .. }), "{word}: {error}");
+            assert!(error.to_string().contains(word), "the sentence names the word: {error}");
+            assert!(error.to_string().contains("png16") && error.to_string().contains("tiff16"));
+        }
+        assert_eq!(Format::parse("png").expect("png"), Format::Png8);
+        assert_eq!(Format::parse("png16").expect("png16"), Format::Png16);
+        assert_eq!(Format::parse("tiff16").expect("tiff16"), Format::Tiff16);
+
+        let directory = scratch_dir("final-format-save");
+        let picture = image();
+        let look = crate::look::Look::new();
+        let png16 = directory.join("picture-16.png");
+        let tiff16 = directory.join("picture-16.tiff");
+        save_with_format(&picture, 1.0, &look, Format::Png16, &png16).expect("the PNG saves");
+        save_with_format(&picture, 1.0, &look, Format::Tiff16, &tiff16).expect("the TIFF saves");
+        assert_eq!(std::fs::read(&png16).expect("the PNG reads"), encode_png16(&picture, 1.0, &look).expect("encoded"));
+        assert_eq!(
+            std::fs::read(&tiff16).expect("the TIFF reads"),
+            encode_tiff16(&picture, 1.0, &look).expect("encoded")
+        );
+        let small = Image::from_linear(1, 1, &[[0.0, 0.0, 0.0]]).expect("one pixel");
+        assert!(encode_with(&small, 1.0, &look, Format::Png8).is_ok());
+        assert!(matches!(Image::new(0, 1), Err(FinalError::ImageSize { .. })));
+    }
+
+    #[test]
     fn a_contact_sheet_is_a_grid_of_toned_cells_and_refuses_a_bad_shape() {
         let picture = image();
         let sheet = contact_sheet(
@@ -700,5 +1359,57 @@ mod tests {
         assert_ne!(dim, bright, "the cell's own exposure is applied");
         assert!(compose_cells(&[], 2, 8, 8).is_err(), "an empty sheet is refused");
         assert!(compose_cells(&[vec![0; 4]], 2, 8, 8).is_err(), "a short cell is refused");
+    }
+    #[test]
+    fn every_aov_name_parses_and_linear_encoding_rounds_its_unit_value() {
+        for aov in Aov::ALL {
+            assert_eq!(Aov::parse(aov.name()).expect("a named channel"), aov);
+        }
+        assert_eq!(Aov::parse_list("raw,direct,raw").expect("a list"), vec![Aov::Raw, Aov::Direct]);
+        assert_eq!(Aov::parse_list("all").expect("all channels"), Aov::ALL.to_vec());
+        for bad in ["depth", "raw,", "RAW", ""] {
+            let error = Aov::parse_list(bad).expect_err("an unknown channel is refused");
+            assert!(matches!(error, FinalError::AovName { .. }), "{bad}: {error}");
+        }
+        assert!(FinalError::AovName { name: "depth".to_owned() }.to_string().contains("depth"));
+        let sample = Image::from_linear(2, 1, &[[0.5, 0.25, 1.0], [-0.5, 0.0, 0.5]]).expect("two pixels");
+        // Each channel's scale is the one its own doc states.
+        assert_eq!(Aov::Normal.unit_value([-1.0, 0.0, 1.0]), [0.0, 0.5, 1.0]);
+        assert_eq!(Aov::Distance.unit_value([10_000.0, 0.0, 5_000.0]), [1.0, 0.0, 0.5]);
+        assert_eq!(
+            Aov::Variance.unit_value([1.0 / AOV_VARIANCE_SCALE, 0.0, 2.0]),
+            [1.0, 0.0, 2.0 * AOV_VARIANCE_SCALE]
+        );
+        assert_eq!(Aov::Raw.unit_value([0.5, 2.0, 0.25]), [0.5, 2.0, 0.25]);
+        assert!(Aov::Raw.unit_value([f32::NAN, 0.0, 0.0])[0].is_nan());
+        for aov in Aov::ALL {
+            let bytes = to_linear_aov8(&sample, aov);
+            assert_eq!(bytes.len(), 2 * 4);
+            for (pixel, rgba) in sample.linear().iter().zip(bytes.as_chunks::<4>().0) {
+                let unit = aov.unit_value(*pixel);
+                for (channel, code) in unit.into_iter().zip(&rgba[..3]) {
+                    let expected =
+                        if channel.is_finite() { (channel.clamp(0.0, 1.0) * 255.0).round() as u8 } else { 0 };
+                    assert_eq!(*code, expected, "{aov:?} channel {channel} encoded as {code}");
+                }
+                assert_eq!(rgba[3], 255, "an AOV is opaque");
+            }
+            let encoded = encode_aov_png(&sample, aov).expect("the linear AOV encodes");
+            let decoder = png::Decoder::new(std::io::Cursor::new(encoded));
+            let mut reader = decoder.read_info().expect("the bytes are a PNG");
+            let mut buffer = vec![0u8; reader.output_buffer_size().expect("a bounded image")];
+            let info = reader.next_frame(&mut buffer).expect("the frame decodes");
+            assert_eq!((info.width, info.height), (2, 1));
+            assert_eq!(info.bit_depth, png::BitDepth::Eight);
+            assert_eq!(&buffer[..8], &to_linear_aov8(&sample, aov), "linear data has no transfer curve");
+        }
+        let directory = scratch_dir("final-aov-save");
+        let out = directory.join("plate.png");
+        assert_eq!(Aov::Raw.beside(&out), directory.join("plate.raw.png"));
+        save_aov(&sample, Aov::Raw, &Aov::Raw.beside(&out)).expect("the AOV saves");
+        assert_eq!(
+            std::fs::read(Aov::Raw.beside(&out)).expect("the file reads"),
+            encode_aov_png(&sample, Aov::Raw).expect("encoded")
+        );
     }
 }

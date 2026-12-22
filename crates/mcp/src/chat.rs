@@ -32,6 +32,7 @@ use serde_json::{Value, json};
 use text::{Lang, Message};
 use thiserror::Error;
 
+use crate::attachment::{AttachmentError, ImageAttachment, MAX_ATTACHMENTS};
 use crate::tools::{Answer, TOOL_BATCH};
 
 /// The tool a model calls to make one batch of changes.
@@ -80,6 +81,9 @@ pub enum Speaker {
     ///
     /// It is the shell's voice, so it is a [`Message`] like every other word of the interface.
     Note,
+    /// The model's reasoning/thinking, drawn in a separate collapsible block and never sent back as
+    /// an assistant answer (J40).
+    Reasoning,
 }
 
 /// One line of the conversation, in the words the interface draws.
@@ -152,6 +156,11 @@ pub struct Conversation {
     /// It is an index and not a flag because a tool line may be drawn between two pieces of text:
     /// the piece after it starts a line of its own, and the one before it keeps the text it had.
     open: Option<usize>,
+    /// Which drawn line is the reasoning block still growing in, separate from the spoken answer.
+    open_reasoning: Option<usize>,
+    /// The images of the last person message, for a backend that speaks its own protocol and reads
+    /// only the latest message (J38). The wire messages carry their own copies.
+    last_person_images: Vec<ImageAttachment>,
 }
 
 impl Conversation {
@@ -166,6 +175,59 @@ impl Conversation {
         self.messages.push(message_of(speaker, &text));
         self.lines.push(Line { speaker, text });
         self.open = None;
+        self.open_reasoning = None;
+        if speaker == Speaker::Person {
+            self.last_person_images.clear();
+        }
+    }
+
+    /// Adds one person message with optional image attachments (J38).
+    ///
+    /// Text-only messages keep the string content of [`Self::push`]. A message with images becomes
+    /// one multimodal user message: a text part when there is text, then one `image_url` part per
+    /// attachment as a data URL, which is the OpenAI-compatible wire's own shape. The transcript
+    /// line names the attachments so the person sees what was sent, and the bytes never enter a
+    /// document, the history or a log.
+    pub fn push_with_images(
+        &mut self,
+        speaker: Speaker,
+        text: impl Into<String>,
+        images: &[ImageAttachment],
+    ) -> Result<(), AttachmentError> {
+        let text = text.into();
+        if images.is_empty() || speaker != Speaker::Person {
+            self.push(speaker, text);
+            return Ok(());
+        }
+        if images.len() > MAX_ATTACHMENTS {
+            return Err(AttachmentError::TooMany);
+        }
+        let mut parts = Vec::with_capacity(images.len().saturating_add(1));
+        if !text.trim().is_empty() {
+            parts.push(json!({ "type": "text", "text": text }));
+        }
+        for image in images {
+            parts.push(json!({
+                "type": "image_url",
+                "image_url": { "url": image.data_url() },
+            }));
+        }
+        self.messages.push(json!({ "role": "user", "content": parts }));
+        let names: Vec<&str> = images.iter().map(|image| image.name.as_str()).collect();
+        let line = if text.trim().is_empty() {
+            format!("[images: {}]", names.join(", "))
+        } else {
+            format!("{text}\n[images: {}]", names.join(", "))
+        };
+        self.lines.push(Line { speaker, text: line });
+        self.open = None;
+        self.last_person_images = images.to_vec();
+        Ok(())
+    }
+
+    /// The images attached to the latest person message, empty for a text-only message.
+    pub fn last_person_images(&self) -> &[ImageAttachment] {
+        &self.last_person_images
     }
 
     /// Adds one line the panel draws and the history does not carry.
@@ -175,6 +237,9 @@ impl Conversation {
     /// talking to itself. A tool call and its answer are the same case ([`Self::push_answer`],
     /// [`Self::push_tool_result`]).
     pub fn push_line(&mut self, speaker: Speaker, text: impl Into<String>) {
+        if speaker != Speaker::Reasoning {
+            self.open_reasoning = None;
+        }
         self.lines.push(Line { speaker, text: text.into() });
     }
 
@@ -204,6 +269,11 @@ impl Conversation {
     /// An answer that names a tool is one assistant message carrying both, which is what the wire
     /// expects and what the model reads back: its own words and what it asked for.
     pub fn push_answer(&mut self, reply: &Reply) {
+        // The model's reasoning is its own block above the answer, never part of the assistant
+        // message the wire replays (J40).
+        if !reply.reasoning.trim().is_empty() {
+            self.draw_reasoning(&reply.reasoning);
+        }
         // The words go into the line this answer is drawn in, whether it is still arriving or whole:
         // a piece carries what was said so far, so the line grows instead of a label appearing per
         // token, and the whole answer replaces it with the same text it ended on (J26).
@@ -216,6 +286,7 @@ impl Conversation {
             return;
         }
         self.open = None;
+        self.open_reasoning = None;
         if reply.tool_calls.is_empty() {
             if !reply.text.trim().is_empty() {
                 self.messages.push(message_of(Speaker::Agent, &reply.text));
@@ -247,6 +318,18 @@ impl Conversation {
         self.open = self.lines.len().checked_sub(1);
     }
 
+    /// Draws or grows one assistant turn's reasoning block, separate from the spoken answer.
+    fn draw_reasoning(&mut self, text: &str) {
+        if let Some(line) = self.open_reasoning.and_then(|open| self.lines.get_mut(open))
+            && line.speaker == Speaker::Reasoning
+        {
+            line.text = text.to_owned();
+            return;
+        }
+        self.lines.push(Line { speaker: Speaker::Reasoning, text: text.to_owned() });
+        self.open_reasoning = self.lines.len().checked_sub(1);
+    }
+
     /// Records what one tool call answered, tied to it by the wire's id.
     pub fn push_tool_result(&mut self, call: &ToolCall, answer: &Value) {
         self.messages.push(json!({
@@ -262,6 +345,8 @@ impl Conversation {
         self.messages.clear();
         self.brief.clear();
         self.open = None;
+        self.open_reasoning = None;
+        self.last_person_images.clear();
     }
 
     /// Whether the conversation holds nothing yet.
@@ -280,6 +365,72 @@ impl Conversation {
     }
 }
 
+/// Token usage one backend reported for one reply, or the running total of a turn (J39).
+///
+/// Every field is optional because a backend may report only some of them: a missing number is
+/// shown as missing and never invented as zero (the panel prints a dash). The wire's own names are
+/// read when a response carries them; a backend that reports nothing leaves the whole value absent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Usage {
+    /// Input (prompt) tokens.
+    pub prompt_tokens: Option<u64>,
+    /// Output (completion) tokens.
+    pub completion_tokens: Option<u64>,
+    /// Total tokens when the backend reports one; otherwise derived from the two halves by [`Self::total`].
+    pub total_tokens: Option<u64>,
+    /// Cached input tokens when reported.
+    pub cached_tokens: Option<u64>,
+}
+
+impl Usage {
+    /// Reads a usage object from a response or update, accepting the OpenAI and ACP spellings.
+    pub fn from_wire(value: &Value) -> Option<Self> {
+        let source = value.get("usage").unwrap_or(value);
+        let number = |keys: &[&str]| keys.iter().find_map(|key| source.get(*key).and_then(Value::as_u64));
+        let nested = source.get("prompt_tokens_details").or_else(|| source.get("promptTokensDetails"));
+        let cached_nested = nested.and_then(|details| {
+            details.get("cached_tokens").or_else(|| details.get("cachedTokens")).and_then(Value::as_u64)
+        });
+        let usage = Self {
+            prompt_tokens: number(&["prompt_tokens", "input_tokens", "inputTokens"]),
+            completion_tokens: number(&["completion_tokens", "output_tokens", "outputTokens"]),
+            total_tokens: number(&["total_tokens", "totalTokens"]),
+            cached_tokens: number(&["cached_tokens", "cachedTokens", "cache_read_input_tokens"]).or(cached_nested),
+        };
+        (!usage.is_empty()).then_some(usage)
+    }
+
+    /// Adds `other`'s reported numbers to this total, field by field.
+    pub fn accumulate(&mut self, other: Self) {
+        fn add(total: &mut Option<u64>, value: Option<u64>) {
+            if let Some(value) = value {
+                *total = Some(total.unwrap_or(0).saturating_add(value));
+            }
+        }
+        add(&mut self.prompt_tokens, other.prompt_tokens);
+        add(&mut self.completion_tokens, other.completion_tokens);
+        add(&mut self.total_tokens, other.total_tokens);
+        add(&mut self.cached_tokens, other.cached_tokens);
+    }
+
+    /// Whether the backend reported no number at all.
+    pub fn is_empty(&self) -> bool {
+        self.prompt_tokens.is_none()
+            && self.completion_tokens.is_none()
+            && self.total_tokens.is_none()
+            && self.cached_tokens.is_none()
+    }
+
+    /// The total, the reported one when it exists and the sum of the two halves otherwise.
+    pub fn total(&self) -> Option<u64> {
+        self.total_tokens.or_else(|| match (self.prompt_tokens, self.completion_tokens) {
+            (Some(prompt), Some(completion)) => Some(prompt.saturating_add(completion)),
+            (Some(one), None) | (None, Some(one)) => Some(one),
+            (None, None) => None,
+        })
+    }
+}
+
 /// What the model answered: words for the person and, when it acts, one batch of commands.
 ///
 /// The batch is the model's whole answer, not one command of it: a turn that needs twenty commands
@@ -290,6 +441,8 @@ impl Conversation {
 pub struct Reply {
     /// What the model says. Empty when the answer is only a call.
     pub text: String,
+    /// The model's reasoning/thinking for this reply, separate from [`Self::text`] (J40).
+    pub reasoning: String,
     /// The commands the answer asks for, in order; empty when the answer only speaks.
     pub calls: Vec<BatchStep>,
     /// The steps the model says it is working through, shown beside the conversation.
@@ -322,6 +475,8 @@ pub struct Reply {
     /// Nothing enters the wire's history until the answer is whole: a model reads one assistant
     /// message per answer.
     pub more: bool,
+    /// Token usage the backend reported for this reply, when it reported any (J39).
+    pub usage: Option<Usage>,
 }
 
 impl Reply {
@@ -342,6 +497,11 @@ impl Reply {
         let name = name.into();
         let call = ToolCall::new(format!("call-{name}"), name, arguments);
         Self { tool_calls: vec![call], ..Self::default() }
+    }
+
+    /// An answer carrying reasoning as well as (or instead of) words, for tests and scripted turns.
+    pub fn with_reasoning(text: impl Into<String>, reasoning: impl Into<String>) -> Self {
+        Self { text: text.into(), reasoning: reasoning.into(), ..Self::default() }
     }
 
     /// One more piece of an answer still arriving: the lines it said since the last piece.
@@ -504,6 +664,8 @@ pub struct Turn {
     /// a person waiting for an answer reads `panel.create` and knows what is happening, where a
     /// spinner tells them nothing (J26).
     current: Option<String>,
+    /// Token usage accumulated from the replies of this turn (J39).
+    usage: Usage,
 }
 
 impl Default for Turn {
@@ -524,6 +686,7 @@ impl Turn {
             checklist: Vec::new(),
             landed: None,
             current: None,
+            usage: Usage::default(),
         }
     }
 
@@ -562,6 +725,11 @@ impl Turn {
     /// How many replies the turn has taken, which the panel prints as "3/12" if it ever needs to.
     pub fn calls(&self) -> u32 {
         self.calls
+    }
+
+    /// Token usage accumulated from this turn's replies, empty when no backend reported any (J39).
+    pub const fn usage(&self) -> Usage {
+        self.usage
     }
 
     /// What the turn last did — the step it dispatched or the read it made — while it runs.
@@ -634,6 +802,9 @@ impl Turn {
             self.asked = true;
             return;
         }
+        if let Some(usage) = reply.usage {
+            self.usage.accumulate(usage);
+        }
         self.checklist = reply.checklist;
         if reply.tool_calls.is_empty() {
             // The model spoke and asked for nothing: the answer is the answer.
@@ -691,12 +862,13 @@ impl Turn {
 fn message_of(speaker: Speaker, text: &str) -> Value {
     let role = match speaker {
         Speaker::Agent => "assistant",
-        Speaker::Person | Speaker::Tool | Speaker::Note => "user",
+        Speaker::Person | Speaker::Tool | Speaker::Note | Speaker::Reasoning => "user",
     };
     let content = match speaker {
         Speaker::Person | Speaker::Agent => text.to_owned(),
         Speaker::Tool => format!("The program reports a tool call: {text}"),
         Speaker::Note => format!("The program reports: {text}"),
+        Speaker::Reasoning => format!("The program reports reasoning: {text}"),
     };
     json!({ "role": role, "content": content })
 }
@@ -1150,6 +1322,162 @@ pub(crate) mod tests {
             conversation.lines().last().map(|line| line.text.as_str()),
             Some(Message::AssistantStoppedLine.text(Lang::En))
         );
+    }
+
+    fn sample_image() -> ImageAttachment {
+        let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+        bytes.extend_from_slice(&13u32.to_be_bytes());
+        bytes.extend_from_slice(b"IHDR");
+        bytes.extend_from_slice(&320u32.to_be_bytes());
+        bytes.extend_from_slice(&240u32.to_be_bytes());
+        bytes.extend_from_slice(&[8, 6, 0, 0, 0]);
+        ImageAttachment::from_bytes("shot.png", bytes).expect("a PNG")
+    }
+
+    /// A scripted backend that keeps what it was asked, so a test sees the transcript the wire sees.
+    #[derive(Debug)]
+    struct Capturing {
+        seen: std::sync::Arc<std::sync::Mutex<Vec<Conversation>>>,
+    }
+
+    impl ChatBackend for Capturing {
+        fn ask(&mut self, transcript: &Conversation) {
+            if let Ok(mut seen) = self.seen.lock() {
+                seen.push(transcript.clone());
+            }
+        }
+
+        fn take(&mut self) -> Option<Result<Reply, BackendError>> {
+            Some(Ok(Reply::saying("I see it")))
+        }
+    }
+
+    #[test]
+    fn a_person_message_with_an_image_is_multimodal_and_keeps_its_transcript_chip() {
+        let mut conversation = Conversation::new();
+        conversation.push_with_images(Speaker::Person, "look", &[sample_image()]).expect("one image attaches");
+        let message = conversation.messages().first().expect("the user message");
+        assert_eq!(message["role"], "user");
+        let parts = message["content"].as_array().expect("content parts");
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0]["text"], "look");
+        assert_eq!(parts[1]["type"], "image_url");
+        assert!(
+            parts[1]["image_url"]["url"].as_str().is_some_and(|url| url.starts_with("data:image/png;base64,")),
+            "the wire carries a data URL"
+        );
+        assert!(conversation.lines()[0].text.contains("[images: shot.png]"), "{:?}", conversation.lines());
+        assert_eq!(conversation.last_person_images().len(), 1);
+
+        conversation.push(Speaker::Person, "plain text");
+        assert!(conversation.last_person_images().is_empty(), "a text-only message clears the last images");
+        assert!(conversation.messages().last().is_some_and(|m| m["content"].is_string()));
+    }
+
+    #[test]
+    fn a_scripted_backend_receives_the_attached_image_when_asked() {
+        let (mut session, _panel) = session();
+        let scope = session.edit_scope();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut backend = Capturing { seen: std::sync::Arc::clone(&seen) };
+        let mut conversation = Conversation::new();
+        conversation.push_with_images(Speaker::Person, "what is this?", &[sample_image()]).expect("one image attaches");
+        let mut turn = Turn::new();
+        drive(&mut turn, &mut backend, &mut conversation, &mut session, scope, 3);
+        assert!(turn.is_done());
+        let captured = seen.lock().expect("the backend saw the transcript").clone();
+        assert!(!captured.is_empty(), "the backend was asked");
+        let message = captured[0].messages().first().expect("the user message");
+        let parts = message["content"].as_array().expect("multimodal parts");
+        assert_eq!(parts[1]["type"], "image_url");
+        assert!(
+            parts[1]["image_url"]["url"].as_str().is_some_and(|url| url.contains("data:image/png;base64,")),
+            "the backend received the encoded image"
+        );
+        assert_eq!(conversation.lines().last().map(|line| line.text.as_str()), Some("I see it"));
+    }
+
+    #[test]
+    fn too_many_images_are_refused_with_a_readable_sentence() {
+        let images: Vec<ImageAttachment> = (0..=MAX_ATTACHMENTS).map(|_| sample_image()).collect();
+        let mut conversation = Conversation::new();
+        let error = conversation.push_with_images(Speaker::Person, "too many", &images).expect_err("refused");
+        assert_eq!(error, AttachmentError::TooMany);
+        assert!(error.to_string().contains("at most"), "{error}");
+        assert!(conversation.messages().is_empty(), "nothing reached the wire");
+    }
+
+    #[test]
+    fn reasoning_is_drawn_in_its_own_block_and_never_enters_the_assistant_history() {
+        let mut conversation = Conversation::new();
+        conversation.push_answer(&Reply { reasoning: "Let me check".to_owned(), more: true, ..Reply::default() });
+        conversation.push_answer(&Reply {
+            reasoning: "Let me check the shelf".to_owned(),
+            text: "Done".to_owned(),
+            ..Reply::default()
+        });
+        let lines: Vec<(Speaker, &str)> =
+            conversation.lines().iter().map(|line| (line.speaker, line.text.as_str())).collect();
+        assert_eq!(lines, vec![(Speaker::Reasoning, "Let me check the shelf"), (Speaker::Agent, "Done")]);
+        let message = conversation.messages().last().expect("the assistant history message");
+        assert_eq!(message["role"], "assistant");
+        assert_eq!(message["content"], "Done");
+        assert!(!message.to_string().contains("Let me check"), "reasoning never enters wire history");
+
+        conversation.push_answer(&Reply::with_reasoning("Second", "Thinking again"));
+        let speakers: Vec<Speaker> = conversation.lines().iter().map(|line| line.speaker).collect();
+        assert_eq!(speakers.iter().filter(|speaker| **speaker == Speaker::Reasoning).count(), 2, "one block per turn");
+        assert_eq!(conversation.messages().len(), 2, "each answer is one history message");
+    }
+
+    #[test]
+    fn a_scripted_turn_keeps_reasoning_separate_from_the_spoken_answer() {
+        let (mut session, _panel) = session();
+        let scope = session.edit_scope();
+        let mut backend = Scripted::new(vec![
+            Reply { reasoning: "Checking".to_owned(), more: true, ..Reply::default() },
+            Reply::with_reasoning("All good", "Checked the scene"),
+        ]);
+        let mut conversation = Conversation::new();
+        conversation.push(Speaker::Person, "check");
+        let mut turn = Turn::new();
+        drive(&mut turn, &mut backend, &mut conversation, &mut session, scope, 4);
+        assert!(turn.is_done());
+        let reasoning: Vec<&str> = conversation
+            .lines()
+            .iter()
+            .filter(|line| line.speaker == Speaker::Reasoning)
+            .map(|line| line.text.as_str())
+            .collect();
+        assert_eq!(reasoning, vec!["Checked the scene"], "streamed reasoning grows in one block");
+        assert!(conversation.lines().iter().any(|line| line.speaker == Speaker::Agent && line.text == "All good"));
+        assert_eq!(conversation.messages().last().and_then(|m| m["content"].as_str()), Some("All good"));
+    }
+
+    #[test]
+    fn usage_reads_the_wire_spellings_and_accumulates_without_inventing_missing_numbers() {
+        let openai = Usage::from_wire(&json!({
+            "prompt_tokens": 120,
+            "completion_tokens": 30,
+            "total_tokens": 150,
+            "prompt_tokens_details": { "cached_tokens": 80 }
+        }))
+        .expect("OpenAI usage");
+        assert_eq!(
+            (openai.prompt_tokens, openai.completion_tokens, openai.total_tokens, openai.cached_tokens),
+            (Some(120), Some(30), Some(150), Some(80))
+        );
+        let acp = Usage::from_wire(&json!({ "inputTokens": 50, "outputTokens": 10 })).expect("ACP usage");
+        assert_eq!((acp.prompt_tokens, acp.completion_tokens), (Some(50), Some(10)));
+        assert_eq!(acp.total(), Some(60), "the total is derived from the two halves when absent");
+        assert_eq!(Usage::from_wire(&json!({ "nothing": true })), None, "nothing reported is absent, not zero");
+
+        let mut total = openai;
+        total.accumulate(acp);
+        assert_eq!(total.prompt_tokens, Some(170));
+        assert_eq!(total.completion_tokens, Some(40));
+        assert_eq!(total.total_tokens, Some(150), "a reported total stays what the backend said");
+        assert_eq!(total.cached_tokens, Some(80), "a missing cached count never invents one");
     }
 
     #[test]

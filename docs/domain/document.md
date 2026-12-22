@@ -76,8 +76,10 @@ A node id is unique across both kinds and is never reused after a delete or an u
 
 A container is a **component** when it carries a non-zero `class`, a `prototype.id` or an explicit
 `component = true`; otherwise it is an ordinary group. `node.ungroup` flattens an ordinary container
-into its parent and refuses a component. `node.component.convert_to_group` clears the component
-marker and the prototype keys and then flattens the container into its parent. A **class** is a
+into its parent and refuses a component. `node.reparent` moves nodes into another container without
+moving their world transforms, keeping the listed order and checking the host class and product
+nesting rules. `node.component.convert_to_group` clears the component marker and the prototype keys
+and then flattens the container into its parent. A **class** is a
 six-digit `GG.TT.VV` code stored in `class`; `000000` means unclassified and is the default. The
 registry, the traits and the query rules live in [Semantic classes](classes.md).
 
@@ -96,8 +98,14 @@ Every node carries a property bag: an ordered map from a dotted key to a typed v
 `Integer`, `Length`, `Angle`, `Text`, `Choice`, `Reference`, `Class` or `Structured` JSON). Name,
 placement, pivot_local, panel size and material stay typed fields and are not duplicated in the bag.
 `component`, `class`, `prototype.id`, `prototype.version`, `prototype.parameters`, `cutaway`,
-`compartment`, `prototype.kind`, `manual`, `k3.elements` and `source.name` are reserved system keys;
-user properties live in their own namespaces. `source.name` is the text a K3 import records when the
+`compartment`, `prototype.kind`, `manual`, `array`, `k3.elements` and `source.name` are reserved system keys;
+user properties live in their own namespaces. The `array` key holds one validated `ArrayRecord`
+(source id, counts on x/y/z, spacing, copies or linked mode and the source snapshot) on an array
+controller container: its children are the source followed by the repeated members, linked members are
+evaluated in the scene as shared-geometry instances of the source (`Drawable::geometry_source`,
+`SceneFrame::geometry_instances`, ADR 0392) while their real node ids stay in the tree, `node.array.set`
+edits the grid in one revision, linked members follow a source edit while copies do not, and
+`node.array.bake` flattens the controller into ordinary nodes without moving them (N48, ADR 0381). `source.name` is the text a K3 import records when the
 file's own name contradicted the geometry and the node took a geometry-derived name instead (I8). `cutaway` is a saved boolean flag on a
 wall panel, object or room group (U175): when true the frame leaves the node and its subtree out
 while the document's active authored camera stands on its outer side — the node's local `+Z`,
@@ -145,7 +153,12 @@ Beside containers and panels the tree holds **geometry objects** and **camera** 
 objects. A geometry object carries one payload — a baked mesh, a parametric primitive, a flat path or
 an ordered feature history; they are never mixed, and only a mesh object accepts mesh editing
 ([Geometry objects](geometry.md),
-[ADR 0037](../decisions/0037-a-geometry-object-is-a-mesh-or-a-feature-history.md)).
+[ADR 0037](../decisions/0037-a-geometry-object-is-a-mesh-or-a-feature-history.md)). A room shell
+(`scene.room.create`) is built from these bodies and not from furniture panels: the floor, ceiling
+and four walls are constructive rectangular extrusions, each wall opening is a boolean difference
+step against an opening box, the window frame bars are bodies and the glass is a thin body; every
+piece carries a standard room render material and the cutaway flag on its chosen side, and none
+carries a panel kind, catalogue board or banding (N46).
 
 A camera or a light is an ordinary node with a name, a placement, properties, selection and undo; the
 document also stores which camera is active. The built-in camera and the built-in key light are
@@ -159,7 +172,14 @@ named lights — Key sun, Window, Fill, Ceiling and Pendant — around a world c
 entry.
 
 A camera looks down its local `-Z` with `+Y` up, and its projection is either a perspective vertical
-field of view or an orthographic visible height. A sun light emits along its local `-Z`; a point
+field of view or an orthographic visible height. The viewport draws an authored camera as a
+depth-tested wireframe object of fixed world size (`ViewportSettings::camera_size_mm`): a pyramid
+from its origin to a rectangular lens base with the camera's aspect, plus a flat up triangle above
+the lens; the final render omits it and a view looking through that camera omits its own figure
+([ADR 0374](../decisions/0374-camera-is-a-depth-tested-wireframe-object-with-a-level-default-aim.md)).
+A camera created without `look_at` takes a level photographic default aim — looking along `+Y`
+20° down with `+X` horizontal — instead of the identity rotation at the floor. A sun light emits
+along its local `-Z`; a point
 light radiates from its origin. The frame is lit by the first sun light in tree order, whose world
 rotation gives the direction and whose colour is scaled by its intensity; the intensity is a
 multiplier with no distance falloff, because a sun is directional. Every point light adds its world
@@ -182,6 +202,33 @@ Choosing or leaving a view camera writes no field and moves no revision; the sce
 `active_camera`, never a per-view camera ([ADR 0313](../decisions/0313-every-view-keeps-its-own-camera.md)).
 The viewport's cutaway rule reads the active leaf's effective eye, while the final render and
 headless renders cut from the document active camera ([ADR 0049](../decisions/0049-the-viewport-toggles-its-own-projection.md)).
+While a view looks through an authored camera, the viewport draws that camera's focus target on its
+aim axis with the readable distance, and the cube handle drags the focus distance; *Auto-focus*
+writes the nearest solid hit along the aim ray and *Pick focus* writes the depth of the solid under
+the next viewport click. All three write the same stored `CameraLens::focus` through
+`camera.lens.set`, so no focus target is stored and free view draws no overlay (U227).
+
+The camera card's *Camera presets* section lists a built-in table of camera and phone lenses
+(`model::CAMERA_PRESETS`), each carrying its sensor height, focal length, f-stop, default focus and
+frame size as rounded public photographic facts; applying one dispatches projection, lens and frame
+in one edit scope and one undo entry, while the maker's own values stay editable and any mix that
+matches no row reads as *Custom* — no preset id is stored in the document (U228).
+
+A viewport leaf also chooses what it shows: the editable scene, or a live render pane. The pane is
+view state of the tab, keyed with its layout and leaf, keeps its own render place (camera, size,
+samples, run, picture and save format) independent of the full Render place, starts with a camera
+draft and settles after the drag, and shows the region frame and progress while the other leaves
+keep editing the scene. The leaf content survives layout switches and switching back restores the
+scene camera and controls untouched; rendering a pane moves no revision and writes no undo entry
+(U219, ADR 0387).
+
+A viewport leaf also chooses what it shows: the editable scene, or a live render pane. The pane is
+view state of the tab, keyed with its layout and leaf, keeps its own render place (camera, size,
+samples, run, picture and save format) independent of the full Render place, starts with a camera
+draft and settles after the drag, and shows the region frame and progress while the other leaves
+keep editing the scene. The leaf content survives layout switches and switching back restores the
+scene camera and controls untouched; rendering a pane moves no revision and writes no undo entry
+(U219, ADR 0387).
 
 The viewport picture — what the viewport draws — is saved as one PNG from the File menu's *Save
 viewport picture…* row and from `z3l viewport <scene> --out <path> [--size <w>x<h>]`: it is drawn

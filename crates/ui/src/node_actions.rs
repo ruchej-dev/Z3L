@@ -109,6 +109,11 @@ pub enum NodeAction {
     ConvertToGroup {
         node: Id,
     },
+    /// Moves the selected nodes into this container, preserving their world placements.
+    Reparent {
+        nodes: Vec<Id>,
+        parent: Id,
+    },
     SetHidden {
         node: Id,
         hidden: bool,
@@ -474,7 +479,7 @@ fn fill_entries(build: PanelBuild) -> Vec<Entry> {
 
 /// Whether a batch capability names a member of the selection that is locked.
 fn holds_a_locked_member(id: &str, source: &MenuSource<'_>) -> bool {
-    id == "node.group" && source.selection.iter().any(|node| source.flags.is_locked(*node))
+    matches!(id, "node.group" | "node.reparent") && source.selection.iter().any(|node| source.flags.is_locked(*node))
 }
 
 /// The container `subject` names, when it is one.
@@ -513,6 +518,19 @@ fn action_of(id: &str, node: Id, container: Option<&Container>, source: &MenuSou
         "node.ungroup" if container.is_some_and(|container| !container.is_component()) => NodeAction::Ungroup { node },
         "node.component.convert_to_group" if container.is_some_and(Container::is_component) => {
             NodeAction::ConvertToGroup { node }
+        }
+        "node.reparent"
+            if container.is_some()
+                && !source.selection.is_empty()
+                && !source.selection.contains(&node)
+                && source.project.validate_reparent(source.selection, node, None).is_ok()
+                && source
+                    .project
+                    .top_most_nodes(source.selection)
+                    .iter()
+                    .any(|id| source.project.parent_of(*id) != Some(node)) =>
+        {
+            NodeAction::Reparent { nodes: source.selection.to_vec(), parent: node }
         }
         _ => return None,
     })
@@ -869,6 +887,39 @@ mod tests {
             ],
             "a panel's menu: the eye, the padlock, the view entries and the five gestures, then its edits"
         );
+    }
+
+    #[test]
+    fn a_container_offers_move_to_group_for_a_reparentable_selection() {
+        let project = sample_project();
+        let shelf = id(2);
+        let drawer = id(3);
+        let front = id(4);
+        let mut flags = ViewFlags::default();
+
+        // A selected sibling can move into the container under the pointer.
+        let entries = menu(&project, &flags, &[shelf], Subject::Node(drawer));
+        let row = entries
+            .iter()
+            .find(|entry| entry.id == Some("node.reparent"))
+            .expect("the container menu offers Move to group");
+        assert_eq!(row.label, Message::CmdReparent);
+        assert_eq!(row.action, NodeAction::Reparent { nodes: vec![shelf], parent: drawer });
+        assert!(row.enabled, "the unlocked reparent is enabled");
+
+        // A node already in that container has nowhere to move, and a leaf is not a target.
+        let inside = menu(&project, &flags, &[front], Subject::Node(drawer));
+        assert!(inside.iter().all(|entry| entry.id != Some("node.reparent")), "nothing to change");
+        let leaf = menu(&project, &flags, &[shelf], Subject::Node(shelf));
+        assert!(leaf.iter().all(|entry| entry.id != Some("node.reparent")), "a panel has no children");
+
+        // A locked source keeps the row visible and refused with the lock sentence.
+        flags.set_locked(shelf, true);
+        let locked = menu(&project, &flags, &[shelf], Subject::Node(drawer));
+        let row =
+            locked.iter().find(|entry| entry.id == Some("node.reparent")).expect("the row stays visible while refused");
+        assert!(!row.enabled, "a locked selection member refuses the move");
+        assert_eq!(row.reason, Some(Message::MenuLocked));
     }
 
     #[test]

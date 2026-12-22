@@ -25,9 +25,9 @@ use engine::{
     ObjectPrimitiveCreate, PanelCreate, Session,
 };
 use model::{
-    CameraProjection, ClassCode, EdgeBevel, Envelope, Id, ItemId, LightKind, LightSize, PanelNominalSize, PanelOutline,
-    PanelType, Path, Placement, PlinthKind, PlinthSource, PrimitiveShape, ProfileEnds, ProfileGuide, Project,
-    SectionPlacement,
+    BentForm, CameraProjection, ClassCode, EdgeBevel, Envelope, Id, ItemId, LightKind, LightSize, PanelNominalSize,
+    PanelOutline, PanelType, Path, Placement, PlinthKind, PlinthSource, PrimitiveShape, ProfileEnds, ProfileGuide,
+    Project, SectionPlacement,
 };
 use text::{Lang, Message};
 use units::Length;
@@ -53,6 +53,8 @@ pub struct PanelShape {
     pub bevels: Vec<EdgeBevel>,
     /// The end trims a front was laid with, one per nominal edge.
     pub trims: model::PanelTrims,
+    /// The bend operation the board is born with, for a bent construction method.
+    pub bend: Option<BentForm>,
 }
 
 impl Editor {
@@ -158,6 +160,8 @@ impl Editor {
         engine::allow_creation(session.project(), parent, session.active_product())
             .map_err(|refusal| refusal.to_string())?;
         let material = Self::panel_material(session)?;
+        let edge_band = session.default_panel_edge().map(|edge| edge.id);
+        let finish = session.default_panel_finish();
         let name = Self::free_name(session, parent, &name);
         let params = json(&PanelCreate {
             parent,
@@ -170,6 +174,9 @@ impl Editor {
             outline: shape.outline,
             bevels: shape.bevels,
             trims: shape.trims,
+            bend: shape.bend,
+            edge_band,
+            finish,
         })?;
         let outcome = dispatch(session, PANEL_CREATE_ID, &params)?;
         let created = outcome.created_id();
@@ -186,13 +193,11 @@ impl Editor {
         session.project().unique_child_name(parent, base)
     }
 
-    /// The material every created panel takes: the catalogue's first panel material.
+    /// The material every created panel takes: the scene's configured board, or the first board in
+    /// catalogue id order when the scene selects none or its record went stale (U225, ADR 0391).
     fn panel_material(session: &Session) -> Result<ItemId, String> {
         session
-            .catalogue()
-            .boards()
-            .collect::<Vec<_>>()
-            .first()
+            .default_panel_board()
             .map(|material| material.id)
             .ok_or_else(|| "Add a panel material to the catalogue first.".to_owned())
     }
@@ -239,6 +244,7 @@ impl Editor {
         self.drawing = None;
         self.fill = None;
         self.insert = None;
+        self.contact = None;
         self.measure = None;
         self.points = None;
         self.drilling = None;
@@ -253,6 +259,8 @@ impl Editor {
         self.box_draft = None;
         self.boolean = None;
         self.sweep = None;
+        self.loft = None;
+        self.array = None;
     }
 
     /// The base being pulled, once the sketch has drawn it.
@@ -407,7 +415,7 @@ impl Editor {
     /// edges of every floor-standing product's facade panels, in the first catalogue board when one
     /// exists. One command, one undo entry; the new plinth becomes the selection (N43, ADR 0355).
     pub(super) fn create_plinth(&mut self, session: &mut Session, parent: Id, lang: Lang) -> Result<(), String> {
-        let material = session.catalogue().boards().next().map(|board| board.id);
+        let material = session.default_panel_board().map(|board| board.id);
         let name = Self::free_name(session, parent, Message::ToolPlinth.text(lang));
         let params = default_plinth_create(parent, name, material)?;
         let outcome = dispatch(session, OBJECT_PLINTH_CREATE_ID, &json(&params)?)?;

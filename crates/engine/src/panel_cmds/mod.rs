@@ -32,12 +32,14 @@ pub use banding::{
 pub(crate) use fill::FILL;
 pub use fill::{FILL_ID, FILL_LABEL, PanelFill};
 
-pub(crate) use machining::{MACHINING_ADD, MACHINING_MOVE, MACHINING_REMOVE, MACHINING_UPDATE};
+pub(crate) use machining::{MACHINING_ADD, MACHINING_MOVE, MACHINING_REMOVE, MACHINING_UPDATE, PANEL_CUTOUT_CUT};
 pub use machining::{
     MACHINING_ADD_ID, MACHINING_ADD_LABEL, MACHINING_MOVE_ID, MACHINING_MOVE_LABEL, MACHINING_REMOVE_ID,
-    MACHINING_REMOVE_LABEL, MACHINING_UPDATE_ID, MACHINING_UPDATE_LABEL,
+    MACHINING_REMOVE_LABEL, MACHINING_UPDATE_ID, MACHINING_UPDATE_LABEL, PANEL_CUTOUT_CUT_ID, PANEL_CUTOUT_CUT_LABEL,
 };
-pub use machining::{PanelMachiningAdd, PanelMachiningMove, PanelMachiningRemove, PanelMachiningUpdate};
+pub use machining::{
+    PanelCutoutCut, PanelMachiningAdd, PanelMachiningMove, PanelMachiningRemove, PanelMachiningUpdate,
+};
 
 pub(crate) use panel::{
     BEND_CLEAR, BEND_SET, BEVEL_CLEAR, BEVEL_SET, BUILD_SET, CONTOUR_CREATE, CREATE, CREATE_STANDARD,
@@ -50,7 +52,7 @@ pub use panel::{
     CREATE_STANDARD_ID, CREATE_STANDARD_LABEL, EDGE_PROFILE_CLEAR_ID, EDGE_PROFILE_CLEAR_LABEL, EDGE_PROFILE_SET_ID,
     EDGE_PROFILE_SET_LABEL, MATERIAL_SET_ID, MATERIAL_SET_LABEL, OUTLINE_CONTOUR_ID, OUTLINE_CONTOUR_LABEL,
     OUTLINE_SET_ID, OUTLINE_SET_LABEL, RENAME_ID, RENAME_LABEL, RESIZE_ID, RESIZE_LABEL, THICKNESS_SET_ID,
-    THICKNESS_SET_LABEL, TRIM_SET_ID, TRIM_SET_LABEL,
+    THICKNESS_SET_LABEL, TRIM_SET_ID, TRIM_SET_LABEL, default_panel_board, default_panel_edge, default_panel_finish,
 };
 pub use panel::{
     PanelBendClear, PanelBendSet, PanelBevelClear, PanelBevelSet, PanelBuildSet, PanelContourCreate, PanelCreate,

@@ -109,12 +109,36 @@ fn a_scene_without_the_settings_answers_the_builds_factory_numbers() {
 
     // A scene that carries its own number answers that one, both to a command and to its own save.
     let scene = SceneFile::new(bare.document().clone())
-        .with_settings(SceneSettings { overlay_lap: Length::from_millimetres(20).expect("a lap") })
+        .with_settings(SceneSettings {
+            overlay_lap: Length::from_millimetres(20).expect("a lap"),
+            ..SceneSettings::default()
+        })
         .with_extra(bare.extra().clone());
     let bytes = scene.to_bytes().expect("a scene serializes");
     let again = SceneFile::parse(&bytes).expect("the scene reads back");
     assert_eq!(again.settings().overlay_lap, Length::from_millimetres(20).expect("a lap"), "the number rides back");
     assert_eq!(again.to_bytes().expect("a scene serializes"), bytes, "a save gives the same bytes");
+}
+
+#[test]
+fn the_scene_carries_its_factory_panel_material_defaults() {
+    // U225, ADR 0391: the board, edge band and render finish a new panel takes belong to the scene
+    // and ride in its additively written settings section; an empty set writes no key, so the golden
+    // scene keeps its bytes.
+    let bare = SceneFile::parse(GOLDEN).expect("the golden loads");
+    assert!(bare.settings().panel.is_empty(), "the golden selects no factory material");
+    let defaults = model::PanelMaterialDefaults {
+        board: Some(ItemId::new(1, 9).expect("board id")),
+        edge: Some(ItemId::new(1, 101).expect("edge id")),
+        finish: Some(model::MaterialRef::new(4).expect("finish id")),
+    };
+    let scene = SceneFile::new(bare.document().clone())
+        .with_settings(SceneSettings { panel: defaults, ..bare.settings() })
+        .with_extra(bare.extra().clone());
+    let bytes = scene.to_bytes().expect("a scene serializes");
+    let again = SceneFile::parse(&bytes).expect("the scene reads back");
+    assert_eq!(again.settings().panel, defaults, "every factory default rides back");
+    assert_eq!(again.to_bytes().expect("a scene serializes"), bytes);
 }
 
 #[test]
@@ -219,6 +243,14 @@ fn the_golden_file_carries_every_node_kind() {
     assert_eq!(sweep.stations()[1].scale, 600, "the station scale survives the file");
     assert_eq!(sweep.orientation(), Degrees::from_millidegrees(10_000), "the tangent angle survives the file");
     assert_eq!(sweep.ends().end, model::SweepEnd::Collapse, "the collapsed end survives the file");
+
+    let lofted = document.object(id(20)).expect("the lofted body loads");
+    let loft_body = lofted.geometry().as_constructive().expect("a constructive payload");
+    let loft = loft_body.loft_feature().expect("a loft base feature");
+    assert_eq!(loft.sections().len(), 2, "both sections survive the file");
+    assert_eq!(loft.sections()[1].placement().translation().z, 100.0, "the section frame survives the file");
+    assert_eq!(loft.sections()[1].path().segments().len(), 4, "the section contour keeps its segments");
+    assert_eq!(loft.ends().end, model::SweepEnd::Collapse, "the collapsed loft end survives the file");
 
     // A baked mesh is one asset, and the golden carries two nodes that draw the same one (K7).
     let beam = document.object(id(16)).expect("the beam loads");
@@ -591,18 +623,52 @@ fn a_bent_panel_round_trips_through_the_scene_file() {
     let mm = Length::from_micrometres;
     let directory = TempDir::new("bent");
     let target = directory.path().join("bent.z3l");
-    let size = model::PanelNominalSize::new(mm(700_000), mm(500_000)).expect("size");
-    let panel = model::Panel::new(id(2), "Bent", size, None, mm(18_000), Placement::IDENTITY).expect("panel");
+    let form = model::BentForm::Wall {
+        leg_a: mm(200_000),
+        leg_b: mm(200_000),
+        angle: Degrees::from_millidegrees(90_000),
+        radius: mm(150_000),
+        width: mm(500_000),
+        symmetric: true,
+        axis: model::BendAxis::Y,
+        concave: false,
+    };
+    let mut panel =
+        model::Panel::new(id(2), "Bent", form.nominal_size().expect("size"), None, mm(18_000), Placement::IDENTITY)
+            .expect("bent panel");
+    panel.apply_bend(form).expect("bend applied");
+    panel.set_property(model::SYSTEM_CLASS, model::PropertyValue::class(model::ClassCode::BENT_PANEL)).expect("class");
     let root = TreeContainer::new(id(1), "Root", Placement::IDENTITY, vec![panel.into()]);
-    let mut project = Project::new(root).expect("a valid project");
-    let bend = model::PanelBend::wall(mm(200_000), Degrees::from_millidegrees(90_000), mm(150_000)).expect("bend");
-    project.set_panel_bend(id(2), Some(bend)).expect("bend the panel");
+    let project = Project::new(root).expect("a valid project");
     SceneFile::new(project).write(&target).expect("write the scene");
     let loaded = SceneFile::read(&target).expect("read the scene");
-    assert_eq!(loaded.document().panel(id(2)).expect("the panel").bend(), Some(bend), "the bend survives the file");
+    let bent = loaded.document().panel(id(2)).expect("the bent panel survives the file");
+    assert_eq!(bent.bend(), Some(form), "the form survives the file");
+    assert_eq!(bent.nominal_size(), form.nominal_size().expect("developed size"), "the developed size survives");
     assert_eq!(
-        loaded.document().panel(id(2)).expect("the panel").nominal_size().length(),
-        mm(700_000),
-        "the developed length survives"
+        loaded.document().class(id(2)).and_then(model::ClassCode::slug),
+        Some("bent-panel"),
+        "the bent-panel class survives"
     );
+}
+
+#[test]
+fn a_bent_panel_with_a_mismatched_size_is_refused_by_name() {
+    let bytes = rebuild(|text| {
+        let value: serde_json::Value = serde_json::from_str(&text).expect("the golden is JSON");
+        let mut value = value;
+        // Rewrite the panel's stored `bend` onto a panel whose nominal size is not the form's.
+        let root = value.get_mut("document").and_then(|doc| doc.get_mut("root")).expect("root");
+        let panel = root
+            .get_mut("children")
+            .and_then(|children| children.as_array_mut())
+            .and_then(|children| {
+                children.iter_mut().filter_map(|child| child.get_mut("panel")).find(|panel| panel.get("bend").is_some())
+            })
+            .expect("a panel in the fixture");
+        panel["nominal_size"]["length"] = serde_json::json!(100_000);
+        serde_json::to_string(&value).expect("rewrite")
+    });
+    let error = SceneFile::parse(&bytes).expect_err("a mismatched bend is refused");
+    assert!(error.to_string().contains("bend"), "the refusal names the bend: {error}");
 }

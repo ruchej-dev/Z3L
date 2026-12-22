@@ -255,7 +255,7 @@ pub(crate) const OBJECT_CUBOID_CREATE: CommandSpec = CommandSpec::new::<ObjectCu
 /// A side is a box dimension, not a coordinate: the shortest one the gesture can draw is a micrometre
 /// and the longest is the contour ceiling, so the command refuses exactly what a drawn ring would —
 /// no side is negative, none is zero and none leaves the document's range.
-fn valid_cuboid_side(side: Length) -> bool {
+fn valid_body_extent(side: Length) -> bool {
     side.is_positive() && side.micrometres() <= model::MAX_CONTOUR_COORDINATE.micrometres()
 }
 
@@ -264,9 +264,9 @@ fn object_cuboid_create_enabled(session: &Session, params: &Value) -> bool {
         return false;
     };
     !params.name.trim().is_empty()
-        && valid_cuboid_side(params.width)
-        && valid_cuboid_side(params.depth)
-        && valid_cuboid_side(params.height)
+        && valid_body_extent(params.width)
+        && valid_body_extent(params.depth)
+        && valid_body_extent(params.height)
         && session.project().is_container(params.parent)
 }
 
@@ -278,7 +278,7 @@ fn object_cuboid_create_run(
     let params = parse::<ObjectCuboidCreate>(params, OBJECT_CUBOID_CREATE_ID)?;
     validate_name(&params.name, OBJECT_CUBOID_CREATE_ID)?;
     for (field, side) in [("width", params.width), ("depth", params.depth), ("height", params.height)] {
-        if !valid_cuboid_side(side) {
+        if !valid_body_extent(side) {
             return Err(CommandError::InvalidParams {
                 command: OBJECT_CUBOID_CREATE_ID,
                 message: format!(
@@ -296,6 +296,94 @@ fn object_cuboid_create_run(
     })?;
     let rebased = rebase_origin_at(path, params.placement, FrameAnchor::CreationOrigin).map_err(|error| {
         CommandError::InvalidParams { command: OBJECT_CUBOID_CREATE_ID, message: error.to_string() }
+    })?;
+    let constructive = Constructive::extrude(rebased.content, params.height).map_err(ProjectError::from)?;
+    let id = project.add_object(params.parent, params.name, rebased.placement, Geometry::Constructive(constructive))?;
+    Ok(CommandOutcome::created(id))
+}
+
+/// Stable id of the cylinder creation command.
+pub const OBJECT_CYLINDER_CREATE_ID: &str = "object.cylinder.create";
+
+/// User-facing label of the cylinder creation command: the ribbon cylinder cell's own word.
+pub const OBJECT_CYLINDER_CREATE_LABEL: Message = Message::ToolCylinder;
+
+/// Parameters for `object.cylinder.create`.
+///
+/// The cylinder is the constructive body a drawn circle is: a closed polygonal base ring of
+/// `segments` sides at `radius`, swept along local `+Z` by `height` (ADR 0138). The ring is rebased
+/// to its bounds centre like every closed ring (ADR 0082), so the local zero is the centre of the
+/// base and the placement puts that centre in the parent frame.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ObjectCylinderCreate {
+    /// Id of the container that receives the new object.
+    pub parent: Id,
+    /// User-visible name; it must contain a non-whitespace character.
+    pub name: String,
+    /// Base radius, in micrometres.
+    pub radius: Length,
+    /// Extent along the local `+Z`, which is the extrusion height, in micrometres.
+    pub height: Length,
+    /// Number of polygon sides in the base ring, from 3 to 128.
+    pub segments: u32,
+    /// Placement relative to the parent container.
+    pub placement: Placement,
+}
+
+/// The `object.cylinder.create` command.
+pub(crate) const OBJECT_CYLINDER_CREATE: CommandSpec = CommandSpec::new::<ObjectCylinderCreate>(
+    OBJECT_CYLINDER_CREATE_ID,
+    OBJECT_CYLINDER_CREATE_LABEL,
+    object_cylinder_create_enabled,
+    object_cylinder_create_run,
+);
+
+fn valid_cylinder_segments(segments: u32) -> bool {
+    (model::MIN_POLYGON_SIDES..=model::MAX_POLYGON_SIDES).contains(&segments)
+}
+
+fn object_cylinder_create_enabled(session: &Session, params: &Value) -> bool {
+    let Ok(params) = parse::<ObjectCylinderCreate>(params, OBJECT_CYLINDER_CREATE_ID) else {
+        return false;
+    };
+    !params.name.trim().is_empty()
+        && valid_body_extent(params.radius)
+        && valid_body_extent(params.height)
+        && valid_cylinder_segments(params.segments)
+        && session.project().is_container(params.parent)
+}
+
+fn object_cylinder_create_run(
+    project: &mut Project,
+    _deps: &Deps<'_>,
+    params: &Value,
+) -> Result<CommandOutcome, CommandError> {
+    let params = parse::<ObjectCylinderCreate>(params, OBJECT_CYLINDER_CREATE_ID)?;
+    validate_name(&params.name, OBJECT_CYLINDER_CREATE_ID)?;
+    for (field, value) in [("radius", params.radius), ("height", params.height)] {
+        if !valid_body_extent(value) {
+            return Err(CommandError::InvalidParams {
+                command: OBJECT_CYLINDER_CREATE_ID,
+                message: format!(
+                    "{field} must be positive and at most {} micrometres",
+                    model::MAX_CONTOUR_COORDINATE.micrometres()
+                ),
+            });
+        }
+    }
+    if !valid_cylinder_segments(params.segments) {
+        return Err(CommandError::InvalidParams {
+            command: OBJECT_CYLINDER_CREATE_ID,
+            message: format!("segments must be between {} and {}", model::MIN_POLYGON_SIDES, model::MAX_POLYGON_SIDES),
+        });
+    }
+    let path =
+        Path::regular_polygon([Length::ZERO, Length::ZERO], [params.radius, Length::ZERO], params.segments).map_err(
+            |error| CommandError::InvalidParams { command: OBJECT_CYLINDER_CREATE_ID, message: error.to_string() },
+        )?;
+    let rebased = rebase_origin_at(path, params.placement, FrameAnchor::CreationOrigin).map_err(|error| {
+        CommandError::InvalidParams { command: OBJECT_CYLINDER_CREATE_ID, message: error.to_string() }
     })?;
     let constructive = Constructive::extrude(rebased.content, params.height).map_err(ProjectError::from)?;
     let id = project.add_object(params.parent, params.name, rebased.placement, Geometry::Constructive(constructive))?;
@@ -1810,6 +1898,76 @@ mod tests {
                 refusal.to_string().contains("width") || refusal.to_string().contains("height"),
                 "the refusal names the side: {refusal}"
             );
+        }
+        assert_eq!(session.project().revision(), Revision::ZERO, "a refusal writes nothing");
+        assert!(!session.can_undo());
+    }
+
+    /// A cylinder 100 mm radius × 600 mm tall with 48 sides at the scene root.
+    fn cylinder_params(session: &Session, radius: Length, height: Length, segments: u32) -> Value {
+        serde_json::to_value(ObjectCylinderCreate {
+            parent: session.project().root().id(),
+            name: "Cylinder".to_owned(),
+            radius,
+            height,
+            segments,
+            placement: Placement::IDENTITY,
+        })
+        .expect("params serialize")
+    }
+
+    #[test]
+    fn a_cylinder_is_one_body_from_radius_height_and_segments() {
+        let mut session = Session::with_directory(sample_project(), sample_catalog());
+        let radius = Length::from_millimetres(100).expect("radius");
+        let height = Length::from_millimetres(600).expect("height");
+        let value = cylinder_params(&session, radius, height, 48);
+        let spec = CommandRegistry::new().get(OBJECT_CYLINDER_CREATE_ID).expect("registered");
+        assert!(spec.enabled(&session, &value), "radius, height, segments and a container is a cylinder");
+        assert_eq!(spec.label(), Message::ToolCylinder, "the command prints the ribbon cylinder cell's word");
+        let id =
+            session.dispatch(OBJECT_CYLINDER_CREATE_ID, &value).expect("create the cylinder").created_id().expect("id");
+        assert_eq!(session.project().revision().get(), 1, "one command, one revision");
+        let constructive = session
+            .project()
+            .object(id)
+            .expect("the cylinder")
+            .geometry()
+            .as_constructive()
+            .expect("a constructive body, not a parameter set");
+        assert_eq!(constructive.path().shape(), Some(model::PathShape::RegularPolygon));
+        assert_eq!(constructive.path().segments().count(), 48, "the base ring carries the requested segments");
+        assert_eq!(constructive.extrude_feature().map(model::Extrude::height), Some(height));
+        let bounds = constructive.contour().expect("the base ring").bounds_micrometres();
+        let width_mm = (bounds.1[0] - bounds.0[0]) as f64 / 1_000.0;
+        let depth_mm = (bounds.1[1] - bounds.0[1]) as f64 / 1_000.0;
+        assert!((width_mm - 200.0).abs() < 0.1, "the ring spans the diameter: {width_mm}");
+        assert!((depth_mm - 200.0).abs() < 0.1, "the ring is round: {depth_mm}");
+        let mesh = mesh::evaluate_constructive(constructive).expect("the derived mesh");
+        assert!(mesh.positions().len() > 48, "the curved side is tessellated");
+        let ([_, _, min_z], [_, _, max_z]) = mesh.bounds_micrometres();
+        assert_eq!((min_z, max_z), (0, 600_000), "the sweep rises to the height");
+        session.undo().expect("undo the cylinder");
+        assert!(session.project().object(id).is_none(), "one undo entry holds the whole create");
+        assert!(!session.can_undo(), "there is nothing behind the create");
+    }
+
+    #[test]
+    fn a_cylinder_outside_the_range_is_refused_without_mutating() {
+        let mut session = Session::with_directory(sample_project(), sample_catalog());
+        let side = Length::from_millimetres(100).expect("a side");
+        let cases = [
+            (Length::ZERO, side, 32),
+            (Length::from_millimetres(-100).expect("negative radius"), side, 32),
+            (side, Length::from_micrometres(model::MAX_CONTOUR_COORDINATE.micrometres() + 1), 32),
+            (side, side, model::MIN_POLYGON_SIDES - 1),
+            (side, side, model::MAX_POLYGON_SIDES + 1),
+        ];
+        let spec = CommandRegistry::new().get(OBJECT_CYLINDER_CREATE_ID).expect("registered");
+        for (radius, height, segments) in cases {
+            let value = cylinder_params(&session, radius, height, segments);
+            assert!(!spec.enabled(&session, &value), "({radius:?}, {height:?}, {segments}) cannot be a cylinder");
+            assert!(session.dispatch(OBJECT_CYLINDER_CREATE_ID, &value).is_err(), "a bad cylinder is refused");
         }
         assert_eq!(session.project().revision(), Revision::ZERO, "a refusal writes nothing");
         assert!(!session.can_undo());

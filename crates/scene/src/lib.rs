@@ -354,24 +354,124 @@ pub struct PointLight {
 /// document holds as many as a maker authors, and only the first four in tree order reach a frame.
 pub const MAX_AREA_LIGHTS: usize = 4;
 
-/// A rectangular opening through an occluder between a light and the room (Y24).
+/// The most triangles one portal aperture carries (Y42).
 ///
-/// The portal is an aperture, not a body: the frame carries its four corners as two half-edges in
-/// the same order as [`AreaLight`], and its normal is derived the same way, so the sampler and the
-/// light face cannot disagree about which side is the emitting one. The sampler draws a point on
-/// this rectangle and connects it to the emitter behind it; the light itself keeps its own face and
-/// its own density.
+/// An aperture is a small set of axis-aligned rectangles from the occluders' own edges, so eight
+/// triangles (four rectangles) cover an L-shaped opening and a mullioned window; a finer aperture
+/// refuses the triangulation and falls back to the inscribed rectangle.
+pub const MAX_PORTAL_TRIANGLES: usize = 8;
+
+/// One triangle of a portal aperture, in world millimetres.
+///
+/// The triangle is the unit of the aperture's cumulative area table: a point is drawn uniformly over
+/// the whole opening by picking a triangle by its area and a barycentric point inside it (Y42).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PortalTriangle {
+    /// The first vertex, in world millimetres.
+    pub a: DVec3,
+    /// The second vertex, in world millimetres.
+    pub b: DVec3,
+    /// The third vertex, in world millimetres.
+    pub c: DVec3,
+}
+
+impl PortalTriangle {
+    /// A triangle with no extent, used to fill the fixed portal array.
+    pub const ZERO: Self = Self { a: DVec3::ZERO, b: DVec3::ZERO, c: DVec3::ZERO };
+
+    /// A triangle from its three world-space vertices.
+    pub fn new(a: DVec3, b: DVec3, c: DVec3) -> Self {
+        Self { a, b, c }
+    }
+
+    /// The area of the triangle in square millimetres, or 0 for a degenerate one.
+    pub fn area_mm2(&self) -> f64 {
+        let area = 0.5 * (self.b - self.a).cross(self.c - self.a).length();
+        if area.is_finite() && area > 0.0 { area } else { 0.0 }
+    }
+
+    /// Whether `point` lies inside the triangle projected onto its plane.
+    pub fn contains(&self, point: DVec3) -> bool {
+        let e0 = self.b - self.a;
+        let e1 = self.c - self.a;
+        let v = point - self.a;
+        let d00 = e0.dot(e0);
+        let d01 = e0.dot(e1);
+        let d11 = e1.dot(e1);
+        let denom = d00 * d11 - d01 * d01;
+        if !denom.is_finite() || denom.abs() <= 1.0e-12 {
+            return false;
+        }
+        let d20 = v.dot(e0);
+        let d21 = v.dot(e1);
+        let beta = (d11 * d20 - d01 * d21) / denom;
+        let gamma = (d00 * d21 - d01 * d20) / denom;
+        let alpha = 1.0 - beta - gamma;
+        let epsilon = -1.0e-9;
+        alpha >= epsilon && beta >= epsilon && gamma >= epsilon
+    }
+}
+
+/// An opening through an occluder between a light and the room (Y24, Y42).
+///
+/// The portal is an aperture, not a body. Its plane carries the same winding convention as
+/// [`AreaLight`] — the height edge into the width edge — and its aperture is either a triangulated
+/// mesh (`with_triangles`) or the inscribed rectangle `origin ± half_width ± half_height`. The
+/// sampler draws a point uniformly over the aperture's triangles and connects it to the emitter
+/// behind it; the light itself keeps its own face and its own density.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Portal {
-    /// The centre of the opening, in world millimetres.
+    /// The centre of the opening's plane rectangle, in world millimetres.
     pub origin: DVec3,
     /// The half-edge along the opening's `X`, in world millimetres.
     pub half_width: DVec3,
     /// The half-edge along the opening's `Y`, in world millimetres.
     pub half_height: DVec3,
+    /// The aperture triangles when the opening is not a single rectangle.
+    triangles: [PortalTriangle; MAX_PORTAL_TRIANGLES],
+    /// How many of `triangles` are live; zero means the rectangle is the aperture.
+    triangle_count: usize,
 }
 
 impl Portal {
+    /// A rectangular portal from its centre and two half-edges.
+    pub fn rectangle(origin: DVec3, half_width: DVec3, half_height: DVec3) -> Self {
+        Self {
+            origin,
+            half_width,
+            half_height,
+            triangles: [PortalTriangle::ZERO; MAX_PORTAL_TRIANGLES],
+            triangle_count: 0,
+        }
+    }
+
+    /// A portal whose aperture is the triangulated mesh `triangles`.
+    ///
+    /// Answers `None` when the mesh is empty, longer than [`MAX_PORTAL_TRIANGLES`] or carries a
+    /// non-finite vertex: the builder then keeps the inscribed rectangle instead of an aperture the
+    /// sampler cannot price.
+    pub fn with_triangles(
+        origin: DVec3,
+        half_width: DVec3,
+        half_height: DVec3,
+        triangles: &[PortalTriangle],
+    ) -> Option<Self> {
+        if triangles.is_empty() || triangles.len() > MAX_PORTAL_TRIANGLES {
+            return None;
+        }
+        if triangles
+            .iter()
+            .any(|triangle| !triangle.a.is_finite() || !triangle.b.is_finite() || !triangle.c.is_finite())
+        {
+            return None;
+        }
+        let mut array = [PortalTriangle::ZERO; MAX_PORTAL_TRIANGLES];
+        for (slot, triangle) in array.iter_mut().zip(triangles) {
+            *slot = *triangle;
+        }
+        Some(Self { origin, half_width, half_height, triangles: array, triangle_count: triangles.len() })
+    }
+
     /// The unit normal of the opening, pointing the way the samples are taken.
     ///
     /// The order is the one [`AreaLight::normal`] uses — height edge into width edge — so a portal
@@ -380,13 +480,41 @@ impl Portal {
         self.half_height.cross(self.half_width).try_normalize().unwrap_or(DVec3::Z)
     }
 
-    /// The area of the opening in square millimetres, or 0 for a rectangle with no extent.
-    pub fn area_mm2(&self) -> f64 {
-        let area = 4.0 * self.half_width.cross(self.half_height).length();
-        if area.is_finite() && area > 0.0 { area } else { 0.0 }
+    /// How many triangles the effective aperture has: the explicit mesh, or the rectangle's two.
+    pub fn triangle_count(&self) -> usize {
+        if self.triangle_count > 0 { self.triangle_count } else { 2 }
     }
 
-    /// The four corners of the opening in world millimetres.
+    /// Triangle `index` of the effective aperture, in world millimetres.
+    pub fn triangle(&self, index: usize) -> Option<PortalTriangle> {
+        if self.triangle_count > 0 {
+            return (index < self.triangle_count).then(|| self.triangles.get(index).copied()).flatten();
+        }
+        let corners = self.corners();
+        match index {
+            0 => Some(PortalTriangle::new(corners[0], corners[1], corners[2])),
+            1 => Some(PortalTriangle::new(corners[0], corners[2], corners[3])),
+            _ => None,
+        }
+    }
+
+    /// Whether the aperture is the fallback rectangle rather than an explicit mesh.
+    pub fn is_rectangle(&self) -> bool {
+        self.triangle_count == 0
+    }
+
+    /// The area of the aperture in square millimetres, or 0 for a degenerate one.
+    pub fn area_mm2(&self) -> f64 {
+        let mut total = 0.0;
+        for index in 0..self.triangle_count() {
+            if let Some(triangle) = self.triangle(index) {
+                total += triangle.area_mm2();
+            }
+        }
+        if total.is_finite() && total > 0.0 { total } else { 0.0 }
+    }
+
+    /// The four corners of the portal's plane rectangle in world millimetres.
     pub fn corners(&self) -> [DVec3; 4] {
         [
             self.origin - self.half_width - self.half_height,
@@ -394,6 +522,46 @@ impl Portal {
             self.origin + self.half_width + self.half_height,
             self.origin + self.half_width - self.half_height,
         ]
+    }
+
+    /// Whether `point` lies in the aperture, projected onto its plane.
+    pub fn contains(&self, point: DVec3) -> bool {
+        (0..self.triangle_count()).filter_map(|index| self.triangle(index)).any(|triangle| triangle.contains(point))
+    }
+
+    /// One point of the aperture drawn uniformly by area: `pick` chooses the triangle through the
+    /// cumulative area table and `u` is the barycentric pair inside it (Y42).
+    pub fn sample_point(&self, pick: f64, u: [f64; 2]) -> Option<DVec3> {
+        let total = self.area_mm2();
+        if !total.is_finite() || total <= 0.0 {
+            return None;
+        }
+        let target = pick.clamp(0.0, 0.999_999_999_999) * total;
+        let mut cumulative = 0.0;
+        let mut chosen = None;
+        for index in 0..self.triangle_count() {
+            let triangle = self.triangle(index)?;
+            cumulative += triangle.area_mm2();
+            if cumulative > target {
+                chosen = Some(triangle);
+                break;
+            }
+        }
+        let triangle = chosen?;
+        let root = u[0].clamp(0.0, 1.0).sqrt();
+        let beta = root * u[1].clamp(0.0, 1.0);
+        let alpha = 1.0 - root;
+        let gamma = 1.0 - alpha - beta;
+        Some(triangle.a * alpha + triangle.b * beta + triangle.c * gamma)
+    }
+
+    /// The area density of a point on the aperture: `1 / area` inside it and zero outside.
+    pub fn area_pdf(&self, point: DVec3) -> f64 {
+        let total = self.area_mm2();
+        if !total.is_finite() || total <= 0.0 || !self.contains(point) {
+            return 0.0;
+        }
+        1.0 / total
     }
 }
 
@@ -626,6 +794,14 @@ pub struct Surface {
     pub emission_near_fade: [f32; 2],
     /// Whether the face emits from both sides instead of only the side its winding normal faces.
     pub emission_two_sided: bool,
+    /// Subsurface scattering weight of the non-metal base, `0..=1` (Y34).
+    pub subsurface: f32,
+    /// The mean penetration depth of subsurface scattering, in millimetres (Y34).
+    pub subsurface_radius_mm: f32,
+    /// GGX metal anisotropy, `0..=1`, along the drawable's grain (Y34).
+    pub anisotropy: f32,
+    /// Per-channel index offset of a glass pane, `0..=0.5` (Y34).
+    pub dispersion: f32,
 }
 
 impl Surface {
@@ -648,6 +824,10 @@ impl Surface {
         emission_spread: 0.0,
         emission_near_fade: [0.0; 2],
         emission_two_sided: false,
+        subsurface: 0.0,
+        subsurface_radius_mm: 1.0,
+        anisotropy: 0.0,
+        dispersion: 0.0,
     };
 }
 
@@ -762,6 +942,8 @@ pub struct Coat {
     pub ior: f32,
     /// The layer's linear RGB tint.
     pub tint: [f32; 3],
+    /// GGX anisotropy of the layer along the drawable's grain, `0..=1` (Y34).
+    pub anisotropy: f32,
 }
 
 impl Coat {
@@ -769,7 +951,7 @@ impl Coat {
     pub const IOR: f32 = 1.5;
 
     /// No layer: the surface is its base alone, which is exactly a picture without a coat.
-    pub const NONE: Self = Self { weight: 0.0, alpha: 1.0, ior: Self::IOR, tint: [1.0; 3] };
+    pub const NONE: Self = Self { weight: 0.0, alpha: 1.0, ior: Self::IOR, tint: [1.0; 3], anisotropy: 0.0 };
 
     /// A layer covering `weight` of the surface, glossed `gloss` percent, with its own `ior`.
     ///
@@ -782,12 +964,18 @@ impl Coat {
         let gloss = if gloss.is_finite() { gloss.clamp(0.0, 100.0) } else { 0.0 };
         let ior = if ior.is_finite() { ior.max(1.0) } else { Self::IOR };
         let roughness = 1.0 - gloss / 100.0;
-        Self { weight, alpha: roughness * roughness, ior, tint: [1.0; 3] }
+        Self { weight, alpha: roughness * roughness, ior, tint: [1.0; 3], anisotropy: 0.0 }
     }
 
     /// The same layer with its tint in linear RGB.
     pub fn tinted(mut self, tint: [f32; 3]) -> Self {
         self.tint = tint.map(|channel| if channel.is_finite() { channel.clamp(0.0, 1.0) } else { 1.0 });
+        self
+    }
+
+    /// The same layer with its GGX anisotropy, `0..=1`.
+    pub fn with_anisotropy(mut self, anisotropy: f32) -> Self {
+        self.anisotropy = if anisotropy.is_finite() { anisotropy.clamp(0.0, 1.0) } else { 0.0 };
         self
     }
 }
@@ -871,6 +1059,12 @@ pub struct Drawable {
     pub local_bounds: Option<Aabb>,
     /// How the viewport draws the faces: lit like a body, or as a source.
     pub faces: FaceShading,
+    /// True when a primary camera ray of the final render passes straight through this shell face.
+    ///
+    /// A room shell surface the viewport hides from its outer side keeps its faces for shadows and
+    /// secondary bounces; only the tracer's own camera rays decline them (U211). The viewport frame
+    /// never carries it: a viewport cut omits the branch from the frame entirely.
+    pub hidden_from_camera: bool,
     /// The ink the shell draws this picked drawable's silhouette in, or `None` when it is not
     /// picked.
     ///
@@ -878,6 +1072,14 @@ pub struct Drawable {
     /// contour of the shape, never by painting every edge of it (X168). The shell derives that
     /// silhouette from the mesh, the camera and this ink.
     pub outline_color: Option<[f32; 4]>,
+    /// The source node whose geometry this drawable reuses as a structural instance (U226).
+    ///
+    /// A linked array member emits ordinary drawables with its own pick id and world transform but
+    /// shares the source's mesh, edges, decor and emboss allocations through `Arc`; this field names
+    /// the source drawable id so a renderer can build one soup/BVH template per source geometry and
+    /// draw it per instance instead of flattening the same vertices for every member. Ordinary
+    /// drawables and independent copies keep `None`.
+    pub geometry_source: Option<Id>,
 }
 
 impl Drawable {
@@ -919,7 +1121,9 @@ impl Drawable {
             decor_direction: None,
             local_bounds,
             faces: FaceShading::Lit,
+            hidden_from_camera: false,
             outline_color: None,
+            geometry_source: None,
         }
     }
 
@@ -934,6 +1138,14 @@ impl Drawable {
     /// metal without a second constructor for every joint of the two.
     pub fn with_surface(mut self, surface: Surface) -> Self {
         self.surface = surface;
+        self
+    }
+
+    /// The same drawable whose shell faces the tracer's primary camera rays pass straight through
+    /// instead of shading (U211): a room shell surface the viewport hides from its outer side keeps its faces
+    /// for shadows and secondary bounces, and only a camera ray declines them.
+    pub fn with_hidden_from_camera(mut self) -> Self {
+        self.hidden_from_camera = true;
         self
     }
 
@@ -961,6 +1173,21 @@ impl Drawable {
         self
     }
 
+    /// Marks this drawable as a structural instance of the geometry of `source` (U226).
+    ///
+    /// The caller has already cloned the source drawable's mesh and edge `Arc`s and placed this
+    /// drawable at the instance's world transform; the source id is the contract a renderer groups
+    /// shared geometry by (`Drawable::geometry_source`, [`SceneFrame::geometry_instances`]).
+    pub fn with_geometry_source(mut self, source: Id) -> Self {
+        self.geometry_source = Some(source);
+        self
+    }
+
+    /// The source drawable id this drawable reuses as a structural instance, or `None`.
+    pub const fn geometry_source(&self) -> Option<Id> {
+        self.geometry_source
+    }
+
     /// The same drawable with its picture placed by `mapping` instead of the record's numbers.
     ///
     /// A mapping without a picture places nothing: [`Drawable::faced`] answers `None` and the
@@ -983,6 +1210,30 @@ impl Drawable {
     pub fn faced(&self) -> Option<Faced<'_>> {
         let decor = self.decor.as_ref()?;
         Some(Faced::new(decor, self.decor_mapping).with_direction(self.decor_direction))
+    }
+
+    /// The local tangent direction of the drawable's grain at a face with `local_normal`.
+    ///
+    /// A decor's direction, fibre axis and quarter turns orient its picture; this is the same
+    /// rotation expressed as a direction in the drawable's own frame, which is the axis a GGX
+    /// anisotropy stretches along (Y34). A normal map without a decor uses its own direction, and
+    /// a drawable that names neither uses its local `+X`. The vector is projected onto the face's
+    /// tangent plane and unit length, falling back to local `+Z` only for a degenerate normal.
+    pub fn grain_axis(&self, local_normal: DVec3) -> DVec3 {
+        let normal = if local_normal.is_finite() && local_normal.length_squared() > 1.0e-18 {
+            local_normal.normalize()
+        } else {
+            DVec3::Z
+        };
+        let raw = if let Some(decor) = &self.decor {
+            decor.grain_axis(local_normal, self.decor_mapping, self.decor_direction)
+        } else if let Some(map) = &self.normal_map {
+            map.grain_axis(local_normal)
+        } else {
+            DVec3::X
+        };
+        let tangent = raw - normal * raw.dot(normal);
+        tangent.try_normalize().or_else(|| (DVec3::Y - normal * normal.y).try_normalize()).unwrap_or(DVec3::Z)
     }
 
     /// The texture coordinate of `local`, a point in the drawable's own frame in millimetres.
@@ -1316,6 +1567,23 @@ impl ProductEnvelope {
     }
 }
 
+/// One shared-geometry instance in a scene frame (U226).
+///
+/// A linked array member contributes one instance per source node it repeats: its drawables carry
+/// the member's pick id and world transform while sharing the source drawable's mesh and material
+/// allocations. A renderer can key a template by `source` (and the drawable's mesh identity) and
+/// place it at `world_transform` for every member, so memory and BVH work scale with unique source
+/// geometry rather than with the member count (`Y48` consumes this contract).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GeometryInstance {
+    /// The source node id whose geometry is shared.
+    pub source: Id,
+    /// The member node id this instance is picked as.
+    pub member: Id,
+    /// The instance's rigid local-to-world transform.
+    pub world_transform: DMat4,
+}
+
 /// Everything needed to draw and light one frame.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SceneFrame {
@@ -1460,6 +1728,26 @@ impl SceneFrame {
     /// The frame's drawables.
     pub fn drawables(&self) -> &[Drawable] {
         &self.drawables
+    }
+
+    /// The structural geometry instances in the frame, one per `(member, source)` pair (U226).
+    ///
+    /// The list is in frame order and deduplicated by the pair: a panelled member's body and bands
+    /// share one source id, so they are one instance whose template is the source's drawable set.
+    /// `world_transform` is the member drawable's transform; a renderer reads it together with the
+    /// shared mesh `Arc` and `Drawable::geometry_source` on the drawables themselves.
+    pub fn geometry_instances(&self) -> Vec<GeometryInstance> {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut out = Vec::new();
+        for drawable in &self.drawables {
+            let Some(source) = drawable.geometry_source else {
+                continue;
+            };
+            if seen.insert((drawable.id, source)) {
+                out.push(GeometryInstance { source, member: drawable.id, world_transform: drawable.world_transform });
+            }
+        }
+        out
     }
 
     /// The frame's unlit line chains.
@@ -1748,6 +2036,36 @@ impl SceneFrame {
         for envelope in &mut self.product_envelopes {
             if ids.contains(&envelope.id) {
                 envelope.world_transform = about_pivot * envelope.world_transform;
+            }
+        }
+    }
+
+    /// Applies a rigid world-space placement change to the listed drawables: the transform from
+    /// `from` to `to` as one left-composed matrix.
+    ///
+    /// This is a drag preview for a contact rehost, where the item moves and turns onto another
+    /// host face in one gesture without touching the document. The placements are the node's world
+    /// frame before and after; a non-finite or non-invertible placement leaves the frame unchanged.
+    pub fn apply_world_placement(&mut self, ids: &[Id], from: model::Placement, to: model::Placement) {
+        if ids.is_empty() {
+            return;
+        }
+        let Ok(inverse) = from.inverse() else { return };
+        let Ok(relative) = model::Placement::compose(to, inverse) else { return };
+        let transform = DMat4::from_rotation_translation(relative.rotation(), relative.translation());
+        for drawable in &mut self.drawables {
+            if ids.contains(&drawable.id) {
+                drawable.world_transform = transform * drawable.world_transform;
+            }
+        }
+        for polyline in &mut self.polylines {
+            if ids.contains(&polyline.id) {
+                polyline.world_transform = transform * polyline.world_transform;
+            }
+        }
+        for envelope in &mut self.product_envelopes {
+            if ids.contains(&envelope.id) {
+                envelope.world_transform = transform * envelope.world_transform;
             }
         }
     }
@@ -2899,6 +3217,17 @@ mod tests {
     }
 
     #[test]
+    fn a_hidden_from_camera_drawable_keeps_its_faces_and_says_so() {
+        // U211: the flag tells the tracer to decline the shell on camera rays alone; the viewport's
+        // frame never sets it, because a viewport cut omits the branch from the frame entirely.
+        let plain = Drawable::new(Id::new(1).expect("id"), quad_mesh(), DMat4::IDENTITY, [1.0; 4]);
+        assert!(!plain.hidden_from_camera, "an ordinary drawable is visible to the camera");
+        let shell = plain.with_hidden_from_camera();
+        assert!(shell.hidden_from_camera, "the shell keeps its faces and carries the flag");
+        assert_eq!(shell.mesh.indices, quad_mesh().indices, "the geometry is untouched");
+    }
+
+    #[test]
     fn the_centre_ray_looks_where_the_camera_does() {
         let camera = Camera::default();
         let ray = camera.ray_ndc(0.0, 0.0, 16.0 / 9.0);
@@ -3569,6 +3898,24 @@ mod tests {
     ///
     /// The box arrives the way the scene walk hands it over (X56), so the culling reads one value
     /// and the mesh is never measured.
+    #[test]
+    fn geometry_instances_deduplicate_shared_geometry_by_member_and_source() {
+        let source = Id::new(10).expect("source id");
+        let member = Id::new(11).expect("member id");
+        let mut frame = SceneFrame::default();
+        frame.push(Drawable::new(source, quad_mesh(), DMat4::IDENTITY, [1.0; 4]));
+        let shifted = DMat4::from_translation(DVec3::new(100.0, 0.0, 0.0));
+        frame.push(Drawable::new(member, quad_mesh(), shifted, [1.0; 4]).with_geometry_source(source));
+        frame.push(Drawable::new(member, quad_mesh(), shifted, [0.8; 4]).with_geometry_source(source));
+        let instances = frame.geometry_instances();
+        assert_eq!(instances.len(), 1, "one panelled instance is one geometry-instance entry");
+        assert_eq!(instances[0].source, source);
+        assert_eq!(instances[0].member, member);
+        assert_eq!(instances[0].world_transform, shifted);
+        assert_eq!(frame.drawables[0].geometry_source(), None);
+        assert_eq!(frame.drawables[1].geometry_source(), Some(source));
+    }
+
     fn boxed(value: u64, min: DVec3, max: DVec3) -> Drawable {
         let bounds = Aabb::of_points([min, max]).expect("a finite box");
         let edges: Arc<[u32]> = Arc::from(vec![0, 1, 1, 2]);
@@ -3745,17 +4092,58 @@ mod tests {
 
     #[test]
     fn a_portal_uses_the_lights_own_face_convention() {
-        let portal = Portal {
-            origin: DVec3::new(0.0, 0.0, -200.0),
-            half_width: DVec3::new(300.0, 0.0, 0.0),
-            half_height: DVec3::new(0.0, 400.0, 0.0),
-        };
+        let portal =
+            Portal::rectangle(DVec3::new(0.0, 0.0, -200.0), DVec3::new(300.0, 0.0, 0.0), DVec3::new(0.0, 400.0, 0.0));
         assert!(portal.normal().dot(-DVec3::Z) > 1.0 - 1.0e-9, "height into width faces the emitting side");
         assert!((portal.area_mm2() - 600.0 * 800.0).abs() < 1.0e-6);
         let corners = portal.corners();
         assert_eq!(corners[0], DVec3::new(-300.0, -400.0, -200.0));
         assert_eq!(corners[2], DVec3::new(300.0, 400.0, -200.0));
-        let empty = Portal { half_width: DVec3::ZERO, ..portal };
+        assert!(portal.is_rectangle());
+        assert_eq!(portal.triangle_count(), 2, "the fallback rectangle is two triangles");
+        let empty = Portal::rectangle(DVec3::new(0.0, 0.0, -200.0), DVec3::ZERO, DVec3::new(0.0, 400.0, 0.0));
         assert_eq!(empty.area_mm2(), 0.0, "a portal with no extent has no area");
+        assert!(empty.sample_point(0.5, [0.5, 0.5]).is_none(), "a portal with no extent samples nothing");
+    }
+
+    #[test]
+    fn a_triangulated_portal_samples_by_area_and_prices_inside_its_mesh() {
+        // Two disjoint triangles of unequal area: the area table must give the larger triangle its
+        // share of draws, every drawn point must lie inside the mesh, and the pdf must integrate to one.
+        let big =
+            PortalTriangle::new(DVec3::new(0.0, 0.0, 0.0), DVec3::new(200.0, 0.0, 0.0), DVec3::new(200.0, 100.0, 0.0));
+        let small = PortalTriangle::new(
+            DVec3::new(0.0, 200.0, 0.0),
+            DVec3::new(100.0, 200.0, 0.0),
+            DVec3::new(0.0, 300.0, 0.0),
+        );
+        let origin = DVec3::new(100.0, 150.0, 0.0);
+        let portal =
+            Portal::with_triangles(origin, DVec3::new(100.0, 0.0, 0.0), DVec3::new(0.0, 150.0, 0.0), &[small, big])
+                .expect("two triangles fit the portal cap");
+        assert!(!portal.is_rectangle());
+        assert!((portal.area_mm2() - 15_000.0).abs() < 1.0e-6);
+        let mut in_small = 0usize;
+        let draws = 6000usize;
+        for index in 0..draws {
+            let pick = (index as f64 + 0.5) / draws as f64;
+            let u = [((index * 37 % 101) as f64 + 0.5) / 101.0, ((index * 53 % 97) as f64 + 0.5) / 97.0];
+            let point = portal.sample_point(pick, u).expect("the portal samples a point");
+            assert!(portal.contains(point), "a drawn point lies in the aperture: {point:?}");
+            if small.contains(point) {
+                in_small += 1;
+            }
+        }
+        let share = in_small as f64 / draws as f64;
+        assert!((share - 1.0 / 3.0).abs() < 0.03, "the area table draws by triangle area: {share}");
+        // The pdf is 1/area inside the mesh and zero in the notch a bounding rectangle would cover.
+        let inside = portal.area_pdf(DVec3::new(150.0, 50.0, 0.0));
+        assert!((inside * 15_000.0 - 1.0).abs() < 1.0e-9, "inside density is 1/area");
+        assert_eq!(portal.area_pdf(DVec3::new(50.0, 50.0, 0.0)), 0.0, "outside the mesh has no density");
+        // A mesh past the cap or with a hostile vertex is refused so the builder keeps the rectangle.
+        let too_many = vec![small; MAX_PORTAL_TRIANGLES + 1];
+        assert!(Portal::with_triangles(origin, DVec3::X, DVec3::Y, &too_many).is_none());
+        let hostile = PortalTriangle::new(DVec3::new(f64::NAN, 0.0, 0.0), big.b, big.c);
+        assert!(Portal::with_triangles(origin, DVec3::X, DVec3::Y, &[hostile]).is_none());
     }
 }

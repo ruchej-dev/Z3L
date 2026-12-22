@@ -180,6 +180,28 @@ messages! {
         "LMB add point  ·  Tab next field  ·  Enter places the point  ·  RMB line/arc  ·  Shift axis lock  ·  Alt ignores snaps  ·  Esc cancel",
         "ЛКМ добавить точку  ·  Tab следующее поле  ·  Enter ставит точку  ·  ПКМ линия/дуга  ·  Shift фиксация оси  ·  Alt игнорирует привязки  ·  Esc отмена"
     ],
+    DrawStepFixed = [
+        "Click point {} of {} · {} · Esc cancels",
+        "Щёлкните точку {} из {} · {} · Esc отменяет"
+    ],
+    DrawStepPolyline = [
+        "{} · click the next point ({} placed) · Enter finishes · Esc cancels",
+        "{} · щёлкните следующую точку (поставлено: {}) · Enter завершает · Esc отменяет"
+    ],
+    PointsLeftCount = ["Points left: {}", "Осталось точек: {}"],
+    StepPointsHint = ["{} · {} · Esc cancels", "{} · {} · Esc отменяет"],
+    StepPointsReady = ["{} · Esc cancels", "{} · Esc отменяет"],
+    PointsThreeFirst = ["Click the first corner of the board", "Щёлкните первый угол панели"],
+    PointsThreeEdge = ["Click the other end of the first edge", "Щёлкните второй конец первого ребра"],
+    PointsThreeWidth = ["Click the width — the board is built on this click", "Щёлкните ширину — панель построится этим щелчком"],
+    PointsRingFirst = ["Click the first corner of the ring", "Щёлкните первый угол контура"],
+    PointsRingSecond = ["Click the second point of the ring", "Щёлкните вторую точку контура"],
+    PointsRingThird = ["Click the third point to fix the plane", "Щёлкните третью точку, чтобы задать плоскость"],
+    PointsRingNext = ["Click the next point, or Finish to close the ring", "Щёлкните следующую точку или «Завершить», чтобы замкнуть контур"],
+    BentStepStart = ["Click the start corner", "Щёлкните начало гиба"],
+    BentStepHeight = ["Click the height point at that end", "Щёлкните точку высоты у этого торца"],
+    BentStepFarEnd = ["Click the opposite end on the chord", "Щёлкните дальний торец на хорде"],
+    BentStepBulge = ["Click the bulge point to finish the bent panel", "Щёлкните точку прогиба, чтобы построить гнутую панель"],
     MeasureFirstPoint = [
         "Measure · click the first point  ·  Esc leaves",
         "Измерение · щёлкните первую точку  ·  Esc выходит"
@@ -205,6 +227,14 @@ messages! {
     ExtrudeStepHeight = [
         "Extrude · drag the arrow or type the height  ·  Enter applies it  ·  Esc drops it",
         "Выдавливание · тяните стрелку или введите высоту  ·  Enter применяет  ·  Esc отменяет"
+    ],
+    ConeStepHeight = [
+        "Cone · set the height  ·  Enter or click continues to top radius  ·  Esc cancels",
+        "Конус · задайте высоту  ·  Enter или щелчок переходят к верхнему радиусу  ·  Esc отменяет"
+    ],
+    ConeStepRadius = [
+        "Cone · set the top radius (0 is the apex)  ·  Enter applies it  ·  Esc cancels",
+        "Конус · задайте верхний радиус (0 — вершина)  ·  Enter применяет  ·  Esc отменяет"
     ],
     VoidSize = ["Niche {}", "Ниша {}"],
     StatusRow = ["{} panels in the row", "В ряду {} панелей"],
@@ -295,6 +325,9 @@ messages! {
     LayoutTwoVertical = ["Two vertical", "Два по вертикали"],
     LayoutTwoHorizontal = ["Two horizontal", "Два по горизонтали"],
     LayoutFourViews = ["Four views", "Четыре вида"],
+    ViewContent = ["Active view", "Активный вид"],
+    ViewContentScene = ["Scene", "Сцена"],
+    ViewContentRender = ["Render", "Рендер"],
     ViewsOfMax = ["{} of {} views · drag a border to resize", "{} из {} видов · перетащите границу, чтобы изменить размер"],
     Restore = ["Restore", "Восстановить"],
     Expand = ["Expand", "Развернуть"],
@@ -345,6 +378,11 @@ messages! {
         "How solid the floor plate is; below 100 you see what stands under it through the tint, and 0 hides the plate and its shadow.",
         "Насколько плотна плита пола; ниже 100 сквозь неё видно то, что стоит под ней, а 0 скрывает плиту и её тень."
     ],
+    CameraSize = ["Camera figure size", "Размер фигуры камеры"],
+    CameraSizeHint = [
+        "The drawn camera object's fixed world size, in millimetres; it grows on screen as you zoom in.",
+        "Фиксированный размер фигуры камеры в миллиметрах; при зуме она растёт на экране."
+    ],
     DisplayConfigure = ["Configure…", "Настроить…"],
     DisplayConfigureHint = [
         "Opens Settings › View for the display strengths and the floor's opacity.",
@@ -352,8 +390,8 @@ messages! {
     ],
     ResetDisplay = ["Reset display", "Сбросить отображение"],
     ResetDisplayHint = [
-        "Restores the floor grid, outline, ground shadow and floor opacity to 60 / 70 / 40 / 100.",
-        "Возвращает силу сетки пола, контуров, тени и непрозрачность пола: 60 / 70 / 40 / 100."
+        "Restores the floor grid, outline, ground shadow, floor opacity and camera figure size to 60 / 70 / 40 / 100 / 200 mm.",
+        "Возвращает силу сетки пола, контуров, тени, непрозрачность пола и размер фигуры камеры: 60 / 70 / 40 / 100 / 200 мм."
     ],
     SelectionHeading = ["Selection", "Выделение"],
     SelectionWidth = ["Outline width", "Толщина обводки"],
@@ -477,6 +515,12 @@ messages! {
         "The section and the guide are the source of truth; the mesh is derived.",
         "Сечение и направляющая — источник истины; сетка выводится из них."
     ],
+    LoftSourceTruth = [
+        "The ordered sections are the source of truth; the mesh is derived.",
+        "Упорядоченные сечения — источник истины; сетка выводится из них."
+    ],
+    LoftSection = ["Section {}", "Сечение {}"],
+    LoftNote = ["Sections: {}", "Сечения: {}"],
     PathSourceTruth = ["The drawing is the source of truth; it has no mesh yet.", "Чертёж — источник истины; сетки пока нет."],
     MeshSourceTruth = ["Editable as a mesh; undo is its only history.", "Редактируется как сетка; история — только отмена."],
     FieldRadius = ["Radius", "Радиус"],
@@ -614,6 +658,16 @@ messages! {
     MaterialPickerBuiltIn = ["Plain board", "Плита без записи"],
     MaterialPickerNoBoards = ["The catalogue holds no board for a panel.", "В каталоге нет плиты для панели."],
     MaterialPickerPreview = ["Preview", "Предпросмотр"],
+    MaterialsSceneFilter = ["Scene materials", "Материалы сцены"],
+    MaterialsSceneFilterHint = [
+        "Show only materials used in the active scene",
+        "Показать только материалы, используемые в активной сцене"
+    ],
+    MaterialsSceneEmpty = ["This scene uses no material yet.", "В этой сцене пока нет материалов."],
+    MaterialsSceneNoMatch = [
+        "No scene material matches.",
+        "Среди материалов сцены нет подходящих."
+    ],
     SectionSurface = ["Surface", "Поверхность"],
     SectionDecorMapping = ["Picture placement", "Раскладка рисунка"],
     DecorFromRecord = ["The material record's numbers", "Числа из записи материала"],
@@ -667,6 +721,11 @@ messages! {
     SectionBowedEdges = ["End bows", "Прогибы торцов"],
     SectionBevels = ["End bevels", "Скосы торцов"],
     SectionBend = ["Bend", "Изгиб"],
+    BentSizeHint = ["The developed size follows the bend form", "Габариты следуют форме гиба"],
+    BentPointsHint = [
+        "Click the start corner, the height point, the far end and the bulge",
+        "Укажите начало, точку высоты, дальний торец и точку прогиба"
+    ],
     BendFlat = ["Flat", "Плоская"],
     BendWall = ["Bent wall", "Гнутая стенка"],
     BendArc = ["Wall arc", "Стенка-дуга"],
@@ -677,6 +736,22 @@ messages! {
     BendFlatHint = [
         "Choose Bent wall or Wall arc to bend the finished board.",
         "Выберите «Гнутая стенка» или «Стенка-дуга», чтобы согнуть готовую панель."
+    ],
+    ToolBentPanel = ["Bent panel", "Гнутая панель"],
+    BentForm = ["Form", "Форма"],
+    BentLegA = ["Leg L1", "Участок L1"],
+    BentLegB = ["Leg L2", "Участок L2"],
+    BentWidth = ["Width W", "Ширина W"],
+    BentSymmetric = ["Symmetric", "Симметрия"],
+    BentAxis = ["Bend axis", "Ось гиба"],
+    BentAxisX = ["Along X", "Вдоль OX"],
+    BentAxisY = ["Along Y", "Вдоль OY"],
+    BentConcave = ["Concave", "Вогнутая"],
+    BentChord = ["Chord C", "Хорда C"],
+    BentShift = ["Shift T", "Сдвиг T"],
+    BentCreateHint = [
+        "Creates a bent panel of K3's two forms in the open product; edit its form on the card.",
+        "Создаёт гнутую панель одной из двух форм К3 в открытом изделии; форму правьте в карточке."
     ],
     SectionProfiles = ["End profiles", "Профили торцов"],
     ProfileTopRadius = ["Top radius", "Верхний радиус"],
@@ -917,6 +992,7 @@ messages! {
 
     // ── Semantic classes (ADR 0094) ──────────────────────────────────────────
     ClassFamilySeating = ["Seating", "Места для сидения"],
+    ClassFamilyInterior = ["Interior", "Интерьер"],
     ClassFamilyLying = ["Lying", "Места для лежания"],
     ClassFamilyCase = ["Case", "Корпус"],
     ClassFamilySurfaces = ["Surfaces", "Поверхности"],
@@ -994,6 +1070,12 @@ messages! {
     ClassHangingRail = ["Hanging rail", "Штанга"],
     ClassFiller = ["Filler strip", "Добор"],
     ClassGeneralProduct = ["General product", "Изделие общего назначения"],
+    ClassPendant = ["Pendant", "Подвес"],
+    ClassFaucet = ["Faucet", "Смеситель"],
+    ClassVase = ["Vase", "Ваза"],
+    ClassPlant = ["Plant", "Растение"],
+    ClassFruitBowl = ["Fruit bowl", "Фруктовница"],
+    ClassBooks = ["Books", "Книги"],
 
     // ── Properties card ─────────────────────────────────────────────────────
     PropertiesTitle = ["Properties", "Свойства"],
@@ -1180,7 +1262,7 @@ messages! {
 
     // ── The render place ────────────────────────────────────────────────────
     Render = ["Render", "Рендер"],
-    RenderTitle = ["Final render", "Финальный рендер"],
+    RenderTitle = ["Render", "Рендер"],
     RenderHint = ["The final render of this scene", "Финальный рендер этой сцены"],
     RenderOf = ["A still image of “{}”, drawn by the final render.", "Неподвижное изображение «{}», нарисованное финальным рендером."],
     RenderScene = ["Scene: {}", "Сцена: {}"],
@@ -1205,6 +1287,7 @@ messages! {
     ],
     RenderModeView = ["View", "Просмотр"],
     RenderModeCamera = ["Camera", "Камера"],
+    RenderModeRegion = ["Region", "Область"],
     RenderModeViewHint = [
         "Move and zoom the picture; the camera and the render stay as they are",
         "Двигать и приближать картинку; камера и рендер не меняются"
@@ -1213,9 +1296,17 @@ messages! {
         "Orbit the scene; releasing the drag redraws the picture",
         "Вращать сцену; после отпускания изображение перерисуется"
     ],
+    RenderModeRegionHint = [
+        "Drag a rectangle on the picture to set the render area; the Frame card fields follow, Escape cancels the drag",
+        "Проведите прямоугольник по изображению, чтобы задать область рендера; поля карточки «Кадр» следуют за ней, Escape отменяет"
+    ],
     RenderViewHint = [
         "Drag to move the picture, wheel to zoom",
         "Тяните, чтобы двигать картинку, колесом — приблизить"
+    ],
+    RenderRegionHint = [
+        "Drag a rectangle to set the render area; wheel zooms, right-drag moves the picture",
+        "Проведите прямоугольник, чтобы задать область рендера; колесо приближает, правая кнопка двигает картинку"
     ],
     RenderDraftBadge = ["Draft preview", "Черновик"],
     RenderDraftNote = [
@@ -1231,6 +1322,25 @@ messages! {
     RenderEnvironmentSky = ["Physical sky", "Физическое небо"],
     RenderEnvironmentPath = ["Map file", "Файл карты"],
     RenderEnvironmentPathHint = ["Equirectangular .hdr picture, relative to the scene file", "Эквирректангулярная .hdr-картинка относительно файла сцены"],
+    RenderEnvironmentStandard = ["Standard map", "Стандартная карта"],
+    RenderEnvironmentStandardHint = ["Bundled standard map; choose Custom file to use a .hdr path below", "Встроенная стандартная карта; выберите «Свой файл», чтобы указать путь к .hdr ниже"],
+    RenderEnvironmentCustomMap = ["Custom file", "Свой файл"],
+    RenderEnvironmentLightingSet = ["Basic lighting", "Базовый свет"],
+    RenderEnvironmentStudioSet = ["Reflection studio", "Студия отражений"],
+    RenderEnvironmentBrightDaylight = ["Bright daylight", "Нейтральный дневной"],
+    RenderEnvironmentOvercastSoft = ["Overcast soft", "Пасмурный мягкий"],
+    RenderEnvironmentWarmSunrise = ["Warm sunrise", "Тёплый рассвет"],
+    RenderEnvironmentBlueHour = ["Blue hour", "Сумерки"],
+    RenderEnvironmentDarkStudio = ["Dark studio softboxes", "Тёмная студия"],
+    RenderEnvironmentHighKeyStudio = ["High-key studio", "Светлая студия"],
+    RenderEnvironmentGoldenWindow = ["Golden window light", "Тёплый оконный свет"],
+    RenderEnvironmentRainyCoolDay = ["Rainy cool day", "Дождливый день"],
+    RenderEnvironmentVerticalStrip = ["Vertical Strip", "Вертикальные полосы"],
+    RenderEnvironmentHorizontalStrip = ["Horizontal Strip", "Горизонтальные полосы"],
+    RenderEnvironmentOverheadSoftbox = ["Overhead Softbox", "Верхний софтбокс"],
+    RenderEnvironmentFourCornerStudio = ["Four Corner Studio", "Студия четырёх углов"],
+    RenderEnvironmentWarmCoolSplit = ["Warm / Cool Split", "Тёплый / холодный свет"],
+    RenderEnvironmentSatinMaterial = ["Satin Material", "Сатиновые материалы"],
     RenderEnvironmentApply = ["Apply", "Применить"],
     RenderEnvironmentRotation = ["Rotation", "Поворот"],
     RenderEnvironmentIntensity = ["Map intensity", "Яркость карты"],
@@ -1238,7 +1348,7 @@ messages! {
     RenderEnvironmentSunAzimuth = ["Sun azimuth", "Азимут солнца"],
     RenderEnvironmentTurbidity = ["Turbidity", "Мутность"],
     RenderEnvironmentSkyIntensity = ["Sky intensity", "Яркость неба"],
-    RenderEnvironmentHint = ["A map path is relative to the scene file; a missing or malformed map refuses the render.", "Путь карты задаётся относительно файла сцены; отсутствующая или повреждённая карта отменяет рендер."],
+    RenderEnvironmentHint = ["A standard map loads from the program; a custom path is relative to the scene file, and a missing or malformed map refuses the render.", "Стандартная карта загружается из программы; свой путь задаётся относительно файла сцены, а отсутствующая или повреждённая карта отменяет рендер."],
     SectionIes = ["Photometry", "Фотометрия"],
     LightIesPath = ["Profile file", "Файл профиля"],
     LightIesPathHint = ["IESNA LM-63 type C profile path", "Путь к профилю IESNA LM-63 типа C"],
@@ -1281,9 +1391,9 @@ messages! {
     RenderLightSun = ["Sun", "Солнце"],
     RenderLightPoint = ["Point", "Точка"],
     RenderLightArea = ["Area", "Площадь"],
-    RenderArea = ["Area", "Область"],
-    RenderAreaFull = ["Whole frame", "Весь кадр"],
-    RenderAreaCrop = ["Crop rectangle", "Фрагмент"],
+    RenderArea = ["Frame area", "Область кадра"],
+    RenderAreaFull = ["Whole scene", "Вся сцена"],
+    RenderAreaCrop = ["Frame region", "Область кадра"],
     RenderAreaRegion = ["Around node", "Вокруг узла"],
     RenderCropX = ["X", "X"],
     RenderCropY = ["Y", "Y"],
@@ -1309,7 +1419,7 @@ messages! {
         "A crop side is at least {} pixels, and {}×{} was asked for",
         "Сторона фрагмента не меньше {} пикселей, а задано {}×{}"
     ],
-    RenderLightMix = ["Light mix", "Смесь света"],
+    RenderLightMix = ["Multilight", "Мультисвет"],
     RenderLightMixHint = [
         "The next render keeps each scene light separately, so the switches, strength and colour below recompose the kept picture without tracing again; the scene's lights are unchanged",
         "Следующий рендер сохраняет каждый источник отдельно: переключатели, сила и цвет ниже заново собирают готовое изображение без расчёта; источники сцены не меняются"
@@ -1434,6 +1544,69 @@ messages! {
     RenderPictureOlder = [
         "The picture is {} × {} at {} samples; Render draws the numbers above.",
         "Изображение {} × {} при {} сэмплах; «Рендерить» построит указанное выше."
+    ],
+    RenderCardOutput = ["Output", "Вывод"],
+    RenderCardQuality = ["Quality", "Качество"],
+    RenderCardAdvanced = ["Advanced", "Дополнительно"],
+    RenderCardLightEnvironment = ["Light & environment", "Свет и окружение"],
+    RenderRegionDragHint = [
+        "Choose Frame region and drag a rectangle over the picture to set it",
+        "Выберите «Область кадра» и протяните рамку по изображению"
+    ],
+    RenderCameraSelectToEdit = [
+        "Choose an authored camera to edit its projection, lens and focus here",
+        "Выберите камеру сцены, чтобы изменить её проекцию, объектив и фокус здесь"
+    ],
+    RenderCardCamera = ["Camera settings", "Настройки камеры"],
+    RenderCardSave = ["Save", "Сохранение"],
+    RenderPresetPreview = ["Preview", "Превью"],
+    RenderPresetFinal = ["Final", "Финал"],
+    RenderPresetDraftDesc = ["Follows the window; a fast draft for framing", "Следует окну; быстрый черновик для кадрирования"],
+    RenderPresetPreviewDesc = ["1920 × 1080 screen preview at 32 samples", "Экранное превью 1920 × 1080, 32 сэмпла"],
+    RenderPresetFinalDesc = ["A4 print at 300 dpi, 512 samples", "Печать A4 300 dpi, 512 сэмплов"],
+    RenderSettledBadge = ["Settled", "Готово"],
+    RenderRenderingBadge = ["Rendering", "Рендер"],
+    RenderEmptyTitle = ["No picture yet", "Изображения ещё нет"],
+    RenderEmptyHint = [
+        "Press Render to make a still of this scene with the camera and size above.",
+        "Нажмите «Рендерить», чтобы построить кадр этой сцены с камерой и размером выше."
+    ],
+    RenderEmptyCamera = ["Camera: {}", "Камера: {}"],
+    RenderEmptyPreset = ["Output: {} × {}, {} samples", "Вывод: {} × {}, {} сэмплов"],
+    RenderSaveFormat = ["Format", "Формат"],
+    RenderSaveFormatPng = ["PNG 8-bit", "PNG 8 бит"],
+    RenderSaveFormatPng16 = ["PNG 16-bit", "PNG 16 бит"],
+    RenderSaveFormatTiff16 = ["TIFF 16-bit", "TIFF 16 бит"],
+    RenderSavePath = ["File", "Файл"],
+    RenderSavePathHint = ["Where Save writes the picture; leave empty to choose it on save", "Куда сохраняется изображение; оставьте пустым, чтобы выбрать при сохранении"],
+    RenderSaveBrowse = ["Browse…", "Обзор…"],
+    RenderSaveOpenFolder = ["Open folder", "Открыть папку"],
+    RenderSaveCopy = ["Copy", "Копировать"],
+    RenderSaveCopied = ["Path copied", "Путь скопирован"],
+    RenderSaveNoPath = ["Choose a path or save the picture first.", "Сначала выберите путь или сохраните изображение."],
+    RenderEnvironmentBrowse = ["Choose…", "Выбрать…"],
+    RenderEnvironmentSwatch = ["Swatch", "Образец"],
+    RenderEnvironmentMapTitle = ["Choose an HDRI environment map", "Выберите HDRI-карту окружения"],
+    RenderEnvironmentMapFiles = ["HDRI maps", "HDRI-карты"],
+    RenderPane = ["Render pane", "Окно рендера"],
+    RenderPaneTitle = ["Live render", "Живой рендер"],
+    RenderPaneBack = ["Scene view", "Вид сцены"],
+    RenderPaneSettings = ["Settings", "Настройки"],
+    RenderPaneHint = [
+        "Show this view as a live render while the other views keep editing the scene",
+        "Показать этот вид как живой рендер, пока другие виды редактируют сцену"
+    ],
+    RenderPaneScene = ["Scene", "Сцена"],
+    RenderPaneRender = ["Render", "Рендер"],
+    RenderPaneActive = ["Active view", "Активный вид"],
+    RenderPaneCamera = ["Camera", "Камера"],
+    RenderPaneQuality = ["Quality", "Качество"],
+    RenderPaneSamples = ["Samples", "Сэмплы"],
+    RenderPaneStop = ["Stop", "Стоп"],
+    RenderPaneRenderAction = ["Render", "Рендерить"],
+    RenderPaneEmpty = [
+        "Rendering this view live…",
+        "Этот вид рендерится вживую…"
     ],
 
     // ── The material window ────────────────────────────────────────────────
@@ -1859,6 +2032,36 @@ messages! {
         "A folder is names separated by / without empty parts, at most 60 characters.",
         "Папка — это имена через / без пустых частей, не длиннее 60 символов."
     ],
+    MaterialAssign = ["Assign to object", "Назначить объекту"],
+    MaterialAssignHint = [
+        "Click a panel or object in the viewport to assign this material. Esc cancels.",
+        "Щёлкните панель или объект во вьюпорте, чтобы назначить этот материал. Esc — отмена."
+    ],
+    MaterialAssignCancelHint = [
+        "Cancel assigning and return to the material window.",
+        "Отменить назначение и вернуться к окну материалов."
+    ],
+    MaterialAssignArmed = [
+        "Assign «{}»: click a panel or object in the viewport · Esc cancels",
+        "Назначить «{}»: щёлкните панель или объект во вьюпорте · Esc — отмена"
+    ],
+    MaterialAssignDone = ["Assigned «{}» to {}.", "Материал «{}» назначен: {}."],
+    MaterialAssignNoNode = [
+        "Click a panel or object in the viewport.",
+        "Щёлкните панель или объект во вьюпорте."
+    ],
+    MaterialAssignUnsupported = [
+        "This node cannot wear a material; click a panel or object.",
+        "Этой ноде нельзя назначить материал; щёлкните панель или объект."
+    ],
+    MaterialAssignInstance = [
+        "A catalogue instance wears the materials its model states; click a panel or object.",
+        "Каталожный экземпляр носит материалы своей модели; щёлкните панель или объект."
+    ],
+    MaterialAssignMissing = [
+        "The selected material is no longer in the library.",
+        "Выбранного материала больше нет в библиотеке."
+    ],
     MaterialsTabProcedural = ["Procedural maps", "Процедурные карты"],
     MaterialsTextureRoleAll = ["All", "Все"],
     MaterialsTextureRoleBase = ["Base", "Основные"],
@@ -1907,6 +2110,32 @@ messages! {
     MaterialSheen = ["Sheen", "Ворс"],
     MaterialSheenRoughness = ["Sheen roughness", "Шероховатость ворса"],
     MaterialSheenTint = ["Sheen tint", "Оттенок ворса"],
+    MaterialSubsurface = ["Subsurface", "Подповерхностное рассеяние"],
+    MaterialSubsurfaceHint = [
+        "Share of the base whose diffuse light scatters under the surface instead of at it",
+        "Доля основы, диффузный свет которой рассеивается под поверхностью, а не на ней"
+    ],
+    MaterialSubsurfaceRadius = ["Subsurface radius", "Глубина рассеяния"],
+    MaterialSubsurfaceRadiusHint = [
+        "Mean depth light travels inside the base; raise Subsurface above zero to edit it",
+        "Средняя глубина хода света внутри основы; увеличьте «Подповерхностное рассеяние» выше нуля, чтобы изменить её"
+    ],
+    MaterialAnisotropy = ["Anisotropy", "Анизотропия"],
+    MaterialAnisotropyHint = [
+        "Stretches the GGX metal highlight along the board's grain direction, 0 to 1",
+        "Растягивает блик GGX-металла вдоль направления волокон доски, от 0 до 1"
+    ],
+    MaterialDispersion = ["Dispersion", "Дисперсия"],
+    MaterialDispersionHint = [
+        "Per-channel index offset of a glass base; raise Transmission above zero to edit it",
+        "Разброс показателя преломления стекла по каналам; увеличьте «Пропускание» выше нуля, чтобы изменить его"
+    ],
+    MaterialDispersionUnit = ["n", "n"],
+    MaterialCoatAnisotropy = ["Coat anisotropy", "Анизотропия покрытия"],
+    MaterialCoatAnisotropyHint = [
+        "Stretches the coat's GGX highlight along the board's grain direction, 0 to 1",
+        "Растягивает блик GGX-покрытия вдоль направления волокон доски, от 0 до 1"
+    ],
     MaterialBump = ["Bump", "Рельеф"],
     MaterialBumpHint = [
         "Height relief read from the decor picture's brightness",
@@ -2086,6 +2315,8 @@ messages! {
     PanelMethodRectangle = ["Rectangle", "Прямоугольник"],
     PanelPointsThree = ["Three points", "Три точки"],
     PanelPointsMany = ["Any number of points", "Любое число точек"],
+    PanelPointsBent = ["By ends", "По торцам"],
+    PanelPointsNoBulge = ["The bulge point lies on the chord", "Точка прогиба лежит на хорде"],
     PanelPointsFromPlane = ["From the plane", "По плоскости"],
     PanelPointsCollinear = [
         "The first three points lie on one line, so they span no plane",
@@ -2283,6 +2514,7 @@ messages! {
     ToolMethods = ["All methods", "Все способы"],
 
     FieldSides = ["Sides", "Стороны"],
+    FieldSegments = ["Segments", "Сегменты"],
     FieldSize = ["Size", "Размер"],
     FieldHeight = ["Height", "Высота"],
     Close = ["Close", "Закрыть"],
@@ -2448,6 +2680,11 @@ messages! {
         "Снять с производства {} записей? Они уйдут из активного списка."
     ],
     CatalogueConfirm = ["Confirm", "Подтвердить"],
+    CatalogueAppearance = ["Render appearance", "Материал рендера"],
+    CatalogueBase = ["Base", "Основа"],
+    CatalogueFinish = ["Finish", "Отделка"],
+    CatalogueNoFinish = ["No finish", "Без отделки"],
+    CatalogueFinishNeedsBase = ["Choose a base material first", "Сначала выберите основу"],
 
     // ── The words a package brings ────────────────────────────────────────
     // The starter rows are shipped with this build, so their words are ours; any other slug keeps
@@ -2530,9 +2767,32 @@ messages! {
     SettingsTitle = ["Settings", "Настройки"],
     Done = ["Done", "Готово"],
     SectionAppearance = ["Appearance", "Оформление"],
+    SettingsGroupLook = ["Theme & palette", "Тема и палитра"],
+    SettingsGroupInterface = ["Language & scale", "Язык и масштаб"],
+    SettingsGroupView = ["View defaults", "Вид по умолчанию"],
+    SettingsGroupGrid = ["Grid & snapping", "Сетка и привязки"],
     SectionViewport = ["Viewport", "Область просмотра"],
     SectionPanels = ["Panels", "Панели"],
     SectionFiles = ["File import", "Импорт файлов"],
+    SectionScene = ["Scene", "Сцена"],
+    SceneDefaultMaterials = ["New panel materials", "Материалы новых панелей"],
+    SceneDefaultBoard = ["Board", "Плита"],
+    SceneDefaultEdge = ["Edge band", "Кромка"],
+    SceneDefaultFinish = ["Finish", "Отделка"],
+    SceneDefaultNone = ["No default", "Нет по умолчанию"],
+    SceneDefaultMissing = [
+        "Record {} is no longer in the workshop catalogue; new panels fall back to the first board and bare edges.",
+        "Записи {} больше нет в каталоге мастерской; новые панели получают первую плиту и кромки без ленты."
+    ],
+    SceneDefaultFinishMissing = [
+        "Material {} is no longer in the render library; new panels use the placeholder tone.",
+        "Материала {} больше нет в библиотеке рендера; новые панели получают условный цвет."
+    ],
+    SceneDefaultsHint = [
+        "These defaults belong to the scene and apply only to panels created afterwards; existing panels keep their own materials.",
+        "Эти умолчания принадлежат сцене и действуют только на созданные после панели; уже существующие панели сохраняют свои материалы."
+    ],
+    ResetSceneDefaults = ["Reset defaults", "Сбросить умолчания"],
     WeldTolerance = ["Weld tolerance", "Допуск сварки"],
     WeldToleranceHint = [
         "Corners of an imported model that lie this close to one another become one corner. A supplier's exporter rounds each facet on its own, so a file's shell can stay open by a few micrometres; the weld closes it before the body enters the document.",
@@ -2773,8 +3033,65 @@ messages! {
     AssistantCopy = ["Copy", "Копировать"],
     AssistantWorking = ["The agent is working… {} s · request {}", "Агент работает… {} с · запрос {}"],
     AssistantWorkingStep = ["now: {}", "сейчас: {}"],
+    AssistantUiAction = ["Assistant: {}", "Ассистент: {}"],
     AssistantPlaceholder = ["Ask for a change, or ask what is in the scene", "Попросите изменить изделие или спросите, что в сцене"],
     AssistantSend = ["Send", "Отправить"],
+    AssistantAttach = ["Attach image", "Прикрепить изображение"],
+    AssistantAttachHint = [
+        "Attach PNG, JPEG or WebP images to this message",
+        "Прикрепить изображения PNG, JPEG или WebP к сообщению"
+    ],
+    AssistantAttachmentFiles = ["PNG, JPEG and WebP images", "Изображения PNG, JPEG и WebP"],
+    AssistantAttachmentRemove = ["Remove image", "Убрать изображение"],
+    AssistantClear = ["New chat", "Новый чат"],
+    AssistantClearHint = ["Clear the conversation and start a new chat session", "Очистить переписку и начать новый сеанс чата"],
+    AssistantClearBusy = ["Stop the turn before clearing the chat", "Остановите ответ перед очисткой чата"],
+    AssistantInfo = ["Session info", "Сведения о сеансе"],
+    AssistantInfoHint = ["Model, messages, calls and token usage", "Модель, сообщения, вызовы и расход токенов"],
+    AssistantInfoTitle = ["Session", "Сеанс"],
+    AssistantInfoProcess = ["Process: {}", "Процесс: {}"],
+    AssistantInfoEndpoint = ["Endpoint: {} · model: {}", "Адрес: {} · модель: {}"],
+    AssistantInfoNone = ["No model connected", "Модель не подключена"],
+    AssistantInfoCounts = [
+        "Messages: {} · turns: {} · last calls: {} · last time: {} s",
+        "Сообщений: {} · ответов: {} · вызовов: {} · время: {} с"
+    ],
+    AssistantInfoUsage = [
+        "Session tokens: {} prompt, {} completion, {} total, {} cached",
+        "Токены сеанса: {} вход, {} выход, {} всего, {} кэш"
+    ],
+    AssistantInfoLastUsage = [
+        "Last turn: {} prompt, {} completion, {} total, {} cached",
+        "Последний ответ: {} вход, {} выход, {} всего, {} кэш"
+    ],
+    AssistantInfoNoUsage = ["Usage: not reported by this backend", "Расход токенов: этот backend его не сообщает"],
+    AssistantInfoSession = ["Session id: {}", "Идентификатор сеанса: {}"],
+    AssistantReasoning = ["Thinking", "Размышления"],
+    AssistantReasoningHint = ["Show or hide the model's reasoning", "Показать или скрыть рассуждения модели"],
+    AssistantReasoningNone = ["Reasoning: not reported by this backend", "Рассуждения: этот backend их не сообщает"],
+    AssistantInputHint = [
+        "Enter sends · Shift+Enter adds a line",
+        "Enter отправляет · Shift+Enter переносит строку"
+    ],
+    AssistantRetry = ["Retry", "Повторить"],
+    AssistantRetryHint = ["Send the last message again", "Отправить последнее сообщение ещё раз"],
+    AssistantRetryBusy = ["Stop the turn before retrying", "Остановите ответ перед повтором"],
+    AssistantRetryNone = ["No message to retry yet", "Пока нечего повторять"],
+    AssistantCopyMessage = ["Copy message", "Копировать сообщение"],
+    AssistantJumpLatest = ["↓ Latest", "↓ К последнему"],
+    AssistantJumpLatestHint = ["Scroll to the newest message", "Прокрутить к последнему сообщению"],
+    AssistantQuickProcess = ["Process: {}", "Процесс: {}"],
+    AssistantQuickEndpoint = ["{} · {}", "{} · {}"],
+    AssistantQuickNone = ["No model", "Нет модели"],
+    AssistantQuickHint = ["Open the assistant settings", "Открыть настройки ассистента"],
+    AssistantAttachmentLimit = [
+        "A message may carry at most {} images",
+        "К сообщению можно прикрепить не больше {} изображений"
+    ],
+    RefusalAssistantAttachUnsupported = [
+        "This backend does not accept images; remove them or switch to a vision model",
+        "Этот backend не принимает изображения; уберите их или выберите модель со зрением"
+    ],
     AssistantStop = ["Stop", "Остановить"],
     AssistantPlanMode = ["Plan", "План"],
     AssistantBuildMode = ["Build", "Сборка"],
@@ -2810,7 +3127,7 @@ messages! {
         "it contains a second http:// or https:// — a URL was pasted into a URL",
         "в нём второй раз встречается http:// или https:// — адрес вставлен в уже введённый адрес"
     ],
-    AssistantEndpointNoHost = ["it has no host after the scheme", "в нём нет хоста после схемы"],
+    AssistantEndpointNoHost = ["the address has no name after the scheme", "в адресе нет имени после схемы"],
     AssistantEndpointSpace = [
         "it contains a space or a line break",
         "в нём есть пробел или перевод строки"
@@ -3000,6 +3317,18 @@ messages! {
     LensFStop = ["F-stop", "Диафрагма"],
     LensSensor = ["Sensor height", "Высота сенсора"],
     LensFocus = ["Focus distance", "Дистанция фокуса"],
+    FocusAuto = ["Auto-focus", "Автофокус"],
+    SectionPresets = ["Camera presets", "Пресеты камер"],
+    PresetSearch = ["Search presets", "Поиск пресетов"],
+    PresetEmpty = ["No presets match.", "Пресеты не найдены."],
+    PresetCustom = ["Custom", "Свои значения"],
+    PresetCurrent = ["Current: {}", "Текущие: {}"],
+    PresetSummary = ["{} mm · f/{} · {} mm sensor", "{} мм · f/{} · сенсор {} мм"],
+    PresetInvalid = ["This camera preset is outside the camera's range.", "Этот пресет камеры вне допустимого диапазона."],
+    FocusPick = ["Pick focus", "Указать фокус"],
+    FocusPickHint = ["Click a surface in the viewport to set the focus.", "Щёлкните по поверхности во вьюпорте, чтобы задать фокус."],
+    FocusNoSurface = ["No solid surface lies along the camera's path.", "На пути камеры нет твёрдой поверхности."],
+    FocusDistance = ["Focus {}", "Фокус {}"],
     LensRange = [
         "F-stop 0 is a pinhole; sensor height is 1 to 1000 mm, focus 1 to 1000000 mm and the aperture radius stays at most 500 mm.",
         "Диафрагма 0 — пинхол; высота сенсора от 1 до 1000 мм, фокус от 1 до 1000000 мм, радиус диафрагмы не более 500 мм."
@@ -3024,16 +3353,54 @@ messages! {
     CmdDelete = ["Delete", "Удалить"],
     CmdDeleteSelection = ["Delete selection", "Удалить выделение"],
     CmdDuplicate = ["Duplicate", "Дублировать"],
+    CmdCreateArray = ["Create array", "Создать массив"],
+    CmdSetArray = ["Set array", "Задать массив"],
+    CmdBakeArray = ["Bake array", "Зафиксировать массив"],
+    ToolArray = ["Array", "Массив"],
+    GroupArrays = ["Arrays", "Массивы"],
+    ArrayCounts = ["Counts", "Количество"],
+    ArraySpacing = ["Spacing", "Шаг"],
+    ArrayMode = ["Mode", "Режим"],
+    ArrayModeCopies = ["Copies", "Копии"],
+    ArrayModeLinked = ["Linked", "Связанные"],
+    ArrayCountX = ["Count X", "Кол-во X"],
+    ArrayCountY = ["Count Y", "Кол-во Y"],
+    ArrayCountZ = ["Count Z", "Кол-во Z"],
+    ArraySpacingX = ["Spacing X", "Шаг X"],
+    ArraySpacingY = ["Spacing Y", "Шаг Y"],
+    ArraySpacingZ = ["Spacing Z", "Шаг Z"],
+    ArrayNeedsSource = [
+        "Select an object to array, or an array to edit.",
+        "Выберите объект для массива или существующий массив."
+    ],
+    ArrayStepCreate = [
+        "Array: set counts and spacing, then Create; Esc closes the tool",
+        "Массив: задайте количество и шаг, затем «Создать»; Esc закрывает инструмент"
+    ],
+    ArrayStepEdit = [
+        "Array: edit counts and spacing, then Bake; Esc closes the tool",
+        "Массив: измените количество и шаг, затем «Зафиксировать»; Esc закрывает инструмент"
+    ],
+    ArrayCreateHint = [
+        "Repeat the selected object with counts and spacing",
+        "Повторить выбранный объект с количеством и шагом"
+    ],
     CmdGroup = ["Group", "Сгруппировать"],
     CmdUngroup = ["Ungroup", "Разгруппировать"],
+    CmdReparent = ["Move to group", "Переместить в группу"],
     CmdDetach = ["Detach from the catalogue", "Отделить от каталога"],
     CmdInsertRecord = ["Insert from the catalogue", "Вставить из каталога"],
+    CmdRelinkAsset = ["Use the catalogue item", "Использовать запись каталога"],
     InsertNoRecord = ["No record chosen", "Запись не выбрана"],
     FieldRecord = ["Record", "Запись"],
     InsertRecordHint = ["Choose a record, then click where it goes", "Выберите запись и укажите место"],
     InsertStatus = ["Placing {}", "Ставится {}"],
     InsertNothingToPlace = ["Choose a record of the catalogue first", "Сначала выберите запись каталога"],
     AttachFace = ["face", "плоскости"],
+    ContactFloor = ["floor", "полу"],
+    ContactWall = ["wall", "стене"],
+    ContactCeiling = ["ceiling", "потолку"],
+    ContactSurface = ["top surface", "верхней поверхности"],
     AttachEdge = ["edge", "торцу"],
     AttachNiche = ["niche", "нише"],
     AttachUnderside = ["underside", "нижней грани"],
@@ -3041,6 +3408,10 @@ messages! {
     InsertWrongSurface = [
         "This fitting attaches to a {}, not to a {}; point at a {}",
         "Эта фурнитура крепится к {}, а не к {}; укажите {}"
+    ],
+    InsertWrongHost = [
+        "The class {} may not sit on {}.",
+        "Класс {} не может стоять на {}."
     ],
     ToolMissingModel = ["Model", "Модель"],
     InsertPlacePhantom = ["Place the phantom", "Поставить фантом"],
@@ -3057,10 +3428,159 @@ messages! {
         "A niche fitting needs an opening with two walls",
         "Фурнитуре ниши нужен проём с двумя стенками"
     ],
+    InsertNonOpposing = [
+        "The contact plane does not oppose this surface normal; point at a face facing it",
+        "Контактная плоскость не противоположна нормали поверхности; укажите встречную грань"
+    ],
+    // ── Interior asset library (N45) ─────────────────────────────────────────
+    AssetLibraryTitle = ["Interior assets", "Предметы интерьера"],
+    AssetNameHint = ["Asset name", "Название предмета"],
+    AssetFolder = ["Folder", "Папка"],
+    AssetFolderAll = ["All folders", "Все папки"],
+    AssetSaveSelection = ["Save selection", "Сохранить выделение"],
+    AssetSaveHint = ["Save the selected nodes as one origin-zero asset", "Сохранить выделенные узлы одним предметом от начала координат"],
+    AssetSelectFirst = ["Select a node to save as an asset", "Выделите узел, чтобы сохранить его как предмет"],
+    AssetEmpty = ["No interior assets in this folder", "В этой папке нет предметов интерьера"],
+    AssetInsert = ["Insert", "Вставить"],
+    AssetInsertHint = ["Arm the insertion tool with this asset", "Взять этот предмет для установки"],
+    AssetPromote = ["Promote…", "В каталог…"],
+    AssetPromoteHint = ["Create or link a catalogue record sharing this part", "Создать запись каталога с этой же моделью"],
+    AssetLinked = ["Catalogue item {}", "Запись каталога {}"],
+    AssetPromotePackage = ["Package", "Пакет"],
+    AssetPromoteKind = ["Kind", "Вид"],
+    AssetPromoteName = ["Name", "Название"],
+    AssetPromoteSlug = ["Code", "Код"],
+    AssetPromoteConfirm = ["Promote", "В каталог"],
+    AssetPromoteCancel = ["Cancel", "Отмена"],
+    AssetSaved = ["Saved `{}` to the interior library", "Предмет `{}` сохранён в библиотеку"],
+    AssetPromoted = ["Promoted `{}` to catalogue item {}", "Предмет `{}` добавлен в каталог как {}"],
+    AssetSaveFailed = ["The asset could not be saved: {}", "Не удалось сохранить предмет: {}"],
+    AssetPromoteFailed = ["The asset could not be promoted: {}", "Не удалось добавить предмет в каталог: {}"],
     CmdPlace = ["Place", "Разместить"],
     CmdPlaceAtWorldZero = ["Place at world zero", "На начало мира"],
     CmdPlaceSelection = ["Place selection", "Разместить выделение"],
     CmdSetPivot = ["Set pivot", "Задать точку вращения"],
+    CmdAddContactPlane = ["Add contact plane", "Добавить контактную плоскость"],
+    CmdSetContactPlane = ["Set contact plane", "Задать контактную плоскость"],
+    CmdRemoveContactPlane = ["Remove plane", "Удалить плоскость"],
+    CmdPrimaryContactPlane = ["Set primary", "Сделать основной"],
+    CmdClearContactPlane = ["Clear contact plane", "Убрать контактную плоскость"],
+    CmdPlaceOnContact = ["Move to…", "Перенести…"],
+    CmdDetachContact = ["Detach", "Открепить"],
+    ContactPlanesTitle = ["Contact planes", "Контактные плоскости"],
+    ContactHighlight = ["Highlight contact plane", "Подсвечивать контактную плоскость"],
+    ContactPlaneLabel = ["Plane {}", "Плоскость {}"],
+    ContactPlanePrimary = ["Primary", "Основная"],
+    ContactAddFromFace = ["Add from face", "Добавить по грани"],
+    ContactTargetPlane = ["Target plane", "Целевая плоскость"],
+    ContactTargetValue = ["{} · {}", "{} · {}"],
+    ContactNoPlanes = ["No contact planes", "Контактных плоскостей нет"],
+    ContactPlanesHidden = ["Hidden behind geometry: {}", "Скрыты за геометрией: {}"],
+    ContactPlaneFull = [
+        "This body already carries the maximum number of contact planes",
+        "У этого тела уже максимальное число контактных плоскостей"
+    ],
+    ContactPlaneAlreadyPrimary = [
+        "This plane is already primary",
+        "Эта плоскость уже основная"
+    ],
+    ContactPlaneArmed = [
+        "Click a face to add a contact plane, Esc cancels",
+        "Щёлкните по грани, чтобы добавить контактную плоскость; Esc отменяет"
+    ],
+    ContactHostArmed = [
+        "Click to mate, Tab changes plane, Esc cancels",
+        "Щёлкните, чтобы соединить; Tab меняет плоскость; Esc отменяет"
+    ],
+    ContactAttachNeedsPlane = [
+        "Add a contact plane before moving to a target",
+        "Сначала добавьте контактную плоскость, чтобы перенести на целевую"
+    ],
+    ContactPlanePickRefused = [
+        "Point at the surface of the selected object",
+        "Укажите поверхность выбранного объекта"
+    ],
+    ContactHostPickRefused = [
+        "Point at a face that meets the contact plane",
+        "Укажите грань, к которой прилегает контактная плоскость"
+    ],
+    GroupContact = ["Contact surface", "Контактная поверхность"],
+    ContactNeedsSelection = [
+        "Select a node to set its contact plane",
+        "Выберите узел, чтобы задать его контактную плоскость"
+    ],
+    ContactClearNeedsPlane = [
+        "Set a contact plane before clearing it",
+        "Сначала задайте контактную плоскость, чтобы убрать её"
+    ],
+    ContactDetachNeedsHost = [
+        "Move the node to a target plane before detaching it",
+        "Сначала перенесите узел на целевую плоскость, чтобы открепить его"
+    ],
+    ContactStepCarry = [
+        "Move to a face that meets the contact plane and click to mate, Esc cancels",
+        "Поднесите предмет к встречной грани и щёлкните, чтобы соединить; Esc отменяет"
+    ],
+    ContactStepDrop = [
+        "Click to mate, Esc cancels",
+        "Щёлкните, чтобы соединить; Esc отменяет"
+    ],
+    ContactStepSlide = [
+        "Slide the bound piece along the target plane; click to put it down, Esc cancels",
+        "Перемещайте прикреплённый предмет по целевой плоскости; щёлкните, чтобы отпустить; Esc отменяет"
+    ],
+    ContactStepSpin = [
+        "Turn the bound piece about its contact normal, Esc cancels",
+        "Вращайте прикреплённый предмет вокруг его контактной нормали; Esc отменяет"
+    ],
+    ContactStepSpinLocked = [
+        "A bound piece turns only about its contact normal",
+        "Прикреплённый предмет вращается только вокруг своей контактной нормали"
+    ],
+    ContactConsider = ["Consider contact planes", "Учитывать контактные плоскости"],
+    ContactConsiderHint = [
+        "Snap and limit Move and Rotate with contact planes",
+        "Привязывать и ограничивать перенос и вращение контактными плоскостями"
+    ],
+    ContactConsiderMove = [
+        "Consider contact planes in Move",
+        "Учитывать контактные плоскости при переносе"
+    ],
+    ContactConsiderRotate = [
+        "Consider contact planes in Rotate",
+        "Учитывать контактные плоскости при вращении"
+    ],
+    ToolMateContact = ["Mate by contact", "Сопрячь по контакту"],
+    ContactMateSourceArmed = [
+        "Pick a contact plane on the selected piece",
+        "Укажите контактную плоскость выбранного предмета"
+    ],
+    ContactMateTargetArmed = [
+        "Pick a contact plane on another piece; Tab cycles, Esc cancels",
+        "Укажите контактную плоскость другого предмета; Tab переключает, Esc отменяет"
+    ],
+    ContactMatePickSource = [
+        "Point at a contact plane of the selected piece",
+        "Укажите контактную плоскость выбранного предмета"
+    ],
+    ContactMateNothing = [
+        "No contact plane under the pointer",
+        "Под указателем нет контактной плоскости"
+    ],
+    ContactMateSingle = [
+        "Select one piece to mate by contact",
+        "Выберите один предмет для сопряжения по контакту"
+    ],
+    ContactMateTarget = ["{} · {}", "{} · {}"],
+    ContactStepNamed = ["{} — {} · {}", "{} — {} · {}"],
+    ContactMagneticSnap = [
+        "Snapped to {} · {}, Esc cancels",
+        "Привязано к {} · {}, Esc отменяет"
+    ],
+    ContactMultiRefused = [
+        "Contact planes snap one piece at a time; select one piece",
+        "Контактные плоскости привязывают один предмет; выберите один предмет"
+    ],
     CmdSetDecor = ["Place the material's picture", "Задать раскладку декора"],
     CmdSetTextureDirection = ["Set the texture direction", "Задать направление текстуры"],
     CmdSetMaterial = ["Assign material", "Назначить материал"],
@@ -3108,6 +3628,29 @@ messages! {
     SweepTwist = ["Twist", "Скрутка"],
     SweepEndCap = ["Capped", "С торцом"],
     SweepEndCollapse = ["Collapsed", "В точку"],
+    CmdCreateLoft = ["Create loft", "Создать по сечениям"],
+    CmdLoftFromPaths = ["Loft through sections", "Лофт по сечениям"],
+    CmdSetLoftSection = ["Set loft section", "Заменить сечение лофта"],
+    CmdAddLoftSection = ["Add loft section", "Добавить сечение лофта"],
+    CmdRemoveLoftSection = ["Remove loft section", "Удалить сечение лофта"],
+    CmdReorderLoftSections = ["Reorder loft sections", "Изменить порядок сечений"],
+    CmdSetLoftEnds = ["Set loft ends", "Задать концы лофта"],
+    LoftStepSections = [
+        "Loft · pick closed sections in order, at least two · Esc cancels",
+        "Лофт · выберите замкнутые сечения по порядку, не меньше двух · Esc — отмена"
+    ],
+    LoftStepReady = [
+        "Loft · Enter or ✓ creates it · click another closed section to append · Esc cancels",
+        "Лофт · Enter или ✓ — создать · щёлкните ещё одно замкнутое сечение, чтобы добавить · Esc — отмена"
+    ],
+    LoftNeedsSections = [
+        "Select at least two closed section drawings",
+        "Выберите не меньше двух замкнутых сечений"
+    ],
+    LoftNotBuilt = [
+        "The loft could not be built from these sections",
+        "Лофт из этих сечений построить не удалось"
+    ],
     CmdCreatePlinth = ["Create plinth", "Создать цоколь"],
     CmdSetPlinthType = ["Change plinth type", "Сменить тип цоколя"],
     ToolPlinth = ["Plinth", "Цоколь"],
@@ -3164,6 +3707,18 @@ messages! {
     CmdSetEdgeProfile = ["Set end profile", "Задать профиль торца"],
     CmdClearEdgeProfile = ["Clear end profile", "Убрать профиль торца"],
     CmdAddMachining = ["Add machining", "Добавить обработку"],
+    CmdCutPanelByContour = ["Cut the panel by contour", "Вырезать панель по контуру"],
+    CutoutByContour = ["Cut by contour", "Вырезать по контуру"],
+    CutoutByContourHint = [
+        "Draw a closed contour on the panel face; Close or Enter cuts the panel",
+        "Нарисуйте замкнутый контур на пласти панели; «Замкнуть» или Enter создаст вырез"
+    ],
+    CutoutNeedsOperation = ["This panel's class admits no cutout", "Класс панели не допускает вырез"],
+    CutoutContourOpen = [
+        "The cutout contour is open; close it to cut the panel",
+        "Контур выреза не замкнут; замкните его, чтобы вырезать панель"
+    ],
+    CutoutNeedsPanelFace = ["Draw the cutout on the panel face", "Нарисуйте вырез на пласти панели"],
     CmdUpdateMachining = ["Update machining", "Изменить обработку"],
     CmdRemoveMachining = ["Remove machining", "Удалить обработку"],
     CmdMoveMachining = ["Move machining", "Переместить обработку"],
@@ -3221,6 +3776,57 @@ messages! {
     ShortcutsNoMatch = ["No shortcut matches.", "Подходящих клавиш нет."],
     ShortcutsCount = ["{} shortcuts", "{} клавиш"],
     ShortcutsSearch = ["Search shortcuts", "Поиск клавиш"],
+    MaterialsGenerateTexture = ["Generate texture…", "Создать текстуру…"],
+    MaterialsGenerateTextureHint = [
+        "Draw a tileable procedural decor picture into the workspace texture library",
+        "Нарисовать бесшовную процедурную картинку декора в библиотеку текстур"
+    ],
+    MaterialsGenerateHeading = ["Generate texture", "Создать текстуру"],
+    MaterialsGenerateFamily = ["Family", "Семейство"],
+    MaterialsGenerateFamilyWood = ["Wood", "Дерево"],
+    MaterialsGenerateFamilyParquet = ["Parquet", "Паркет"],
+    MaterialsGenerateFamilyLaminate = ["Laminate", "Ламинат"],
+    MaterialsGenerateFamilyMarble = ["Marble", "Мрамор"],
+    MaterialsGenerateFamilyCeramic = ["Ceramic", "Керамика"],
+    MaterialsGenerateFamilyFruit = ["Fruit", "Фрукт"],
+    MaterialsGenerateName = ["Name", "Имя"],
+    MaterialsGenerateNameHint = ["name.png or folder/name.png under textures/", "имя.png или папка/имя.png в textures/"],
+    MaterialsGenerateWidth = ["Width", "Ширина"],
+    MaterialsGenerateHeight = ["Height", "Высота"],
+    MaterialsGenerateTileWidth = ["Tile width", "Ширина листа"],
+    MaterialsGenerateTileHeight = ["Tile height", "Высота листа"],
+    MaterialsGenerateRepeat = ["Repeat", "Повтор"],
+    MaterialsGenerateSeed = ["Seed", "Зерно"],
+    MaterialsGenerateSeedHint = ["A whole number the generator starts from", "Целое число, с которого начинается узор"],
+    MaterialsGenerateSeedInvalid = ["Seed must be a whole non-negative number.", "Зерно должно быть целым неотрицательным числом."],
+    MaterialsGenerateColour = ["Colour", "Цвет"],
+    MaterialsGenerateAccent = ["Accent", "Акцент"],
+    MaterialsGenerateKnots = ["Knots", "Сучки"],
+    MaterialsGenerateKnotScatter = ["Knot scatter", "Разброс сучков"],
+    MaterialsGenerateKnotSize = ["Knot size", "Размер сучка"],
+    MaterialsGeneratePlankAngle = ["Plank angle", "Угол доски"],
+    MaterialsGeneratePlankWidth = ["Plank width", "Ширина доски"],
+    MaterialsGeneratePlankLength = ["Plank length", "Длина доски"],
+    MaterialsGenerateGrout = ["Grout", "Шов"],
+    MaterialsGenerateAttach = ["Attach as decor", "Назначить декором"],
+    MaterialsGenerateAttachHint = [
+        "Write the generated picture into the editing Surface record's decor",
+        "Записать созданную картинку в декор выбранного материала Surface"
+    ],
+    MaterialsGenerateAttachReason = [
+        "Select a Surface material to attach a decor",
+        "Выберите материал Surface, чтобы назначить декор"
+    ],
+    MaterialsGenerateWoodOnly = ["Wood family only", "Только для семейства «Дерево»"],
+    MaterialsGenerateBoardsOnly = ["Parquet or laminate only", "Только для паркета или ламината"],
+    MaterialsGenerateCeramicOnly = ["Ceramic only", "Только для керамики"],
+    MaterialsGenerateDirection = ["Grain direction", "Направление волокна"],
+    MaterialsGenerateConfirm = ["Generate", "Создать"],
+    MaterialsGenerateNameReason = ["Name the generated file first", "Сначала укажите имя файла"],
+    MaterialsGenerateNoWorkshop = [
+        "This build has no workshop folder to write the texture into",
+        "В этой сборке нет папки мастерской, куда записать текстуру"
+    ],
     RefusalJointPatch = [
         "Only a straight run shares a contact patch.",
         "Пятно контакта есть только у прямого участка."

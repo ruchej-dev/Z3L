@@ -174,13 +174,14 @@ impl PlacementCard {
     /// on screen is the number the field edits whatever moved the piece (U137).
     ///
     /// The root container defines the world frame and has no placement, so it never reaches here.
-    pub(crate) fn show(&mut self, ui: &mut Ui, session: &mut Session, node: Id, live: Option<Placement>) {
-        // One token per frame for the six fields: the edit that takes it owns one undo entry.
+    pub(crate) fn show(&mut self, ui: &mut Ui, session: &mut Session, node: Id, live: Option<Placement>) -> Option<Id> {
+        // One token per frame for the six transform fields: the edit that takes it owns one undo
+        // entry.
         let fresh = session.edit_scope();
         let Some(current) = live.or_else(|| session.project().node(node).map(|node| node.placement())) else {
             self.draft = None;
             self.error = None;
-            return;
+            return None;
         };
         if self.draft.as_ref().is_none_or(|draft| draft.node != node || draft.base != current) {
             self.error = None;
@@ -191,7 +192,7 @@ impl PlacementCard {
 
         let Some(draft) = self.draft.as_mut() else {
             ui.colored_label(theme::danger(ui), Message::OriginOutOfRange.text(crate::language(ui.ctx())));
-            return;
+            return None;
         };
 
         let mut edits: Vec<(Axis, f64, EditScope)> = Vec::new();
@@ -241,17 +242,17 @@ impl PlacementCard {
         if let Some(error) = &self.error {
             ui.colored_label(theme::danger(ui), error);
         }
-        if edits.is_empty() {
-            return;
-        }
-        for (axis, value, scope) in edits {
-            match apply_axis(session, node, current, axis, value, scope, lang) {
-                Ok(()) => self.error = None,
-                Err(error) => self.error = Some(error),
+        if !edits.is_empty() {
+            for (axis, value, scope) in edits {
+                match apply_axis(session, node, current, axis, value, scope, lang) {
+                    Ok(()) => self.error = None,
+                    Err(error) => self.error = Some(error),
+                }
             }
+            self.draft = None;
+            ui.ctx().request_repaint();
         }
-        self.draft = None;
-        ui.ctx().request_repaint();
+        None
     }
 }
 
@@ -372,6 +373,39 @@ mod tests {
     }
 
     #[test]
+    fn the_placement_card_draws_no_array_section_for_a_source_or_a_controller() {
+        use engine::{NODE_ARRAY_CREATE_ID, NodeArrayCreate};
+        let mut session = Session::with_directory(sample_project(), sample_catalog());
+        let panel = Id::new(2).expect("panel");
+        let context = egui::Context::default();
+        crate::theme::install(&context);
+        crate::set_language(&context, crate::Lang::En);
+        let source = drawn(&context, |ui| {
+            let _ = PlacementCard::default().show(ui, &mut session, panel, None);
+        });
+        for text in ["Array", "Create array", "Bake array", "Counts", "Spacing"] {
+            assert!(source.0.iter().all(|(drawn, _)| drawn != text), "the source card draws no `{text}`");
+        }
+        let params = json(&NodeArrayCreate {
+            node: panel,
+            counts: [2, 1, 1],
+            spacing: [Length::from_millimetres(800).expect("x"), Length::ZERO, Length::ZERO],
+            mode: model::ArrayMode::Copies,
+        })
+        .expect("params");
+        let controller = crate::command::dispatch(&mut session, NODE_ARRAY_CREATE_ID, &params)
+            .expect("create")
+            .created_id()
+            .expect("controller");
+        let control = drawn(&context, |ui| {
+            let _ = PlacementCard::default().show(ui, &mut session, controller, None);
+        });
+        for text in ["Array", "Create array", "Bake array", "Counts", "Spacing"] {
+            assert!(control.0.iter().all(|(drawn, _)| drawn != text), "the controller card draws no `{text}`");
+        }
+    }
+
+    #[test]
     fn every_axis_letter_stands_against_its_box_and_the_boxes_share_one_width() {
         // U149, the owner's report: X, Y and Z stood at the far side of the label column, and the
         // transform's boxes were wider than the panel size fields'.
@@ -383,11 +417,14 @@ mod tests {
         let panel = Id::new(2).expect("panel id");
         let (texts, boxes) = drawn(&context, |ui| {
             spacing = ui.spacing().item_spacing.x;
-            PlacementCard::default().show(ui, &mut session, panel, None);
+            let _ = PlacementCard::default().show(ui, &mut session, panel, None);
         });
         // A field paints its fill and its outline, so the same box arrives twice; one box is one row.
         let mut fields: Vec<egui::Rect> = Vec::new();
-        for rect in boxes.into_iter().filter(|rect| (rect.height() - crate::scrub::FIELD_HEIGHT).abs() < 0.5) {
+        for rect in boxes.into_iter().filter(|rect| {
+            (rect.height() - crate::scrub::FIELD_HEIGHT).abs() < 0.5
+                && (rect.width() - crate::scrub::FIELD_WIDTH).abs() < 0.5
+        }) {
             let seen =
                 fields.iter().any(|kept| (kept.min - rect.min).length() < 0.5 && (kept.max - rect.max).length() < 0.5);
             if !seen {

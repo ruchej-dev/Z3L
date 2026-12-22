@@ -104,6 +104,7 @@ thing is made of.
 | `mount` | `Floor`, `Wall` | where the piece stands: on the floor or hung; `None` for anything that is not a product | the object move tool, the product card (0097) |
 | `fill` | `None`, `HeightAndDepth`, `WidthAndDepth`, `WidthAndHeight` | which axis pair a part takes from a free box when it fills a void | the empty-space tool (0097, 0200) |
 | `attach` | `Face`, `Edge`, `Niche`, `Underside`, `Free` | where a fitting clings: a panel face, an edge, a niche's two walls, an underside, or freely; absent is `Free` | the insertion arm (O31) |
+| `contact` | a set of `Floor`, `Wall`, `Ceiling`, `Underside`, `Surface`, `Face`, `Edge`, `Niche` | where an object or fitting stands or clings; an empty set is free; the older `mount` and `attach` surfaces are folded into this set | the move tool and the insertion arm (T22, 0361) |
 
 Rules for the vocabulary:
 
@@ -243,8 +244,11 @@ Follow one object through the lines:
   two 8 mm skins and the rails between them — is what the cutting list expands. The program draws
   one panel, the shop cuts five parts. A recipe is a production mechanism like the hardware model
   that generates machining, not a class: the class only has to say that this is ours to make.
-- **A bent end panel** (`10.16`) is the same story with a curved outline, which the contour already
-  carries.
+- **A bent end panel** (`10.16`) is a straight `Panel` with a validated bend operation
+  (`Panel.bend`, `BentForm`: bent wall L1/L2/A/R/W, symmetry, axis, concavity or chord/sagitta
+  arc) applied to its developed body; the panel keeps its outline, banding, machining, material and
+  order rows, is classed `10.16` while the bend is present, and is counted once by the shop as a
+  made part (U220, ADR 0390).
 - **The worktop** (`20.01`) is linear stock cut to length, measured by the metre, resized on its
   length only; its sink and hob cutouts are `Cutout` operations; it never enters the cutting list.
   A bought postformed slab is the same class, because it is linear stock cut and cut out the same
@@ -341,7 +345,8 @@ scene rather than to a project. The headings are listed here once so the tree is
 `10` `case` — Case / «Корпус» · `20` `boards-trim` — Boards and trim / «Плиты и погонаж» ·
 `30` `surfaces` — Surfaces / «Поверхности» · `40` `lying` — Lying / «Места для лежания» ·
 `50` `fittings` — Fittings / «Фурнитура» · `60` `appliances` — Appliances / «Бытовая техника» ·
-`70` `general` — General / «Общее» · `80` `seating` — Seating / «Места для сидения».
+`70` `general` — General / «Общее» · `80` `seating` — Seating / «Места для сидения» ·
+`85` `interior` — Interior / «Интерьер».
 
 ### 7.1 Case — `10`
 
@@ -579,6 +584,81 @@ tools, because a part earns its row when a report must name it and a tool exists
 A chair and a stool have the same rules and different report lines, so both exist; a dining chair, an
 office chair and a kitchen chair are one class with aliases.
 
+### 7.9 Interior — `85`
+
+The family of the interior props and fixtures a scene places around the furniture: a pendant over a
+table or under a cabinet, a faucet on a worktop, a vase, a plant, a fruit bowl and a stack of books.
+They are bought whole and counted, never nested and never resized, and their class names the contact
+surface they may stand on together with the host classes that may carry them. A chair, stool, table,
+sink, extractor and handle reuse their existing rows in `30`, `50`, `60` and `80`.
+
+| Code | English / Russian | slug | level | supply | measure | nesting | extent | ops | host | opening | mount | fill | attach | contact |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `85.01` | Pendant / «Подвес» | `pendant` | component | piece | count | never | none | — | `10.11`, `10.01` | — | — | — | `free` | `ceiling underside` |
+| `85.02` | Faucet / «Смеситель» | `faucet` | component | piece | count | never | none | — | `20.01` | — | — | — | `free` | `surface` |
+| `85.03` | Vase / «Ваза» | `vase` | component | piece | count | never | none | — | `20.01`, `10.11`, `30.01` | — | — | — | `free` | `floor surface` |
+| `85.04` | Plant / «Растение» | `plant` | component | piece | count | never | none | — | `20.01`, `10.11`, `30.01` | — | — | — | `free` | `floor surface` |
+| `85.05` | Fruit bowl / «Фруктовница» | `fruit-bowl` | component | piece | count | never | none | — | `30.01`, `20.01` | — | — | — | `free` | `surface` |
+| `85.06` | Books / «Книги» | `books` | component | piece | count | never | none | — | `10.11`, `30.01`, `20.01` | — | — | — | `free` | `surface` |
+
+The pendant hangs from the ceiling plane or from a permitted panel underside (`10.11` or the
+underside of a cabinet `10.01`); a floor, ceiling, underside or tabletop contact keeps the object in
+that horizontal plane when the move tool drags it, while a wall, face, edge or niche contact leaves
+all three axes free. The insertion arm reads the same contact set and host list, so a faucet is
+accepted only on a worktop and a handle only on a facade face.
+
+A body or a part document may carry a set of `ContactPlane` records in the `contact.planes`
+property (H3, U215, ADR 0383): each plane has a stable `ContactPlaneId`, a local `origin`, an outward
+unit `normal`, a right-handed tangent frame `(u, v)` (`v = normal × u`), an optional support outline,
+an optional cutline contour and an optional `primary` flag. The commands `node.contact_plane.add`,
+`.set`, `.remove` and `.primary` edit one plane each in one revision and one undo entry;
+`node.contact_plane.clear` removes the whole set. A part document root may carry the set, and
+extracting a selection lifts every selected plane onto the part root.
+
+Attaching (`node.contact.place`) names a source plane id on the item and a target plane id on the
+host. A mating pair turns the source normal anti-parallel to the target normal (`n_source ->
+-n_target`): a same-direction pair flips half a turn about the source plane's `u` axis, any other
+pair takes the shortest arc; the source origin coincides the target origin plus an optional slide
+along the target `u`/`v` axes, and an optional spin turns the body about its mated normal. The host's
+class must pass the row's `host` prefixes, and the host may not be the item or inside its subtree.
+The binding in `contact.host` records the host node, the source plane id, the target plane id, the
+host-local face normal, the face offset, the 2D contact coordinates and the item rotation in the
+host frame. A bound item may slide on that face plane or turn about its normal but never lift off
+it; moving the host re-derives every bound item's placement in the same revision. Removing the host
+detaches every surviving bound item, and removing a target plane detaches only the items bound to
+that plane while the other planes and bindings of the host stay distinct (U215). Every body and
+plain container card draws the shared `Contact planes` panel (a product frame is an authored
+reserved envelope rather than a body, so its card carries no contact-plane controls, U221): it
+lists the set with `Plane N` labels,
+selects one plane for *Set primary* and *Remove plane*, offers *Add from face* (`node.contact_plane.add`
+with the picked face's outward normal), *Move to…* (`node.contact.place` on the selected source
+plane), *Detach* on a bound target (`node.contact.detach`), and the view-state `Highlight contact
+plane` switch; the ribbon's `furniture.contact` group on the Furniture tab drives the same commands
+and selected plane, *Clear contact plane* writes `node.contact_plane.clear`, and the status bar names
+each armed step (`Click to mate, Tab changes plane, Esc cancels`) while Escape drops an arm with no
+write. The selected body's planes draw as quiet depth-tested geometry and occluded planes are named
+in the status bar (U216, ADR 0384). The insertion arm reads the asset's
+plane set from its part document, hangs the item by its primary plane and writes the binding with
+the instance. A bound item dragged by the translate tool slides in its host face plane and jumps to
+another opposing allowed target face under the pointer (one `node.contact.place`, one undo); an
+unbound item that carries a contact plane lands the same way when carried onto an opposing allowed
+host face, with the host face highlighted live while the pointer is on it; an item moved away from a
+valid face keeps a plain placement move. A bound item refuses a lift with the `OffPlane` sentence,
+and in the object rotate tool turns only about its host face normal (any other ring is held at zero)
+while the host face is highlighted. Deleting a host detaches its surviving bound items in the same
+revision keeping their placement (H5, U214, ADR 0369, ADR 0378). Scene schema 60 carries the plane
+set; the singular `contact.plane` property and its loader are gone (ADR 0096).
+
+A contact plane's `cutline` is a closed contour in the plane's 2D `(u, v)` coordinates (origin at
+`origin`, axes the stored tangent frame). While the item is mounted on a panel's large face, the cutline
+derives an ordinary through cutout on that host panel and the item stores the `contact.cutout` link
+(`DerivedCutout { host, machining }`); the cutout follows a slide or turn, moves on a rehost and is
+removed by detach, each in the same undo entry (H4, ADR 0365); the cutout is derived against the
+named target plane and follows its removal (U215). A cutline on a non-panel host or a
+non-large face is refused by name. The panel's Machining section also exposes the manual *Cut by
+contour* tool and `panel.cutout.cut` command for a closed contour drawn on a panel face, which
+writes one ordinary cutout record.
+
 ## 8. Assignment and lifecycle
 
 - `class` is a reserved system property of every node. The inspector assigns it from the registry
@@ -648,7 +728,8 @@ table, not from our digits.
 - Whether an object may carry more than one class (hardware that is also a fitting family) is still
   open; a second class would need a rule for which one an algorithm reads.
 - `host` is written as a code prefix, so `10.2` means every facade and `10.01` every cabinet form.
-  The mounting gate (T4) decides by prefix (`ClassCode::is_hosted_in`): a hinge sits on any facade
+  The mounting gate (T4) decides by prefix (`ClassCode::is_hosted_in`), on class assignment, on
+  `node.reparent` and when a container is flattened or converted: a hinge sits on any facade
   and a runner under any drawer box, and a row that must not accept a sibling narrows its prefix
   (`10.30` is the made drawer box alone) rather than gaining a second field. A prefix has proven
   enough; no rule needs an exact class yet.

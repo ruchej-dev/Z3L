@@ -82,6 +82,9 @@ pub enum DrawIntent {
     /// grips edit the envelope, where a drawn profile is swept on Z (ADR 0138). Nothing is written
     /// before the pull's one `product.create`.
     ProductBox,
+    /// One cutout cut into the panel with this id: the closed ring drawn on its face becomes one
+    /// `panel.cutout.cut` record (H4, ADR 0365). The drawing is view state until that commit.
+    Cutout(Id),
 }
 
 /// The tool a drawing draft is building with.
@@ -377,6 +380,20 @@ impl DrawDraft {
     /// the user meant the segment to go, not necessarily where a rounded arc actually put its end.
     pub fn points(&self) -> &[[Length; 2]] {
         &self.points
+    }
+
+    /// The step sentence the status bar prints while this draft is open (U224): which point the
+    /// next click names, how many remain, and how to cancel.
+    pub fn step_hint(&self, lang: crate::Lang) -> String {
+        let name = self.tool.label().text(lang);
+        if let Some(need) = self.tool.points() {
+            let next = self.points.len().saturating_add(1).min(need).to_string();
+            let need = need.to_string();
+            Message::DrawStepFixed.with(lang, [next.as_str(), need.as_str(), name])
+        } else {
+            let placed = self.points.len().to_string();
+            Message::DrawStepPolyline.with(lang, [name, placed.as_str()])
+        }
     }
 
     /// The stored end of the last segment: where the next one starts.

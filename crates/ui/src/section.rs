@@ -19,7 +19,11 @@ pub(crate) fn section<R>(
     default_open: bool,
     body: impl FnOnce(&mut Ui) -> R,
 ) -> Option<R> {
-    CollapsingHeader::new(title.into().strong()).id_salt(key).default_open(default_open).show(ui, body).body_returned
+    CollapsingHeader::new(title.into().strong())
+        .id_salt(key)
+        .default_open(default_open)
+        .show_unindented(ui, body)
+        .body_returned
 }
 
 /// Test support: a section starts folded (U143), so a test that reads a body presses its disclosure

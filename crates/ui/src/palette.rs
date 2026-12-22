@@ -7,20 +7,27 @@
 //! state owned by the shell, never document data.
 
 use egui::{Align, Context, Id, Key, Layout, Modifiers, RichText, Sense, TextEdit, Ui, Vec2};
+use engine::NODE_ARRAY_CREATE_ID;
 use engine::OBJECT_PLINTH_CREATE_ID;
 use engine::node_cmds::{
     NODE_COMPONENT_CONVERT_TO_GROUP_ID, NODE_DELETE_ID, NODE_DELETE_MANY_ID, NODE_DUPLICATE_ID, NODE_GROUP_ID,
     NODE_MATERIAL_SET_ID, NODE_NAME_AUTO_ID, NODE_PIVOT_CENTER_ID, NODE_RENAME_ID, NODE_UNGROUP_ID,
 };
-use engine::panel_cmds::{BUILD_SET_ID as PANEL_BUILD_SET_ID, CREATE_ID as PANEL_CREATE_ID};
+use engine::panel_cmds::{
+    BEND_CLEAR_ID as PANEL_BEND_CLEAR_ID, BEND_SET_ID as PANEL_BEND_SET_ID, BUILD_SET_ID as PANEL_BUILD_SET_ID,
+    CREATE_ID as PANEL_CREATE_ID,
+};
 use engine::profile_cmds::OBJECT_PROFILE_CREATE_ID;
 use engine::scene_cmds::{CAMERA_CREATE_ID, LIGHT_CREATE_ID, SCENE_ACTIVE_CAMERA_SET_ID};
 use engine::{
-    AssemblyCreate, CameraCreate, CommandOutcome, CommandRegistry, CommandSpec, LightCreate,
+    AssemblyCreate, CameraCreate, CommandOutcome, CommandRegistry, CommandSpec, LightCreate, NodeArrayCreate,
     NodeComponentConvertToGroup, NodeDelete, NodeDeleteMany, NodeDuplicate, NodeGroup, NodeNameAuto, NodePivotCenter,
     NodeUngroup, PanelCreate, SceneActiveCameraSet, Session,
 };
-use engine::{OBJECT_SWEEP_FROM_PATHS_ID, ObjectSweepFromPaths, is_sweep_profile, is_sweep_trajectory};
+use engine::{
+    OBJECT_LOFT_FROM_PATHS_ID, OBJECT_SWEEP_FROM_PATHS_ID, ObjectLoftFromPaths, ObjectSweepFromPaths, is_loft_section,
+    is_sweep_profile, is_sweep_trajectory,
+};
 use model::{CameraProjection, Id as NodeId, LightKind, LightSize, Placement};
 use serde_json::Value;
 use text::{Counted, Lang, Message};
@@ -461,6 +468,11 @@ fn params_for(id: &str, session: &Session, context: &PaletteContext, lang: Lang)
             let node = context.primary(lang)?;
             json(&NodeDuplicate { node })
         }
+        NODE_ARRAY_CREATE_ID => {
+            let node = context.primary(lang)?;
+            let (counts, spacing) = session.project().default_array(node).map_err(|error| error.to_string())?;
+            json(&NodeArrayCreate { node, counts, spacing, mode: model::ArrayMode::Copies })
+        }
         NODE_RENAME_ID => {
             context.primary(lang)?;
             Err(Message::PaletteNeedsNewName.text(lang).to_owned())
@@ -512,12 +524,10 @@ fn params_for(id: &str, session: &Session, context: &PaletteContext, lang: Lang)
             json(&SceneActiveCameraSet { camera: Some(camera) })
         }
         PANEL_CREATE_ID => {
-            let material = session
-                .catalogue()
-                .boards()
-                .next()
-                .ok_or_else(|| Message::PaletteAddPanelMaterial.text(lang).to_owned())?
-                .id;
+            let material =
+                session.default_panel_board().ok_or_else(|| Message::PaletteAddPanelMaterial.text(lang).to_owned())?.id;
+            let edge_band = session.default_panel_edge().map(|edge| edge.id);
+            let finish = session.default_panel_finish();
             json(&PanelCreate {
                 parent: create_parent(session, context),
                 name: Message::ToolPanel.text(lang).to_owned(),
@@ -529,6 +539,9 @@ fn params_for(id: &str, session: &Session, context: &PaletteContext, lang: Lang)
                 outline: None,
                 bevels: Vec::new(),
                 trims: model::PanelTrims::ZERO,
+                bend: None,
+                edge_band,
+                finish,
             })
         }
         engine::node_cmds::ASSEMBLY_CREATE_ID => json(&AssemblyCreate {
@@ -543,19 +556,48 @@ fn params_for(id: &str, session: &Session, context: &PaletteContext, lang: Lang)
             projection: CameraProjection::DEFAULT,
             look_at: None,
         }),
+        PANEL_BEND_SET_ID => {
+            let panel = context.primary(lang)?;
+            let board =
+                session.project().panel(panel).ok_or_else(|| Message::PaletteNeedsSelection.text(lang).to_owned())?;
+            let form = model::BentForm::fitted(model::BendKind::Arc, board.nominal_size(), model::BendAxis::Y, false)
+                .map_err(|error| error.to_string())?;
+            json(&engine::panel_cmds::PanelBendSet { panel, form })
+        }
+        PANEL_BEND_CLEAR_ID => {
+            let panel = context.primary(lang)?;
+            if session.project().panel(panel).is_none() {
+                return Err(Message::PaletteNeedsSelection.text(lang).to_owned());
+            }
+            json(&engine::panel_cmds::PanelBendClear { panel })
+        }
         OBJECT_PROFILE_CREATE_ID => crate::editor::default_profile_create(
             create_parent(session, context),
             Message::ToolProfile.text(lang).to_owned(),
         )
         .and_then(|params| json(&params)),
         OBJECT_PLINTH_CREATE_ID => {
-            let material = session.catalogue().boards().next().map(|board| board.id);
+            let material = session.default_panel_board().map(|board| board.id);
             crate::editor::default_plinth_create(
                 create_parent(session, context),
                 Message::ToolPlinth.text(lang).to_owned(),
                 material,
             )
             .and_then(|params| json(&params))
+        }
+        OBJECT_LOFT_FROM_PATHS_ID => {
+            let project = session.project();
+            let sections: Vec<_> =
+                context.selection.iter().copied().filter(|id| is_loft_section(project, *id)).collect();
+            if sections.len() < model::MIN_LOFT_SECTIONS {
+                Err(Message::LoftNeedsSections.text(lang).to_owned())
+            } else {
+                json(&ObjectLoftFromPaths {
+                    sections,
+                    name: Message::ToolLoft.text(lang).to_owned(),
+                    ends: model::SweepEnds::NONE,
+                })
+            }
         }
         OBJECT_SWEEP_FROM_PATHS_ID => {
             let project = session.project();
@@ -644,6 +686,27 @@ mod tests {
         let root = session.project().root().id();
         let shelf = NodeId::new(2).expect("the sample shelf id");
         (session, PaletteContext::new(vec![shelf], root), shelf)
+    }
+
+    #[test]
+    fn the_bend_row_applies_a_bend_to_the_selected_panel_in_one_undo() {
+        let (mut session, context, shelf) = fixture();
+        let mut palette = Palette::new();
+        palette.open();
+        let revision = session.project().revision();
+        let outcome = palette
+            .activate(&mut session, &context, engine::panel_cmds::BEND_SET_ID)
+            .expect("the palette bends the selected panel");
+        assert!(outcome.created_id().is_none(), "the panel stays the same entity");
+        let panel = session.project().panel(shelf).expect("the panel");
+        let form = panel.bend().expect("the bend operation is stored");
+        assert_eq!(form.nominal_size().expect("size"), panel.nominal_size(), "the fitted bend keeps the size");
+        assert_eq!(session.project().revision(), revision.checked_next().expect("one revision"));
+        assert_eq!(session.project().class(shelf).and_then(|class| class.slug()), Some("bent-panel"));
+        session.undo().expect("one undo removes the bend");
+        let panel = session.project().panel(shelf).expect("the panel");
+        assert!(panel.bend().is_none());
+        assert_eq!(panel.nominal_size(), testkit::sample_panel_nominal_size());
     }
 
     #[test]

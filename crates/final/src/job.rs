@@ -26,7 +26,7 @@ use geom::DVec3;
 use scene::{Camera, SceneFrame};
 
 use crate::gpu::{Progress, Snapshot, Snapshots, Tracer, Watch};
-use crate::image::Image;
+use crate::image::{Aov, Image};
 use crate::{FinalError, Request};
 
 /// The caller's stable identity for each light the frame carries (Y27).
@@ -92,8 +92,20 @@ pub struct Settings {
     photon_resolution: u32,
     /// Whether the run keeps one radiance channel per scene light (Y27); off by default.
     light_mix: bool,
+    /// Whether direct light reuses weighted reservoirs across neighbour pixels (Y29); off by default.
+    reservoir: bool,
+    /// How many fresh light candidates one reservoir vertex draws per sample (Y29).
+    reservoir_lights: u32,
     /// The loaded HDRI environment map the shell decoded from the document's path (Y32).
     environment_map: Option<scene::EnvironmentMap>,
+    /// Whether the transport samples one wavelength per path and converts through CIE XYZ (Y35).
+    spectral: bool,
+    /// Whether a converged pixel may retire before the requested sample count (Y39); on by default.
+    retire: bool,
+    /// How many à-trous filter levels run (Y40); zero leaves the samples unchanged.
+    denoise_levels: u32,
+    /// The diagnostic channels written beside the finished picture (Y40); empty by default.
+    aovs: Vec<Aov>,
 }
 
 impl Settings {
@@ -122,7 +134,13 @@ impl Settings {
             photon_count: crate::DEFAULT_PHOTON_COUNT,
             photon_resolution: crate::DEFAULT_PHOTON_RESOLUTION,
             light_mix: false,
+            reservoir: false,
+            reservoir_lights: crate::DEFAULT_RESERVOIR_LIGHTS,
             environment_map: None,
+            spectral: false,
+            retire: true,
+            denoise_levels: crate::denoise::LEVELS,
+            aovs: Vec::new(),
         })
     }
 
@@ -288,6 +306,115 @@ impl Settings {
         self.light_mix
     }
 
+    /// The same render reusing weighted light-sample reservoirs across neighbour pixels (Y29).
+    ///
+    /// Off is the path tracer of before byte for byte; on, the primary and the first secondary
+    /// vertex draw fresh light samples and merge their neighbours' reservoirs from the previous
+    /// sample, with the same source-pdf multiple importance weights the old light draws use. The
+    /// switch is off by default and never touches the document.
+    pub fn with_reservoir(mut self, reservoir: bool) -> Self {
+        self.reservoir = reservoir;
+        self
+    }
+
+    /// Whether this render reuses direct-light reservoirs.
+    pub fn reservoir(&self) -> bool {
+        self.reservoir
+    }
+
+    /// The same render in spectral transport mode (Y35): one wavelength per path, converted through
+    /// CIE 1931 XYZ to linear sRGB, with glass absorption and dispersion evaluated at that
+    /// wavelength. Off by default, which keeps the RGB tracer byte for byte.
+    pub fn with_spectral(mut self, spectral: bool) -> Self {
+        self.spectral = spectral;
+        self
+    }
+
+    /// Whether this render samples one wavelength per path.
+    pub fn spectral(&self) -> bool {
+        self.spectral
+    }
+
+    /// The same render with early retirement switched on or off (Y39).
+    ///
+    /// On is the default tracer: a pixel whose error bar falls under the wider retirement bound
+    /// stops taking samples before the request is exhausted. Off is the diagnostic switch — every
+    /// pixel is traced to the full requested sample count even when it already looks converged, so
+    /// an experiment can measure what early retirement cost a picture. It changes no other setting
+    /// and never touches the document.
+    pub fn with_retire(mut self, retire: bool) -> Self {
+        self.retire = retire;
+        self
+    }
+
+    /// Whether a pixel whose error bar converged may stop before the requested sample count.
+    pub fn retires(&self) -> bool {
+        self.retire
+    }
+
+    /// The same render with `levels` à-trous filter levels (Y40), zero to [`crate::denoise::MAX_LEVELS`].
+    ///
+    /// Zero returns the samples' own average unchanged and skips the firefly guard as well as the
+    /// kernel, so a diagnostic picture at zero levels is the raw estimator exactly. A level count
+    /// outside zero to the crate's fixed three is refused by name.
+    pub fn with_denoise_levels(mut self, levels: u32) -> Result<Self, FinalError> {
+        let max = crate::denoise::MAX_LEVELS;
+        if !(0..=max).contains(&levels) {
+            return Err(FinalError::DenoiseLevels { levels, min: 0, max });
+        }
+        self.denoise_levels = levels;
+        Ok(self)
+    }
+
+    /// How many à-trous filter levels this render runs.
+    pub fn denoise_levels(&self) -> u32 {
+        self.denoise_levels
+    }
+
+    /// The same render with diagnostic linear AOV pictures beside the finished image (Y40).
+    ///
+    /// A repeated channel is kept once in first-seen order. The pictures are data the caller writes;
+    /// they are not a document type and not an interface surface.
+    pub fn with_aovs(mut self, aovs: impl IntoIterator<Item = Aov>) -> Self {
+        for aov in aovs {
+            if !self.aovs.contains(&aov) {
+                self.aovs.push(aov);
+            }
+        }
+        self
+    }
+
+    /// The same render with one diagnostic linear AOV picture beside the finished image (Y40).
+    pub fn with_aov(self, aov: Aov) -> Self {
+        self.with_aovs([aov])
+    }
+
+    /// The diagnostic channels this render keeps, in first-seen order.
+    pub fn aovs(&self) -> &[Aov] {
+        &self.aovs
+    }
+
+    /// The same render with `lights` fresh light candidates drawn per reservoir vertex per sample.
+    ///
+    /// A number outside [`crate::MIN_RESERVOIR_LIGHTS`] to [`crate::MAX_RESERVOIR_LIGHTS`] is
+    /// refused by name: a hostile count could cost one shadow ray per candidate per vertex.
+    pub fn with_reservoir_lights(mut self, lights: u32) -> Result<Self, FinalError> {
+        if !(crate::MIN_RESERVOIR_LIGHTS..=crate::MAX_RESERVOIR_LIGHTS).contains(&lights) {
+            return Err(FinalError::ReservoirLights {
+                count: lights,
+                min: crate::MIN_RESERVOIR_LIGHTS,
+                max: crate::MAX_RESERVOIR_LIGHTS,
+            });
+        }
+        self.reservoir_lights = lights;
+        Ok(self)
+    }
+
+    /// How many fresh light candidates one reservoir vertex draws per sample.
+    pub fn reservoir_lights(&self) -> u32 {
+        self.reservoir_lights
+    }
+
     /// The same render with a share of the filter's picture between zero and one (Y23).
     ///
     /// The blend is `raw + (filtered - raw) * strength`, so zero is the samples as they averaged,
@@ -396,20 +523,27 @@ pub struct Input<'a> {
 /// mailbox the run publishes its checkpoints into — a place nobody listens to is a place that
 /// publishes and drops — and the finished image is published into it too, so the picture a surface
 /// keeps is the picture the caller may save.
-pub fn run(
-    tracer: &mut Tracer,
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    input: Input<'_>,
-    settings: &Settings,
-    progress: &Progress,
-    snapshots: &Snapshots,
-) -> Result<Pictures, FinalError> {
-    let request = settings.request;
-    if progress.total() != request.samples() {
-        return Err(FinalError::Progress { total: progress.total(), samples: request.samples() });
+/// Refuses settings that cannot share one run, naming the feature that has no channel for the other.
+fn check_combinations(settings: &Settings) -> Result<(), FinalError> {
+    if settings.reservoir && settings.light_mix {
+        return Err(FinalError::ReservoirIncompatible { feature: "a light mix" });
     }
-    let Input { frame, camera, revision, light_ids } = input;
+    if settings.spectral {
+        let refused = if settings.photon_map {
+            Some("the photon map")
+        } else if settings.light_mix {
+            Some("a light mix")
+        } else if settings.reservoir {
+            Some("a direct-light reservoir")
+        } else if settings.neural && settings.denoise {
+            Some("the learned denoiser")
+        } else {
+            None
+        };
+        if let Some(feature) = refused {
+            return Err(FinalError::SpectralIncompatible { feature });
+        }
+    }
     if settings.light_mix {
         let refused = if settings.photon_map {
             Some("the photon map")
@@ -424,6 +558,24 @@ pub fn run(
             return Err(FinalError::LightMixIncompatible { feature });
         }
     }
+    Ok(())
+}
+
+pub fn run(
+    tracer: &mut Tracer,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    input: Input<'_>,
+    settings: &Settings,
+    progress: &Progress,
+    snapshots: &Snapshots,
+) -> Result<Pictures, FinalError> {
+    let request = settings.request;
+    if progress.total() != request.samples() {
+        return Err(FinalError::Progress { total: progress.total(), samples: request.samples() });
+    }
+    let Input { frame, camera, revision, light_ids } = input;
+    check_combinations(settings)?;
     tracer.prepare(device, frame, revision)?;
     // The frame's lights are the scene's; the studio is this render's, so it is written over the
     // frame's own value on the copy the tracer reads and never into the frame a viewport shares.
@@ -436,7 +588,7 @@ pub fn run(
         }
         lighting.environment = [0.0; 3];
     }
-    let neural = settings.neural && settings.denoise;
+    let neural = settings.neural && settings.denoise && settings.denoise_levels > 0;
     let budget = if settings.time_budget > 0.0 { Some(Duration::from_secs_f32(settings.time_budget)) } else { None };
     let accumulation = tracer.render(
         device,
@@ -450,6 +602,7 @@ pub fn run(
             neural,
             keep_frames: false,
             budget,
+            min_samples: crate::denoise::MIN_SAMPLES,
             bounces: settings.bounces,
             sample_clamp: settings.effective_sample_clamp(),
             photon_map: settings.photon_map,
@@ -457,6 +610,14 @@ pub fn run(
             photon_resolution: settings.photon_resolution,
             environment_map: settings.environment_map(),
             light_mix: settings.light_mix,
+            reservoir: settings.reservoir,
+            reservoir_lights: settings.reservoir_lights,
+            spectral: settings.spectral,
+            retire: settings.retire,
+            // The filter's levels are the filter's work: with the filter off the samples are the
+            // picture (`Pictures::finished` returns raw), so skip its host passes entirely (Y43).
+            denoise_levels: if settings.denoise { settings.denoise_levels } else { 0 },
+            aovs: settings.aovs(),
             light_ids,
         },
     )?;
@@ -467,6 +628,7 @@ pub fn run(
     // Denoise or moving its strength re-blends the kept picture without tracing a sample again (Y23).
     let taken = accumulation.samples_taken();
     let mix = accumulation.mix().cloned();
+    let aovs = accumulation.aovs().to_vec();
     let raw = accumulation.raw_image()?;
     let filtered = accumulation.into_image()?;
     let kept_mix = mix.map(|mix| KeptMix {
@@ -478,7 +640,7 @@ pub fn run(
         total_raw: raw.clone(),
         total_filtered: filtered.clone(),
     });
-    let pictures = Pictures { raw, filtered, samples_taken: taken, mix: kept_mix.map(Arc::new), crop: None };
+    let pictures = Pictures { raw, filtered, samples_taken: taken, mix: kept_mix.map(Arc::new), crop: None, aovs };
     let image = pictures.finished(settings)?;
     // The finished picture is published as the run's last checkpoint: a surface that keeps the
     // newest snapshot keeps the image the caller is handed, not a picture beside it (Y6).
@@ -502,6 +664,8 @@ pub struct Pictures {
     /// The sub-rectangle of the traced window these pictures output, when a crop or region was
     /// rendered (Y28); every recombination crops its result to the same rectangle.
     crop: Option<[u32; 4]>,
+    /// The diagnostic linear AOV pictures kept beside this render (Y40).
+    aovs: Vec<(Aov, Image)>,
 }
 
 /// The per-light linear pictures of one mixed run, kept so the shell can recombine and re-filter
@@ -535,7 +699,7 @@ impl Pictures {
                 other_height: filtered.height(),
             });
         }
-        Ok(Self { raw, filtered, samples_taken, mix: None, crop: None })
+        Ok(Self { raw, filtered, samples_taken, mix: None, crop: None, aovs: Vec::new() })
     }
 
     /// The same pictures cut to the rectangle `(x, y, width, height)` of the traced window (Y28).
@@ -553,12 +717,17 @@ impl Pictures {
         if !fits {
             return Err(FinalError::CropOutsideImage { x, y, width, height, image_width, image_height });
         }
+        let mut aovs = Vec::with_capacity(self.aovs.len());
+        for (aov, image) in &self.aovs {
+            aovs.push((*aov, image.crop(x, y, width, height)?));
+        }
         Ok(Self {
             raw: self.raw.crop(x, y, width, height)?,
             filtered: self.filtered.crop(x, y, width, height)?,
             samples_taken: self.samples_taken,
             mix: self.mix.clone(),
             crop: Some([x, y, width, height]),
+            aovs,
         })
     }
 
@@ -614,6 +783,7 @@ impl Pictures {
                 samples_taken: self.samples_taken,
                 mix: Some(Arc::clone(kept)),
                 crop: self.crop,
+                aovs: self.aovs.clone(),
             });
         }
         let width = self.raw.width();
@@ -657,7 +827,18 @@ impl Pictures {
             samples_taken: self.samples_taken,
             mix: Some(Arc::clone(kept)),
             crop: self.crop,
+            aovs: self.aovs.clone(),
         })
+    }
+
+    /// The diagnostic linear AOV pictures of this render, in first-seen channel order (Y40).
+    pub fn aovs(&self) -> &[(Aov, Image)] {
+        &self.aovs
+    }
+
+    /// One diagnostic linear AOV picture, or `None` when this render did not keep that channel.
+    pub fn aov(&self, aov: Aov) -> Option<&Image> {
+        self.aovs.iter().find(|(kept, _)| *kept == aov).map(|(_, image)| image)
     }
 
     /// How many samples the run took: the request's count, or fewer when the time budget ended it.
@@ -798,6 +979,17 @@ mod tests {
     }
 
     #[test]
+    fn early_retirement_is_on_by_default_and_its_switch_turns_it_off() {
+        let request = Request::new(64, 64, 1).expect("a small request");
+        let defaults = Settings::default_for(request).expect("a setting");
+        assert!(defaults.retires(), "a pixel may retire early by default (Y39)");
+        let full = defaults.clone().with_retire(false);
+        assert!(!full.retires(), "the switch traces every pixel to the requested count");
+        assert_eq!(full.exposure(), defaults.exposure(), "and touches no other setting");
+        assert!(full.with_retire(true).retires(), "and switches back on");
+    }
+
+    #[test]
     fn the_learned_pass_is_an_option_that_starts_off() {
         let request = Request::new(64, 64, 1).expect("a small request");
         let defaults = Settings::default_for(request).expect("a setting");
@@ -856,6 +1048,27 @@ mod tests {
     }
 
     #[test]
+    fn a_reservoir_is_off_by_default_and_its_light_count_is_bounded() {
+        let request = Request::new(64, 64, 1).expect("a small request");
+        let defaults = Settings::default_for(request).expect("a setting");
+        assert!(!defaults.reservoir(), "the reservoir starts off");
+        assert_eq!(defaults.reservoir_lights(), crate::DEFAULT_RESERVOIR_LIGHTS);
+        let on = defaults.clone().with_reservoir(true);
+        assert!(on.reservoir(), "the switch turns it on");
+        assert_eq!(on.exposure(), defaults.exposure(), "and touches no other setting");
+        for good in [crate::MIN_RESERVOIR_LIGHTS, crate::MAX_RESERVOIR_LIGHTS] {
+            assert_eq!(on.clone().with_reservoir_lights(good).expect("an in-range count").reservoir_lights(), good);
+        }
+        for hostile in [0, crate::MIN_RESERVOIR_LIGHTS - 1, crate::MAX_RESERVOIR_LIGHTS + 1, u32::MAX] {
+            let error = on.clone().with_reservoir_lights(hostile).expect_err("a count out of range is refused");
+            assert!(matches!(error, FinalError::ReservoirLights { .. }), "{hostile} was accepted");
+            assert!(error.to_string().contains("light"), "the sentence names the field: {error}");
+        }
+        let memory = FinalError::ReservoirMemory { bytes: 2_000_000_000, max: crate::MAX_RESERVOIR_BYTES };
+        assert!(memory.to_string().contains("reservoir"), "the memory refusal names the reservoir: {memory}");
+    }
+
+    #[test]
     fn a_progress_counter_from_another_request_is_refused_before_a_sample_is_traced() {
         // The refusal is checked first, so this test needs no device: the mismatch is a sentence
         // about the two counts, not a render that shows the wrong percentage.
@@ -863,5 +1076,58 @@ mod tests {
         assert!(refusal(4).to_string().contains('4'), "the sentence names the counter");
         assert!(refusal(4).to_string().contains('8'), "and the request");
         assert!(!refusal(4).is_cancelled());
+    }
+
+    #[test]
+    fn spectral_mode_is_off_by_default_and_refused_beside_switches_it_cannot_carry() {
+        let request = Request::new(32, 32, 1).expect("a small request");
+        let defaults = Settings::default_for(request).expect("defaults");
+        assert!(!defaults.spectral(), "the RGB tracer is the default");
+        let spectral = defaults.clone().with_spectral(true);
+        assert!(spectral.spectral());
+        check_combinations(&spectral).expect("spectral alone is legal");
+
+        let photons = defaults.clone().with_spectral(true).with_photon_map(true);
+        let error = check_combinations(&photons).expect_err("the photon map has no wavelength");
+        assert!(matches!(error, FinalError::SpectralIncompatible { .. }), "{error}");
+        assert!(error.to_string().contains("spectral") && error.to_string().contains("photon"), "{error}");
+
+        let mix = defaults.clone().with_spectral(true).with_light_mix(true);
+        let error = check_combinations(&mix).expect_err("the light mix has no wavelength");
+        assert!(error.to_string().contains("light mix"), "{error}");
+
+        let reservoir = defaults.clone().with_spectral(true).with_reservoir(true);
+        let error = check_combinations(&reservoir).expect_err("the reservoir has no wavelength");
+        assert!(error.to_string().contains("reservoir"), "{error}");
+
+        let neural = defaults.clone().with_spectral(true).with_neural_denoise();
+        let error = check_combinations(&neural).expect_err("the learned denoiser has no wavelength");
+        assert!(error.to_string().contains("learned denoiser"), "{error}");
+
+        let timed = spectral.clone().with_time_budget(2.0).expect("a budget");
+        check_combinations(&timed).expect("a budget still carries a spectral path");
+    }
+    #[test]
+    fn denoise_levels_are_bounded_and_aovs_keep_their_first_order_without_duplicates() {
+        let request = Request::new(64, 64, 1).expect("a small request");
+        let defaults = Settings::default_for(request).expect("a setting");
+        assert_eq!(defaults.denoise_levels(), crate::denoise::LEVELS);
+        assert_eq!(defaults.denoise_levels(), 2, "two levels is the measured default (Y41)");
+        assert!(defaults.aovs().is_empty(), "no diagnostic picture is kept by default");
+        for levels in 0..=crate::denoise::MAX_LEVELS {
+            let settings = defaults.clone().with_denoise_levels(levels).expect("an in-range level count");
+            assert_eq!(settings.denoise_levels(), levels);
+            assert_eq!(settings.request(), request, "the level count touches no other setting");
+        }
+        for hostile in [crate::denoise::MAX_LEVELS + 1, u32::MAX] {
+            let error = defaults.clone().with_denoise_levels(hostile).expect_err("a level count past three is refused");
+            assert!(matches!(error, FinalError::DenoiseLevels { levels, max: 3, .. } if levels == hostile), "{error}");
+            assert!(error.to_string().contains("denoise levels"), "{error}");
+        }
+        let settings = defaults
+            .clone()
+            .with_aovs([crate::Aov::Direct, crate::Aov::Raw, crate::Aov::Direct])
+            .with_aov(crate::Aov::Visibility);
+        assert_eq!(settings.aovs(), &[crate::Aov::Direct, crate::Aov::Raw, crate::Aov::Visibility]);
     }
 }

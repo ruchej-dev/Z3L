@@ -115,6 +115,9 @@ pub enum ToolKind {
     /// pointer, its angle is edited on the tool card and Enter or a click commits it in one undo
     /// entry (F1, ADR 0353).
     Sweep,
+    /// Arms the loft mode: closed section drawings are collected in click order and Enter or ✓
+    /// commits one lofted body in one undo entry (F2, ADR 0360).
+    Loft,
     /// Creates one automatic plinth across every floor-standing product's facade lower edges: a
     /// 100 mm panel plinth, or the profile kind chosen on the card (N43, ADR 0355).
     Plinth,
@@ -139,6 +142,20 @@ pub enum ToolKind {
         /// Whether the press applies the machining; `false` removes it.
         apply: bool,
     },
+    /// Arms the contact-plane pick on the selected node (U214): the next click on the object's own
+    /// surface writes its local contact point and outward normal through `node.contact_plane.set`.
+    ContactPlane,
+    /// Arms the host-face pick on the selected node (U214): the next click on an opposing allowed
+    /// host face attaches the item through `node.contact.place` in one undo entry.
+    ContactPlace,
+    /// Clears the selected node's contact plane through `node.contact_plane.clear` (U214).
+    ContactClear,
+    /// Detaches the selected node from its contact host through `node.contact.detach` (U214).
+    ContactDetach,
+    /// Arms the explicit mate sequence: pick a source plane, then a target plane (U217).
+    ContactMate,
+    /// Arms the standalone array tool on the selected source or existing array controller (U222).
+    Array,
 }
 
 /// One input method of a tool: what U67 draws as the tool's list.
@@ -758,7 +775,7 @@ const SKETCH: [GroupSpec; 7] = [
     },
 ];
 
-const MODEL: [GroupSpec; 5] = [
+const MODEL: [GroupSpec; 6] = [
     GroupSpec {
         id: "model.primitives",
         label: Message::GroupPrimitives,
@@ -886,7 +903,14 @@ const MODEL: [GroupSpec; 5] = [
                 variants: EXTRUDE_AREA,
             },
             planned("model.create.revolve", Message::ToolRevolve),
-            planned("model.create.loft", Message::ToolLoft),
+            ToolSpec {
+                id: "model.create.loft",
+                label: Message::ToolLoft,
+                icon: Some(icons::bodies::LOFT),
+                run: Some(ToolKind::Loft),
+                method: None,
+                variants: &[],
+            },
             ToolSpec {
                 id: "model.create.sweep",
                 label: Message::ToolSweep,
@@ -948,9 +972,21 @@ const MODEL: [GroupSpec; 5] = [
             planned("model.bodies.mirror", Message::ToolMirror),
         ],
     },
+    GroupSpec {
+        id: "model.arrays",
+        label: Message::GroupArrays,
+        tools: &[ToolSpec {
+            id: "model.arrays.array",
+            label: Message::ToolArray,
+            icon: Some(icons::bodies::ARRAY),
+            run: Some(ToolKind::Array),
+            method: None,
+            variants: &[],
+        }],
+    },
 ];
 
-const FURNITURE: [GroupSpec; 6] = [
+const FURNITURE: [GroupSpec; 7] = [
     GroupSpec {
         id: "furniture.product",
         label: Message::GroupProduct,
@@ -994,6 +1030,16 @@ const FURNITURE: [GroupSpec; 6] = [
                 run: Some(ToolKind::Fill),
                 method: Some(Message::PanelMethodFillNiche),
                 variants: PANEL_RECTANGLE,
+            },
+            // A bent panel is built by ends: four snapped points fix the two ends and the bulge,
+            // and the bend itself edits on the panel card like any other panel operation (U220).
+            ToolSpec {
+                id: "furniture.panels.bent",
+                label: Message::ToolBentPanel,
+                icon: Some(icons::scene::BENT),
+                run: Some(ToolKind::PanelPoints(PanelPoints::Bent)),
+                method: Some(Message::PanelPointsBent),
+                variants: &[],
             },
             // The panel is drawn, not typed: a board outside a niche has no section to fill, so its
             // outline comes from the pointer and the close cuts it (ADR 0114).
@@ -1068,6 +1114,55 @@ const FURNITURE: [GroupSpec; 6] = [
             planned("furniture.machining.groove", Message::ToolGroove),
             planned("furniture.machining.edgeband", Message::ToolEdgeband),
             planned("furniture.machining.hinge-hole", Message::ToolHingeHole),
+        ],
+    },
+    GroupSpec {
+        id: "furniture.contact",
+        label: Message::GroupContact,
+        tools: &[
+            // Authoring a contact surface is an external tool rather than an inspector section
+            // (U214): the plane pick names the asset's own face, the place cell names an opposing
+            // host face, and clearing or detaching are the two ways off the contact.
+            ToolSpec {
+                id: "furniture.contact.plane",
+                label: Message::CmdSetContactPlane,
+                icon: Some(icons::scene::CONTACT_PLANE),
+                run: Some(ToolKind::ContactPlane),
+                method: None,
+                variants: &[],
+            },
+            ToolSpec {
+                id: "furniture.contact.place",
+                label: Message::CmdPlaceOnContact,
+                icon: Some(icons::scene::CONTACT_PLACE),
+                run: Some(ToolKind::ContactPlace),
+                method: None,
+                variants: &[],
+            },
+            ToolSpec {
+                id: "furniture.contact.mate",
+                label: Message::ToolMateContact,
+                icon: Some(icons::scene::CONTACT_MATE),
+                run: Some(ToolKind::ContactMate),
+                method: None,
+                variants: &[],
+            },
+            ToolSpec {
+                id: "furniture.contact.detach",
+                label: Message::CmdDetachContact,
+                icon: Some(icons::scene::CONTACT_DETACH),
+                run: Some(ToolKind::ContactDetach),
+                method: None,
+                variants: &[],
+            },
+            ToolSpec {
+                id: "furniture.contact.clear",
+                label: Message::CmdClearContactPlane,
+                icon: Some(icons::scene::CONTACT_CLEAR),
+                run: Some(ToolKind::ContactClear),
+                method: None,
+                variants: &[],
+            },
         ],
     },
     GroupSpec {
@@ -1378,6 +1473,22 @@ mod tests {
     }
 
     #[test]
+    fn the_cylinder_cell_and_the_cylinder_command_are_one_word() {
+        // The cylinder cell draws the constructive profile (ADR 0138), and the parameter alias
+        // command carries the cell's own word so command_list finds the same shape the cell prints.
+        let cylinder_cell = every_tool()
+            .into_iter()
+            .find(|(_, tool)| tool.id == "model.primitives.cylinder")
+            .map(|(_, tool)| tool)
+            .expect("the cylinder cell");
+        let command = engine::CommandRegistry::new()
+            .get(engine::object_cmds::OBJECT_CYLINDER_CREATE_ID)
+            .expect("the cylinder command is registered");
+        assert_eq!(command.label(), cylinder_cell.label, "the button and the registry print two words");
+        assert_eq!(cylinder_cell.label.text(text::Lang::En), "Cylinder");
+    }
+
+    #[test]
     fn the_five_tabs_are_the_approved_nouns_in_order() {
         let names = tabs().iter().map(|tab| tab.label.text(text::Lang::En)).collect::<Vec<_>>();
         assert_eq!(names, ["Sketch", "Model", "Furniture", "Scene", "View"]);
@@ -1479,10 +1590,12 @@ mod tests {
         assert_eq!(
             live("model"),
             [
+                "model.arrays.array",
                 "model.booleans.intersect",
                 "model.booleans.subtract",
                 "model.booleans.union",
                 "model.create.extrude",
+                "model.create.loft",
                 "model.create.profile",
                 "model.create.sweep",
                 "model.primitives.cone",
@@ -1496,9 +1609,15 @@ mod tests {
         assert_eq!(
             live("furniture"),
             [
+                "furniture.contact.clear",
+                "furniture.contact.detach",
+                "furniture.contact.mate",
+                "furniture.contact.place",
+                "furniture.contact.plane",
                 "furniture.machining.apply",
                 "furniture.machining.drill",
                 "furniture.machining.remove",
+                "furniture.panels.bent",
                 "furniture.panels.contour",
                 "furniture.panels.panel",
                 "furniture.panels.plinth",
@@ -1742,6 +1861,7 @@ mod tests {
             ToolKind::Extrude,
             ToolKind::Profile,
             ToolKind::Sweep,
+            ToolKind::Loft,
             ToolKind::Plinth,
             ToolKind::AreaPull,
             ToolKind::Product,
@@ -1750,6 +1870,7 @@ mod tests {
             ToolKind::PanelContour,
             ToolKind::PanelPoints(PanelPoints::Three),
             ToolKind::PanelPoints(PanelPoints::Ring),
+            ToolKind::PanelPoints(PanelPoints::Bent),
             ToolKind::Fill,
             ToolKind::Assembly,
             ToolKind::Camera,
@@ -1774,12 +1895,18 @@ mod tests {
             ToolKind::Drilling,
             ToolKind::DrillingMachining { apply: true },
             ToolKind::DrillingMachining { apply: false },
+            ToolKind::ContactPlane,
+            ToolKind::ContactPlace,
+            ToolKind::ContactDetach,
+            ToolKind::ContactClear,
+            ToolKind::ContactMate,
             ToolKind::ContourBoolean(engine::ContourOp::Union),
             ToolKind::ContourBoolean(engine::ContourOp::Subtract),
             ToolKind::ContourBoolean(engine::ContourOp::Intersect),
             ToolKind::BodyBoolean(engine::ContourOp::Union),
             ToolKind::BodyBoolean(engine::ContourOp::Subtract),
             ToolKind::BodyBoolean(engine::ContourOp::Intersect),
+            ToolKind::Array,
             ToolKind::Primitive { kind: PrimitiveKind::Sphere, tool: DrawTool::Sphere },
             ToolKind::Primitive { kind: PrimitiveKind::Sphere, tool: DrawTool::SphereDiameter },
             ToolKind::Primitive { kind: PrimitiveKind::Sphere, tool: DrawTool::SphereThreePoints },
@@ -1836,11 +1963,12 @@ mod tests {
         // Six creation tools, the ruler, the draft pair and the three contour booleans.
         assert_eq!(sketch.columns(), 12);
         // The planned groups draw nothing, so the Model tab is the four primitives, the profile
-        // member, the extrusion, the sweep and the three body booleans (W1, N42, F1).
-        assert_eq!(tab("model").expect("model").columns(), 10);
-        // The Products group's one cell, the Panels group's four live ones (U123, U126, N43) and
-        // the machining group's three: the drill and its two common-panel buttons (K10, U131).
-        assert_eq!(tab("furniture").expect("furniture").columns(), 8);
+        // member, the extrusion, the loft, the sweep, the array tool and the three body booleans
+        // (W1, N42, F1, F2, U222).
+        assert_eq!(tab("model").expect("model").columns(), 12);
+        // The Products group's one cell, the Panels group's five live ones (U123, U126, N43, U218),
+        // the machining group's three (K10, U131) and the contact group's five (U214, U217).
+        assert_eq!(tab("furniture").expect("furniture").columns(), 14);
         assert_eq!(tab("scene").expect("scene").columns(), 3);
         // The View tab's four cells beside the groups are the projection pair and the two display
         // switches: the Snaps group of twelve cells is the second row.

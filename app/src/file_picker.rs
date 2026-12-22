@@ -24,6 +24,13 @@ pub(crate) const PRICE_LIST_EXTENSION: &str = "csv";
 /// The extension a final render is written with.
 pub(crate) const IMAGE_EXTENSION: &str = "png";
 
+/// The extensions a chat image attachment may have: the three formats the multimodal wire accepts
+/// and this build sniffs from their headers (J38).
+pub(crate) const IMAGE_ATTACHMENT_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp"];
+
+/// The extension an HDRI environment map is read from.
+pub(crate) const ENVIRONMENT_EXTENSION: &str = "hdr";
+
 /// The extension a material library archive is saved with.
 pub(crate) const ARCHIVE_EXTENSION: &str = "zip";
 
@@ -38,10 +45,16 @@ pub(crate) enum PickMode {
     Prices,
     /// Write a final render: a PNG, chosen by the render place.
     Image,
+    /// Choose the path the render place's Save section writes to without writing yet (U219).
+    ImagePath,
+    /// Read an HDRI environment map for the render place (U219).
+    Environment,
     /// Write the viewport picture: a PNG the File menu's save row picks.
     ViewportImage,
     /// Read a decor picture for a material: a PNG the library copies beside its file.
     Picture,
+    /// Read an image to attach to a chat message: PNG, JPEG or WebP, kept outside the document (J38).
+    ChatImage,
     /// Read a model a person has: an STL or a binary glTF, imported into the open document.
     Model,
     /// Read a model for the material window's preview swatch; it never enters the document (U203).
@@ -91,8 +104,10 @@ impl Order {
             PickMode::Open => Message::OpenSceneTitle,
             PickMode::Save => Message::SaveSceneAsTitle,
             PickMode::Prices => Message::PriceListTitle,
-            PickMode::Image | PickMode::ViewportImage => Message::SaveImageAsTitle,
+            PickMode::Image | PickMode::ImagePath | PickMode::ViewportImage => Message::SaveImageAsTitle,
+            PickMode::Environment => Message::RenderEnvironmentMapTitle,
             PickMode::Picture => Message::ChoosePictureTitle,
+            PickMode::ChatImage => Message::AssistantAttach,
             PickMode::Model => Message::ImportModelTitle,
             PickMode::CatalogueModel => Message::CatalogueChooseModelFile,
             PickMode::PreviewModel => Message::MaterialPreviewModelTitle,
@@ -111,7 +126,9 @@ impl Order {
     pub(crate) fn filter(&self) -> &'static str {
         match self.mode {
             PickMode::Prices => Message::PriceListFiles,
-            PickMode::Image | PickMode::ViewportImage | PickMode::Picture => Message::ImageFiles,
+            PickMode::Image | PickMode::ImagePath | PickMode::ViewportImage | PickMode::Picture => Message::ImageFiles,
+            PickMode::ChatImage => Message::AssistantAttachmentFiles,
+            PickMode::Environment => Message::RenderEnvironmentMapFiles,
             PickMode::Model | PickMode::PreviewModel => Message::ModelFiles,
             PickMode::Project => Message::ProjectFiles,
             PickMode::Basis => Message::BasisFiles,
@@ -130,7 +147,9 @@ impl Order {
     pub(crate) fn extensions(&self) -> &'static [&'static str] {
         match self.mode {
             PickMode::Prices => &[PRICE_LIST_EXTENSION],
-            PickMode::Image | PickMode::ViewportImage | PickMode::Picture => &[IMAGE_EXTENSION],
+            PickMode::Image | PickMode::ImagePath | PickMode::ViewportImage | PickMode::Picture => &[IMAGE_EXTENSION],
+            PickMode::ChatImage => IMAGE_ATTACHMENT_EXTENSIONS,
+            PickMode::Environment => &[ENVIRONMENT_EXTENSION],
             PickMode::Model | PickMode::PreviewModel => import::EXTENSIONS,
             PickMode::Project => import::k3::EXTENSIONS,
             PickMode::Basis => import::basis::EXTENSIONS,
@@ -303,15 +322,19 @@ fn ask(order: &Order) -> Option<PathBuf> {
         PickMode::Open
         | PickMode::Prices
         | PickMode::Picture
+        | PickMode::ChatImage
         | PickMode::Model
         | PickMode::PreviewModel
         | PickMode::CatalogueModel
         | PickMode::MaterialArchiveImport
         | PickMode::Project
+        | PickMode::Environment
         | PickMode::Basis => pollster::block_on(dialog.pick_file()),
-        PickMode::Save | PickMode::Image | PickMode::ViewportImage | PickMode::MaterialArchiveSave => {
-            pollster::block_on(dialog.save_file())
-        }
+        PickMode::Save
+        | PickMode::Image
+        | PickMode::ImagePath
+        | PickMode::ViewportImage
+        | PickMode::MaterialArchiveSave => pollster::block_on(dialog.save_file()),
         PickMode::CatalogueSet | PickMode::MaterialLibrary | PickMode::MaterialPackageFolder => {
             pollster::block_on(dialog.pick_folder())
         }
@@ -348,6 +371,11 @@ mod tests {
         let set = Order { mode: PickMode::CatalogueSet, ..open_order() };
         assert_eq!(set.title(), Message::CatalogueSetTitle.text(Lang::En));
         assert!(set.extensions().is_empty(), "a folder pick filters no file extension");
+        let chat = Order { mode: PickMode::ChatImage, ..open_order() };
+        assert_eq!(chat.title(), Message::AssistantAttach.text(Lang::En));
+        assert_eq!(chat.filter(), Message::AssistantAttachmentFiles.text(Lang::En));
+        assert_eq!(chat.extensions(), IMAGE_ATTACHMENT_EXTENSIONS);
+        assert_eq!(chat.extensions(), &["png", "jpg", "jpeg", "webp"]);
     }
 
     #[test]

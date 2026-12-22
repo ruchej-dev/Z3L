@@ -74,8 +74,7 @@ impl Project {
             let node_name = self.unique_child_name(parent, name);
             let node = match kind {
                 PlinthKind::Panel { height } => {
-                    let panel = build_plinth_panel(run, id, node_name, *height, panel_material, panel_thickness)?;
-                    Node::Panel(panel)
+                    build_plinth_panel(run, id, node_name, *height, panel_material, panel_thickness)?
                 }
                 PlinthKind::Profile { record } => {
                     let section =
@@ -123,10 +122,12 @@ impl Project {
         let next_revision = self.next_revision()?;
         let node = match kind {
             PlinthKind::Panel { height } => {
-                let mut panel = build_plinth_panel(&run, id, name, *height, panel_material, panel_thickness)?;
-                apply_properties(panel.properties_mut(), &properties);
-                panel.set_render_material(appearance);
-                Node::Panel(panel)
+                let mut node = build_plinth_panel(&run, id, name, *height, panel_material, panel_thickness)?;
+                if let Node::Panel(panel) = &mut node {
+                    apply_properties(panel.properties_mut(), &properties);
+                    panel.set_render_material(appearance);
+                }
+                node
             }
             PlinthKind::Profile { record } => {
                 let section =

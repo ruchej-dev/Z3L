@@ -71,7 +71,7 @@ The `scene.json` entry is the envelope:
   },
   "format": "furniture.scene",
   "format_version": 2,
-  "settings": { "overlay_lap": 14000 }
+  "settings": { "overlay_lap": 14000, "panel": { "board": "1-9", "edge": "1-101", "finish": 4 } }
 }
 ```
 
@@ -79,14 +79,17 @@ The `scene.json` entry is the envelope:
   says so instead of guessing.
 - `format_version` versions the framing: the container, the envelope keys, the document key and the
   top-level layout.
-- `settings` holds the factory's numbers the piece was built with — today the lap an overlay front
-  takes past the opening, in micrometres. They are the *scene's* and not the workspace's: the theme
-  and the language belong to a person, a lap belongs to the furniture, and a command reads it from
-  the scene it writes ([0240](../decisions/0240-a-lap-is-the-boards-own-number.md)). The key is
-  additive: a build that does not know it keeps it in the preserved sections, so `format_version`
-  does not move for it. A file written before the section existed answers the build's default
-  ([`DEFAULT_OVERLAY_LAP`](../../crates/project/src/lib.rs)), which is the gap the workshop's
-  standards file (O2) closes.
+- `settings` holds the factory's numbers the piece was built with: `overlay_lap`, the lap an
+  overlay front takes past the opening in micrometres ([0240](../decisions/0240-a-lap-is-the-boards-own-number.md)),
+  and the optional `panel` factory material defaults `{ board, edge, finish }` a newly created panel
+  takes ([0391](../decisions/0391-panel-factory-defaults-live-in-the-scene-and-fallback-tones-follow-the-node-id.md)).
+  An empty `panel` set is omitted from the file; a scene opened without the section answers unset
+  defaults. They are the *scene's* and not the workspace's: the theme and the language belong to a
+  person, a lap and a factory board belong to the furniture, and a command reads them from the scene
+  it writes. The key is additive: a build that does not know it keeps it in the preserved sections,
+  so `format_version` does not move for it. A file written before the section existed answers the
+  build's default ([`DEFAULT_OVERLAY_LAP`](../../crates/project/src/lib.rs)), which is the gap the
+  workshop's standards file (O2) closes.
 - `materials` holds the scene's own render-material records, when it carries any: a JSON list of
   records in the shape `library.json` writes, which stand in front of the workshop library for that
   scene alone (U194). The key is additive and preserved by a build that does not know it, so
@@ -121,8 +124,11 @@ The `scene.json` entry is the envelope:
   position as three `i64` micrometres and every face as its `u32` indices — so one mesh has exactly
   one spelling and its digest does not depend on a serializer;
 - camera and light parameters, and the active camera;
-- scene settings: the factory's numbers (today the overlay lap) and, later, world ambient and render
-  settings;
+- the scene lighting environment (none, a physical sky or an HDRI map), whose HDRI record stores a
+  path string: an ordinary file path as written, or `builtin:<file>.hdr` naming one of the bundled
+  standard maps embedded in the program ([0393](../decisions/0393-bundled-standard-hdri-maps-use-a-builtin-path.md));
+- scene settings: the factory's numbers (the overlay lap and the panel material defaults) and,
+  later, world ambient and render settings;
 - the document schema, revision and id allocator;
 - the format version.
 
@@ -140,7 +146,12 @@ The `scene.json` entry is the envelope:
 - selection, hover, open containers, viewport navigation, grid, shading, projection and the work
   plane;
 - window layout, panel sizes, the list of recently opened files;
-- credentials, endpoints, conversations and any assistant state.
+- credentials, endpoints, conversations and any assistant state. Chat image attachments live only
+  in the turn and its request: the prompt allows up to four PNG, JPEG or WebP files of at most 8 MiB
+  each and 4096 pixels a side, sent to an OpenAI-compatible endpoint as base64 `image_url` data URLs;
+  the agent-process (ACP) backend refuses attachments plainly, and a model or endpoint that cannot
+  read images answers with its own refusal. Nothing of an image enters the scene file, undo history,
+  repository or log (J38).
 
 ## 5. Loading
 

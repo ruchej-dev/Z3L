@@ -30,6 +30,7 @@
     clippy::unreachable
 )]
 
+mod author;
 mod axes;
 mod catalogue;
 mod error;
@@ -37,6 +38,7 @@ mod external;
 mod family;
 mod folder;
 mod import;
+mod interior;
 mod item;
 mod kind;
 mod mechanism;
@@ -58,6 +60,7 @@ mod view;
 mod wire;
 mod write;
 
+pub use author::{Author, RecordFields, RecordOutcome, RecordRequest};
 pub use axes::{Axis, AxisCode, AxisRegistry};
 pub use catalogue::{Answer, Catalogue, Column, FolderFilter, Query, Registries, Sort};
 pub use error::CatalogError;
@@ -65,6 +68,11 @@ pub use external::{ExternalSystem, ExternalSystemRegistry};
 pub use family::{Family, FamilyCode, FamilyRegistry};
 pub use folder::{Folder, FolderCode, FolderRegistry, MAX_FOLDER_DEPTH};
 pub use import::{Applied, PRICE_LIST_HEADER, PriceBatch};
+pub use interior::{
+    AssetDraft, AssetFolder, DEFAULT_ASSET_FOLDERS, INTERIOR_VERSION, InteriorAsset, InteriorError, InteriorLibrary,
+    InteriorStore, LIBRARY_FILE, MAX_ASSET_NAME_CHARS, MAX_INTERIOR_ASSETS, PARTS_DIR, PromoteRequest, Promoted,
+    THUMBS_DIR, default_folders, read_library,
+};
 pub use item::{ExternalKey, ExternalSystemId, MAX_EXTERNAL_KEYS, MAX_ITEM_NAME_CHARS, NomenclatureItem};
 pub use kind::{Kind, KindCode, KindRegistry, Trait};
 pub use mechanism::MechanismPart;

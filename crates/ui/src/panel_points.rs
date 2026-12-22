@@ -18,8 +18,8 @@
 //! Changes when: a by-points method, the plane rule or what the draft refuses changes.
 
 use model::{
-    ClassCode, Contour, MAX_CONTOUR_SEGMENTS, PanelNominalSize, PointsError, PointsPlane, board_from_three,
-    ring_from_points,
+    BentForm, ClassCode, Contour, MAX_CONTOUR_SEGMENTS, PanelNominalSize, Placement, PointsError, PointsPlane,
+    bent_board_from_ends, board_from_three, ring_from_points,
 };
 use text::Message;
 use units::Length;
@@ -33,6 +33,9 @@ pub enum PanelPoints {
     /// Any number of points: the first three fix the plane, every later point is projected onto it,
     /// and the card's finish (or Enter) closes the ring as it stands.
     Ring,
+    /// Four points by ends: the start corner, the height point at that end, the opposite end on the
+    /// chord, and the bulge point that sets the sagitta and side of a chord-arc bend (U220).
+    Bent,
 }
 
 impl PanelPoints {
@@ -41,6 +44,7 @@ impl PanelPoints {
         match self {
             Self::Three => Message::PanelPointsThree,
             Self::Ring => Message::PanelPointsMany,
+            Self::Bent => Message::PanelPointsBent,
         }
     }
 
@@ -49,7 +53,15 @@ impl PanelPoints {
     /// The three-point board is one gesture of three clicks; the ring is open-ended, so only the
     /// maker can say when it is done — a count above four reaches the document that way alone.
     pub const fn commits_on_click(self) -> bool {
-        matches!(self, Self::Three)
+        matches!(self, Self::Three | Self::Bent)
+    }
+
+    /// How many points the method needs for its figure.
+    pub const fn points_needed(self) -> usize {
+        match self {
+            Self::Three | Self::Ring => 3,
+            Self::Bent => 4,
+        }
     }
 }
 
@@ -69,6 +81,15 @@ pub enum PointsFigure {
         plane: PointsPlane,
         /// The closed ring in the plane's own coordinates.
         contour: Contour,
+    },
+    /// A bent board: the four ends name the frame, the developed size and the chord-arc bend.
+    Bent {
+        /// The frame the panel is born in.
+        frame: Placement,
+        /// The developed nominal size.
+        size: PanelNominalSize,
+        /// The bend operation the union of the points implies.
+        form: BentForm,
     },
 }
 
@@ -98,6 +119,7 @@ impl PointsDraftError {
             Self::Complete => Message::PanelPointsComplete,
             Self::Points(PointsError::Collinear | PointsError::ZeroSide) => Message::PanelPointsCollinear,
             Self::Points(PointsError::NotEnoughPoints { .. }) => Message::PanelPointsNeedThree,
+            Self::Points(PointsError::NoBulge) => Message::PanelPointsNoBulge,
             Self::Points(_) => Message::PanelPointsUnusable,
         }
     }
@@ -143,14 +165,47 @@ impl PointsDraft {
         self.refusal
     }
 
-    /// Whether the draft holds enough points for its method to commit.
-    pub fn is_finished(&self) -> bool {
-        self.points.len() >= 3
+    /// The step sentence the status bar prints while this draft collects points (U224): what the
+    /// next click names, how many points remain, and how to cancel.
+    pub fn step_hint(&self, lang: crate::Lang) -> String {
+        let placed = self.points.len();
+        let step = match self.method {
+            PanelPoints::Bent => match placed {
+                0 => Message::BentStepStart,
+                1 => Message::BentStepHeight,
+                2 => Message::BentStepFarEnd,
+                _ => Message::BentStepBulge,
+            },
+            PanelPoints::Three => match placed {
+                0 => Message::PointsThreeFirst,
+                1 => Message::PointsThreeEdge,
+                _ => Message::PointsThreeWidth,
+            },
+            PanelPoints::Ring => match placed {
+                0 => Message::PointsRingFirst,
+                1 => Message::PointsRingSecond,
+                2 => Message::PointsRingThird,
+                _ => Message::PointsRingNext,
+            },
+        };
+        let remaining = self.method.points_needed().saturating_sub(placed);
+        let words = step.text(lang);
+        if remaining > 0 {
+            let left = Message::PointsLeftCount.with(lang, [remaining.to_string()]);
+            Message::StepPointsHint.with(lang, [words, left.as_str()])
+        } else {
+            Message::StepPointsReady.with(lang, [words])
+        }
     }
 
-    /// Whether the three-point method has taken its last click.
+    /// Whether the draft holds enough points for its method to commit.
+    pub fn is_finished(&self) -> bool {
+        self.points.len() >= self.method.points_needed()
+    }
+
+    /// Whether a fixed method has taken its last click.
     pub fn is_complete(&self) -> bool {
-        self.method.commits_on_click() && self.points.len() >= 3
+        self.method.commits_on_click() && self.points.len() >= self.method.points_needed()
     }
 
     /// Adds a clicked point, or refuses it and says why.
@@ -162,6 +217,9 @@ impl PointsDraft {
         if self.is_complete() {
             return self.refuse(PointsDraftError::Complete);
         }
+        if self.is_complete() {
+            return self.refuse(PointsDraftError::Complete);
+        }
         if self.points.len() >= MAX_CONTOUR_SEGMENTS {
             return self.refuse(PointsDraftError::Full);
         }
@@ -169,7 +227,14 @@ impl PointsDraft {
             return self.refuse(PointsDraftError::DuplicatePoint);
         }
         self.points.push(point);
-        if self.points.len() == 3 {
+        if self.method == PanelPoints::Bent && self.points.len() == 4 {
+            let [first, second, third, fourth] = self.first_four();
+            if let Err(error) = bent_board_from_ends(first, second, third, fourth) {
+                self.points.pop();
+                return self.refuse(PointsDraftError::Points(error));
+            }
+        }
+        if self.method != PanelPoints::Bent && self.points.len() == 3 {
             let [first, second, third] = self.first_three();
             if let Err(error) = PointsPlane::from_three(first, second, third) {
                 self.points.pop();
@@ -186,7 +251,7 @@ impl PointsDraft {
     /// rectangle is computed from its three points and the ring from every point projected onto the
     /// plane, so the picture and the part cannot disagree (ADR 0122).
     pub fn figure(&self) -> Result<PointsFigure, PointsDraftError> {
-        if self.points.len() < 3 {
+        if !self.is_finished() {
             return Err(PointsDraftError::Points(PointsError::NotEnoughPoints { got: self.points.len() }));
         }
         match self.method {
@@ -199,7 +264,21 @@ impl PointsDraft {
                 let ring = ring_from_points(&self.points)?;
                 Ok(PointsFigure::Ring { plane: ring.plane, contour: ring.contour })
             }
+            PanelPoints::Bent => {
+                let [first, second, third, fourth] = self.first_four();
+                let board = bent_board_from_ends(first, second, third, fourth)?;
+                Ok(PointsFigure::Bent { frame: board.frame, size: board.size, form: board.form })
+            }
         }
+    }
+
+    /// The first four points, for the bent method.
+    fn first_four(&self) -> [[Length; 3]; 4] {
+        let first = self.points.first().copied().unwrap_or_default();
+        let second = self.points.get(1).copied().unwrap_or(first);
+        let third = self.points.get(2).copied().unwrap_or(second);
+        let fourth = self.points.get(3).copied().unwrap_or(third);
+        [first, second, third, fourth]
     }
 
     /// The first three points, which are the ones that fix the plane.
@@ -292,5 +371,39 @@ mod tests {
             PointsDraft::new(PanelPoints::Ring).figure(),
             Err(PointsDraftError::Points(PointsError::NotEnoughPoints { got: 0 }))
         );
+    }
+
+    #[test]
+    fn every_click_step_names_the_next_point_the_remaining_count_and_cancel() {
+        use crate::Lang;
+        // Bent by ends: four named clicks, each with the points left and Escape.
+        let mut bent = PointsDraft::new(PanelPoints::Bent);
+        for (placed, step) in [
+            (0, Message::BentStepStart),
+            (1, Message::BentStepHeight),
+            (2, Message::BentStepFarEnd),
+            (3, Message::BentStepBulge),
+        ] {
+            let hint = bent.step_hint(Lang::En);
+            assert!(hint.contains(step.text(Lang::En)), "step {placed}: {hint}");
+            assert!(hint.contains(&format!("Points left: {}", 4 - placed)), "points left: {hint}");
+            assert!(hint.contains("Esc cancels"), "cancel: {hint}");
+            if placed < 3 {
+                bent.push([Length::from_millimetres(placed as i64 * 100).unwrap_or_default(); 3]).expect("a point");
+            }
+        }
+        // Three-point rectangle and the open ring name their own next clicks.
+        let mut three = PointsDraft::new(PanelPoints::Three);
+        assert!(three.step_hint(Lang::En).contains(Message::PointsThreeFirst.text(Lang::En)));
+        three.push([Length::from_millimetres(0).unwrap_or_default(); 3]).expect("first");
+        three.push([Length::from_millimetres(100).unwrap_or_default(), Length::ZERO, Length::ZERO]).expect("second");
+        assert!(three.step_hint(Lang::En).contains(Message::PointsThreeWidth.text(Lang::En)));
+        let mut ring = PointsDraft::new(PanelPoints::Ring);
+        ring.push([Length::ZERO; 3]).expect("first");
+        ring.push([Length::from_millimetres(100).unwrap_or_default(), Length::ZERO, Length::ZERO]).expect("second");
+        ring.push([Length::ZERO, Length::from_millimetres(100).unwrap_or_default(), Length::ZERO]).expect("third");
+        let hint = ring.step_hint(Lang::En);
+        assert!(hint.contains(Message::PointsRingNext.text(Lang::En)), "{hint}");
+        assert!(hint.contains("Esc cancels"), "{hint}");
     }
 }

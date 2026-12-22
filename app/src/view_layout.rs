@@ -57,6 +57,25 @@ const FIT_ASPECT: f64 = 1.6;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct LeafId(u32);
 
+/// What a viewport leaf shows: the scene being edited, or a live final-render pane (U219).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum LeafContent {
+    /// The editable scene view.
+    #[default]
+    Scene,
+    /// A live final-render pane with its own camera, size and render stage.
+    Render,
+}
+
+/// The key of one layout's leaf, stable across layout switches (U219).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) struct PaneKey {
+    /// The layout the leaf belongs to.
+    pub(crate) layout: LayoutKind,
+    /// The leaf's id in that layout.
+    pub(crate) leaf: LeafId,
+}
+
 /// The direction a split divides its area.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SplitAxis {
@@ -93,7 +112,7 @@ impl SplitAxis {
 }
 
 /// The layouts the bar offers.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) enum LayoutKind {
     /// One view filling the area.
     #[default]
@@ -333,6 +352,8 @@ pub(crate) struct Leaf {
     /// says where a picture repeats, which is a question about the material and not about the
     /// document, so it is view state like the shadow's switch and the display style beside it.
     decor_grid: bool,
+    /// Whether this leaf shows the editable scene or a live render pane (U219).
+    content: LeafContent,
     /// Whether a person has framed or navigated this view, which makes it theirs.
     ///
     /// A view nobody has touched follows the scene: a rebuild that leaves the model outside its
@@ -412,6 +433,16 @@ impl Leaf {
     /// Flips this view's tiling-grid switch.
     pub(crate) fn toggle_decor_grid(&mut self) {
         self.decor_grid = !self.decor_grid;
+    }
+
+    /// What this leaf shows: the editable scene or a live render pane (U219).
+    pub(crate) const fn content(&self) -> LeafContent {
+        self.content
+    }
+
+    /// Sets what this leaf shows (U219).
+    pub(crate) fn set_content(&mut self, content: LeafContent) {
+        self.content = content;
     }
 
     /// Points the leaf along a preset direction, centring a standard view on the scene.
@@ -732,6 +763,7 @@ impl LayoutState {
                 style,
                 shadows: ContactShadows::default().visible,
                 decor_grid: false,
+                content: LeafContent::Scene,
                 framed: false,
             };
             leaf.apply_preset(kind.standard_view(index, opening), fit);
@@ -926,6 +958,17 @@ impl Layout {
     /// Flips the tiling-grid switch of the active leaf alone (Y16).
     pub(crate) fn toggle_active_decor_grid(&mut self) {
         self.active_leaf_mut().toggle_decor_grid();
+    }
+
+    /// What the active leaf shows (U219).
+    pub(crate) fn active_content(&self) -> LeafContent {
+        self.active_leaf().content
+    }
+
+    /// Sets what the active leaf shows; switching back to Scene restores its own camera and
+    /// navigation untouched, because the content mode is only a flag beside them (U219).
+    pub(crate) fn set_active_content(&mut self, content: LeafContent) {
+        self.active_leaf_mut().set_content(content);
     }
 
     /// Writes the display state the active leaf owns into a frame's single-view fallback.
@@ -2028,5 +2071,29 @@ mod tests {
             assert!(layout.active_leaf().camera_mode().is_free(), "and the mode is cleared");
             let _ = millimetres(1);
         }
+    }
+    #[test]
+    fn a_render_pane_is_leaf_view_state_and_switching_back_keeps_the_scene_view() {
+        // U219: a leaf remembers whether it shows the scene or a live render pane; switching to
+        // Render in one layout leaves the other layouts on Scene, and switching back keeps the
+        // camera and display state untouched.
+        let fit = Camera::new(geom::DVec3::ZERO, 1_000.0).expect("a camera");
+        let mut layout = Layout::new(fit, OpeningView::Axonometric, ShadingStyle::default());
+        layout.set_kind(LayoutKind::TwoColumns);
+        let area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let ids: Vec<LeafId> = layout.regions(area).into_iter().map(|(leaf, _)| leaf).collect();
+        let first = ids[0];
+        layout.set_active(first);
+        let camera = layout.active_leaf().camera();
+        layout.set_active_content(LeafContent::Render);
+        assert_eq!(layout.active_content(), LeafContent::Render);
+        assert_eq!(layout.active_leaf().camera(), camera, "switching content moves no camera");
+        layout.set_kind(LayoutKind::Single);
+        assert_eq!(layout.active_content(), LeafContent::Scene, "another layout keeps its own content");
+        layout.set_kind(LayoutKind::TwoColumns);
+        assert_eq!(layout.active_content(), LeafContent::Render, "the split restored its pane");
+        layout.set_active_content(LeafContent::Scene);
+        assert_eq!(layout.active_content(), LeafContent::Scene);
+        assert_eq!(layout.active_leaf().camera(), camera, "the scene view returns as it was");
     }
 }

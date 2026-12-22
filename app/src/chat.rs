@@ -51,6 +51,9 @@ const HEIGHT: f32 = 520.0;
 /// glance; the tool answer carries the whole list for the model.
 const FINDINGS_SHOWN: usize = 6;
 
+/// The most rows the chat input grows to before it scrolls inside (J41).
+const INPUT_MAX_ROWS: usize = 6;
+
 /// The field's own id, so the caret the shell asks for on the frame the panel opens lands in the
 /// message and in no other text edit on the screen (X122).
 const FIELD_ID: &str = "assistant_field";
@@ -85,6 +88,12 @@ pub(crate) enum ChatAction {
     DenyEndpoint,
     /// Put the session in this mode.
     Mode(AgentMode),
+    /// Ask the shell for an image file to attach to the next message (J38).
+    AttachImage,
+    /// Send the last person message again as a new turn (J42).
+    Retry,
+    /// Open Settings › Assistant from the quick model badge (J42).
+    OpenSettings,
     /// Close the panel.
     Close,
 }
@@ -136,6 +145,46 @@ pub(crate) struct Chat {
     findings: Vec<Finding>,
     /// The revision [`Self::findings`] was derived from, so a frame polls the rules once.
     findings_revision: Option<u64>,
+    /// The rectangle the panel drew last frame, so the shell can highlight it (J37).
+    last_window_rect: Option<egui::Rect>,
+    /// The rectangle the message field drew last frame, for the same highlight (J37).
+    last_field_rect: Option<egui::Rect>,
+    /// The last assistant UI action this tab's panel names while the highlight is live (J37).
+    activity: Option<String>,
+    /// Images attached to the next message, kept in chat state and never in the document (J38).
+    attachments: Vec<mcp::ImageAttachment>,
+    /// The last refusal while attaching an image, shown under the chips until the next attach.
+    attachment_notice: Option<String>,
+    /// Whether the session-info panel is open under the panel's header (J39).
+    info_open: bool,
+    /// Token usage accumulated over the whole chat session.
+    session_usage: mcp::Usage,
+    /// Token usage of the last completed turn, when its backend reported any.
+    last_turn_usage: Option<mcp::Usage>,
+    /// Completed turns in this session.
+    turns: u32,
+    /// Replies the last completed turn used.
+    last_turn_calls: u32,
+    /// How long the last completed turn took.
+    last_elapsed: Option<std::time::Duration>,
+    /// The settings folder last handed to [`Self::apply_model`], so a new session can rebuild the
+    /// endpoint backend with the new id without touching the workspace settings.
+    key_folder: Option<std::path::PathBuf>,
+    /// Which reasoning blocks the person has expanded, keyed by the reasoning line's index (J40).
+    reasoning_open: std::collections::HashSet<usize>,
+    /// A fingerprint of the transcript last scrolled into view, so a new line or a growing stream
+    /// follows to the bottom without fighting the person's own scroll (J41).
+    scroll_mark: usize,
+    /// Whether the transcript was at its bottom on the last drawn frame (J42).
+    at_bottom: bool,
+    /// The transcript scroll offset carried between frames so a user scroll stays put (J42).
+    scroll_offset: f32,
+    /// The transcript's last known maximum scroll offset, for the jump-to-latest button (J42).
+    max_scroll: f32,
+    /// The epoch seconds each drawn line arrived, parallel to the conversation lines (J42).
+    line_times: Vec<u64>,
+    /// The last person prompt and its images, for Retry (J42).
+    last_prompt: Option<(String, Vec<mcp::ImageAttachment>)>,
 }
 
 impl Default for Chat {
@@ -165,6 +214,25 @@ impl Chat {
             field_focus: false,
             findings: Vec::new(),
             findings_revision: None,
+            last_window_rect: None,
+            last_field_rect: None,
+            activity: None,
+            attachments: Vec::new(),
+            attachment_notice: None,
+            info_open: false,
+            session_usage: mcp::Usage::default(),
+            last_turn_usage: None,
+            turns: 0,
+            last_turn_calls: 0,
+            last_elapsed: None,
+            key_folder: None,
+            reasoning_open: std::collections::HashSet::new(),
+            scroll_mark: 0,
+            at_bottom: true,
+            scroll_offset: 0.0,
+            max_scroll: 0.0,
+            line_times: Vec::new(),
+            last_prompt: None,
         }
     }
 
@@ -228,9 +296,9 @@ impl Chat {
         if same || self.turn.is_some() {
             return;
         }
+        self.key_folder = key_folder.clone();
         self.backend = wanted.clone().map(|endpoint| {
-            Box::new(mcp::OpenAi::with_session(endpoint, key_folder.clone(), self.session.clone()))
-                as Box<dyn ChatBackend>
+            Box::new(mcp::OpenAi::with_session(endpoint, key_folder, self.session.clone())) as Box<dyn ChatBackend>
         });
         self.model = wanted;
     }
@@ -307,6 +375,156 @@ impl Chat {
         self.field_focus = true;
     }
 
+    /// Fills the message field with `text` as the assistant's `ui_action` asks (J37).
+    pub(crate) fn set_input(&mut self, text: String) {
+        self.input = text;
+    }
+
+    /// Attaches one image to the next message, enforcing the per-message count (J38).
+    pub(crate) fn attach(&mut self, image: mcp::ImageAttachment) -> Result<(), mcp::AttachmentError> {
+        if self.attachments.len() >= mcp::MAX_ATTACHMENTS {
+            return Err(mcp::AttachmentError::TooMany);
+        }
+        self.attachments.push(image);
+        self.attachment_notice = None;
+        Ok(())
+    }
+
+    /// Shows the sentence that refused the last attach under the attachment chips (J38).
+    pub(crate) fn refuse_attachment(&mut self, sentence: String) {
+        self.attachment_notice = Some(sentence);
+    }
+
+    /// The images waiting to be sent with the next message.
+    #[cfg(test)]
+    pub(crate) fn attachments(&self) -> &[mcp::ImageAttachment] {
+        &self.attachments
+    }
+
+    /// Clears the attachment chips and notice, which closing the panel or a sent message does.
+    pub(crate) fn forget_attachments(&mut self) {
+        self.attachments.clear();
+        self.attachment_notice = None;
+    }
+
+    /// Clears the conversation and starts a new chat session (J39).
+    ///
+    /// Refused while a turn is in flight: clearing under an answer would leave its edits half
+    /// accounted for. The workspace settings, backend choice and document are untouched; the
+    /// conversation, brief, checklist, input, attachments, consent card, usage and session id are
+    /// reset, and a shell-owned backend is rebuilt so the next message starts a fresh session.
+    pub(crate) fn clear_session(&mut self) -> bool {
+        if self.turn.is_some() {
+            return false;
+        }
+        self.conversation.clear();
+        self.input.clear();
+        self.checklist.clear();
+        self.step = None;
+        self.started = None;
+        self.consent = None;
+        self.attachments.clear();
+        self.attachment_notice = None;
+        self.session_usage = mcp::Usage::default();
+        self.last_turn_usage = None;
+        self.turns = 0;
+        self.last_turn_calls = 0;
+        self.last_elapsed = None;
+        self.reasoning_open.clear();
+        self.scroll_mark = 0;
+        self.at_bottom = true;
+        self.scroll_offset = 0.0;
+        self.max_scroll = 0.0;
+        self.line_times.clear();
+        self.last_prompt = None;
+        self.session = new_session_id();
+        if let Some(endpoint) = self.model.clone() {
+            self.backend =
+                Some(Box::new(mcp::OpenAi::with_session(endpoint, self.key_folder.clone(), self.session.clone()))
+                    as Box<dyn ChatBackend>);
+        } else if let Some(program) = self.agent.clone() {
+            self.backend = Some(Box::new(mcp::Acp::new(program)) as Box<dyn ChatBackend>);
+        }
+        self.field_focus = true;
+        true
+    }
+
+    /// The token usage accumulated over this session (J39).
+    #[cfg(test)]
+    pub(crate) const fn session_usage(&self) -> mcp::Usage {
+        self.session_usage
+    }
+
+    /// How many turns this session has completed.
+    #[cfg(test)]
+    pub(crate) const fn turns(&self) -> u32 {
+        self.turns
+    }
+
+    /// This chat's stable session id, for tests of clearing (J39).
+    #[cfg(test)]
+    pub(crate) fn session_id(&self) -> &str {
+        &self.session
+    }
+
+    /// The lines the session-info panel draws, in the interface's language (J39).
+    pub(crate) fn info_lines(&self, lang: Lang) -> Vec<String> {
+        let mut lines = Vec::new();
+        if let Some(program) = &self.agent {
+            let mut words = program.program.clone();
+            for arg in &program.args {
+                words.push(' ');
+                words.push_str(arg);
+            }
+            lines.push(Message::AssistantInfoProcess.with(lang, [words]));
+        } else if let Some(endpoint) = &self.model {
+            lines.push(
+                Message::AssistantInfoEndpoint
+                    .with(lang, [endpoint.base_url().to_owned(), endpoint.model().to_owned()]),
+            );
+        } else {
+            lines.push(Message::AssistantInfoNone.text(lang).to_owned());
+        }
+        let elapsed = self.last_elapsed.map_or_else(|| "—".to_owned(), |elapsed| elapsed.as_secs().to_string());
+        lines.push(Message::AssistantInfoCounts.with(
+            lang,
+            [
+                self.conversation.lines().len().to_string(),
+                self.turns.to_string(),
+                self.last_turn_calls.to_string(),
+                elapsed,
+            ],
+        ));
+        if self.session_usage.is_empty() {
+            lines.push(Message::AssistantInfoNoUsage.text(lang).to_owned());
+        } else {
+            lines.push(Message::AssistantInfoUsage.with(lang, usage_numbers(self.session_usage)));
+        }
+        if let Some(last) = self.last_turn_usage {
+            lines.push(Message::AssistantInfoLastUsage.with(lang, usage_numbers(last)));
+        }
+        if !self.conversation.lines().iter().any(|line| line.speaker == Speaker::Reasoning) {
+            lines.push(Message::AssistantReasoningNone.text(lang).to_owned());
+        }
+        lines.push(Message::AssistantInfoSession.with(lang, [self.session.clone()]));
+        lines
+    }
+
+    /// Names the assistant's last UI action in the panel while its highlight is live (J37).
+    pub(crate) fn set_activity(&mut self, activity: Option<String>) {
+        self.activity = activity;
+    }
+
+    /// The rectangle the panel drew last frame, when it was open.
+    pub(crate) const fn last_window_rect(&self) -> Option<egui::Rect> {
+        self.last_window_rect
+    }
+
+    /// The rectangle the message field drew last frame.
+    pub(crate) const fn last_field_rect(&self) -> Option<egui::Rect> {
+        self.last_field_rect
+    }
+
     /// Re-reads the rules when the document has moved since the last look.
     ///
     /// The pass is a derivation and costs a walk of the tree and a pair of boxes per part, so it runs
@@ -327,11 +545,18 @@ impl Chat {
     /// field and no answer, and one turn at a time keeps the conversation and the history readable.
     pub(crate) fn begin(&mut self, session: &mut Session, text: String, lang: Lang) {
         let text = text.trim().to_owned();
-        if text.is_empty() || self.turn.is_some() {
+        if (text.is_empty() && self.attachments.is_empty()) || self.turn.is_some() {
+            return;
+        }
+        let images = std::mem::take(&mut self.attachments);
+        self.attachment_notice = None;
+        self.last_prompt = Some((text.clone(), images.clone()));
+        if let Err(error) = self.conversation.push_with_images(Speaker::Person, text, &images) {
+            self.attachments = images;
+            self.attachment_notice = Some(error.to_string());
             return;
         }
         self.input.clear();
-        self.conversation.push(Speaker::Person, text);
         if self.backend.is_none() {
             let sentence = match self.problem {
                 Some(problem) => Message::AssistantProblemFix.with(lang, [problem.sentence(lang)]),
@@ -358,12 +583,54 @@ impl Chat {
         }
     }
 
+    /// Sends the last person message again as a new turn (J42).
+    ///
+    /// Refused while a turn is in flight or when no message was sent yet; the backend choice and
+    /// settings stay untouched, and the retried message is a new undo entry like any other turn.
+    pub(crate) fn retry(&mut self, session: &mut Session, lang: Lang) -> bool {
+        if self.turn.is_some() || self.backend.is_none() {
+            return false;
+        }
+        let Some((text, images)) = self.last_prompt.clone() else {
+            return false;
+        };
+        self.attachments = images;
+        self.begin(session, text, lang);
+        self.turn.is_some()
+    }
+
+    /// Whether the transcript was at its bottom on the last drawn frame (J42).
+    #[cfg(test)]
+    pub(crate) const fn is_at_bottom(&self) -> bool {
+        self.at_bottom
+    }
+
+    /// The short backend label the panel header shows, or `None` when no backend is connected (J42).
+    pub(crate) fn quick_backend(&self) -> Option<String> {
+        if let Some(program) = &self.agent {
+            let mut words = program.program.clone();
+            for arg in &program.args {
+                words.push(' ');
+                words.push_str(arg);
+            }
+            return Some(words);
+        }
+        self.model.as_ref().map(|endpoint| endpoint.model().to_owned())
+    }
+
     /// Drives the turn one step, at the frame boundary.
     ///
     /// Every batch of the message lands in one scope, so `undo` takes the whole answer back in one
     /// step; the scope closes here when the turn is over, whether it spoke, failed, ran out of
     /// calls or was stopped. A turn that dispatches nothing leaves no entry at all.
-    pub(crate) fn serve(&mut self, session: &mut Session, lang: Lang) {
+    pub(crate) fn serve(
+        &mut self,
+        session: &mut Session,
+        lang: Lang,
+        workshop: &materials::Workshop,
+        surfaces: &mut Vec<mcp::Surface>,
+        actions: &mut Vec<mcp::UiRequest>,
+    ) {
         let Some(mut turn) = self.turn.take() else {
             return;
         };
@@ -374,16 +641,29 @@ impl Chat {
         };
         let scope = *self.scope.get_or_insert_with(|| session.edit_scope());
         {
-            // The door the window is: every batch of the message in its one scope, and the reads
-            // answered by the functions the tool server publishes, so the model in the panel and a
-            // model over MCP read one answer (ADR 0185).
+            // The door the window is: every batch of the message in its one scope, the reads and
+            // material operations answered by the functions the tool server publishes, and a view
+            // operation queued for the shell to open after this step (J36).
             let conversation = &mut self.conversation;
-            let mut door = mcp::MessageDoor::new(session, scope);
+            let mut door = mcp::MessageDoor::new(session, scope)
+                .with_workshop(workshop)
+                .with_surfaces(surfaces)
+                .with_actions(actions);
             turn.advance(backend, conversation, lang, &mut door);
         }
         self.checklist = turn.checklist().to_vec();
         self.step = turn.current().map(str::to_owned);
         if turn.is_done() {
+            let usage = turn.usage();
+            if !usage.is_empty() {
+                self.session_usage.accumulate(usage);
+                self.last_turn_usage = Some(usage);
+            }
+            self.turns = self.turns.saturating_add(1);
+            self.last_turn_calls = turn.calls();
+            if let Some(started) = self.started {
+                self.last_elapsed = Some(started.elapsed());
+            }
             session.end_edit();
             self.scope = None;
             self.started = None;
@@ -407,7 +687,7 @@ impl Chat {
         held: bool,
     ) -> ChatAction {
         let mut action = ChatAction::None;
-        egui::Window::new(Message::SectionAssistant.text(lang))
+        let shown = egui::Window::new(Message::SectionAssistant.text(lang))
             .id(Id::unique("assistant_panel"))
             .open(open)
             .default_size(egui::vec2(WIDTH, HEIGHT))
@@ -416,6 +696,7 @@ impl Chat {
             .show(ctx, |ui| {
                 action = self.body(ui, mode, lang, held);
             });
+        self.last_window_rect = shown.map(|shown| shown.response.rect);
         if !*open {
             action = ChatAction::Close;
         }
@@ -434,17 +715,45 @@ impl Chat {
     /// directions, so a drag inward hit the cap and a drag outward ran off the screen.
     fn body(&mut self, ui: &mut Ui, mode: AgentMode, lang: Lang, held: bool) -> ChatAction {
         let mut action = ChatAction::None;
+        self.header_controls(ui, lang, &mut action);
         self.mode_switch(ui, mode, lang, &mut action);
+        if self.info_open {
+            ui.add_space(theme::STEP);
+            self.info_panel(ui, lang);
+        }
         ui.add_space(theme::STEP);
         ui.separator();
         egui::Panel::bottom("assistant_footer")
             .frame(egui::Frame::NONE)
             .show_separator_line(false)
             .show(ui, |ui| self.footer(ui, lang, held, &mut action));
-        egui::ScrollArea::vertical()
-            .stick_to_bottom(true)
-            .auto_shrink([false, false])
-            .show(ui, |ui| self.transcript(ui, lang));
+        let count = self.conversation.lines().len();
+        if self.line_times.len() < count {
+            let now = epoch_seconds();
+            self.line_times.resize(count, now);
+        } else if self.line_times.len() > count {
+            self.line_times.truncate(count);
+        }
+        let mark = self.conversation.lines().iter().fold(count, |acc, line| acc.saturating_add(line.text.len()));
+        let follow = mark != self.scroll_mark || self.scroll_mark == usize::MAX;
+        let jumping = self.scroll_mark == usize::MAX;
+        let mut area = egui::ScrollArea::vertical().stick_to_bottom(true).animated(false).auto_shrink([false, false]);
+        if jumping {
+            area = area.vertical_scroll_offset(self.max_scroll);
+        }
+        let shown = area.show(ui, |ui| {
+            self.transcript(ui, lang);
+            if follow && !jumping {
+                ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
+            }
+        });
+        let max_offset = shown.content_size.y - shown.inner_rect.height();
+        self.max_scroll = max_offset.max(0.0);
+        self.scroll_offset = shown.state.clamped_offset().y;
+        self.at_bottom = self.scroll_offset >= (max_offset - 8.0).max(0.0);
+        if follow && self.at_bottom {
+            self.scroll_mark = mark;
+        }
         action
     }
 
@@ -474,6 +783,11 @@ impl Chat {
                 );
             }
         }
+        if let Some(activity) = &self.activity {
+            ui.label(
+                RichText::new(Message::AssistantUiAction.with(lang, [activity.clone()])).color(theme::text_dim(ui)),
+            );
+        }
         if self.backend.is_none() {
             let (words, ink) = if self.blocked {
                 (Message::AssistantNoChannel.text(lang).to_owned(), theme::warn(ui))
@@ -487,7 +801,142 @@ impl Chat {
         if let Some(endpoint) = self.consent_pending() {
             self.consent_card(ui, endpoint, lang, action);
         }
+        self.attachment_strip(ui, lang);
         self.field(ui, lang, held, action);
+    }
+
+    /// The panel's header controls: session info and the clear/new-chat button (J39).
+    ///
+    /// Clearing is refused while a turn runs: the button is disabled with that sentence as its hint
+    /// and the method itself refuses too, so no click can cut an answer in half.
+    fn header_controls(&mut self, ui: &mut Ui, lang: Lang, action: &mut ChatAction) {
+        ui.horizontal(|ui| {
+            if !self.at_bottom && !self.conversation.is_empty() {
+                let jump = ui
+                    .button(Message::AssistantJumpLatest.text(lang))
+                    .on_hover_text(Message::AssistantJumpLatestHint.text(lang));
+                if jump.clicked() {
+                    self.scroll_mark = usize::MAX;
+                    self.scroll_offset = self.max_scroll;
+                    ui.ctx().request_repaint();
+                }
+            }
+            let label = self.quick_backend().map_or_else(
+                || Message::AssistantQuickNone.text(lang).to_owned(),
+                |model| {
+                    if self.agent.is_some() {
+                        Message::AssistantQuickProcess.with(lang, [model])
+                    } else {
+                        Message::AssistantQuickEndpoint.with(lang, [model])
+                    }
+                },
+            );
+            let badge = ui.button(RichText::new(label).small()).on_hover_text(Message::AssistantQuickHint.text(lang));
+            if badge.clicked() {
+                *action = ChatAction::OpenSettings;
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let busy = self.is_busy();
+                let retry = ui.add_enabled_ui(!busy && self.last_prompt.is_some() && self.backend.is_some(), |ui| {
+                    ui.button(Message::AssistantRetry.text(lang))
+                });
+                let retry = retry.inner;
+                let retry = if busy {
+                    retry.on_disabled_hover_text(Message::AssistantRetryBusy.text(lang))
+                } else if self.last_prompt.is_none() || self.backend.is_none() {
+                    retry.on_disabled_hover_text(Message::AssistantRetryNone.text(lang))
+                } else {
+                    retry.on_hover_text(Message::AssistantRetryHint.text(lang))
+                };
+                if retry.clicked() {
+                    *action = ChatAction::Retry;
+                }
+                let clear = ui.add_enabled_ui(!busy, |ui| {
+                    ui::icons::flat_icon_button(
+                        ui,
+                        ui::icons::actions::FILE_NEW,
+                        20.0,
+                        ui::icons::ICON_POINT_SIZE,
+                        Message::AssistantClear.text(lang),
+                        !busy,
+                    )
+                });
+                let clear = clear.inner;
+                let clear = if busy {
+                    clear.on_disabled_hover_text(Message::AssistantClearBusy.text(lang))
+                } else {
+                    clear.on_hover_text(Message::AssistantClearHint.text(lang))
+                };
+                if clear.clicked() && self.clear_session() {
+                    self.info_open = false;
+                }
+                let info = ui::icons::flat_icon_button(
+                    ui,
+                    ui::icons::actions::INFO,
+                    20.0,
+                    ui::icons::ICON_POINT_SIZE,
+                    Message::AssistantInfo.text(lang),
+                    true,
+                );
+                if info.on_hover_text(Message::AssistantInfoHint.text(lang)).clicked() {
+                    self.info_open = !self.info_open;
+                }
+            });
+        });
+    }
+
+    /// The concise session-info panel under the chat header: backend, counts, token usage, session id.
+    fn info_panel(&self, ui: &mut Ui, lang: Lang) {
+        egui::Frame::new()
+            .fill(theme::control(ui))
+            .corner_radius(egui::CornerRadius::same(theme::RADIUS))
+            .inner_margin(egui::Margin::same(6))
+            .show(ui, |ui| {
+                ui.label(RichText::new(Message::AssistantInfoTitle.text(lang)).strong());
+                for line in self.info_lines(lang) {
+                    ui.add(egui::Label::new(RichText::new(line).small()).truncate());
+                }
+            });
+    }
+
+    /// The attached-image chips above the field: each names its file and pixel size and has a remove
+    /// button; a refusal from the last pick sits under them (J38).
+    fn attachment_strip(&mut self, ui: &mut Ui, lang: Lang) {
+        if self.attachments.is_empty() && self.attachment_notice.is_none() {
+            return;
+        }
+        let mut remove = None;
+        if !self.attachments.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                for (index, image) in self.attachments.iter().enumerate() {
+                    let chip = egui::Frame::new()
+                        .fill(theme::control(ui))
+                        .corner_radius(egui::CornerRadius::same(theme::RADIUS))
+                        .inner_margin(egui::Margin::symmetric(6, 2))
+                        .show(ui, |ui| {
+                            ui.horizontal_centered(|ui| {
+                                ui.label(RichText::new(image.summary()).small());
+                                let remove_label = Message::AssistantAttachmentRemove.text(lang);
+                                if ui.small_button("×").on_hover_text(remove_label).clicked() {
+                                    remove = Some(index);
+                                }
+                            });
+                        });
+                    let _ = chip;
+                }
+            });
+        }
+        if let Some(index) = remove
+            && let Some(_) = self.attachments.get(index)
+        {
+            self.attachments.remove(index);
+            if self.attachments.is_empty() {
+                self.attachment_notice = None;
+            }
+        }
+        if let Some(notice) = &self.attachment_notice {
+            ui.label(RichText::new(notice.as_str()).small().color(theme::warn(ui)));
+        }
     }
 
     /// The one question a message to a new endpoint asks, in the panel the person is already reading.
@@ -559,31 +1008,92 @@ impl Chat {
         }
     }
 
-    /// The conversation: who spoke, in the ink the speaker deserves.
-    fn transcript(&self, ui: &mut Ui, lang: Lang) {
+    /// The conversation: who spoke, in the ink the speaker deserves, with each assistant turn's
+    /// reasoning in a separate collapsible block (J40).
+    fn transcript(&mut self, ui: &mut Ui, lang: Lang) {
         if self.conversation.is_empty() {
             ui.label(RichText::new(Message::AssistantPlaceholder.text(lang)).color(theme::text_dim(ui)));
             return;
         }
-        for line in self.conversation.lines() {
+        let mut toggle = None;
+        for (index, line) in self.conversation.lines().iter().enumerate() {
+            let stamp = self.line_times.get(index).map_or_else(String::new, |seconds| clock(*seconds));
             match line.speaker {
-                Speaker::Person => {
-                    let words = format!("{}: {}", Message::AssistantYou.text(lang), line.text);
-                    ui.label(RichText::new(words).strong());
+                Speaker::Person => dialogue_block(
+                    ui,
+                    lang,
+                    Message::AssistantYou,
+                    &line.text,
+                    &stamp,
+                    (theme::chat_person_fill(ui), theme::chat_person_edge(ui)),
+                    true,
+                ),
+                Speaker::Agent => dialogue_block(
+                    ui,
+                    lang,
+                    Message::AssistantAgent,
+                    &line.text,
+                    &stamp,
+                    (theme::chat_agent_fill(ui), theme::chat_agent_edge(ui)),
+                    false,
+                ),
+                Speaker::Reasoning => {
+                    let open = self.reasoning_open.contains(&index);
+                    let word = format!("{} {}", if open { "▾" } else { "▸" }, Message::AssistantReasoning.text(lang));
+                    egui::Frame::new()
+                        .fill(theme::chat_reasoning_fill(ui))
+                        .corner_radius(egui::CornerRadius::same(theme::RADIUS))
+                        .inner_margin(egui::Margin::symmetric(8, 4))
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .add(egui::Button::new(RichText::new(word).italics()).frame(false))
+                                    .on_hover_text(Message::AssistantReasoningHint.text(lang))
+                                    .clicked()
+                                {
+                                    toggle = Some(index);
+                                }
+                                let copy = ui.small_button(Message::AssistantCopyMessage.text(lang));
+                                if copy.clicked() {
+                                    ui.ctx().copy_text(line.text.clone());
+                                }
+                            });
+                            if open {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(line.text.as_str()).italics().color(theme::text_dim(ui)),
+                                    )
+                                    .wrap(),
+                                );
+                            }
+                        });
                 }
-                Speaker::Agent => {
-                    ui.label(line.text.as_str());
-                }
-                Speaker::Tool => {
-                    // Work, not speech: the marker says the agent did something, and the dim ink
-                    // keeps it out of the conversation's own rhythm (ADR 0230).
-                    ui.label(RichText::new(format!("· {}", line.text)).color(theme::text_dim(ui)));
-                }
-                Speaker::Note => {
-                    ui.label(RichText::new(line.text.as_str()).italics().color(theme::text_dim(ui)));
-                }
+                Speaker::Tool => dialogue_block(
+                    ui,
+                    lang,
+                    Message::AssistantTool,
+                    &format!("· {}", line.text),
+                    &stamp,
+                    (theme::chat_work_fill(ui), theme::line(ui)),
+                    false,
+                ),
+                Speaker::Note => dialogue_block(
+                    ui,
+                    lang,
+                    Message::AssistantNote,
+                    &line.text,
+                    &stamp,
+                    (theme::chat_work_fill(ui), theme::line(ui)),
+                    false,
+                ),
             }
             ui.add_space(theme::STEP);
+        }
+        if let Some(index) = toggle
+            && !self.reasoning_open.remove(&index)
+        {
+            self.reasoning_open.insert(index);
         }
     }
 
@@ -597,6 +1107,7 @@ impl Chat {
                 Speaker::Agent => Message::AssistantAgent,
                 Speaker::Tool => Message::AssistantTool,
                 Speaker::Note => Message::AssistantNote,
+                Speaker::Reasoning => Message::AssistantReasoning,
             };
             text.push_str(who.text(lang));
             text.push_str(": ");
@@ -625,70 +1136,194 @@ impl Chat {
     fn field(&mut self, ui: &mut Ui, lang: Lang, held: bool, action: &mut ChatAction) {
         let working = self.is_busy();
         let enabled = self.backend.is_some() && !held;
-        let ready = enabled && !working && !self.input.trim().is_empty();
-        // The caret is spent here, and only a field that takes keys takes it: a disabled field would
-        // hold the keyboard while nothing could be typed into it, and the shell stops reading its own
-        // shortcuts for a frame a focused text edit owns (X122).
+        let ready = enabled && !working && (!self.input.trim().is_empty() || !self.attachments.is_empty());
         let caret = std::mem::take(&mut self.field_focus) && enabled;
-        let (entered, asked) = ui
-            .allocate_ui_with_layout(
-                egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
-                egui::Layout::right_to_left(egui::Align::Center),
-                |ui| {
-                    let asked = if working {
-                        // The button that was Send is Stop while the agent works: one place, one meaning.
-                        ui.add(egui::Button::new(Message::AssistantStop.text(lang)))
-                            .clicked()
-                            .then_some(ChatAction::Stop)
+        let rows = self.input.lines().count().clamp(1, INPUT_MAX_ROWS);
+        let line_height = ui.text_style_height(&egui::TextStyle::Body);
+        let max_height = line_height * INPUT_MAX_ROWS as f32 + 16.0;
+        let mut field_rect = None;
+        let mut entered = false;
+        egui::ScrollArea::vertical()
+            .id_salt("assistant_input_scroll")
+            .max_height(max_height)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                let response = ui.add_enabled(
+                    enabled,
+                    egui::TextEdit::multiline(&mut self.input)
+                        .id(Id::unique(FIELD_ID))
+                        .hint_text(Message::AssistantPlaceholder.text(lang))
+                        .desired_rows(rows)
+                        .desired_width(ui.available_width())
+                        .return_key(egui::KeyboardShortcut::new(egui::Modifiers::SHIFT, egui::Key::Enter)),
+                );
+                if caret {
+                    response.request_focus();
+                }
+                field_rect = Some(response.rect);
+                entered = response.has_focus()
+                    && ui.input(|input| {
+                        input.events.iter().any(|event| {
+                            matches!(
+                                event,
+                                egui::Event::Key {
+                                    key: egui::Key::Enter,
+                                    pressed: true,
+                                    modifiers,
+                                    ..
+                                } if !modifiers.shift
+                            )
+                        })
+                    });
+            });
+        self.last_field_rect = field_rect;
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let asked = if working {
+                    ui.add(egui::Button::new(Message::AssistantStop.text(lang))).clicked().then_some(ChatAction::Stop)
+                } else {
+                    let send = ui.add_enabled(ready, egui::Button::new(Message::AssistantSend.text(lang)));
+                    let send = if ready {
+                        send
                     } else {
-                        let send = ui.add_enabled(ready, egui::Button::new(Message::AssistantSend.text(lang)));
-                        let send = if ready {
-                            send
-                        } else {
-                            send.on_disabled_hover_text(Message::RefusalAssistantEmpty.text(lang))
-                        };
-                        send.clicked().then_some(ChatAction::Send)
+                        send.on_disabled_hover_text(Message::RefusalAssistantEmpty.text(lang))
                     };
-                    // The copy sits beside Send, not on a row of its own: a second row would be
-                    // height the transcript cannot have, and a short label leaves the field wide in
-                    // both languages.
-                    let has_copy = !self.conversation.is_empty();
-                    let copy = ui.add_enabled(has_copy, egui::Button::new(Message::AssistantCopy.text(lang)));
-                    let copy = if has_copy {
-                        copy
-                    } else {
-                        copy.on_disabled_hover_text(Message::RefusalAssistantNoCopy.text(lang))
-                    };
-                    if copy.clicked() {
-                        let text = self.transcript_text(lang);
-                        ui.ctx().copy_text(text);
-                    }
-                    let response = ui.add_enabled(
-                        enabled,
-                        egui::TextEdit::singleline(&mut self.input)
-                            .id(Id::unique(FIELD_ID))
-                            .hint_text(Message::AssistantPlaceholder.text(lang))
-                            .desired_width(ui.available_width()),
-                    );
-                    if caret {
-                        response.request_focus();
-                    }
-                    let entered = response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-                    (entered, asked)
-                },
-            )
-            .inner;
-        if let Some(asked) = asked {
-            *action = asked;
-        }
+                    send.clicked().then_some(ChatAction::Send)
+                };
+                if let Some(asked) = asked {
+                    *action = asked;
+                }
+                let has_copy = !self.conversation.is_empty();
+                let copy = ui.add_enabled(has_copy, egui::Button::new(Message::AssistantCopy.text(lang)));
+                let copy = if has_copy {
+                    copy
+                } else {
+                    copy.on_disabled_hover_text(Message::RefusalAssistantNoCopy.text(lang))
+                };
+                if copy.clicked() {
+                    let text = self.transcript_text(lang);
+                    ui.ctx().copy_text(text);
+                }
+                let attach_enabled = enabled && self.attachments.len() < mcp::MAX_ATTACHMENTS;
+                let attach = ui.add_enabled_ui(attach_enabled, |ui| {
+                    ui::icons::flat_icon_button(
+                        ui,
+                        ui::icons::actions::ATTACH,
+                        20.0,
+                        ui::icons::ICON_POINT_SIZE,
+                        Message::AssistantAttach.text(lang),
+                        attach_enabled,
+                    )
+                });
+                let attach = attach.inner;
+                let attach = if self.attachments.len() >= mcp::MAX_ATTACHMENTS {
+                    attach.on_disabled_hover_text(
+                        Message::AssistantAttachmentLimit.with(lang, [mcp::MAX_ATTACHMENTS.to_string()]),
+                    )
+                } else {
+                    attach.on_hover_text(Message::AssistantAttachHint.text(lang))
+                };
+                if attach.clicked() {
+                    *action = ChatAction::AttachImage;
+                }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.label(RichText::new(Message::AssistantInputHint.text(lang)).small().color(theme::text_dim(ui)));
+                });
+            });
+        });
         if entered && ready {
-            // The person sent with Enter, and the field asks for the caret back: the next message is
-            // typed where the last one was written instead of the person clicking the field again
-            // (X122, the same act the panel's opening is).
             self.field_focus = true;
             *action = ChatAction::Send;
         }
     }
+}
+
+/// Draws one chat dialogue as a framed block with a quiet role caption and wrapped body text (J41).
+fn dialogue_block(
+    ui: &mut Ui,
+    lang: Lang,
+    role: Message,
+    text: &str,
+    stamp: &str,
+    (fill, edge): (egui::Color32, egui::Color32),
+    strong: bool,
+) {
+    egui::Frame::new()
+        .fill(fill)
+        .stroke(egui::Stroke::new(1.0, edge))
+        .corner_radius(egui::CornerRadius::same(theme::RADIUS))
+        .inner_margin(egui::Margin::symmetric(8, 5))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let caption = if stamp.is_empty() {
+                    role.text(lang).to_owned()
+                } else {
+                    format!("{} · {stamp}", role.text(lang))
+                };
+                ui.label(RichText::new(caption).small().color(theme::text_dim(ui)));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let copy = ui.small_button(Message::AssistantCopyMessage.text(lang));
+                    if copy.clicked() {
+                        ui.ctx().copy_text(text.to_owned());
+                    }
+                });
+            });
+            let body = if strong { RichText::new(text).strong() } else { RichText::new(text) };
+            ui.add(egui::Label::new(body).wrap());
+        });
+}
+
+/// The UTC clock a chat timestamp shows, `HH:MM:SS`, derived from epoch seconds (J42).
+fn clock(seconds: u64) -> String {
+    let day = seconds % 86_400;
+    format!("{:02}:{:02}:{:02} UTC", day / 3600, (day % 3600) / 60, day % 60)
+}
+
+/// The current wall-clock time in epoch seconds, zero when the platform clock is before the epoch.
+fn epoch_seconds() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|duration| duration.as_secs()).unwrap_or(0)
+}
+
+/// Four usage numbers as strings, with a dash for every field the backend did not report (J39).
+fn usage_numbers(usage: mcp::Usage) -> [String; 4] {
+    let number = |value: Option<u64>| value.map_or_else(|| "—".to_owned(), |value| value.to_string());
+    [number(usage.prompt_tokens), number(usage.completion_tokens), number(usage.total()), number(usage.cached_tokens)]
+}
+
+/// Reads a picked image file into an attachment, enforcing the file-size cap before reading (J38).
+///
+/// The bytes stay in the chat turn and the wire request; nothing writes them into the document, the
+/// undo history, the repository or the log.
+pub(crate) fn load_attachment(path: &std::path::Path) -> Result<mcp::ImageAttachment, String> {
+    let metadata =
+        std::fs::metadata(path).map_err(|error| format!("the image {} could not be read: {error}", path.display()))?;
+    if metadata.len() > mcp::MAX_ATTACHMENT_BYTES as u64 {
+        return Err(format!(
+            "the image {} is {} bytes; an attachment may be at most {} bytes",
+            path.display(),
+            metadata.len(),
+            mcp::MAX_ATTACHMENT_BYTES
+        ));
+    }
+    let file = std::fs::File::open(path)
+        .map_err(|error| format!("the image {} could not be opened: {error}", path.display()))?;
+    let mut bytes = Vec::new();
+    {
+        use std::io::Read as _;
+        std::io::Read::take(file, mcp::MAX_ATTACHMENT_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|error| format!("the image {} could not be read: {error}", path.display()))?;
+    }
+    if bytes.len() > mcp::MAX_ATTACHMENT_BYTES {
+        return Err(format!(
+            "the image {} is larger than the {} byte attachment limit",
+            path.display(),
+            mcp::MAX_ATTACHMENT_BYTES
+        ));
+    }
+    let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("image").to_owned();
+    mcp::ImageAttachment::from_bytes(name, bytes).map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
@@ -711,5 +1346,67 @@ mod tests {
         assert!(text.contains("Agent: Готово"), "{text}");
         assert!(text.contains("Tool: объект создан"), "{text}");
         assert!(text.contains("Note: одна запись истории"), "{text}");
+    }
+
+    #[test]
+    fn clearing_refuses_during_a_turn_and_resets_chat_state_without_touching_settings() {
+        let mut chat = Chat::new();
+        chat.conversation.push(Speaker::Person, "hello");
+        chat.input = "draft".to_owned();
+        chat.checklist = vec!["step".to_owned()];
+        chat.session_usage = mcp::Usage { prompt_tokens: Some(10), completion_tokens: Some(5), ..Default::default() };
+        chat.turns = 2;
+        let old_session = chat.session_id().to_owned();
+        chat.turn = Some(mcp::Turn::new());
+        assert!(!chat.clear_session(), "a turn in flight refuses the clear");
+        assert!(!chat.conversation.is_empty(), "and the conversation stays");
+        chat.turn = None;
+        chat.model = Some(mcp::Endpoint::new("https://api.example.com/v1", "m"));
+        assert!(chat.clear_session(), "an idle chat clears");
+        assert!(chat.conversation.is_empty());
+        assert!(chat.input.is_empty());
+        assert!(chat.checklist.is_empty());
+        assert!(chat.attachments.is_empty());
+        assert!(chat.session_usage().is_empty());
+        assert_eq!(chat.turns(), 0);
+        assert_ne!(chat.session_id(), old_session, "a new chat gets a new session id");
+        assert_eq!(chat.model.as_ref().map(mcp::Endpoint::model), Some("m"), "settings/backend choice stay untouched");
+    }
+
+    #[test]
+    fn the_info_lines_name_the_backend_and_show_usage_without_inventing_missing_numbers() {
+        let mut chat = Chat::new();
+        chat.model = Some(mcp::Endpoint::new("https://api.example.com/v1", "wood-model"));
+        chat.conversation.push(Speaker::Person, "hi");
+        chat.turns = 1;
+        chat.last_turn_calls = 3;
+        chat.last_elapsed = Some(std::time::Duration::from_secs(2));
+        chat.session_usage = mcp::Usage {
+            prompt_tokens: Some(11),
+            completion_tokens: Some(7),
+            total_tokens: Some(18),
+            cached_tokens: Some(3),
+        };
+        chat.last_turn_usage = Some(mcp::Usage { prompt_tokens: Some(11), ..Default::default() });
+        let en = chat.info_lines(Lang::En).join("\n");
+        assert!(en.contains("Endpoint: https://api.example.com/v1 · model: wood-model"), "{en}");
+        assert!(en.contains("Messages: 1 · turns: 1 · last calls: 3 · last time: 2 s"), "{en}");
+        assert!(en.contains("Session tokens: 11 prompt, 7 completion, 18 total, 3 cached"), "{en}");
+        assert!(en.contains("Last turn: 11 prompt, — completion, 11 total, — cached"), "{en}");
+        assert!(en.contains("Session id:"), "{en}");
+        let ru = chat.info_lines(Lang::Ru).join("\n");
+        assert!(ru.contains("модель:"), "Russian info is translated: {ru}");
+        assert!(ru.contains("Токены сеанса:"), "{ru}");
+        assert!(ru.contains("Идентификатор сеанса:"), "{ru}");
+
+        let empty = Chat::new();
+        let en = empty.info_lines(Lang::En).join("\n");
+        assert!(en.contains("No model connected"), "{en}");
+        assert!(en.contains("Usage: not reported by this backend"), "{en}");
+        assert!(en.contains("Reasoning: not reported by this backend"), "{en}");
+        let ru = empty.info_lines(Lang::Ru).join("\n");
+        assert!(ru.contains("Модель не подключена"), "{ru}");
+        assert!(ru.contains("не сообщает"), "{ru}");
+        assert!(ru.contains("Рассуждения: этот backend их не сообщает"), "{ru}");
     }
 }

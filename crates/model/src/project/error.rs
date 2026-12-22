@@ -43,6 +43,12 @@ pub enum ProjectError {
     /// A profile member's section, guide or ends are invalid.
     #[error("invalid profile member geometry: {0}")]
     InvalidProfileMember(#[from] MemberError),
+    /// A contact plane, host binding or contact placement is invalid.
+    #[error("invalid contact placement: {0}")]
+    Contact(#[from] crate::ContactError),
+    /// An array record or array operation is invalid.
+    #[error("invalid array: {0}")]
+    Array(#[from] crate::ArrayError),
     /// A plinth's run, kind or entity is invalid.
     #[error("invalid plinth construction: {0}")]
     InvalidPlinth(#[from] PlinthError),
@@ -80,6 +86,18 @@ pub enum ProjectError {
     #[error("container {id} not found")]
     ContainerNotFound {
         /// The missing container id.
+        id: Id,
+    },
+    /// The node is not a bent panel.
+    #[error("panel {id} has no bend to remove")]
+    NoBendOnPanel {
+        /// The node that is not bent.
+        id: Id,
+    },
+    /// A bent panel's size follows its bend form.
+    #[error("bent panel {id} derives its size from its bend form; edit the bend")]
+    BendDefinesSize {
+        /// The bent panel that was resized.
         id: Id,
     },
     /// The requested panel is not in the tree.
@@ -351,6 +369,12 @@ pub enum ProjectError {
         /// The node that was asked.
         id: Id,
     },
+    /// The node is not a lofted body, so it has no loft parameters.
+    #[error("node {id} is not a loft body")]
+    NotALoftObject {
+        /// The node that was asked.
+        id: Id,
+    },
     /// The node has no derived payload, so there is nothing to collapse to a mesh.
     #[error("node {id} has no derived geometry to collapse")]
     NotDerivedObject {
@@ -427,6 +451,17 @@ pub enum ProjectError {
         minimum: u32,
         /// The number of nodes supplied.
         found: usize,
+    },
+    /// A reparent batch named no node.
+    #[error("no nodes were given to move")]
+    NoNodesToReparent,
+    /// A node cannot be moved into itself or into one of its descendants.
+    #[error("node {node} cannot be moved into itself or its descendant {parent}")]
+    ReparentIntoDescendant {
+        /// The node being moved.
+        node: Id,
+        /// The target container, which is `node` or hangs below it.
+        parent: Id,
     },
     /// A placement could not be composed while a container was ungrouped.
     #[error("container {id} has a placement that cannot be composed with a child")]
@@ -648,6 +683,9 @@ pub enum ProjectError {
         /// The panel that owns the cutouts.
         panel: Id,
     },
+    /// A cut-by-contour request carries a chain that is not a closed valid contour.
+    #[error("the cutout contour is not a closed valid contour: {0}")]
+    CutoutPath(#[from] crate::PathError),
     /// A panel has no machining record with this id.
     #[error("panel {panel} has no machining {machining}")]
     MachiningNotFound {
