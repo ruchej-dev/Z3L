@@ -3069,6 +3069,10 @@ messages! {
     AssistantReasoning = ["Thinking", "Размышления"],
     AssistantReasoningHint = ["Show or hide the model's reasoning", "Показать или скрыть рассуждения модели"],
     AssistantReasoningNone = ["Reasoning: not reported by this backend", "Рассуждения: этот backend их не сообщает"],
+    AssistantInputHint = [
+        "Enter sends · Shift+Enter adds a line",
+        "Enter отправляет · Shift+Enter переносит строку"
+    ],
     AssistantAttachmentLimit = [
         "A message may carry at most {} images",
         "К сообщению можно прикрепить не больше {} изображений"
