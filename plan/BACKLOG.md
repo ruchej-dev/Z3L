@@ -482,58 +482,50 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    integration call it for dimension arithmetic; tests and EN/RU UI messages where needed pass
    cargo xtask ci.
   `files: crates/mcp/src/tools.rs,crates/mcp/src/openai.rs,crates/mcp/src/server.rs,crates/mcp/src/reads.rs,crates/mcp/src/chat.rs,crates/mcp/src/acp.rs,crates/mcp/src/lib.rs,app/src/main.rs,crates/units,crates/text/src/messages.rs,docs/decisions,plan/notes`
-- `[ ]` **U248** Furniture buildability / interference checker: exact solid collisions across panels, bodies and hardware with intended machining allowances (spec first)
+- `[ ]` **U248** Research: furniture interference/buildability checks on the contact/shape port (how it should work and how to implement)
   Why: Owner: when building furniture it is critical to detect intersections between furniture
    elements at all: panels, panel vs hardware (for example a handle entering the panel body
-   unless the construction intentionally cuts it through milling/drilling), and anything else
-   that in reality would cause a defect or make the furniture impossible to build. Existing
+   unless intentionally cut by milling/drilling), and anything else that would cause a defect
+   or make the furniture impossible to build. Existing
    session.inspect()/crates/engine/src/inspect.rs (BodyOverlap, CoplanarFaces, FastenFit,
-   Connection* and others) and the U243 Findings panel must be extended and deepened, not
-   duplicated. Owner note: the program already has the tool for this — object contact/overlap
-   control — so the finder must reuse the existing contact port and geometric shapes instead of
-   building a second collision engine.
-  Shape: SPEC-FIRST: first write and show the owner a specification in plan/notes/U248.md and
-   WAIT for approval before code. REUSE THE EXISTING CONTACT PORT AND SHAPES, not a second
-   engine: build on `geom::Contact` and `geom::overlap` (`crates/geom/src/contact.rs`),
-   `crates/model/src/project/contact_shape.rs`
-   (`ShapeProvider::panel_shape`/`constructive_shape`, `node_shape`, `body_shape`,
-   `box_between`, `shape_beyond_box`), `Project::parts_overlap_with`, `move_query::measured`
-   and `resting_conflict` in `crates/model/src/project/move_query.rs`, and contact
-   planes/attach in `contact_cmds.rs`; extend `ShapeProvider` and the measured shapes so a
-   panel body subtracts its declared milling/drilling/grooves/cutouts and hardware exposes its
-   installation geometry, while touching vs penetration uses the same tolerances, and the
-   findings in `inspect.rs` call this same port/function rather than their own AABB heuristic.
-   Define the complete set of checked solids (panels with contour/thickness,
-   primitives/meshes/imported bodies, hardware/instances, handles, fasteners) and the exact
-   volume-intersection test (not just AABB; triangles/meshes/BVH or exact contours, touching vs
-   penetration tolerances, penetration depth/volume/intersection points). Define
-   intended-construction semantics: subtract declared milling/drilling/grooves/cutouts/contours
-   from the panel body, allow fastener seating (leg/screw/dowel in a hole/bore) by hardware
-   type and geometry, but forbid the handle/plate body intersecting the panel body without
-   matching milling/cutout; check hardware-hardware, fastener-fastener and
-   body-body/panel-panel (a joint contact is legal, mutual penetration is an error; area
-   coplanarity is a warning or error). Include assembly/real-build checks (out-of-envelope,
-   inaccessible or blocked holes, impossible installation) — state the MVP and what is
-   deferred. New Finding codes carry severity Error/Warning, blamed nodes, readable
-   description, penetration depth/coords, and suggested fixes (Plan/Build with confirmation, no
-   document mutation). Determinism and performance (BVH/spatial acceleration), limits;
-   hardware/installation geometry missing from the model goes into questions for the owner with
-   defaults. UI goes through U243 Findings; expose the checks to MCP/inspect/CLI/assistant.
-   Tests: handle in panel without milling is Error; handle in a cutout/groove is ok;
-   screw/dowel in a drilled hole is ok; screw in solid body without a hole is Error;
-   panel-panel joint contact is ok and penetration is Error; panel-hardware and
-   hardware-hardware; tolerances/contact; 0 document mutations; EN/RU messages, both-theme
-   ui-shots, docs/domain, ADR if needed, cargo xtask ci green.
-  Done: The owner-approved U248 specification is recorded in plan/notes/U248.md before any
-   code; the implementation extends session.inspect()/Findings on the existing contact port and
-   ShapeProvider measured shapes (no second collision engine or AABB heuristic) with exact
-   solid collision and buildability findings for panels, bodies and hardware using declared
-   machining allowances and fastener seating rules, depth/coords, severity and suggested fixes
-   without mutating the document; panel-panel joint contact and intended fixings pass while
-   unintended handle/panel or body intersections fail; tests cover all listed cases,
-   deterministic performance limits and 0 mutations; EN/RU messages, ui-shots, docs/domain, any
-   ADR and cargo xtask ci are green.
-  `files: crates/engine/src/inspect.rs,crates/engine/src/diagnostics.rs,crates/engine/src/session.rs,crates/model/src,crates/geom/src,crates/mesh/src,crates/kernel/src,app/src/chat.rs,crates/mcp/src/reads.rs,crates/text/src/messages.rs,app/src/ui_shots.rs,docs/domain,plan/notes`
+   Connection* and others) and U243 Findings must be extended, not duplicated, and the program
+   already has the object contact/overlap tool — a second collision engine is not the answer.
+   Owner clarified this first must be a research task: determine how interference/buildability
+   checking should work and how to implement it on the existing contact/shape port, before any
+   implementation task.
+  Shape: RESEARCH ONLY (spec/research first): write the research report in plan/notes/U248.md
+   and WAIT for the report and owner decision; NO code in U248, no task start while paused. (1)
+   Inventory what exists: the contact port `geom::Contact`/`overlap`, `contact_shape.rs`
+   (`ShapeProvider`, `node_shape`/`body_shape`, `box_between`, `shape_beyond_box`),
+   `Project::parts_overlap_with`, `move_query::measured`/`resting_conflict`, contact
+   planes/attach in `contact_cmds.rs`, `inspect.rs` Findings (BodyOverlap, CoplanarFaces,
+   FastenFit, Connection* and others) and the U243 Findings UI. (2) Inventory what entities
+   really exist in the model for panels, contours, milling/drilling/grooves/cutouts,
+   primitives/meshes, hardware/instances/fasteners (joints, machining, hardware
+   records/instances) and what is missing for the installation geometry of handles and
+   hardware. (3) Semantics of correct construction: what is allowed contact/seating
+   (panel-panel joint, fastener in a hole/bore, handle in a cutout/groove), what is an error
+   (penetration without subtracting the operation, handle body inside the panel body,
+   hardware-hardware, fastener-fastener), tolerances and units. (4) Implementation options on
+   the existing port: extending ShapeProvider/Contact with operation-subtracted shapes and
+   hardware shapes, accuracy (mesh/convex/CSG/analytical), performance/BVH, which layer owns
+   the computation (model/engine/param/kernel), new Finding codes/severity/data. (5) Classify
+   defects as real manufacturing defects or impossible assembly, and what belongs to the MVP
+   versus later. (6) Integration with inspect/query/Findings UI/MCP/assistant/CLI. (7) Test
+   fixtures and verification plan, questions for the owner with defaults, and proposed ADRs.
+   (8) Separately state what implementation task should be filed after the research is
+   approved. The research must build on the existing contact/shape port, not a second collision
+   engine.
+  Done: The research report is written in plan/notes/U248.md covering the eight required
+   sections: existing contact/shape port, inspect Findings and U243 UI inventory; real model
+   entities and missing installation geometry; allowed contact versus error semantics with
+   tolerances/units; implementation options on the existing ShapeProvider/Contact port
+   including accuracy, performance, ownership and Finding codes; defect classification and MVP
+   scope; inspect/query/UI/MCP/assistant/CLI integration; fixtures, verification plan, owner
+   questions with defaults and proposed ADRs; and the recommended follow-up implementation
+   task. No code is written in U248, the owner decides next, and the report proposes the
+   implementation task to file after approval.
+  `files: crates/geom/src,crates/model/src,crates/engine/src/inspect.rs,crates/engine/src/diagnostics.rs,crates/engine/src/session.rs,crates/mesh/src,crates/kernel/src,app/src/chat.rs,crates/mcp/src/reads.rs,crates/text/src/messages.rs,docs/domain,plan/notes`
 
 ## Bugs
 
