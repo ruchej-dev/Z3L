@@ -10934,6 +10934,217 @@ fn assistant_reasoning_is_a_collapsible_block_separate_from_the_answer() {
     assert!(panel_name(&harness, panel).is_none(), "reasoning left no undo entry");
 }
 
+/// A streamed reasoning reply carrying the text so far (U246).
+fn reasoning_chunk(lines: usize) -> mcp::Reply {
+    let reasoning = (0..lines)
+        .map(|n| format!("reasoning line {n}: checking the shelf opening and door gap"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    mcp::Reply { reasoning, more: true, ..Default::default() }
+}
+
+/// Waits, bounded, until the streamed reasoning block has drawn its first text (U246).
+fn wait_for_reasoning(harness: &mut Harness) {
+    for _ in 0..16 {
+        harness.frame();
+        if harness.app.chat().conversation.lines().iter().any(|line| line.speaker == mcp::Speaker::Reasoning)
+            && harness.drew(Message::AssistantReasoning.text(Lang::En))
+        {
+            return;
+        }
+    }
+    panic!("the streamed reasoning block never appeared");
+}
+
+/// Waits, bounded, until the inner reasoning scroll offset stops changing (U246).
+fn settle_reasoning_scroll(harness: &mut Harness) -> f32 {
+    let mut previous = harness.app.chat().reasoning_scroll_offset();
+    let mut stable = 0;
+    for _ in 0..24 {
+        harness.frame();
+        let current = harness.app.chat().reasoning_scroll_offset();
+        if (current - previous).abs() < 0.01 {
+            stable += 1;
+            if stable >= 3 {
+                return current;
+            }
+        } else {
+            stable = 0;
+        }
+        previous = current;
+    }
+    previous
+}
+
+#[test]
+fn streaming_reasoning_leaves_chat_and_inner_offsets_put_while_reading_above() {
+    // U246: a long streaming reasoning block is bounded, has its own non-following scroll area,
+    // and neither the chat nor the reasoning body moves while the person reads above. Jump latest
+    // returns the chat to the bottom and resumes follow.
+    let (mut harness, _panel) = chat_fixture("frame-chat-reasoning-scroll");
+    harness.app.assistant_open = true;
+    let before = harness.revision();
+    for n in 0..30 {
+        harness.app.chat_mut().conversation.push(mcp::Speaker::Agent, format!("history line {n}"));
+    }
+    let mut script = Vec::new();
+    for n in 0..80 {
+        script.push(reasoning_chunk(80 + n * 3));
+    }
+    script.push(mcp::Reply::with_reasoning("The shelf fits.", "Checked the opening and the door."));
+    harness.app.chat_mut().backend = Some(Box::new(mcp::Scripted::new(script)));
+    harness.app.send_chat("does the shelf fit?".to_owned(), Lang::En);
+    wait_for_reasoning(&mut harness);
+    assert!(harness.app.chat().is_busy(), "the reasoning stream is still running");
+
+    // Expand while the turn is in flight; the block is capped to its bounded inner viewport.
+    let toggle = harness.text_rect(&format!("▸ {}", Message::AssistantReasoning.text(Lang::En))).center();
+    harness.click(toggle, egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.drew("reasoning line 0:"), "the reasoning body is expanded during the stream");
+    let inner = harness.app.chat().reasoning_scroll_rect().expect("the reasoning body has a scroll viewport");
+    assert!(inner.height() <= super::chat::REASONING_MAX_HEIGHT + 0.5, "bounded reasoning height: {inner:?}");
+    assert!(harness.drew(&format!("▾ {}", Message::AssistantReasoning.text(Lang::En))));
+    assert!(harness.app.chat().is_busy(), "still streaming after expanding");
+
+    // Scroll the inner reasoning body down to a middle offset, then let chunks keep arriving:
+    // the offset must stay put instead of following the growing tail.
+    let point = inner.center();
+    harness.run(vec![
+        egui::Event::PointerMoved(point),
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -90.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+        },
+    ]);
+    let inner_offset = settle_reasoning_scroll(&mut harness);
+    assert!(inner_offset > 0.0, "the reasoning body scrolled down: {inner_offset}");
+    let header_toggle = harness.text_rect(&format!("▾ {}", Message::AssistantReasoning.text(Lang::En))).center();
+    let header_copy = harness
+        .drawn_rects
+        .iter()
+        .filter(|(_, text)| text == Message::AssistantCopyMessage.text(Lang::En))
+        .map(|(rect, _)| rect.center())
+        .min_by(|a, b| (a.y - header_toggle.y).abs().total_cmp(&(b.y - header_toggle.y).abs()))
+        .expect("the reasoning header keeps its copy action");
+    assert!((header_copy.y - header_toggle.y).abs() < 20.0, "copy stays in the pinned header");
+    for _ in 0..6 {
+        harness.frame();
+        let current = harness.app.chat().reasoning_scroll_offset();
+        assert!((current - inner_offset).abs() < 0.5, "streaming moved the inner offset: {inner_offset} -> {current}");
+    }
+    assert!(harness.drew(&format!("▾ {}", Message::AssistantReasoning.text(Lang::En))), "the header stays visible");
+    assert!(harness.app.chat().is_busy(), "the stream still runs after the offset checks");
+
+    // Scroll the whole chat up over the reasoning header (outside the inner body) and keep streaming:
+    // follow pauses and new chunks do not pull the transcript back to the bottom.
+    harness.run(vec![
+        egui::Event::PointerMoved(header_toggle),
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, 400.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+        },
+    ]);
+    harness.frame();
+    assert!(!harness.app.chat().is_at_bottom(), "the chat scrolled away from the bottom");
+    let mut outer_offset = harness.app.chat().scroll_offset();
+    let mut stable = 0;
+    for _ in 0..24 {
+        harness.frame();
+        let current = harness.app.chat().scroll_offset();
+        if (current - outer_offset).abs() < 0.01 {
+            stable += 1;
+            if stable >= 3 {
+                break;
+            }
+        } else {
+            stable = 0;
+        }
+        outer_offset = current;
+    }
+    outer_offset = harness.app.chat().scroll_offset();
+    assert!(!harness.app.chat().is_at_bottom(), "the chat stayed away from the bottom while settling");
+    for _ in 0..6 {
+        harness.frame();
+        let current = harness.app.chat().scroll_offset();
+        assert!((current - outer_offset).abs() < 0.5, "new chunks moved the chat offset: {outer_offset} -> {current}");
+        assert!(!harness.app.chat().is_at_bottom(), "follow stays paused while the person reads above");
+    }
+    assert!(harness.drew(Message::AssistantJumpLatest.text(Lang::En)), "Jump latest is offered");
+
+    let jump = harness.face(Message::AssistantJumpLatest.text(Lang::En)).expect("Jump latest is published");
+    harness.click(jump, egui::PointerButton::Primary);
+    for _ in 0..4 {
+        harness.frame();
+    }
+    assert!(harness.app.chat().is_at_bottom(), "Jump latest returns the chat to the bottom");
+    assert!(!harness.drew(Message::AssistantJumpLatest.text(Lang::En)), "the jump affordance hides at bottom");
+    assert_eq!(harness.revision(), before, "scrolling and jumping write no document");
+}
+
+#[test]
+fn reasoning_block_collapses_and_expands_during_streaming() {
+    // U246: the header with Collapse/Expand and Copy stays pinned and usable while reasoning
+    // streams; collapsing hides the bounded body and expanding brings it back mid-turn.
+    let (mut harness, _panel) = chat_fixture("frame-chat-reasoning-toggle");
+    harness.app.assistant_open = true;
+    let before = harness.revision();
+    let mut script = Vec::new();
+    for n in 0..80 {
+        script.push(reasoning_chunk(40 + n * 2));
+    }
+    script.push(mcp::Reply::with_reasoning("Done.", "All checked."));
+    harness.app.chat_mut().backend = Some(Box::new(mcp::Scripted::new(script)));
+    harness.app.send_chat("check it".to_owned(), Lang::En);
+    wait_for_reasoning(&mut harness);
+    assert!(harness.app.chat().is_busy());
+
+    let expand = harness.text_rect(&format!("▸ {}", Message::AssistantReasoning.text(Lang::En))).center();
+    harness.click(expand, egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.app.chat().is_busy(), "still streaming after expanding");
+    assert!(harness.drew("reasoning line 0:"), "expanded during streaming");
+    let inner = harness.app.chat().reasoning_scroll_rect().expect("bounded inner viewport");
+    assert!(inner.height() <= super::chat::REASONING_MAX_HEIGHT + 0.5, "bounded height: {inner:?}");
+
+    let collapse = harness.text_rect(&format!("▾ {}", Message::AssistantReasoning.text(Lang::En))).center();
+    harness.click(collapse, egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.app.chat().is_busy(), "still streaming after collapsing");
+    assert!(!harness.drew("reasoning line 0:"), "collapsed hides the reasoning body");
+    assert!(harness.app.chat().reasoning_scroll_rect().is_none(), "no inner viewport is drawn collapsed");
+
+    let expand_again = harness.text_rect(&format!("▸ {}", Message::AssistantReasoning.text(Lang::En))).center();
+    harness.click(expand_again, egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.app.chat().is_busy(), "still streaming after expanding again");
+    assert!(harness.drew("reasoning line 0:"), "re-expanded during the same stream");
+    assert!(harness.app.chat().reasoning_scroll_rect().is_some_and(|rect| rect.height() <= 200.5));
+
+    // The reasoning header's own Copy action works mid-stream and copies its reasoning text.
+    let toggle_y = harness.text_rect(&format!("▾ {}", Message::AssistantReasoning.text(Lang::En))).center().y;
+    let reasoning_copy = harness
+        .drawn_rects
+        .iter()
+        .filter(|(_, text)| text == Message::AssistantCopyMessage.text(Lang::En))
+        .min_by(|(a, _), (b, _)| (a.center().y - toggle_y).abs().total_cmp(&(b.center().y - toggle_y).abs()))
+        .map(|(rect, _)| rect.center())
+        .expect("a copy button on the reasoning header row");
+    harness.click(reasoning_copy, egui::PointerButton::Primary);
+    assert!(
+        harness.copied.iter().any(|text| text.starts_with("reasoning line 0:")),
+        "Copy on the pinned reasoning header copies the reasoning: {:?}",
+        harness.copied
+    );
+    assert_eq!(harness.revision(), before, "reasoning controls write no document");
+}
+
 #[test]
 fn the_chat_header_opens_session_info_and_clears_the_chat_safely() {
     // J39: a turn with reported usage accumulates it; the info button opens the session panel and
