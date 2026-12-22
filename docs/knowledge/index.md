@@ -1150,6 +1150,11 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `skill:ui-design/SKILL.md` | skill | Design the Z3L interface | `.pi/skills/ui-design/SKILL.md` |
 | `skill:ui-design/references/audit.md` | skill | Audit the interface, before and after | `.pi/skills/ui-design/references/audit.md` |
 | `skill:ui-design/references/checklist.md` | skill | Review form | `.pi/skills/ui-design/references/checklist.md` |
-| `skill:ui-design/references/human-factors.md` | skill | Human factors | `.pi/skills/ui-design/references/human-factors.md` |
+| `skill:ui-design/references/controls.md` | skill | Which control to use | `.pi/skills/ui-design/references/controls.md` |
+| `skill:ui-design/references/furniture-workflows.md` | skill | How a furniture maker thinks and what they expect | `.pi/skills/ui-design/references/furniture-workflows.md` |
+| `skill:ui-design/references/human-factors.md` | skill | Eyes, hands, attention, memory | `.pi/skills/ui-design/references/human-factors.md` |
+| `skill:ui-design/references/layout.md` | skill | Desktop layout, states and keyboard | `.pi/skills/ui-design/references/layout.md` |
+| `skill:ui-design/references/patterns.md` | skill | Ready shapes and worked examples | `.pi/skills/ui-design/references/patterns.md` |
+| `skill:ui-design/references/render-screen.md` | skill | The render screen: target design | `.pi/skills/ui-design/references/render-screen.md` |
 | `skill:ui-design/references/surfaces.md` | skill | Surfaces | `.pi/skills/ui-design/references/surfaces.md` |
 | `skill:visual-render-check/SKILL.md` | skill | Look at the picture before calling it done | `.pi/skills/visual-render-check/SKILL.md` |
