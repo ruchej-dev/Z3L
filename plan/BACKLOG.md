@@ -103,24 +103,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    end numbers with no refusal counted; an unrepresentable bend is still refused naming its
    object; cargo xtask ci is green.
   `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
-- `[ ]` **J39** Chat clear-session control and token/usage info panel
-  Why: The assistant panel has no visible way to clear the conversation/session and no
-   information about tokens, context, model or usage; the owner cannot find a clear-session
-   button and wants an info control showing tokens and related session data.
-  Shape: Add a clear/new-session control in the chat panel with a clear button and safe
-   behaviour (refused or confirmed while a turn runs, resetting conversation, context brief,
-   session id, checklist and input as appropriate; keep settings untouched); add an info button
-   opening a concise popover/panel with model/endpoint or process, message/turn counts, calls
-   used, elapsed time, and token/usage/context figures when the backend reports them. Parse and
-   accumulate usage from OpenAI streaming/non-streaming responses (prompt/completion/total,
-   cached tokens if reported) and ACP usage updates without inventing numbers when absent; show
-   session totals and last turn clearly, all chat state only. Add tests for clearing,
-   active-turn guard, usage parsing/accumulation and info display in both languages.
-  Done: The chat header has a clear-session button and an info button; clearing resets the
-   conversation/session safely and info shows model/usage/tokens/context when available; usage
-   parsed from real response fields and tested; messages and tooltips translated; cargo xtask
-   ci is green.
-  `files: app/src/chat.rs,crates/mcp/src/chat.rs,crates/mcp/src/openai.rs,crates/mcp/src/acp.rs,crates/text/src/messages.rs`
 - `[ ]` **J40** Show agent reasoning/thinking in the chat
   Why: The main chat shows only the assistant's final answers and the person's messages; the
    owner wants to be able to open and see the agent's reasoning/thinking instead of it being
@@ -172,6 +154,25 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: app/src/chat.rs,crates/mcp/src/chat.rs,crates/mcp/src/openai.rs,app/src/file_picker.rs,crates/text/src/messages.rs`
 
 ## Done
+
+- `[x]` **J39** Chat clear-session control and token/usage info panel
+  Why: The assistant panel has no visible way to clear the conversation/session and no
+   information about tokens, context, model or usage; the owner cannot find a clear-session
+   button and wants an info control showing tokens and related session data.
+  Shape: Add a clear/new-session control in the chat panel with a clear button and safe
+   behaviour (refused or confirmed while a turn runs, resetting conversation, context brief,
+   session id, checklist and input as appropriate; keep settings untouched); add an info button
+   opening a concise popover/panel with model/endpoint or process, message/turn counts, calls
+   used, elapsed time, and token/usage/context figures when the backend reports them. Parse and
+   accumulate usage from OpenAI streaming/non-streaming responses (prompt/completion/total,
+   cached tokens if reported) and ACP usage updates without inventing numbers when absent; show
+   session totals and last turn clearly, all chat state only. Add tests for clearing,
+   active-turn guard, usage parsing/accumulation and info display in both languages.
+  Done: The chat header has a clear-session button and an info button; clearing resets the
+   conversation/session safely and info shows model/usage/tokens/context when available; usage
+   parsed from real response fields and tested; messages and tooltips translated; cargo xtask
+   ci is green.
+  `files: app/src/chat.rs,crates/mcp/src/chat.rs,crates/mcp/src/openai.rs,crates/mcp/src/acp.rs,crates/text/src/messages.rs` — `8228b58`
 
 - `[x]` **J38** Chat image attachments and multimodal sending
   Why: The owner asks for a button to attach an image to a chat message and whether images can
