@@ -2776,7 +2776,7 @@ impl App {
         for (_, document) in self.tabs.iter_mut() {
             document.chat.apply_agent(program.clone(), channel_open);
             document.chat.apply_problem(problem);
-            document.chat.apply_model(endpoint.clone(), folder.clone());
+            document.chat.apply_model(endpoint.clone(), folder.clone(), assistant.idle_timeout());
         }
     }
 

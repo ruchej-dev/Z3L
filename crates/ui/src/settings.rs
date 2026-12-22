@@ -850,6 +850,18 @@ impl Default for PanelsSettings {
 /// one, and the settings file is the kind of file people copy between machines. The consent list is
 /// the only record of what a person agreed to send, one entry per endpoint, and clearing an entry is
 /// how they ask to be asked again.
+/// The default per-read idle timeout for a streaming assistant answer, in seconds (J45).
+///
+/// It bounds one wait between bytes, not the whole answer. Settings → Assistant exposes this value
+/// in J46; J45 stores it in the settings file with this default and hands it to the wire.
+pub const DEFAULT_IDLE_TIMEOUT_SECS: u32 = 180;
+
+/// The shortest idle timeout a workspace may store, in seconds.
+pub const MIN_IDLE_TIMEOUT_SECS: u32 = 10;
+
+/// The longest idle timeout a workspace may store, in seconds.
+pub const MAX_IDLE_TIMEOUT_SECS: u32 = 3600;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AssistantSettings {
@@ -863,11 +875,23 @@ pub struct AssistantSettings {
     pub model: String,
     /// The endpoints a person has agreed to send a conversation to, oldest first.
     pub consent: Vec<String>,
+    /// How long the endpoint may stay silent between bytes of a streamed answer, in seconds (J45).
+    ///
+    /// J46 binds this field to the Settings → Assistant row; the default and the shell path are
+    /// already here so the timeout is configuration data, not a constant in the wire.
+    pub idle_timeout_secs: u32,
 }
 
 impl Default for AssistantSettings {
     fn default() -> Self {
-        Self { attach: true, agent: String::new(), endpoint: String::new(), model: String::new(), consent: Vec::new() }
+        Self {
+            attach: true,
+            agent: String::new(),
+            endpoint: String::new(),
+            model: String::new(),
+            consent: Vec::new(),
+            idle_timeout_secs: DEFAULT_IDLE_TIMEOUT_SECS,
+        }
     }
 }
 
@@ -1033,6 +1057,12 @@ fn endpoint_problem(endpoint: &str) -> Option<EndpointProblem> {
 }
 
 impl AssistantSettings {
+    /// The per-read idle timeout as a duration, clamped to the stored range (J45).
+    pub fn idle_timeout(&self) -> std::time::Duration {
+        let seconds = self.idle_timeout_secs.clamp(MIN_IDLE_TIMEOUT_SECS, MAX_IDLE_TIMEOUT_SECS);
+        std::time::Duration::from_secs(u64::from(seconds))
+    }
+
     /// The reason the typed address cannot be sent to, or `None` when it can or is empty.
     pub fn endpoint_problem(&self) -> Option<EndpointProblem> {
         endpoint_problem(&self.endpoint)
@@ -1271,6 +1301,8 @@ impl Settings {
         self.snaps.turn_step_degrees = self.snaps.turn_step_degrees.clamp(MIN_TURN_STEP_DEGREES, MAX_TURN_STEP_DEGREES);
         self.pointer.cursor_size = self.pointer.cursor_size.clamp(MIN_CURSOR_POINTS, MAX_CURSOR_POINTS);
         self.files.weld_um = self.files.weld_um.min(MAX_WELD_UM);
+        self.assistant.idle_timeout_secs =
+            self.assistant.idle_timeout_secs.clamp(MIN_IDLE_TIMEOUT_SECS, MAX_IDLE_TIMEOUT_SECS);
         self.render_gpu_load = self
             .render_gpu_load
             .clamp(crate::render_page::MIN_GPU_LOAD_PERCENT, crate::render_page::MAX_GPU_LOAD_PERCENT);
@@ -2411,7 +2443,31 @@ mod tests {
         let mut keys: Vec<&str> =
             json.as_object().expect("a section is an object").keys().map(String::as_str).collect();
         keys.sort_unstable();
-        assert_eq!(keys, ["agent", "attach", "consent", "endpoint", "model"], "the section names no secret: {json}");
+        assert_eq!(
+            keys,
+            ["agent", "attach", "consent", "endpoint", "idle_timeout_secs", "model"],
+            "the section names no secret: {json}"
+        );
+    }
+
+    /// The idle timeout is stored configuration with a 180 s default and a bounded range (J45/J46).
+    #[test]
+    fn the_assistant_idle_timeout_defaults_to_three_minutes_and_clamps() {
+        let fresh = AssistantSettings::default();
+        assert_eq!(fresh.idle_timeout_secs, 180, "a fresh workspace waits three minutes between bytes");
+        assert_eq!(fresh.idle_timeout(), std::time::Duration::from_secs(180));
+        let parsed = Settings::from_json(r#"{"version":1,"assistant":{"model":"m"}}"#).expect("an older file");
+        assert_eq!(
+            parsed.assistant.idle_timeout_secs, DEFAULT_IDLE_TIMEOUT_SECS,
+            "a file without the field gets the default"
+        );
+        let low = Settings::from_json(r#"{"version":1,"assistant":{"idle_timeout_secs":1}}"#).expect("parse");
+        assert_eq!(low.assistant.idle_timeout_secs, MIN_IDLE_TIMEOUT_SECS, "a hand-edited zero/low value clamps");
+        let high = Settings::from_json(r#"{"version":1,"assistant":{"idle_timeout_secs":999999}}"#).expect("parse");
+        assert_eq!(high.assistant.idle_timeout_secs, MAX_IDLE_TIMEOUT_SECS, "and an absurd value clamps too");
+        let chosen = AssistantSettings { idle_timeout_secs: 90, ..AssistantSettings::default() };
+        let json = Settings { assistant: chosen, ..Settings::default() }.to_json().expect("serialise");
+        assert_eq!(Settings::from_json(&json).expect("reread").assistant.idle_timeout_secs, 90);
     }
 
     /// Every preset is one base URL the page accepts, and the row is derived from the field rather
@@ -2502,6 +2558,7 @@ mod tests {
                 endpoint: "https://api.example.com/v1".to_owned(),
                 model: "a-model".to_owned(),
                 consent: vec!["https://api.example.com/v1".to_owned()],
+                idle_timeout_secs: 240,
             },
             catalogue: CatalogueSettings { preferred_source: Some("erp".to_owned()) },
             render_gpu_load: 60,
@@ -2737,7 +2794,11 @@ mod tests {
             .map(String::as_str)
             .collect();
         fields.sort_unstable();
-        assert_eq!(fields, ["agent", "attach", "consent", "endpoint", "model"], "no key, by construction");
+        assert_eq!(
+            fields,
+            ["agent", "attach", "consent", "endpoint", "idle_timeout_secs", "model"],
+            "no key, by construction"
+        );
     }
 
     #[test]

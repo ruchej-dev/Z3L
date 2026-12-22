@@ -6047,6 +6047,10 @@ fn the_chat_dialogue_blocks_are_painted_offscreen_in_both_themes() {
             );
             chat.conversation.push(mcp::Speaker::Tool, "· command_batch · panel.create");
             chat.conversation.push(mcp::Speaker::Note, "одна запись истории");
+            chat.conversation.push(
+                mcp::Speaker::Error,
+                "`https://api.example.com/v1` sent nothing for 180 s; the local idle timeout stopped the answer",
+            );
             chat.input = "Добавь ещё одну полку\nна высоте 900".to_owned();
         }
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);

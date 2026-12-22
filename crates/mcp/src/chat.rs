@@ -81,6 +81,11 @@ pub enum Speaker {
     ///
     /// It is the shell's voice, so it is a [`Message`] like every other word of the interface.
     Note,
+    /// The backend failed: a local timeout, a gateway cut, a refusal or a transport error.
+    ///
+    /// The panel draws it apart from a work note so a person sees that the answer failed and why
+    /// (J45); it ends the turn and never claims a document change.
+    Error,
     /// The model's reasoning/thinking, drawn in a separate collapsible block and never sent back as
     /// an assistant answer (J40).
     Reasoning,
@@ -769,7 +774,7 @@ impl Turn {
             self.asked = false;
             match answer {
                 Err(error) => {
-                    conversation.push(Speaker::Note, error.sentence().to_owned());
+                    conversation.push(Speaker::Error, error.sentence().to_owned());
                     self.done = true;
                 }
                 Ok(reply) => {
@@ -862,12 +867,13 @@ impl Turn {
 fn message_of(speaker: Speaker, text: &str) -> Value {
     let role = match speaker {
         Speaker::Agent => "assistant",
-        Speaker::Person | Speaker::Tool | Speaker::Note | Speaker::Reasoning => "user",
+        Speaker::Person | Speaker::Tool | Speaker::Note | Speaker::Error | Speaker::Reasoning => "user",
     };
     let content = match speaker {
         Speaker::Person | Speaker::Agent => text.to_owned(),
         Speaker::Tool => format!("The program reports a tool call: {text}"),
         Speaker::Note => format!("The program reports: {text}"),
+        Speaker::Error => format!("The program reports a backend error: {text}"),
         Speaker::Reasoning => format!("The program reports reasoning: {text}"),
     };
     json!({ "role": role, "content": content })
@@ -1142,7 +1148,9 @@ pub(crate) mod tests {
         drive(&mut turn, &mut backend, &mut conversation, &mut session, scope, 4);
 
         assert!(turn.is_done());
-        assert_eq!(conversation.lines().last().map(|line| line.text.as_str()), Some("the endpoint did not answer"));
+        let last = conversation.lines().last().expect("the failure is drawn");
+        assert_eq!(last.speaker, Speaker::Error, "a backend failure is an error line, not a work note");
+        assert_eq!(last.text, "the endpoint did not answer");
         session.undo().expect("the fixture's creation is the only entry in the history");
         assert!(!session.can_undo(), "a turn that could not answer wrote nothing");
     }

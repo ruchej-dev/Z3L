@@ -131,6 +131,27 @@ pub fn stub_events(events: Vec<String>) -> (String, Receiver<Request>) {
     (format!("http://127.0.0.1:{port}/v1"), requests)
 }
 
+/// One loopback listener whose connections are driven by `handler` after its request is read.
+///
+/// It is the streaming stub for tests that choose their own timing, headers or connection cut: the
+/// handler receives the accepted stream with the request already consumed and writes whatever HTTP
+/// response the scenario needs. The listener accepts connections until the test process ends.
+#[allow(clippy::expect_used)]
+pub fn stub_stream(mut handler: impl FnMut(&mut TcpStream) + Send + 'static) -> (String, Receiver<Request>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("the test takes a loopback port");
+    let port = listener.local_addr().expect("the test reads the port it took").port();
+    let (sender, requests) = mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let Some(request) = read_request(&mut stream) else { continue };
+            let _ = sender.send(request);
+            handler(&mut stream);
+        }
+    });
+    (format!("http://127.0.0.1:{port}/v1"), requests)
+}
+
 /// One loopback listener that answers the first request with `status` and `answer` and breaks.
 #[allow(clippy::expect_used)]
 fn stub_seen(status: u16, answer: String) -> (String, Receiver<Request>) {
