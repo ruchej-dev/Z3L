@@ -229,6 +229,119 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    consistent minor-scale format, EN/RU messages/tests/ui-shots pass, and cargo xtask ci is
    green.
   `files: crates/ui/src/catalogue.rs,app/src/catalogue_app.rs,crates/text/src/messages.rs,crates/catalog/src/money.rs,crates/catalog/src/import.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
+- `[ ]` **U238** Camera-view aim/focus UX: damp cube drag, remove upward dashed guide, keep ring at picked point, add quick focus-under-cursor action
+  Why: Owner feedback on the camera-view aim/focus UX (camera view in
+   crates/ui/src/camera_card.rs, app/src/focus_gizmo.rs, app/src/document.rs,
+   app/src/scene_gizmo.rs, app/src/render_place.rs; follow .pi/skills/ui-design/SKILL.md and
+   .pi/skills/design-operation/SKILL.md): (1) dragging the aim cube feels too sensitive/sudden
+   (currently U237 cursor follow); (2) the vertical dashed line from the reticle upward in the
+   look-through view (focus_gizmo::paint, dashed guide from CAMERA_BADGE to the cube) is
+   unnecessary and confusing; (3) after picking a point with the aim ring, the ring snaps back
+   to the centre/focus cube instead of staying on the chosen screen point; (4) there is no
+   quick way to focus the surface under the cursor in the camera view (button/hotkey/gesture).
+   Also verify U213 camera view still shows the full viewport with the dashed future-render
+   frame.
+  Shape: Implement U238 (P1, code now): (1) damp/reduce the aim-cube drag sensitivity in the
+   camera look-through view (apply a sensible ratio/anchor in aim_edit; keep free-view U237 1:1
+   behavior or use a reasonable factor while keeping the cube stable and responsive); (2)
+   remove the vertical dashed guide line from the reticle upward to CAMERA_BADGE in
+   focus_gizmo::paint for the look-through view, keeping cube/ray/ring/label; (3) retain the
+   aim ring at the chosen screen point after a focus pick (view state in FocusGizmo/Document),
+   not returning to the centre/focus cube, and reset it on reset/camera change/view change; (4)
+   add a quick focus-under-cursor action for the camera view (for example F key and/or a button
+   in the camera overlay/toolbar) that focuses the surface under the pointer through the
+   existing camera.lens.set in one undo entry, with a visible hint/tooltip and reusing the
+   existing pick/ray-cast mechanics; preserve U235/U237 ring/cube behavior and the U213
+   full-viewport dashed render frame. Add RawInput/egui and frame tests for each item and
+   both-theme ui-shots; audit and full ci.
+  Done: U238 delivers: camera-view aim-cube drag is damped/less sensitive (free-view U237 still
+   usable/1:1 or rational), the upward dashed guide from the reticle to the camera badge is
+   gone, a completed ring focus pick stays at the chosen screen point and resets on
+   reset/camera/view change, and a quick focus-under-cursor button/hotkey works in one undo
+   with a hint using the existing pick; U235/U237 and U213 full viewport+dashed render frame
+   remain intact; tests and both-theme ui-shots pass; cargo xtask ci is green.
+  `files: crates/ui/src/camera_card.rs,app/src/focus_gizmo.rs,app/src/document.rs,app/src/scene_gizmo.rs,app/src/render_place.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,crates/text/src/messages.rs`
+- `[ ]` **U239** Camera card lens fields preview live in the viewport during scrub/drag with one undo scope (Focal length, F-stop, Sensor height, Focus)
+  Why: Owner feedback on camera lens editing: the Focal length, F-stop, Sensor height and Focus
+   fields in crates/ui/src/camera_card.rs use CommitPolicy::OnRelease, so the viewport updates
+   only after the drag/scrub is released. The maker wants to see the live framing/depth
+   response while scrubbing, with the drag still one undo entry. See
+   .pi/skills/ui-design/SKILL.md and .pi/skills/design-operation/SKILL.md.
+  Shape: Implement U239 (P1): make Focal length, F-stop, Sensor height and Focus in camera_card
+   preview live while scrubbing/dragging (write through the existing camera projection/lens
+   commands inside one EditScope per gesture) while keeping a single undo entry for the
+   drag/release and Escape rollback; the viewport must update during the gesture, not only on
+   release, and the card field text must remain stable while dragging. Preserve U235/U237/U238
+   camera aim/focus interactions and U213 camera view frame. Add RawInput/egui tests that the
+   viewport/settings update during the gesture and one undo restores the previous value, and
+   Escape cancels; update both-theme ui-shots and audit the fields; cargo xtask ci green.
+  Done: Focal length, F-stop, Sensor height and Focus show live viewport feedback while
+   scrubbing/dragging with one undo scope per gesture and Escape rollback, the release commits
+   the same single entry, card dragging remains stable; RawInput/frame tests prove mid-gesture
+   viewport updates and one-undo rollback/Escape; both-theme ui-shots and audit pass; cargo
+   xtask ci is green.
+  `files: crates/ui/src/camera_card.rs,app/src/focus_gizmo.rs,app/src/document.rs,app/src/scene_gizmo.rs,app/src/render_place.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,crates/text/src/messages.rs`
+- `[ ]` **U240** Viewport depth-of-field/focus preview for the camera view (spec-first, ADR and frame-cost measurements before code)
+  Why: Owner proposal (P2): preview depth of field / focus in the viewport so aperture, sensor
+   height, focus distance and focal length show their effect live through a CoC/depth blur.
+   This is a new camera-view display mode affecting frame cost and the renderer path; it must
+   not touch the final render and needs an owner-approved UI specification, ADR and frame-cost
+   measurements before code.
+  Shape: FIRST present a UI specification and ADR proposal to the owner and WAIT for approval:
+   a viewport-only optional depth-of-field/focus preview (CoC blur from depth, controlled by
+   aperture/sensor/focus/focal) available only in the authored camera view, with an explicit
+   toggle/mode, clear cost/quality limits and no degradation of the final render; measure
+   per-frame cost and interaction FPS, define disabled/unsupported states and interaction with
+   U235/U237/U238/U239 camera handles, and keep U213 full-viewport dashed render frame intact.
+   After approval implement with tests and both-theme screenshots.
+  Done: The owner-approved UI specification and ADR are recorded before code; the optional
+   camera-view DoF/focus preview blurs by depth from aperture/sensor/focus/focal, is off
+   outside the camera view, never alters the final render, has acceptable measured frame cost,
+   tests and both-theme screenshots, preserves camera handles and the U213 frame, and cargo
+   xtask ci is green.
+  `files: crates/ui/src/camera_card.rs,app/src/focus_gizmo.rs,app/src/document.rs,app/src/scene_gizmo.rs,app/src/render_place.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,crates/text/src/messages.rs`
+- `[ ]` **U241** Optional physical body/lens look profiles for camera presets and render: colour matrix, tone curve, vignetting, T-stop/transmission, noise (spec/decision first)
+  Why: Owner observation (P3): model::CameraPreset currently stores only
+   sensor/focal/fstop/focus/frame size, so nominally identical full-frame 50 mm f/1.8 presets
+   from Sony/Nikon/Canon are optically identical in our renderer. Brand character is not optics
+   — it is CFA/colour matrix/tonal curve/noise/vignetting/lens transmission — and the owner
+   asks to describe the possibility of optional body/lens look profiles without copying anyone
+   else data, with a specification/decision first.
+  Shape: FIRST present a specification/decision to the owner and WAIT for approval before code:
+   design optional body/lens look profile data attached to camera presets and the render
+   (colour matrix, tone curve, vignetting, T-stop/transmission, noise) kept separate from
+   optical geometry, with clean-room generic/licensed data rules (no copied brand data), how
+   presets stay optically identical when no look profile exists, metadata/schema impact, UI
+   selection/clarity, and test/render comparison criteria; do not implement until the owner
+   approves.
+  Done: Owner-approved specification/decision is recorded before code; optional look profiles
+   are separated from optical preset values, use only clean-room/licensed data, scale from
+   identity when absent, show clearly in the camera card/UI and are covered by tests and render
+   checks; if this is only a decision/spec task, the decision and scope are recorded with no
+   unapproved code changes.
+  `files: crates/model/src/camera.rs,crates/ui/src/camera_card.rs,app/src/focus_gizmo.rs,app/src/document.rs,app/src/scene_gizmo.rs,app/src/render_place.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,crates/text/src/messages.rs,crates/final/src`
+- `[ ]` **Y69** Fast render overlay over the camera view aligned to the frame/passepartout, clearable/hideable, scene untouched (spec-first, owner approval)
+  Why: Owner proposal (P2, stream-render): instead of switching the view to Render, quickly
+   render the current camera frame as an overlay over the camera viewport (draft/low
+   samples/chosen quality), aligned to the view frame/passepartout, with hide/show and clearing
+   on any subsequent action or an explicit Clear render button, without modifying the scene.
+   This is a new UI mode/overlay and needs an owner-approved UI specification first.
+  Shape: FIRST present a UI specification to the owner following .pi/skills/ui-design/SKILL.md
+   and references/render-screen.md/surfaces-render.md and WAIT for approval before code: a fast
+   render overlay over the authored camera view that renders the current camera frame
+   (draft/low samples or chosen quality) and composites it aligned to the camera
+   frame/passepartout without leaving camera view; hide/show control, explicit Clear render
+   button, automatic clear on any subsequent camera/UI action, no document/scene mutation, uses
+   existing render engine/pipeline and does not break the U213 full viewport + dashed
+   future-render frame or camera aim/focus handles. Include cost/cancel/out-of-date behavior,
+   EN/RU messages, tests and both-theme ui-shots.
+  Done: Owner-approved UI specification is recorded before code; implementing later, the fast
+   render overlay renders the current camera frame aligned to the camera frame/passepartout,
+   can be hidden/shown and cleared explicitly or on the next action, leaves the scene/document
+   untouched, integrates with existing render settings/cancel and preserves U213/camera
+   handles; tests and both-theme ui-shots pass and cargo xtask ci is green. This task waits for
+   owner approval before implementation.
+  `files: app/src/render_place.rs,crates/ui/src/render_page.rs,app/src/document.rs,app/src/scene_gizmo.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,crates/text/src/messages.rs,.pi/skills/ui-design/references/surfaces-render.md,crates/final/src/job.rs`
 
 ## Bugs
 
