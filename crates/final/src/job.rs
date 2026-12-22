@@ -633,6 +633,8 @@ pub fn run(
             bounces: settings.bounces,
             sample_clamp: settings.effective_sample_clamp(),
             gpu_load_limit: settings.gpu_load_limit,
+            batch_target: crate::DEFAULT_BATCH_TARGET,
+            batch_tile: None,
             photon_map: settings.photon_map,
             photon_count: settings.photon_count,
             photon_resolution: settings.photon_resolution,

@@ -743,6 +743,8 @@ fn a_bounce_limit_changes_the_picture_and_a_clamp_bounds_every_sample() {
                     bounces,
                     sample_clamp: clamp,
                     gpu_load_limit: 100,
+                    batch_target: crate::DEFAULT_BATCH_TARGET,
+                    batch_tile: None,
                     photon_map: false,
                     photon_count: crate::DEFAULT_PHOTON_COUNT,
                     photon_resolution: crate::DEFAULT_PHOTON_RESOLUTION,
@@ -3070,6 +3072,8 @@ fn the_learned_denoiser_beats_the_wavelet_filter_on_the_board_fixture() {
                         bounces: 24,
                         sample_clamp: 1.0e6,
                         gpu_load_limit: 100,
+                        batch_target: crate::DEFAULT_BATCH_TARGET,
+                        batch_tile: None,
                         photon_map: false,
                         photon_count: crate::DEFAULT_PHOTON_COUNT,
                         photon_resolution: crate::DEFAULT_PHOTON_RESOLUTION,
@@ -3186,6 +3190,8 @@ fn the_learned_denoiser_leaves_every_stripe_edge_column_where_the_wavelet_filter
                     bounces: 24,
                     sample_clamp: 1.0e6,
                     gpu_load_limit: 100,
+                    batch_target: crate::DEFAULT_BATCH_TARGET,
+                    batch_tile: None,
                     photon_map: false,
                     photon_count: crate::DEFAULT_PHOTON_COUNT,
                     photon_resolution: crate::DEFAULT_PHOTON_RESOLUTION,
@@ -3283,6 +3289,8 @@ fn a_time_budget_stops_the_run_on_the_samples_it_has() {
                 bounces: 24,
                 sample_clamp: 1.0e6,
                 gpu_load_limit: 100,
+                batch_target: crate::DEFAULT_BATCH_TARGET,
+                batch_tile: None,
                 photon_map: false,
                 photon_count: crate::DEFAULT_PHOTON_COUNT,
                 photon_resolution: crate::DEFAULT_PHOTON_RESOLUTION,
@@ -3427,6 +3435,115 @@ fn a_legacy_gpu_load_value_never_pauses_and_keeps_the_picture_identical() {
     assert!(done >= 1 && done < request.samples(), "the cancelled run stops on a whole sample: {done}");
 }
 
+#[test]
+fn a_tiled_sample_matches_a_single_tile_without_seams_or_drift() {
+    // Y65: splitting a sample into 32 x 32 tiles (and adapting their size as the row strips go)
+    // must trace the same pixels with the same seeds and accumulate into the same band buffers as
+    // one tile per band. The odd 131 x 97 frame puts tile edges through the middle of the picture.
+    let Some((device, queue, _guard)) = gpu_device() else {
+        println!("this machine has no GPU adapter to compare tiled and single-tile samples on");
+        return;
+    };
+    let (frame, camera) = fixture();
+    let request = Request::new(131, 97, 8).expect("an odd-sized short render");
+    let render = |target: std::time::Duration, tile: Option<u32>| {
+        let mut tracer = Tracer::new(&device).expect("the integrator compiles");
+        tracer.prepare(&device, &frame, 651).expect("the frame uploads");
+        let progress = Progress::new(request.samples());
+        let snapshots = Snapshots::new();
+        let mut watch = Watch::new(&progress, &snapshots);
+        watch.batch_target = target;
+        watch.batch_tile = tile;
+        let accumulation =
+            tracer.render(&device, &queue, camera, &frame.lighting, request, watch).expect("the tiled fixture renders");
+        let report = tracer.last_batch_report();
+        (accumulation, report)
+    };
+    let (tiled, tiled_report) = render(std::time::Duration::from_millis(4), Some(32));
+    let (whole, whole_report) = render(std::time::Duration::from_millis(32), Some(1024));
+    assert_eq!(whole_report.batches(), u64::from(request.samples()), "the reference is one tile per sample");
+    assert!(
+        tiled_report.batches() > whole_report.batches(),
+        "the tiled run submitted {} batches vs {}",
+        tiled_report.batches(),
+        whole_report.batches()
+    );
+    assert_eq!(tiled.samples_taken(), whole.samples_taken(), "sample counts agree");
+    assert_eq!(
+        tiled.raw_image().expect("raw sums").linear(),
+        whole.raw_image().expect("raw reference sums").linear(),
+        "the raw accumulation is identical: no seam and no seed drift"
+    );
+    assert_eq!(tiled.denoised(), whole.denoised(), "the filtered picture is identical too");
+    for (x, y) in [(0, 0), (31, 0), (32, 0), (63, 63), (130, 96)] {
+        assert_eq!(tiled.sample_count(x, y), whole.sample_count(x, y), "sample count at {x},{y}");
+    }
+}
+
+#[test]
+fn a_cancel_between_batches_stops_promptly_and_never_publishes_a_partial_sample() {
+    // Y65: cancellation is checked after every bounded batch, not at a sample boundary. The run
+    // reports the refusal with the whole samples it finished, and a snapshot always names a whole
+    // completed sample — a partially traced sample is never published as complete.
+    let Some((device, queue, _guard)) = gpu_device() else {
+        println!("this machine has no GPU adapter to cancel a tiled render on");
+        return;
+    };
+    let (frame, camera) = fixture();
+    let request = Request::new(192, 144, 64).expect("a long tiled render");
+    let settings = Settings::default_for(request).expect("a render setting");
+    let progress = Arc::new(Progress::new(request.samples()));
+    let snapshots = Arc::new(Snapshots::new());
+    let (device_worker, queue_worker) = (device.clone(), queue.clone());
+    let frame_worker = frame.clone();
+    let progress_worker = Arc::clone(&progress);
+    let snapshots_worker = Arc::clone(&snapshots);
+    let worker = std::thread::spawn(move || {
+        let mut tracer = Tracer::new(&device_worker).expect("the integrator compiles");
+        run(
+            &mut tracer,
+            &device_worker,
+            &queue_worker,
+            Input { frame: &frame_worker, camera, revision: 652, light_ids: &crate::LightIds::default() },
+            &settings,
+            &progress_worker,
+            &snapshots_worker,
+        )
+    });
+    let waited = std::time::Instant::now();
+    while progress.done() < 1 && !worker.is_finished() {
+        assert!(waited.elapsed() < std::time::Duration::from_secs(20), "the tiled render started a sample");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(progress.done() >= 1, "progress advances as whole samples finish");
+    assert!(!worker.is_finished(), "the long render is still running when it is cancelled");
+    let cancel_at = std::time::Instant::now();
+    progress.cancel();
+    let outcome = worker.join().expect("the worker thread ends");
+    let latency = cancel_at.elapsed();
+    println!("cancel latency between tiles: {:.2} ms", latency.as_secs_f64() * 1000.0);
+    let error = outcome.expect_err("a cancelled run does not finish every sample");
+    assert!(error.is_cancelled(), "{error}");
+    assert!(
+        latency <= std::time::Duration::from_millis(50),
+        "a cancel is honoured within 50 ms between batches: {latency:?}"
+    );
+    let done = progress.done();
+    assert!(done >= 1 && done < request.samples(), "the cancelled run stops between samples: {done}");
+    let mut last = None;
+    while let Some(snapshot) = snapshots.take() {
+        assert!(
+            snapshot.samples() <= done,
+            "a published picture names at most the completed samples: {} vs {done}",
+            snapshot.samples()
+        );
+        last = Some(snapshot);
+    }
+    if let Some(snapshot) = last {
+        assert_eq!(snapshot.samples(), done, "the last checkpoint is the last completed sample");
+    }
+}
+
 /// A small helper so the budget test reads the cancel flag without naming its type.
 fn acc_progress_not_cancelled(progress: &Progress) -> bool {
     !progress.cancelled()
@@ -3551,6 +3668,8 @@ fn the_split_filter_beats_the_single_wavelet_at_one_accumulation_on_the_board_fi
                     bounces: 24,
                     sample_clamp: 1.0e6,
                     gpu_load_limit: 100,
+                    batch_target: crate::DEFAULT_BATCH_TARGET,
+                    batch_tile: None,
                     photon_map: false,
                     photon_count: crate::DEFAULT_PHOTON_COUNT,
                     photon_resolution: crate::DEFAULT_PHOTON_RESOLUTION,
@@ -3708,6 +3827,8 @@ fn render_with_photons_map(
                 bounces: 24,
                 sample_clamp: 1.0e6,
                 gpu_load_limit: 100,
+                batch_target: crate::DEFAULT_BATCH_TARGET,
+                batch_tile: None,
                 photon_map: photons.photon_map,
                 photon_count: photons.photon_count,
                 photon_resolution: photons.photon_resolution,
@@ -4587,6 +4708,8 @@ fn render_with_reservoir(
                 bounces: 24,
                 sample_clamp: 1.0e6,
                 gpu_load_limit: 100,
+                batch_target: crate::DEFAULT_BATCH_TARGET,
+                batch_tile: None,
                 photon_map: false,
                 photon_count: crate::DEFAULT_PHOTON_COUNT,
                 photon_resolution: crate::DEFAULT_PHOTON_RESOLUTION,

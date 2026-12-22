@@ -189,6 +189,10 @@ struct Uniform {
     // enabled and zero when every pixel takes every sample (Y39); w: one when the frame uses the
     // two-level instance layout (Y48).
     strip: vec4<u32>,
+    // xy: the tile's first column and band-local row; zw: its width and height inside the band
+    // (Y65). Every tile is a bounded submit of the sample; the coordinates below stay the band's
+    // and the full frame's, so splitting a sample changes no seed and no pixel.
+    tile: vec4<u32>,
     // x: the fewest samples a pixel takes before it may retire; y: the relative error a finished image
     // is held to; z: the dimmest light a relative error is measured against; w: the wider standard-
     // error bar a retired pixel must fall under (`crate::denoise::MIN_SAMPLES`, `TARGET_RELATIVE_ERROR`,
@@ -4675,10 +4679,15 @@ fn photons(@builtin(global_invocation_id) id: vec3<u32>) {
 @compute @workgroup_size(8, 8, 1)
 fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let width = u32(camera.view.z);
-    if (id.x >= width || id.y >= camera.strip.y) {
+    if (id.x >= camera.tile.z || id.y >= camera.tile.w) {
         return;
     }
-    let pixel = id.y * width + id.x;
+    let col = camera.tile.x + id.x;
+    let band_row = camera.tile.y + id.y;
+    if (col >= width || band_row >= camera.strip.y) {
+        return;
+    }
+    let pixel = band_row * width + col;
     if (pixel >= arrayLength(&pixels)) {
         return;
     }
@@ -4694,12 +4703,12 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     // The sampler's seed is the pixel's place in the full frame, not in the cropped window, so a
     // cropped render takes the same samples as the full render at the same pixels.
     let full_col = u32(clamp(
-        floor(camera.window.x + (f32(id.x) + 0.5) / camera.view.z * camera.window.z),
+        floor(camera.window.x + (f32(col) + 0.5) / camera.view.z * camera.window.z),
         0.0,
         camera.frame.x - 1.0,
     ));
     let full_row = u32(clamp(
-        floor(camera.window.y + (f32(camera.strip.x + id.y) + 0.5) / camera.view.w * camera.window.w),
+        floor(camera.window.y + (f32(camera.strip.x + band_row) + 0.5) / camera.view.w * camera.window.w),
         0.0,
         camera.frame.y - 1.0,
     ));
@@ -4718,9 +4727,10 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     // and the point on the lens are the two draws a person notices first, so they keep the
     // sequence's stratification (Y5).
     let lens_sample = sample_pair(1u, sample, pixel_seed);
-    // The row is the image's own row, not the strip's: the camera ray must not know about strips.
-    let row = f32(camera.strip.x + id.y);
-    let centre = vec2<f32>(f32(id.x), row) + vec2<f32>(0.5);
+    // The row is the image's own row, not the strip's or the tile's: the camera ray must not know
+    // about either.
+    let row = f32(camera.strip.x + band_row);
+    let centre = vec2<f32>(f32(col), row) + vec2<f32>(0.5);
     // The guide is what the filter knows about this pixel, so it is the pixel's own centre ray and
     // not the jittered sample: a guide taken through a random sub-pixel offset is noise of its own,
     // and a board's grain is exactly what it has to stop the filter at (Y4, Y9).
@@ -4917,7 +4927,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 wo,
                 position,
                 inside,
-                vec2<u32>(id.x, id.y),
+                vec2<u32>(col, band_row),
                 pixel,
                 sample,
                 full_pixel,
