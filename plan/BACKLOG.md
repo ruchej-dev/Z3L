@@ -292,14 +292,23 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    integral/converged result; and separately evaluate approximate approaches (guide-aware
    denoise, lightmap/irradiance cache, screen-space/GI asymptotic, neural radiance cache) that
    change the image and may only be an opt-in mode checked against a converged reference for
-   PSNR/SSIM/time/artifacts/seams/motion.
+   PSNR/SSIM/time/artifacts/seams/motion. Additionally research temporal/spatial reprojection
+   of already computed data while the camera moves, and a world-space radiance/irradiance
+   cache.
   Shape: Research-first, no changes to the current renderer default: build an experiment plan
    and baseline metrics (first-frame time, throughput Msample-px/s, p50/p95/p99 GPU batch,
    image quality at 1/4/16/32 samples vs a high-sample reference, memory) on the reference
    scene/fixtures; separate exact/unbiased acceleration candidates from image-changing
    approximate approaches; document methodology, fixtures, seeds, sample counts, metrics and
-   failure/artifact criteria. Prototype a candidate only in a separate opt-in mode/backend
-   (never replacing the current path or default) if measurement justifies it; coordinate
+   failure/artifact criteria. Include an explicit workstream on temporal/spatial reprojection
+   of previous frames while the camera moves: preserve a G-buffer (world position, depth,
+   normal, material id, split diffuse/specular/indirect), warp the diffuse part to the new
+   view, re-trace only disocclusion/edge/specular/transparent regions and blend with a fast
+   trace; separately evaluate a world-space radiance/irradiance cache keyed by
+   surfaces/patches, and document why old pixels cannot be used directly as radiance for new
+   pixels (direction/view dependence, specular/glass, new geometry entering the frame). All of
+   this only as an opt-in preview/mode (never changing the current renderer default), verified
+   against a converged reference with PSNR/SSIM/time/artifacts/seams/motion metrics; coordinate
    scene-cache/BVH work with Y67 and render states with Y66/Y70; record measurable wins/losses
    and tradeoffs in docs/performance.md, plan/notes and an ADR with a recommendation for the
    owner; do not change defaults without the owner decision. Preserve Y54–Y70 fixes and the
@@ -307,10 +316,15 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   Done: A documented experiment plan and baseline metrics exist on the reference fixtures;
    exact/unbiased candidates and image-changing approximate approaches are explicitly separated
    with measured throughput, first-frame, batch timing distributions, memory and quality vs
-   converged reference (PSNR/SSIM/artifacts/seams/motion); any prototype lives only behind an
-   opt-in second mode/backend and leaves the current renderer/default untouched; findings and a
-   clear recommendation/ADR are recorded in docs/performance.md, plan/notes and docs/decisions,
-   with no default change without owner approval.
+   converged reference (PSNR/SSIM/artifacts/seams/motion); the temporal/spatial reprojection
+   study (G-buffer with world position/depth/normal/material id/split
+   diffuse-specular-indirect, warp diffuse, retrace disocclusion/edge/specular/transparent,
+   blend, and why previous pixels cannot be used directly as radiance) and the world-space
+   radiance/irradiance cache are evaluated separately as opt-in preview/mode ideas; any
+   prototype lives only behind an opt-in second mode/backend and leaves the current
+   renderer/default untouched; findings and a clear recommendation/ADR are recorded in
+   docs/performance.md, plan/notes and docs/decisions, with no default change without owner
+   approval.
   `files: crates/final/src/gpu/mod.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/job.rs,crates/final/src/lib.rs,crates/final/src/device_tests.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,docs/performance.md,docs/decisions,plan/notes`
 - `[ ]` **U242** Show the camera target cube/focus marker only when that camera is selected, in look-through and free views; no overlay or hit without selection
   Why: Owner feedback: the camera target marker (the cube with the focus label) should appear
