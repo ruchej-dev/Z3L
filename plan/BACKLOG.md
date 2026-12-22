@@ -69,40 +69,46 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    is green.
   `files: app/src/build_info.rs,app/src/main.rs,crates/ui/src/settings.rs,crates/ui/src/home.rs,crates/text/src/messages.rs,app/src/header.rs,app/src/ui_shots.rs`
 - `[ ]` **U235** Camera icon stays visible after dragging the focus aim reticle in the camera view, and the reticle follows the cursor onto the pointed surface
-  Why: Owner bug found after U232 and clarified by the owner: in the view from an authored
+  Why: Owner bug found after U232 and re-clarified by the owner: in the view from an authored
    camera (perspective camera view, owner still_life scene / Camera 1), dragging the focus
-   handle makes the camera icon disappear and it does not come back. In U232 the central square
-   is the focus cube (vertical drag changes distance) while the separate aim-target ring
-   (pointer-follow drag with surface ray-pick) appears only when the camera is selected; the
-   owner dragged the square thinking it was for aiming and asks what the square is — aiming
-   must work from the central square itself without requiring a separate camera selection. The
-   expected behaviour is that grabbing/dragging the central square in the camera view makes the
-   aim reticle follow the cursor, catch focus on the pointed surface under the cursor, and keep
-   the camera icon visible after the drag.
-  Shape: Reproduce in a perspective view through an authored camera on the owner still_life
-   scene / Camera 1, then change the focus gizmo so the central square itself is the aim
-   handle: when the central square is visible/grabbed in the camera view, dragging it moves the
-   aim reticle continuously with the pointer, ray-picks the solid surface under the cursor and
-   sets focus there with a live Focus <mm> label, without requiring the camera to be separately
-   selected (aiming is available whenever the central square is shown/grabbed); the ring/target
-   marker may remain as visual feedback around the cursor/target, but the primary drag is on
-   the square. Keep the vertical distance drag only if it still has a clear, discoverable place
-   or merge it into the square aim drag, and document the resulting interaction. Also trace and
-   fix why after such a drag the camera icon/halo disappears and never returns (look-through
-   camera omission keyed on the wrong camera id/eye, selection dropped, CameraMode falling out
-   of Authored/Pinned to Free, or the updated scene/frame cache losing the camera figure), so
-   after release the camera, its selection/figure and camera mode remain or return correctly.
-   Keep one EditScope/undo entry for the drag, Escape cancels and rolls back, no document write
-   outside camera.lens.set; add headless/egui regression tests for square-drag aiming without
-   extra camera selection, camera figure/selection retention and Escape rollback, and
-   both-theme ui-shots; follow ui-design skill.
-  Done: In the camera view dragging the central square itself makes the aim reticle follow the
-   cursor and focus the solid surface under the pointer with a live distance label and one undo
-   entry, without requiring a separate camera selection; the ring/marker may show feedback
-   around the cursor/target while the square is the primary drag handle; after the drag the
-   camera icon/figure, selection state and camera mode remain intact and the icon never
-   disappears permanently; regression tests and both-theme visual checks cover the square-drag
-   aiming and post-release visibility; cargo xtask ci is green.
+   handle makes the camera icon disappear and it does not come back. The owner likes the
+   focus-aiming ring and wants it kept as it is in U232, but the central square logic is
+   unclear and the previous reading would duplicate the ring pick function. Recalling the
+   earlier task: a camera should have an aim target drawn as a square/cube with a ray from the
+   camera to it; dragging that cube turns the camera to follow the target (so the person does
+   not have to rotate axes), while the cube catches the focus of the object it is aimed at.
+   After U232 the central square was a vertical focus-distance drag and the ring was the
+   pointer pick, so the roles must be separated clearly and the camera-icon disappearance after
+   dragging must be fixed.
+  Shape: Separate the two handles in the camera view and fix the camera-icon loss. (1) Ring:
+   keep the current U232 pointer focus-aiming behaviour — drag along the frame, ray-pick the
+   solid surface under the cursor and set the focus distance, without rotating the camera. (2)
+   Square/cube: make it the camera aim target on a ray from the camera, drawn with a visual ray
+   from the camera eye to the cube; dragging the cube rotates the camera/its aim (yaw/pitch
+   around the eye so the camera looks at the target, no axis-gizmo handles) and along the new
+   aim ray the cube catches the focus of the surface it points at, updating the camera lens
+   focus with a live Focus <mm> label. Do not duplicate the ring pick function on the cube and
+   do not leave the vertical distance drag on the cube (either remove it or move it clearly to
+   another control if still needed). (3) Reproduce in the camera view on the owner still_life
+   scene / Camera 1 and trace/fix why after such a drag the camera icon/halo disappears and
+   never returns (look-through camera omission keyed on the wrong camera id/eye, selection
+   dropped, CameraMode falling out of Authored/Pinned to Free, or the updated scene/frame cache
+   losing the camera figure), so after release the camera, its selection/figure and camera mode
+   remain or return correctly. Keep camera turns and focus writes through existing commands
+   with one EditScope/undo entry per drag, Escape cancels and rolls back, no document write
+   outside the existing camera aim/lens commands; add headless/egui regression tests for ring
+   pick, cube aim rotation with focus catch, camera figure/selection retention and Escape
+   rollback, and both-theme ui-shots; follow ui-design skill.
+  Done: In the camera view the ring works as in U232 (pointer-follow focus pick of the surface
+   under the cursor, no camera rotation) and the square/cube is the camera aim target on a
+   visible ray from the camera: dragging the cube turns the camera yaw/pitch around its eye to
+   look at the target without axis handles, and along the new aim ray the cube catches focus on
+   the surface it points at with a live distance label and one undo entry; the ring pick is not
+   duplicated on the cube and no vertical distance drag remains on the cube (removed or moved
+   to an explicit control); after the drag the camera icon/figure, selection state and camera
+   mode remain intact and the icon never disappears permanently; Escape cancels and rolls back;
+   regression tests and both-theme visual checks cover ring focus, cube aim/focus and
+   post-release camera visibility; cargo xtask ci is green.
   `files: app/src/focus_gizmo.rs,app/src/document.rs,app/src/scene_build.rs,app/src/view_layout.rs,crates/ui/src/camera_card.rs,app/src/scene_gizmo.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
 
 ## Bugs
