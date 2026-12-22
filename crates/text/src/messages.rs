@@ -2782,6 +2782,55 @@ messages! {
     CatalogueRegistrySaved = ["Registry saved, and the revision moved", "Реестр сохранён, ревизия сменилась"],
     CatalogueWhereToBuy = ["Where to buy", "Где купить"],
     CatalogueStockOnHand = ["On hand", "На складе"],
+    CatalogueSupplierQuotes = ["Supplier quotes", "Цены поставщиков"],
+    CatalogueAddQuote = ["Add quote", "Добавить котировку"],
+    CatalogueAddStock = ["Add stock", "Добавить склад"],
+    CatalogueOverlayEdit = ["Edit", "Изменить"],
+    CatalogueOverlaySource = ["Source", "Источник"],
+    CatalogueOverlayAmount = ["Amount", "Сумма"],
+    CatalogueOverlayCurrency = ["Currency", "Валюта"],
+    CatalogueOverlayDate = ["Date", "Дата"],
+    CatalogueOverlayDateHint = ["YYYY-MM-DD", "ГГГГ-ММ-ДД"],
+    CatalogueOverlayCount = ["Count", "Количество"],
+    CatalogueOverlayListNote = [
+        "Date and currency apply to every row of this source's list",
+        "Дата и валюта относятся ко всему списку этого источника"
+    ],
+    CatalogueOverlayCsvNote = [
+        "A new CSV import replaces this source's list",
+        "Новый CSV-импорт заменит список этого источника"
+    ],
+    CataloguePreferredSource = ["Preferred source", "Предпочтительный источник"],
+    CataloguePreferredNone = ["No preference", "Без предпочтения"],
+    CataloguePreferredHint = [
+        "Workshop preference; sorts suppliers on every record",
+        "Настройка мастерской; задаёт порядок поставщиков во всех записях"
+    ],
+    CataloguePreferredBadge = ["Preferred", "Предпочтительный"],
+    CataloguePreferredMissing = ["{} (not in this catalogue)", "{} (нет в этом справочнике)"],
+    CatalogueNoQuotes = ["No supplier quotes; add one below", "Котировок поставщиков нет; добавьте ниже"],
+    CatalogueNoStock = ["No stock counts; add one below", "Склада нет; добавьте ниже"],
+    CatalogueNoSupplierSystems = ["This package declares no supplier systems", "В пакете не объявлено ни одной системы поставщиков"],
+    CatalogueSaveRecordFirst = [
+        "Save the record before changing its quotes or stock",
+        "Сохраните запись, прежде чем менять котировки или склад"
+    ],
+    CatalogueQuoteSaved = ["Quote saved, and the revision moved", "Котировка сохранена, ревизия сменилась"],
+    CatalogueStockSaved = ["Stock saved, and the revision moved", "Склад сохранён, ревизия сменилась"],
+    CatalogueQuoteRemoved = ["Quote removed, and the revision moved", "Котировка удалена, ревизия сменилась"],
+    CatalogueStockRemoved = ["Stock removed, and the revision moved", "Склад удалён, ревизия сменилась"],
+    CatalogueConfirmRemoveQuote = ["Remove the quote from {} for `{}`?", "Удалить котировку {} для `{}`?"],
+    CatalogueConfirmRemoveStock = ["Remove the stock count from {} for `{}`?", "Удалить остаток {} для `{}`?"],
+    CatalogueOverlaySourceRequired = ["Choose a supplier system", "Выберите систему поставщика"],
+    CatalogueOverlayDuplicate = [
+        "{} already quotes this record in overlay `{}`",
+        "{} уже цитирует эту запись в оверлее `{}`"
+    ],
+    CatalogueOverlayCurrencyInvalid = ["`{}` is not a usable ISO 4217 currency code", "`{}` не является кодом валюты ISO 4217"],
+    CatalogueOverlayAmountInvalid = ["Enter an amount this currency can hold", "Укажите сумму, которую эта валюта может хранить"],
+    CatalogueOverlayAmountPrecision = ["Too many decimal places for {}", "Слишком много знаков после запятой для {}"],
+    CatalogueOverlayDateInvalid = ["`{}` is not a date; use YYYY-MM-DD", "`{}` не дата; используйте ГГГГ-ММ-ДД"],
+    CatalogueOverlayCountInvalid = ["Enter a whole count from 0 up", "Укажите целое неотрицательное количество"],
     CatalogueModel = ["Model", "Модель"],
     CatalogueChooseModelFile = ["Choose a model file…", "Выбрать файл модели…"],
     CatalogueNoModel = ["No model attached", "Модель не прикреплена"],
@@ -2903,6 +2952,7 @@ messages! {
     PriceNoCurrency = ["no currency in this package", "в пакете нет валюты"],
     PriceFresh = ["{} days old", "возраст {} дней"],
     PriceStale = ["{} days old, past the {} day limit", "{} дней, больше предела в {} дней"],
+    PriceExpired = ["Expired · {} days old (limit {})", "Истёк срок · {} дней (предел {})"],
     PriceUndated = ["no date", "даты нет"],
     PriceListTitle = ["Import a price list", "Импорт прайс-листа"],
     PriceListFiles = ["Price list (CSV)", "Прайс-лист (CSV)"],

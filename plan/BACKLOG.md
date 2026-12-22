@@ -47,6 +47,68 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
+- `[ ]` **I12** GPU tests out of ordinary test runs: run them only when render/graphics code changed
+  Why: Owner: GPU tests currently run inside ordinary cargo test --workspace and cargo xtask ci
+   and occupy the GPU for a long time or wait on the lock; they must be removed from ordinary
+   test runs and run only when render/graphics-related code changed. Run this task only after
+   I11 completes (I11 removes the GPU lock from the product app; the lock remains for test GPU
+   runs and ci).
+  Shape: (1) Mark or convert ALL tests that create a wgpu device or draw GPU frames into opt-in
+   #[ignore] (or a feature/env gate): crates/final/src/device_tests.rs including fast
+   correctness GPU tests, crates/render device tests, app/src/ui_shots.rs, GPU-dependent
+   app/src/preview.rs/frame_tests, CLI render tests and similar; find every one through device
+   creation/gpu_lock/testkit render_state. Ordinary cargo test -p ... and cargo xtask ci must
+   not open a GPU device; CPU/BVH/math/parser tests stay ordinary. (2) In cargo xtask ci add a
+   separate gpu step: detect changed files relative to the base/HEAD/merge-base (handle stream
+   worktrees and the merge center, plan base; git diff --name-only plus uncommitted changes)
+   and run GPU tests (for example cargo test -p final --lib -- --ignored and the matching GPU
+   suites) ONLY when changes touch render/graphics paths: crates/final/, crates/render/,
+   crates/scene/ (when it affects the frame), crates/materials/ (textures/decals),
+   crates/ui/src/render_page.rs, app/src/render_place.rs, app/src/preview.rs,
+   app/src/scene_build.rs, app/src/ui_shots.rs, crates/ui/src/camera_card.rs/scene_gizmo and
+   similar — define the exact path list in the spec/ADR and cover it with xtask tests
+   (docs/plan-only change skips the gpu step; shader/final/render change runs it). Provide an
+   explicit manual flag (cargo xtask ci --gpu or cargo xtask test-gpu) and print a clear line:
+   'GPU tests: skipped (no render/graphics changes)' or 'running'. (3) Update
+   docs/performance.md §1.10 (two tiers, main ci without GPU now), AGENTS.md/test-strategy
+   skill if needed, and an ADR. (4) Add xtask tests for path detection, no wgpu device opened
+   in the ordinary ci run, and the manual flag. Keep the inter-process ci lock and test GPU
+   lock for explicit test runs.
+  Done: Ordinary cargo test and cargo xtask ci open no GPU device; every GPU test is opt-in
+   behind ignore/feature/env and still runs in the dedicated GPU step; cargo xtask ci runs the
+   GPU step only when render/graphics paths changed (at the merge center and in a stream
+   worktree), prints skipped or running, offers an explicit --gpu/test-gpu flag, and updates
+   docs/performance.md §1.10, test-strategy/AGENTS and ADR; xtask tests cover path detection,
+   no wgpu device in ordinary ci and manual gpu runs; cargo xtask ci is green.
+  `files: crates/final/src/device_tests.rs,crates/final/src/lib.rs,crates/render/src/lib.rs,app/src/ui_shots.rs,app/src/preview.rs,app/src/frame_tests.rs,app/src/cli/render.rs,crates/testkit/src/lib.rs,xtask/src/main.rs,.pi/skills/test-strategy/SKILL.md,AGENTS.md,docs/performance.md,docs/decisions,plan/notes`
+
+- `[ ]` **I11** Interactive app/product CLI must not block on the test GPU lock; restrict process lock to tests/headless test runs and keep ci lock (P0)
+  Why: P0 regression from I10: ./target/debug/z3l does not start because it hangs on 'gpu-lock:
+   another process is using the GPU; waiting for /tmp/z3l-gpu-test.lock to be released' while a
+   test binary or ci holds the process-lifetime lock. I10 put acquire_gpu_lock into normal app
+   startup (before the editor/catalogue windows in app/src/main.rs) and into
+   app/src/preview.rs::create_render_state, so an interactive app and ordinary product commands
+   wait for the test GPU lock. Only tests and headless test runs need cross-process GPU
+   serialization; the interactive app must never block on the test lock.
+  Shape: Remove gpu_lock from ordinary window startup and product preview/CLI paths: an
+   interactive app and ordinary product commands must not wait on /tmp/z3l-gpu-test.lock. Keep
+   the inter-process GPU lock only in test processes (cfg(test) device creators in
+   crates/final/src/device_tests.rs, crates/render/src/lib.rs, app frame_tests/ui_shots/preview
+   tests, examples) and in headless test runs such as ui-shots or CLI render launched from
+   tests/CI only through an explicit flag or mode. Keep the cargo xtask ci inter-process ci
+   lock unchanged. A product binary may optionally take a non-blocking try_lock and log a
+   warning, but must never wait. Update the xtask test that required the lock in
+   app/src/main.rs and app/src/preview.rs, update ADR 0397, docs/performance.md and the I10
+   notes, and add a regression test proving an ordinary launch does not block while
+   /tmp/z3l-gpu-test.lock is held (for example the command/function does not call the lock, or
+   z3l --help / a headless GPU-free command returns promptly with the lock held). cargo xtask
+   ci green.
+  Done: Normal interactive app startup and ordinary product CLI/preview never wait on the test
+   GPU lock; cross-process GPU serialization remains for test device creators and explicit
+   headless test runs, and the cargo xtask ci lock stays; xtask tests, ADR 0397, docs and a
+   regression test with a held lock pass cargo xtask ci.
+  `files: app/src/gpu_lock.rs,app/src/main.rs,app/src/preview.rs,app/src/ui_shots.rs,app/src/cli/render.rs,app/src/frame_tests.rs,crates/testkit/src/lib.rs,crates/final/src/device_tests.rs,crates/render/src/lib.rs,xtask/src/main.rs,docs/decisions/0397-gpu-use-and-ci-runs-are-serialized-across-processes-by-lock-files.md,docs/performance.md,plan/notes`
+
 - `[ ]` **U247** Chat layout: fixed visible input zone and clearly separated Person/Agent/Tool/Note/Reasoning blocks, respecting U243/U246
   Why: Owner complaint: the chat window is inconvenient — blocks merge together and the input
    field is hard to see. Audit: app/src/chat.rs draws all dialogue_block styles almost
@@ -113,25 +175,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    ≤16 ms and 0 spontaneous full-render restarts where measurable; docs/performance.md and note
    updated; cargo xtask ci is green.
   `files: crates/final/src/gpu/mod.rs,crates/final/src/job.rs,crates/final/src/lib.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,crates/ui/src/settings.rs,crates/text/src/messages.rs,app/src/main.rs,app/src/ui_shots.rs,app/src/frame_tests.rs,docs/performance.md,docs/research/render-performance-Y64-Y68.md`
-- `[ ]` **O51** Nomenclature prices/suppliers P2: manual quote and on-hand editing, expiry/removal, preferred source picker and freshness with consistent currency format (spec first)
-  Why: P2 prices/suppliers findings from the nomenclature application audit
-   (crates/ui/src/catalogue.rs, app/src/catalogue_app.rs; see .pi/skills/ui-design/SKILL.md
-   with references/controls.md, layout.md, audit.md, checklist.md, furniture-workflows.md and
-   .pi/skills/workshop-output/SKILL.md): supplier quotes and on-hand stock can only come from
-   CSV import, cannot be added/edited/removed/aged or chosen as a preferred source from the
-   window, and currency presentation is inconsistent.
-  Shape: FIRST present a UI specification to the owner following the UI skills and WAIT for
-   approval before code. Then add window editing for prices/suppliers: add/edit a supplier
-   quote and on-hand quantity manually, remove or expire a quote, choose the preferred source
-   in the window, show freshness/age, keep CSV import working, use one consistent currency
-   format through Currency::minor_scale, and update EN/RU messages, tests and ui-shots; audit
-   and full ci.
-  Done: Owner-approved UI specification is recorded before code; the window supports
-   adding/editing supplier quotes and on-hand stock, removing/expiring quotes, choosing the
-   preferred source, and showing freshness while CSV import still works; currency uses one
-   consistent minor-scale format, EN/RU messages/tests/ui-shots pass, and cargo xtask ci is
-   green.
-  `files: crates/ui/src/catalogue.rs,app/src/catalogue_app.rs,crates/text/src/messages.rs,crates/catalog/src/money.rs,crates/catalog/src/import.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
 - `[ ]` **U240** Viewport depth-of-field/focus preview for the camera view (spec-first, ADR and frame-cost measurements before code)
   Why: Owner proposal (P2): preview depth of field / focus in the viewport so aperture, sensor
    height, focus distance and focal length show their effect live through a CoC/depth blur.
@@ -427,6 +470,157 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    preview/final, measured cost budget and compatibility with Y70/Y67/Y68/Y69, plus GPU
    opt-in/CPU math tests and UI audit; no code starts until the owner approves the spec.
   `files: crates/final/src/gpu/mod.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/lib.rs,crates/final/src/job.rs,crates/final/src/device_tests.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,crates/model/src/environment.rs,docs/decisions,plan/notes`
+- `[ ]` **J47** Persist assistant chat sessions with naming, retention and analysis export
+  Why: Owner reported that the assistant built a cabinet inside the program and wants sessions
+   saved over a period: a session's name comes from the saved project when there is one, or is
+   named by the person, or is chosen from the meaning of the chat; the goal is that the
+   assistant can later analyse problems, its train of thought and how it built furniture or
+   carried out tasks, and learn from that.
+  Shape: SPEC-FIRST: first write and show the owner a full specification in plan/notes/J47.md
+   (storage, record schema, naming, UI, retention, export/analysis, tests, EN/RU strings, UI
+   audit, open questions with defaults) and WAIT for owner approval before code. Persist
+   assistant chat sessions in a sidecar store outside the document and repository, following
+   ADR 0028 / AGENTS 4.11: conversations never enter a .z3l file, git or a log, and no keys or
+   secrets are stored; default under the OS data directory such as
+   ~/.local/share/z3l/assistant/sessions/<id>/ with transcript.jsonl plus meta.json and
+   attachments. Save the complete turn: Person/Agent/Reasoning/Tool calls and
+   results/Error/Note, timestamps, model and backend, usage and cost, duration,
+   Stop/limit/errors, project binding (path and name) and document revisions; autosave during
+   and at the end of a turn; restore a session after restart and open/view/continue an old
+   session in the chat. Session name priority: explicit human name (locked) > name of the saved
+   project (stem of the .z3l file, following a rename until a manual name is set) > automatic
+   short title from the meaning of the first message or chat (specify the heuristic or model
+   rule). UI: session list in the assistant window with search, rename, delete, optional pin
+   and current/archive state, inline delete confirmation, EN/RU messages and a UI audit.
+   Retention: configurable period (default about 90 days) and/or count/size limit, prune in
+   background/on start and manually, clear Settings -> Assistant controls, pinned sessions
+   never pruned, attachment limits and size accounting. Analysis/learning: local export of a
+   session (JSONL/Markdown) and a CLI/tool such as z3l assistant sessions list|show|export plus
+   an MCP tool for reading/searching sessions so the assistant can post-analyse its errors and
+   train of thought; no automatic sending outside and no document change; describe how lessons
+   and errors are extracted from sessions for future learning. Tests: full transcript
+   save/restore including reasoning/tool/error, name priority and project rename,
+   retention/prune and pinned, no keys/secrets in files, RawInput/egui and both-theme ui-shots,
+   CLI/export, cargo xtask ci green. Questions for the owner with defaults: storage path,
+   default retention period/limit, automatic naming heuristic vs model, whether to store
+   attachments, whether sessions can be deleted/exported, whether automatic analysis is wanted.
+  Done: The owner-approved J47 specification is recorded in plan/notes/J47.md before any code;
+   sessions persist outside the document/repo/log without keys or secrets, save and restore the
+   complete transcript with model/backend, usage/cost, duration, errors, project and revisions,
+   and can be opened, searched, renamed, deleted (with confirmation), pinned and continued;
+   naming follows explicit locked name > saved project stem following renames > automatic title
+   by chat meaning; retention and owned settings controls prune by period/count/size with
+   pinned sessions exempt and attachments within limits; local JSONL/Markdown export, z3l
+   assistant sessions list|show|export and an MCP read/search tool support post-analysis with
+   no automatic external send and no document change, and the note describes extracting
+   lessons/errors; tests cover restoration, naming, retention/pinning, secret absence,
+   RawInput/ui-shots, CLI/export and cargo xtask ci is green.
+  `files: crates/mcp/src/chat.rs,crates/mcp/src/openai.rs,crates/mcp/src/tools.rs,crates/mcp/src/lib.rs,crates/mcp/src/server.rs,app/src/chat.rs,app/src/main.rs,crates/ui/src/settings.rs,app/src/settings_store.rs,crates/text/src/messages.rs,app/src/ui_shots.rs,app/src/frame_tests.rs,app/src/cli,plan/notes`
+- `[ ]` **J48** Calculator tool for the assistant: real arithmetic/unit math instead of guessing
+  Why: Owner: the assistant must have calculator tools for real computation instead of
+   inventing results and wasting tokens; the agent should calculate dimensions and arithmetic
+   with a tool, not in its head. Owner clarification: the current calculator for numeric fields
+   and the planned assistant calculator are ONE AND THE SAME TOOL — do not write a second
+   parser.
+  Shape: Reuse and extract, do not duplicate: move the existing calculator/expression evaluator
+   from `crates/ui/src/scrub.rs` (`parse_number`/`expression`, U138/U206) into a shared
+   lower-layer module, for example `crates/units/src/expression.rs` (L0 crate with no
+   dependency on ui; justify the chosen crate by the layer map), with one API for values,
+   units, typed errors and formatting. `Scrub::parse` and all its wrappers (every numeric
+   card/inspector/tool-card/tool field) and the new MCP/assistant `calculate` tool must call
+   the same evaluator. Extend the grammar once so both fields and the agent get `%`/fractions,
+   sqrt/abs/min/max/floor/ceil/round/pow, sin/cos/tan with explicit degrees/radians, pi,
+   variables/lists in one call, and units through `units` where appropriate (mm/cm/m, deg/rad,
+   explicit conversions), with formatted results and intermediate steps in the tool result.
+   Keep all existing U138/U206 capabilities (`+ - * /`, parentheses, unary minus, decimal
+   comma, exponent notation, refusal of division by zero/overflow, no panics, bounded input
+   length/depth/exponent magnitude against DoS) and widen the field text filter so new
+   functions/operators/units can be typed. Errors must be readable and identical in EN/RU
+   between field and tool (division by zero, non-numeric result, unknown function/variable, bad
+   unit), with no panics or unwrap on input. Add a built-in MCP/assistant tool
+   (`calculate`/`calculator`) and OpenAI schema, wire it through
+   `crates/mcp/src/tools.rs`/server/reads/channel/ACP as needed, and state in the assistant
+   system prompt when the calculator is mandatory (any dimension arithmetic, cutting layouts,
+   areas, angles, percentages). Tests: the same expressions give the same result in the field
+   and in the tool; errors read the same in EN/RU; fields accept the new functions and units;
+   all old U138 tests pass unchanged; parser precision, errors, DoS limits and turn/batch
+   integration; tool available in the in-app assistant and through MCP; cargo xtask ci green.
+  Done: The owner-approved shared calculator exists: the expression evaluator is extracted from
+   crates/ui/src/scrub.rs into a lower-layer units module without a ui dependency, Scrub::parse
+   and the MCP/assistant calculate tool call the same evaluator and produce identical results
+   and errors, the extended grammar and units work in both numeric fields and the agent tool,
+   all U138/U206 behaviours remain, hostile input is bounded without panics, the OpenAI schema
+   and system prompt integrate it, field/tool parity and EN/RU error tests pass, and cargo
+   xtask ci is green.
+  `files: crates/units/src,crates/ui/src/scrub.rs,crates/ui/src,crates/mcp/src/tools.rs,crates/mcp/src/openai.rs,crates/mcp/src/server.rs,crates/mcp/src/reads.rs,crates/mcp/src/chat.rs,crates/mcp/src/acp.rs,crates/mcp/src/lib.rs,app/src/main.rs,crates/text/src/messages.rs,docs/decisions,plan/notes`
+- `[ ]` **U248** Research: furniture interference/buildability checks on the contact/shape port (how it should work and how to implement)
+  Why: Owner: when building furniture it is critical to detect intersections between furniture
+   elements at all: panels, panel vs hardware (for example a handle entering the panel body
+   unless intentionally cut by milling/drilling), and anything else that would cause a defect
+   or make the furniture impossible to build. Existing
+   session.inspect()/crates/engine/src/inspect.rs (BodyOverlap, CoplanarFaces, FastenFit,
+   Connection* and others) and U243 Findings must be extended, not duplicated, and the program
+   already has the object contact/overlap tool — a second collision engine is not the answer.
+   Owner clarified this first must be a research task: determine how interference/buildability
+   checking should work and how to implement it on the existing contact/shape port, before any
+   implementation task. Owner feedback requirement: when a person manually sets panel
+   placements and dimensions and a second panel intersects the first (or a panel/hardware or
+   other pair intersects), the program must emit a WARNING, not refuse or block the command;
+   this is critical for feedback to the assistant through MCP, so command/batch/panel-creation
+   results must carry structured non-blocking warnings or an immediately available
+   inspect/finding the agent sees in the MCP result without rolling back or rejecting the
+   creation.
+  Shape: RESEARCH ONLY (spec/research first): write the research report in plan/notes/U248.md
+   and WAIT for the report and owner decision; NO code in U248, no task start while paused. (1)
+   Inventory what exists: the contact port `geom::Contact`/`overlap`, `contact_shape.rs`
+   (`ShapeProvider`, `node_shape`/`body_shape`, `box_between`, `shape_beyond_box`),
+   `Project::parts_overlap_with`, `move_query::measured`/`resting_conflict`, contact
+   planes/attach in `contact_cmds.rs`, `inspect.rs` Findings (BodyOverlap, CoplanarFaces,
+   FastenFit, Connection* and others) and the U243 Findings UI. (2) Inventory what entities
+   really exist in the model for panels, contours, milling/drilling/grooves/cutouts,
+   primitives/meshes, hardware/instances/fasteners (joints, machining, hardware
+   records/instances) and what is missing for the installation geometry of handles and
+   hardware. (3) Semantics of correct construction: what is allowed contact/seating
+   (panel-panel joint, fastener in a hole/bore, handle in a cutout/groove), what is an
+   error/defect (penetration without subtracting the operation, handle body inside the panel
+   body, hardware-hardware, fastener-fastener), tolerances and units. (4) Implementation
+   options on the existing port: extending ShapeProvider/Contact with operation-subtracted
+   shapes and hardware shapes, accuracy (mesh/convex/CSG/analytical), performance/BVH, which
+   layer owns the computation (model/engine/param/kernel), new Finding codes/severity/data. (5)
+   Classify defects as real manufacturing defects or impossible assembly, and what belongs to
+   the MVP versus later. (6) Integration with inspect/query/Findings UI/MCP/assistant/CLI. (7)
+   Test fixtures and verification plan, questions for the owner with defaults, and proposed
+   ADRs. (8) Separately state what implementation task should be filed after the research is
+   approved. The research must build on the existing contact/shape port, not a second collision
+   engine. MUST RESEARCH WARNING vs REFUSAL FEEDBACK: when a person manually sets positions or
+   dimensions of panels and a panel intersects another panel or hardware (and similar pairs),
+   the program must issue a structured non-blocking WARNING rather than refuse/block/roll back
+   the command; the warning must name the objects (id, name, class) and where the intersection
+   is (coordinates/region/depth/points or intersection bounding box). This is critical for the
+   assistant over MCP: command, batch and panel creation responses must return structured
+   warnings (code, severity Warning, objects, location/intersection) or an inspect/finding
+   available immediately in the MCP call result that the agent sees, without reversing or
+   rejecting creation. Research how to fit this into the existing command/batch/MCP response
+   (`BatchReport`, `Answer`, `Finding`, `inspect`) without breaking the contract and without
+   document mutation; in the UI it must appear as a status-bar/Findings warning, never a modal
+   refusal. Cover the data format for MCP, when warnings are emitted (on creation, move,
+   dimension change and/or inspect) and the performance cost.
+  Done: The research report is written in plan/notes/U248.md covering the eight required
+   sections: existing contact/shape port, inspect Findings and U243 UI inventory; real model
+   entities and missing installation geometry; allowed contact versus error semantics with
+   tolerances/units; implementation options on the existing ShapeProvider/Contact port
+   including accuracy, performance, ownership and Finding codes; defect classification and MVP
+   scope; inspect/query/UI/MCP/assistant/CLI integration; fixtures, verification plan, owner
+   questions with defaults and proposed ADRs; and the recommended follow-up implementation
+   task. It also specifies warning-versus-refusal semantics for manual placement/dimension
+   edits: structured non-blocking warning data (code, severity Warning, objects by
+   id/name/class, intersection coordinates/region/depth/points or bounding box), how
+   command/batch/panel-create results expose it to MCP agents through
+   BatchReport/Answer/Finding/inspect without rejecting or rolling back or mutating the
+   document, emission timing (create/move/resize and/or inspect) and performance, and
+   status-bar/Findings presentation instead of a modal refusal. No code is written in U248, the
+   owner decides next, and the report proposes the implementation task to file after approval.
+  `files: crates/geom/src,crates/model/src,crates/engine/src/inspect.rs,crates/engine/src/diagnostics.rs,crates/engine/src/session.rs,crates/mesh/src,crates/kernel/src,app/src/chat.rs,crates/mcp/src/reads.rs,crates/text/src/messages.rs,docs/domain,plan/notes`
 
 ## Bugs
 
@@ -522,6 +716,26 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/ui/src/render_page.rs,app/src/render_place.rs,app/src/main.rs,crates/text/src/messages.rs,.pi/skills/ui-design/references/surfaces.md,.pi/skills/ui-design/references/render-screen.md,app/src/ui_shots.rs,app/src/frame_tests.rs,docs/decisions`
 
 ## Done
+
+- `[x]` **O51** Nomenclature prices/suppliers P2: manual quote and on-hand editing, expiry/removal, preferred source picker and freshness with consistent currency format (spec first)
+  Why: P2 prices/suppliers findings from the nomenclature application audit
+   (crates/ui/src/catalogue.rs, app/src/catalogue_app.rs; see .pi/skills/ui-design/SKILL.md
+   with references/controls.md, layout.md, audit.md, checklist.md, furniture-workflows.md and
+   .pi/skills/workshop-output/SKILL.md): supplier quotes and on-hand stock can only come from
+   CSV import, cannot be added/edited/removed/aged or chosen as a preferred source from the
+   window, and currency presentation is inconsistent.
+  Shape: FIRST present a UI specification to the owner following the UI skills and WAIT for
+   approval before code. Then add window editing for prices/suppliers: add/edit a supplier
+   quote and on-hand quantity manually, remove or expire a quote, choose the preferred source
+   in the window, show freshness/age, keep CSV import working, use one consistent currency
+   format through Currency::minor_scale, and update EN/RU messages, tests and ui-shots; audit
+   and full ci.
+  Done: Owner-approved UI specification is recorded before code; the window supports
+   adding/editing supplier quotes and on-hand stock, removing/expiring quotes, choosing the
+   preferred source, and showing freshness while CSV import still works; currency uses one
+   consistent minor-scale format, EN/RU messages/tests/ui-shots pass, and cargo xtask ci is
+   green.
+  `files: crates/ui/src/catalogue.rs,app/src/catalogue_app.rs,crates/text/src/messages.rs,crates/catalog/src/money.rs,crates/catalog/src/import.rs,app/src/ui_shots.rs,app/src/frame_tests.rs` — `02652e8`
 
 - `[x]` **Y67** GPU Scene Cache: profile reloads, cache by geometry/material/light/camera revisions with selective invalidation and zero BVH rebuild on camera rotation
   Why: Expert analysis docs/research/render-performance-Y64-Y68.md (Y67 P2: GPU Scene Cache):

@@ -916,7 +916,10 @@ pub(crate) fn scene_tables(
     lighting: &Lighting,
     map: Option<&scene::EnvironmentMap>,
 ) -> Result<(Vec<u32>, TableFields), FinalError> {
-    let mut data = Vec::with_capacity(1024);
+    let mut data = Vec::with_capacity(1025);
+    // Word zero is a reserved sentinel: the shader reads a zero table offset as "no table", so no
+    // packed IES, environment or portal table may begin at word zero (Y67).
+    data.push(0);
     let mut fields = TableFields::default();
     if let Some(map) = map {
         let image = map.image();
