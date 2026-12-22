@@ -166,6 +166,14 @@ impl Projection {
             Self::Orthographic { height } => height.is_finite() && height > 0.0,
         }
     }
+
+    /// The world height this projection shows at `distance` millimetres from the eye.
+    fn visible_height_at(self, distance: f64) -> f64 {
+        match self {
+            Self::Perspective { fov_y } => 2.0 * distance * (fov_y * 0.5).tan(),
+            Self::Orthographic { height } => height,
+        }
+    }
 }
 
 /// What a projection switch did with the visible height it promises.
@@ -388,6 +396,45 @@ impl Camera {
         if projection.is_valid() {
             self.projection = projection;
         }
+        self
+    }
+
+    /// Follows a document projection change while keeping the zoom the view added on top of the
+    /// projection it was synced from.
+    ///
+    /// `synced` is the document projection this camera last copied, so the ratio between the camera's
+    /// current visible height and that baseline is the manual zoom; it is carried onto the new
+    /// document projection. A camera never zoomed past its baseline adopts the document projection
+    /// exactly, and a fresh baseline whose ratio is invalid falls back to the document projection
+    /// rather than leaving a broken one (Y58).
+    pub fn with_document_projection(mut self, document: Projection, synced: Projection) -> Self {
+        if !document.is_valid() {
+            return self;
+        }
+        if self.projection == synced {
+            self.projection = document;
+            return self;
+        }
+        let ratio = self.projection.visible_height_at(self.distance) / synced.visible_height_at(self.distance);
+        let scaled = if ratio.is_finite() && ratio > 0.0 {
+            match document {
+                Projection::Perspective { fov_y } => {
+                    let half = (fov_y * 0.5).tan() * ratio;
+                    (half.is_finite() && half > 0.0).then(|| Projection::Perspective {
+                        fov_y: (2.0 * half.atan()).clamp(RENDER_MIN_FOV, PI - RENDER_MIN_FOV),
+                    })
+                }
+                Projection::Orthographic { height } => {
+                    let scaled = height * ratio;
+                    scaled
+                        .is_finite()
+                        .then(|| Projection::Orthographic { height: scaled.clamp(MIN_HEIGHT_MM, MAX_HEIGHT_MM) })
+                }
+            }
+        } else {
+            None
+        };
+        self.projection = scaled.unwrap_or(document);
         self
     }
 

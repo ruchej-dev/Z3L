@@ -1226,6 +1226,37 @@ fn a_live_render_pane_settings_button_opens_the_full_render_place() {
 }
 
 #[test]
+fn the_wheel_zoom_reaches_both_the_full_render_place_and_a_live_pane_camera() {
+    // Y58: the shell applies a render-camera wheel move through one path for the full Render place
+    // and a live render pane; both create their own free camera with the wheeled projection, and
+    // camera_for keeps it instead of restoring the document lens.
+    let mut harness = Harness::new("frame-render-wheel-paths");
+    harness.settle();
+    let base = harness.app.tabs.active().camera();
+    let base_projection = base.projection();
+    {
+        let document = harness.app.tabs.active_mut();
+        document.render_open = true;
+        document.render_place.set_mode(ui::render_page::PictureMode::Camera);
+    }
+    harness.app.apply_render_camera_move(
+        crate::render_place::RenderSlot::Place,
+        base,
+        ui::render_page::CameraMove::Zoom { points: 40.0 },
+    );
+    let place_camera = harness.app.tabs.active().render_place.camera_for(base);
+    assert_ne!(place_camera.projection(), base_projection, "the wheel zoomed the full Render place camera");
+
+    harness.app.tabs.active_mut().set_active_content(crate::view_layout::LeafContent::Render);
+    let slot = harness.app.tabs.active_mut().render_pane_slots()[0];
+    harness.app.apply_render_camera_move(slot, base, ui::render_page::CameraMove::Zoom { points: 40.0 });
+    let pane_camera =
+        harness.app.tabs.active().render_slot(slot).expect("the live pane has its place").camera_for(base);
+    assert_ne!(pane_camera.projection(), base_projection, "the wheel zoomed the live pane camera");
+    assert_eq!(pane_camera.projection(), place_camera.projection(), "both paths give the same wheel zoom");
+}
+
+#[test]
 fn a_modifier_click_in_the_viewport_builds_the_selection_order() {
     // U102: a viewport click reads the same two modifiers a tree row does — Shift appends the node
     // the click resolved to and takes it back out on a second click, Ctrl removes one member, and a
