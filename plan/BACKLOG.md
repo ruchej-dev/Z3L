@@ -48,37 +48,43 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 - `[ ]` **Y64** Fine-grained GPU duty-cycle pacing and no full-FPS idle repaint during a background render
-  Why: Measured performance problem on the running instance (PID 360356, target/debug/z3l
-   f2607f1b, ~17:17–17:21): one process with 30 threads, RSS ~1.3–1.5 GB; one active
-   z3l-final-render worker plus 16 sleeping z3l-open-scene threads; main CPU 0.16–0.25 core
-   (peaks 0.7–1.0); GPU (RTX 5060 Ti, 2805 MHz, ~40–44 W) shows 2–4 s bursts at 100%
-   alternating with ~1–1.5 s pauses, so average load is far below the 75% limit because pacing
-   is coarse-grained (one sample lasts seconds and duty_pause sleeps only between whole
-   samples); heavy-scene renders take minutes; and app/src/main.rs poll_render_panes/animating
-   returns is_running() causing ctx.request_repaint() every frame, so the window and both side
-   panels (render + scene) repaint at full frame rate during a render.
-  Shape: Fix the render pacing and idle repaint measured above: (1) make the duty-cycle pause
-   fine-grained — split one sample into row/strip or tile batches of ~30–100 ms of GPU work and
-   insert the interruptible pause between batches, preserving the image, samples and
-   checkpoints — so a 75% (or lower) limit no longer produces multi-second 100% GPU peaks;
-   measure batch durations and average GPU load. (2) stop the constant full-FPS repaint during
-   a background render: poll_render_panes/poll must not report is_running() as changed for
-   immediate request_repaint(); repaint on a ~30 ms timer or only on a new snapshot/checkpoint,
-   and the scene/second viewport must not spin at 60 fps because a render runs. (3) Review the
-   automatic first render in a live pane on a heavy scene (32 samples at 1568×863 taking
-   minutes): propose or implement a safe start (for example an adaptive draft/fewer samples or
-   a time budget for the first frame) without introducing a new default without owner approval;
-   if changing render_gpu_load default, attach measurements and mark it explicitly as a
-   proposal for owner approval. (4) Add a perf probe/test for granular pacing and absence of
-   idle repaint during a render; update docs/performance.md with measured numbers and the task
-   note.
-  Done: A render at 75% or lower GPU load shows smooth fine-grained pacing with no multi-second
-   100% bursts (stdlib/tracer image, sample count and checkpoints unchanged), the window and
-   side panels do not repaint at full frame rate because a background render is running
-   (repaint ~30 ms or on new snapshot), the live-pane auto-start concern is addressed or
-   documented as an owner decision with proposals, a perf probe/test covers batch pacing and
-   idle-repaint absence, and docs/performance.md plus the note record the measurements; cargo
-   xtask ci is green.
+  Why: Owner decision on the measured render stall (PID 360356, target/debug/z3l f2607f1b):
+   remove the pauses between renders completely — "убирай паузы между рендерами". Y63
+   duty-cycle pacing (duty_pause/sleep_unless_cancelled between samples, default 75% GPU load,
+   Advanced GPU load row) only slows every render and leaves coarse 2–4 s bursts; the renderer
+   must run samples continuously at full speed again. The measured idle-repaint problem
+   remains: app/src/main.rs poll_render_panes/animating returns is_running() so
+   ctx.request_repaint() runs every frame, keeping the window and both side panels at full
+   frame rate during a background render; and the live pane restarts a full render on every
+   camera move/settle instead of showing a light draft and running the full render only when
+   the hand stops or Render is pressed.
+  Shape: Owner decision: no pauses or throttling between samples/renders. (1) Remove the Y63
+   GPU load pause completely: duty_pause/sleep_unless_cancelled must not delay a render;
+   restore the continuous fast sample loop. Set render_gpu_load default to 100 and/or remove
+   the Advanced GPU load field so there is no pause; keep metadata/workspace compatibility
+   without breaking already-recorded files (the field may stay in the structures, but must not
+   slow rendering; if the UI control is removed, update messages and ui-shots). Do not add
+   fine-grained pauses/throttling; if a sample is split into batches, only so
+   cancellation/checkpoints work, with no artificial sleep and no slowdown, and preserve the
+   image/samples/checkpoints. (2) Remove the constant full-FPS repaint during a background
+   render: poll_render_panes/poll must not report is_running() as changed for immediate
+   request_repaint(); repaint on a ~30 ms timer or only on a new snapshot/checkpoint, so the
+   scene/second viewport and panels do not spin at 60 fps because a render runs. (3) Remove the
+   full-render restart storm in the live pane on every camera movement/settle: show a light
+   draft during motion and run/settle the full render only when the hand stops or the Render
+   button is pressed (no new default without owner agreement beyond this instruction). (4) Add
+   perf probe/tests for no artificial pacing delay (continuous samples at full speed) and no
+   idle full-FPS repaint during a background render; measure timings and update
+   docs/performance.md and the task note.
+  Done: Rendering runs continuously with no artificial duty-cycle pauses or throttling
+   (duty_pause/sleep_unless_cancelled gone or bypassed, render_gpu_load defaults to 100 and/or
+   the Advanced GPU load control removed with messages/ui-shots updated, metadata/workspace
+   files remain compatible and recorded files do not break); the window and side panels do not
+   repaint at full frame rate because a background render runs (repaint ~30 ms or only on new
+   snapshot/checkpoint); the live pane shows a light draft while moving and does not restart a
+   full render on every move/settle (full render on stop or button); tests/probes and measured
+   numbers cover continuous pacing and absent idle repaint, docs/performance.md and the note
+   are updated; cargo xtask ci is green.
   `files: crates/final/src/gpu/mod.rs,crates/final/src/job.rs,crates/final/src/lib.rs,app/src/render_place.rs,app/src/main.rs,app/src/document.rs,crates/ui/src/render_page.rs,docs/performance.md,app/src/frame_tests.rs,app/src/ui_shots.rs`
 
 ## Bugs
