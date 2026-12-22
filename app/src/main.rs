@@ -3570,6 +3570,7 @@ impl App {
             regions,
             region_frame,
             environment,
+            trace,
         ) = {
             let document = self.tabs.active();
             let project = document.session.project();
@@ -3599,6 +3600,7 @@ impl App {
             // Render place draws around the chosen node.
             let region_camera = document.render_place.camera_for(camera_base);
             let region_frame = document.render_place.region_frame(region_camera, Some(project));
+            let trace = ui::render_page::SceneTrace { camera: region_camera, frame: document.render_stamp() };
             let flags = document.editor.flags();
             let lights: Vec<ui::render_page::LightOption> = project
                 .query(&model::NodeQuery::any().with_kind(model::StructuralKind::Light))
@@ -3657,6 +3659,7 @@ impl App {
                 regions,
                 region_frame,
                 project.environment().clone(),
+                trace,
             )
         };
         let document = self.tabs.active_mut();
@@ -3684,6 +3687,7 @@ impl App {
                 camera_size,
                 camera_free,
                 environment: &environment,
+                trace,
                 settings,
                 bounds: render_place::RenderPlace::bounds(),
                 stage: &stage,
@@ -3899,13 +3903,16 @@ impl App {
     /// the numbers and the progress rather than the cabinet under them (ADR 0211). Nothing floats
     /// over the place, so the chrome it covers is empty.
     fn design_area(&mut self, ui: &mut egui::Ui) -> Chrome {
-        let design = ui.available_rect_before_wrap();
         if self.tabs.active().render_open {
+            // Reserve the window's bottom status bar first: the render page takes everything left,
+            // so its own progress/status/Cancel strip ends above the bar instead of under it (Y59).
+            self.status_bar(ui);
+            let design = ui.available_rect_before_wrap();
             self.assistant_ui.remember_rect("ui.surface.render", design);
             self.render_page(ui);
-            self.status_bar(ui);
             return Chrome::empty();
         }
+        let design = ui.available_rect_before_wrap();
         self.ribbon(ui, design);
         self.status_bar(ui);
         // The viewport is the whole area under the header and above the status bar: the panels float

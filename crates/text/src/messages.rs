@@ -1395,6 +1395,7 @@ messages! {
     RenderAreaFull = ["Whole scene", "Вся сцена"],
     RenderAreaCrop = ["Frame region", "Область кадра"],
     RenderAreaRegion = ["Around node", "Вокруг узла"],
+    RenderAreaNeedsPicture = ["Render first", "Сначала выполните рендер"],
     RenderCropX = ["X", "X"],
     RenderCropY = ["Y", "Y"],
     RenderCropWidth = ["Width", "Ширина"],
@@ -1542,8 +1543,8 @@ messages! {
     RenderEstimate = ["about {} left", "осталось около {}"],
     RenderNoPicture = ["Press Render to draw the scene.", "Нажмите «Рендерить», чтобы построить изображение."],
     RenderPictureOlder = [
-        "The picture is {} × {} at {} samples; Render draws the numbers above.",
-        "Изображение {} × {} при {} сэмплах; «Рендерить» построит указанное выше."
+        "The picture is out of date; Render draws the current settings.",
+        "Изображение устарело; «Рендерить» перерисует его с текущими настройками."
     ],
     RenderCardOutput = ["Output", "Вывод"],
     RenderCardQuality = ["Quality", "Качество"],

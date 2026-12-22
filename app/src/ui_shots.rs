@@ -480,10 +480,10 @@ fn the_render_place_is_painted_offscreen() {
     println!("the render place is in {}", path.display());
 }
 
-/// Draws the Render place's empty state, a render in flight, and a viewport leaf as a live render
-/// pane in both themes (U219).
+/// Draws the Render place's empty, rendering and done states at 1280 x 840 and 640 x 480 in both
+/// themes, then a viewport leaf as a live render pane (U219, Y59).
 #[test]
-#[ignore = "needs a GPU adapter; writes target/ui-shots/render-place-{empty,rendering}-{dark,light}.png and render-pane-{dark,light}.png"]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/render-place-{empty,rendering,done}-{dark,light}{,-640x480}.png and render-pane-{dark,light}.png"]
 fn the_render_empty_rendering_and_live_pane_states_are_painted_offscreen() {
     for (variant, suffix) in [(ThemeChoice::Dark, ""), (ThemeChoice::Light, "-light")] {
         let render_state = match render_state() {
@@ -493,11 +493,78 @@ fn the_render_empty_rendering_and_live_pane_states_are_painted_offscreen() {
                 return;
             }
         };
+        let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+        // 1-3. The full place: empty, rendering and done at the launch size and the minimum size.
+        for (size_name, window) in [("", WINDOW), ("-640x480", egui::vec2(640.0, 480.0))] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            ctx.all_styles_mut(|style| style.animation_time = 0.0);
+            let workspace = testkit::scratch_dir("ui-shots").join(format!("render-states{suffix}{size_name}.json"));
+            let session = crate::scene_build::demo_session().expect("the demo session builds");
+            let mut settings = Settings::default();
+            settings.appearance.theme = variant;
+            settings.appearance.panel_opacity = 100;
+            settings.panels.scene.visible = false;
+            settings.panels.inspector.visible = false;
+            let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, settings, session)
+                .expect("the application builds");
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, window);
+            let write = |app: &mut App, name: &str, directory: &Path| {
+                let jobs = settle(app, &ctx, &render_state, screen);
+                let pixels_per_point = ctx.pixels_per_point();
+                let size = [
+                    (window.x * pixels_per_point).round().max(1.0) as u32,
+                    (window.y * pixels_per_point).round().max(1.0) as u32,
+                ];
+                let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the frame paints");
+                let path = directory.join(name);
+                testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+                let picture = Picture { width: size[0], height: size[1], rgba };
+                assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+                println!("{} is in {}", name, path.display());
+            };
+            app.tabs.active_mut().render_open = true;
+            write(&mut app, &format!("render-place-empty{suffix}{size_name}.png"), &directory);
+            {
+                let (render, _, _, _) = app.tabs.active_mut().render_place.page_parts();
+                render.width = 640;
+                render.height = 400;
+                render.samples = 4096;
+                render.auto_size = false;
+                render.denoise = false;
+                render.global_light = true;
+                render.studio = 40.0;
+            }
+            app.start_render(&ctx);
+            assert!(app.tabs.active().render_place.is_running(), "the render is in flight at {size_name}");
+            write(&mut app, &format!("render-place-rendering{suffix}{size_name}.png"), &directory);
+            app.tabs.active_mut().render_place.cancel();
+            app.tabs.active_mut().render_place.wait(&ctx, Some(&render_state));
+            {
+                let (render, _, _, _) = app.tabs.active_mut().render_place.page_parts();
+                render.width = 320;
+                render.height = 200;
+                render.samples = 4;
+                render.auto_size = false;
+                render.denoise = false;
+                render.global_light = true;
+                render.studio = 40.0;
+            }
+            app.start_render(&ctx);
+            app.tabs.active_mut().render_place.wait(&ctx, Some(&render_state));
+            assert!(
+                matches!(app.tabs.active_mut().render_place.stage(), ui::render_page::Stage::Done(_)),
+                "the done shot finished rendering at {size_name}"
+            );
+            write(&mut app, &format!("render-place-done{suffix}{size_name}.png"), &directory);
+            app.tabs.active_mut().render_place.release(&render_state);
+        }
+
+        // 4. A split workspace with the left leaf switched to a live render pane.
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         ctx.all_styles_mut(|style| style.animation_time = 0.0);
-        let directory = testkit::ui_shots_dir().expect("the shots directory is created");
-        let workspace = testkit::scratch_dir("ui-shots").join(format!("render-states{suffix}.json"));
+        let workspace = testkit::scratch_dir("ui-shots").join(format!("renderpanes{suffix}.json"));
         let session = crate::scene_build::demo_session().expect("the demo session builds");
         let mut settings = Settings::default();
         settings.appearance.theme = variant;
@@ -521,27 +588,6 @@ fn the_render_empty_rendering_and_live_pane_states_are_painted_offscreen() {
             assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
             println!("{} is in {}", name, path.display());
         };
-        // 1. Empty state before the first render.
-        app.tabs.active_mut().render_open = true;
-        write(&mut app, &format!("render-place-empty{suffix}.png"), &directory);
-        // 2. Rendering state: a large sample count that is certainly still running after three frames.
-        {
-            let (render, _, _, _) = app.tabs.active_mut().render_place.page_parts();
-            render.width = 640;
-            render.height = 400;
-            render.samples = 4096;
-            render.auto_size = false;
-            render.denoise = false;
-            render.global_light = true;
-            render.studio = 40.0;
-        }
-        app.start_render(&ctx);
-        assert!(app.tabs.active().render_place.is_running(), "the render is in flight");
-        write(&mut app, &format!("render-place-rendering{suffix}.png"), &directory);
-        app.tabs.active_mut().render_place.cancel();
-        app.tabs.active_mut().render_place.wait(&ctx, Some(&render_state));
-        app.tabs.active_mut().render_place.release(&render_state);
-        // 3. A split workspace with the left leaf switched to a live render pane.
         app.tabs.active_mut().render_open = false;
         let document = app.tabs.active_mut();
         document.set_layout(crate::view_layout::LayoutKind::TwoColumns);
@@ -569,7 +615,7 @@ fn the_render_empty_rendering_and_live_pane_states_are_painted_offscreen() {
             "the pane render finished"
         );
         write(&mut app, &format!("render-pane{suffix}.png"), &directory);
-        // 4. The compact view switcher returns the render pane to the scene, then a render pane
+        // 5. The compact view switcher returns the render pane to the scene, then a render pane
         // changes the workspace layout from its own layout menu (U233).
         let find_text = |app: &mut App, needle: &str, left: bool, bottom: bool| -> egui::Pos2 {
             let output = app_frame(app, &ctx, &render_state, screen, Vec::new());

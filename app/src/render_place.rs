@@ -45,8 +45,8 @@ use r#final::{
 };
 
 use ui::render_page::{
-    Bounds, CameraChoice, FrameRect, LookCurve, Picture, PictureFrame, PictureMode, PictureView, Run, Saved, Settings,
-    Stage,
+    Bounds, CameraChoice, FrameRect, FrameStamp, LookCurve, Picture, PictureFrame, PictureMode, PictureView,
+    RenderInputs, Run, Saved, SceneTrace, Settings, Stage,
 };
 
 /// What a worker hands back: its result and, when it still holds one, the tracer to reuse.
@@ -73,6 +73,8 @@ struct Job {
     frame: PictureFrame,
     /// The record this run's saved picture carries; samples and size are filled when it finishes (Y47).
     metadata: RenderMetadata,
+    /// The pre-render inputs this run was started with, kept so a later change marks it stale (Y59).
+    inputs: RenderInputs,
 }
 
 /// One worker's setup, passed as one value so the spawn call stays readable.
@@ -297,6 +299,8 @@ pub(crate) struct RenderPlace {
     light_ids: r#final::LightIds,
     /// The traced-window plan the shell computed for the next run, or the reason it refused (Y28).
     pending_plan: Option<Result<crate::render_plan::WindowPlan, String>>,
+    /// The camera and frame identity the shell computed for the next run (Y59).
+    pending_trace: Option<SceneTrace>,
     /// Each scene light's own linear colour by node id, for turning a chosen colour into a scale (Y27).
     light_bases: Vec<(u64, [f32; 3])>,
     /// Whether a full run has ever been started here, so a live pane starts its first picture once
@@ -344,6 +348,7 @@ impl RenderPlace {
             mix: None,
             light_ids: r#final::LightIds::default(),
             pending_plan: None,
+            pending_trace: None,
             light_bases: Vec::new(),
             started: false,
             view_menu_open: false,
@@ -399,6 +404,11 @@ impl RenderPlace {
     /// Hands the next start the plan the shell computed with the scene in hand (Y28).
     pub(crate) fn set_plan(&mut self, plan: Result<crate::render_plan::WindowPlan, String>) {
         self.pending_plan = Some(plan);
+    }
+
+    /// Hands the next full run the camera and frame identity the shell computed now (Y59).
+    pub(crate) fn set_trace(&mut self, trace: SceneTrace) {
+        self.pending_trace = Some(trace);
     }
 
     /// The kept-mix row of one scene light, when the place holds a mixed picture for it (Y27).
@@ -1167,6 +1177,7 @@ impl RenderPlace {
                             total: job.total,
                             elapsed: job.started.elapsed(),
                             estimate: None,
+                            inputs: job.inputs.clone(),
                         };
                         // Both linear pictures of the run are kept, so ticking Denoise or moving its
                         // strength re-blends the shown picture and the next save without tracing again, and
@@ -1274,6 +1285,7 @@ impl RenderPlace {
             total: job.total,
             elapsed,
             estimate: remaining(elapsed, done, job.total),
+            inputs: job.inputs.clone(),
         }
     }
 
@@ -1491,6 +1503,11 @@ impl RenderPlace {
             region,
             revision,
         );
+        let trace = self
+            .pending_trace
+            .take()
+            .unwrap_or(SceneTrace { camera, frame: FrameStamp { revision, ..FrameStamp::default() } });
+        let inputs = RenderInputs::of(&self.settings, trace, &environment);
         let progress = Arc::new(Progress::new(request.samples()));
         let snapshots = Arc::new(Snapshots::new());
         let spawned = self.spawn_run(RunThread {
@@ -1521,6 +1538,7 @@ impl RenderPlace {
                     inner,
                     frame: picture_frame,
                     metadata,
+                    inputs,
                 });
                 Ok(())
             }
@@ -1586,6 +1604,11 @@ impl RenderPlace {
                     inner: None,
                     frame: picture_frame,
                     metadata,
+                    inputs: RenderInputs::of(
+                        &self.settings,
+                        SceneTrace { camera, frame: FrameStamp { revision, ..FrameStamp::default() } },
+                        &model::Environment::None,
+                    ),
                 });
                 Ok(())
             }
@@ -1776,6 +1799,7 @@ mod tests {
             inner: None,
             frame: PictureFrame::full(8, 8),
             metadata: test_metadata(),
+            inputs: test_inputs(),
         });
         let due = Instant::now() + Duration::from_secs(1);
         assert!(place.has_pending_draft());
@@ -1810,6 +1834,7 @@ mod tests {
             inner: None,
             frame: PictureFrame::full(8, 8),
             metadata: test_metadata(),
+            inputs: test_inputs(),
         });
         let due = settled + FULL_REDRAW_DELAY + Duration::from_millis(1);
         assert!(place.has_pending_re_render());
@@ -2019,6 +2044,11 @@ mod tests {
         let request = r#final::Request::new(16, 16, 1).expect("a request");
         let settings = RenderSettings::new(request, 1.0).expect("settings");
         RenderMetadata::from_settings(&settings, 1, r#final::Format::Png8, &Grade::new())
+    }
+
+    /// The default pre-render inputs for a test job.
+    fn test_inputs() -> RenderInputs {
+        RenderInputs::of(&Settings::draft(), SceneTrace::default(), &model::Environment::None)
     }
 
     /// Holds a small finished pair in `place`, as a run would, for a test of the place's own state.
@@ -2512,6 +2542,7 @@ mod tests {
             inner: None,
             frame: PictureFrame::full(8, 8),
             metadata: test_metadata(),
+            inputs: test_inputs(),
         });
         while place.job.as_ref().is_some_and(|job| !job.thread.is_finished()) {
             std::thread::sleep(Duration::from_millis(1));
@@ -2765,6 +2796,7 @@ mod tests {
             inner: None,
             frame: PictureFrame::full(8, 8),
             metadata: test_metadata(),
+            inputs: test_inputs(),
         });
         let pinned = scene::Camera::new(geom::DVec3::ZERO, 2_000.0).expect("a camera");
         for step in 0..200 {

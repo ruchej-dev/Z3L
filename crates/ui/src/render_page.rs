@@ -63,6 +63,13 @@ const STATUS_HEIGHT: f32 = theme::STATUS_HEIGHT;
 /// The thickness of the progress bar above the status row.
 const BAR_HEIGHT: f32 = theme::STEP * 1.5;
 
+/// The line a stale-picture note keeps under the status row, reserved even while empty so the
+/// picture room does not jump when the note appears.
+const STATUS_NOTE_HEIGHT: f32 = theme::STEP * 5.0;
+
+/// The whole fixed strip under the picture: progress bar, readings/Cancel row and stale note.
+const STATUS_STRIP_HEIGHT: f32 = BAR_HEIGHT + theme::STEP + STATUS_HEIGHT + theme::STEP + STATUS_NOTE_HEIGHT;
+
 /// What separates two readings of the status row. Punctuation, not a sentence: the readings are
 /// messages of their own.
 const SEPARATOR: &str = "  ·  ";
@@ -780,6 +787,91 @@ pub struct FrameRect {
     pub height: u32,
 }
 
+/// The scene-side identity of the frame a picture was traced from.
+///
+/// The fields mirror the cache key the shell builds when it evaluates a render frame: any edit to
+/// the document, a hidden node, a material or an instance changes one of them and makes the kept
+/// picture a picture of another scene.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FrameStamp {
+    /// The document revision the frame was built at.
+    pub revision: u64,
+    /// The editor visibility revision.
+    pub visibility: u64,
+    /// The working product, or zero for the root scene.
+    pub product: u64,
+    /// The catalogue directory version.
+    pub directory: u64,
+    /// The material library version.
+    pub materials: u64,
+    /// The interior asset library version.
+    pub interior: u64,
+}
+
+/// The scene inputs a run traced from, other than the page's own settings.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SceneTrace {
+    /// The exact render camera: eye basis, projection and lens.
+    pub camera: scene::Camera,
+    /// The identity of the evaluated render frame.
+    pub frame: FrameStamp,
+}
+
+/// Every pre-render input of a finished picture.
+///
+/// Exposure, the look curve, denoise and the kept per-light mix edit the finished radiance and are
+/// deliberately absent: they re-tone or re-blend the kept picture without tracing another sample.
+/// Everything here changes what the tracer must draw, so changing any field marks the picture out of
+/// date until Render runs again.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RenderInputs {
+    width: u32,
+    height: u32,
+    samples: u32,
+    bounces: u32,
+    sample_clamp: f32,
+    budget_seconds: u32,
+    neural: bool,
+    studio: f32,
+    global_light: bool,
+    light_mix: bool,
+    area: RenderArea,
+    crop: Option<FrameRect>,
+    region: Option<model::Id>,
+    camera: scene::Camera,
+    frame: FrameStamp,
+    environment: model::Environment,
+}
+
+impl RenderInputs {
+    /// The pre-render inputs `settings` asks for, with the scene trace and document environment.
+    pub fn of(settings: &Settings, trace: SceneTrace, environment: &model::Environment) -> Self {
+        Self {
+            width: settings.width,
+            height: settings.height,
+            samples: settings.samples,
+            bounces: settings.bounces,
+            sample_clamp: settings.sample_clamp,
+            budget_seconds: settings.budget_seconds,
+            neural: settings.neural,
+            studio: settings.studio,
+            global_light: settings.global_light,
+            light_mix: settings.light_mix,
+            area: settings.area,
+            crop: (settings.area == RenderArea::Crop).then_some(FrameRect {
+                x: settings.crop_x,
+                y: settings.crop_y,
+                width: settings.crop_width,
+                height: settings.crop_height,
+            }),
+            region: (settings.area == RenderArea::Region).then_some(settings.region).flatten(),
+            camera: trace.camera,
+            frame: trace.frame,
+            environment: environment.clone(),
+        }
+    }
+}
+
 /// What one run of the place has taken and where it got to: the numbers the status row prints.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Run {
@@ -795,6 +887,8 @@ pub struct Run {
     pub elapsed: Duration,
     /// How much longer it needs, from the samples it has taken; `None` before the first one.
     pub estimate: Option<Duration>,
+    /// Every pre-render input this run traced from.
+    pub inputs: RenderInputs,
 }
 
 impl Run {
@@ -806,10 +900,11 @@ impl Run {
         self.done.min(self.total) as f32 / self.total as f32
     }
 
-    /// Whether the picture this run published is of the numbers the page offers now: a size or a
-    /// sample count that moved needs another run, while the exposure only re-tones the picture.
-    fn is_current(&self, settings: &Settings) -> bool {
-        (self.width, self.height, self.total) == (settings.width, settings.height, settings.samples)
+    /// Whether the picture this run published is still what the page's current pre-render inputs
+    /// would draw: camera, lens/projection, lights and scene frame, environment, quality, size,
+    /// samples, area and the pre-render switches.
+    fn is_current(&self, settings: &Settings, trace: SceneTrace, environment: &model::Environment) -> bool {
+        self.inputs == RenderInputs::of(settings, trace, environment)
     }
 }
 
@@ -1140,6 +1235,8 @@ pub struct Page<'a> {
     pub camera_free: bool,
     /// The scene's lighting environment from the document (Y32).
     pub environment: &'a model::Environment,
+    /// The camera and frame identity the page would trace right now.
+    pub trace: SceneTrace,
     /// The numbers, edited in place.
     pub settings: &'a mut Settings,
     /// The limits the numbers are kept inside.
@@ -1309,7 +1406,6 @@ pub enum Action {
 /// takes everything the rail does not (ADR 0250).
 pub fn show(ui: &mut Ui, page: Page<'_>) -> Option<Action> {
     let lang = crate::language(ui.ctx());
-    let mut action = None;
     let Page {
         scene: _,
         cameras,
@@ -1321,6 +1417,7 @@ pub fn show(ui: &mut Ui, page: Page<'_>) -> Option<Action> {
         camera_size,
         camera_free,
         environment,
+        trace,
         settings,
         bounds,
         stage,
@@ -1333,6 +1430,14 @@ pub fn show(ui: &mut Ui, page: Page<'_>) -> Option<Action> {
     } = page;
     settings.sync_environment(environment);
     settings.clamp(bounds);
+    let mut action = None;
+    let mut mode = mode;
+    if picture.is_none() && mode == PictureMode::Region {
+        // A region needs a picture to drag over: never stay armed without one.
+        mode = PictureMode::View;
+        action = Some(Action::SetMode(PictureMode::View));
+    }
+    let has_picture = picture.is_some();
     let area = ui.available_rect_before_wrap().intersect(ui.clip_rect());
     egui::Frame::new().fill(theme::panel(ui)).show(ui, |ui| {
         ui.set_min_size(area.size());
@@ -1379,7 +1484,11 @@ pub fn show(ui: &mut Ui, page: Page<'_>) -> Option<Action> {
         {
             action = Some(next);
         }
-        status_row(ui, status_rect(area), StatusRow { stage, settings, mode, draft, action: &mut action, lang });
+        status_row(
+            ui,
+            status_rect(area),
+            StatusRow { stage, settings, trace, environment, mode, draft, action: &mut action, lang },
+        );
         let rail = rail_rect(area).shrink2(egui::vec2(GAP, GAP));
         ui.scope_builder(
             egui::UiBuilder::new().max_rect(rail).layout(egui::Layout::top_down(egui::Align::Min)),
@@ -1397,6 +1506,7 @@ pub fn show(ui: &mut Ui, page: Page<'_>) -> Option<Action> {
                     bounds,
                     stage,
                     has_image,
+                    has_picture,
                     saved,
                     action: &mut action,
                     lang,
@@ -1495,9 +1605,8 @@ fn picture_fit_room(room: egui::Rect) -> egui::Rect {
 /// The status row's own rectangle: one line under the picture, with the progress bar above it.
 pub(crate) fn status_rect(area: egui::Rect) -> egui::Rect {
     let column = picture_column(area);
-    let height = STATUS_HEIGHT + BAR_HEIGHT + GAP;
     egui::Rect::from_min_max(
-        egui::pos2(column.left(), (column.bottom() - height).max(column.top())),
+        egui::pos2(column.left(), (column.bottom() - STATUS_STRIP_HEIGHT).max(column.top())),
         egui::pos2(column.right(), column.bottom()),
     )
 }
@@ -2127,6 +2236,7 @@ pub fn pane_show(ui: &mut Ui, rect: egui::Rect, id: egui::Id, active: bool, page
         camera_size: _,
         camera_free: _,
         environment,
+        trace: _,
         settings,
         bounds,
         stage,
@@ -2413,6 +2523,8 @@ fn pane_render_control(ui: &mut Ui, stage: &Stage, lang: text::Lang, action: &mu
 struct StatusRow<'a> {
     stage: &'a Stage,
     settings: &'a Settings,
+    trace: SceneTrace,
+    environment: &'a model::Environment,
     mode: PictureMode,
     draft: bool,
     action: &'a mut Option<Action>,
@@ -2420,7 +2532,7 @@ struct StatusRow<'a> {
 }
 
 fn status_row(ui: &mut Ui, rect: egui::Rect, row: StatusRow<'_>) {
-    let StatusRow { stage, settings, mode, draft, action, lang } = row;
+    let StatusRow { stage, settings, trace, environment, mode, draft, action, lang } = row;
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
         ui.set_clip_rect(ui.clip_rect().intersect(rect));
         ui.spacing_mut().item_spacing.y = theme::STEP;
@@ -2472,10 +2584,9 @@ fn status_row(ui: &mut Ui, rect: egui::Rect, row: StatusRow<'_>) {
         // rather than letting a person read the plate as the settings above it (Y6).
         if !draft
             && let Some(run) = stage.run()
-            && !run.is_current(settings)
+            && !run.is_current(settings, trace, environment)
         {
-            let note = Message::RenderPictureOlder
-                .with(lang, [run.width.to_string(), run.height.to_string(), run.total.to_string()]);
+            let note = Message::RenderPictureOlder.text(lang).to_owned();
             ui.add(egui::Label::new(RichText::new(note.clone()).color(theme::warn(ui))).truncate()).on_hover_text(note);
         }
     });
@@ -2514,6 +2625,7 @@ struct Rail<'a> {
     bounds: Bounds,
     stage: &'a Stage,
     has_image: bool,
+    has_picture: bool,
     saved: Option<&'a Saved>,
     action: &'a mut Option<Action>,
     lang: text::Lang,
@@ -2643,7 +2755,8 @@ fn output_card(ui: &mut Ui, rail: &mut Rail<'_>) {
     let action = &mut *rail.action;
     let lang = rail.lang;
     let width = ui.available_width().max(0.0);
-    area_control(ui, settings, action, lang);
+    let has_picture = rail.has_picture;
+    area_control(ui, settings, has_picture, action, lang);
     ui.add_space(theme::STEP * 1.5);
     ui.label(RichText::new(Message::RenderPresetLabel.text(lang)).strong().small());
     preset_cards(ui, settings, lang);
@@ -2714,7 +2827,13 @@ fn output_card(ui: &mut Ui, rail: &mut Rail<'_>) {
 
 /// The frame-area choice at the top of the rail (Y50): the whole scene, or the region drawn as a
 /// frame over the picture. There are no typed crop numbers and no node dropdown.
-fn area_control(ui: &mut Ui, settings: &mut Settings, action: &mut Option<Action>, lang: text::Lang) {
+fn area_control(
+    ui: &mut Ui,
+    settings: &mut Settings,
+    has_picture: bool,
+    action: &mut Option<Action>,
+    lang: text::Lang,
+) {
     ui.label(RichText::new(Message::RenderArea.text(lang)).strong().small());
     ui.horizontal_wrapped(|ui| {
         let region = settings.area != RenderArea::Full;
@@ -2722,7 +2841,13 @@ fn area_control(ui: &mut Ui, settings: &mut Settings, action: &mut Option<Action
             [(Message::RenderAreaFull.text(lang), !region, false), (Message::RenderAreaCrop.text(lang), region, true)]
         {
             let button = egui::Button::new(label).selected(selected).min_size(egui::vec2(0.0, 24.0));
-            if ui.add(button).clicked() {
+            let response = ui.add_enabled_ui(!is_region || has_picture, |ui| ui.add(button)).inner;
+            let response = if is_region && !has_picture {
+                response.on_disabled_hover_text(Message::RenderAreaNeedsPicture.text(lang))
+            } else {
+                response
+            };
+            if response.clicked() && (!is_region || has_picture) {
                 if is_region {
                     if settings.area != RenderArea::Crop {
                         settings.crop_x = 0;
@@ -3728,6 +3853,7 @@ mod tests {
             total,
             elapsed: Duration::from_secs(8),
             estimate: Some(Duration::from_secs(16)),
+            inputs: RenderInputs::of(&Settings::draft(), SceneTrace::default(), &model::Environment::None),
         }
     }
 
@@ -3803,7 +3929,9 @@ mod tests {
         region_frame: Option<FrameRect>,
         camera_selected: CameraChoice,
         camera_size: Option<model::CameraSize>,
+        camera_free: bool,
         environment: model::Environment,
+        trace: SceneTrace,
     }
 
     impl PageRun {
@@ -3830,7 +3958,9 @@ mod tests {
                 region_frame: None,
                 camera_selected: CameraChoice::View,
                 camera_size: None,
+                camera_free: false,
                 environment: model::Environment::None,
+                trace: SceneTrace::default(),
             }
         }
 
@@ -3851,8 +3981,9 @@ mod tests {
                         region_frame: self.region_frame,
                         camera_selected: self.camera_selected,
                         camera_size: self.camera_size,
-                        camera_free: false,
+                        camera_free: self.camera_free,
                         environment: &self.environment,
+                        trace: self.trace,
                         settings: &mut self.settings,
                         bounds: bounds(),
                         stage: &self.stage,
@@ -4026,17 +4157,318 @@ mod tests {
         let done = readings(&run(64, 64), text::Lang::En);
         assert!(done.contains("64 of 64 samples"), "{done}");
         assert!(!done.contains("plate"), "a run that drew a picture wrote no file: {done}");
-        // A picture of another size is not the numbers above it.
+        // A picture of another size or sample count is not the numbers above it.
         let mut matching = Settings::draft();
+        let trace = SceneTrace::default();
+        let environment = model::Environment::None;
         let mut same = run(4, 4);
         same.width = matching.width;
         same.height = matching.height;
         same.total = matching.samples;
-        assert!(same.is_current(&matching));
-        same.total = 256;
-        assert!(!same.is_current(&matching), "a plate's samples are not a draft's");
+        same.inputs = RenderInputs::of(&matching, trace, &environment);
+        assert!(same.is_current(&matching, trace, &environment));
         matching.samples = 256;
-        assert!(same.is_current(&matching));
+        assert!(!same.is_current(&matching, trace, &environment), "a plate's samples are not a draft's");
+        same.inputs = RenderInputs::of(&matching, trace, &environment);
+        matching.bounces += 1;
+        assert!(!same.is_current(&matching, trace, &environment), "quality is part of the run's inputs");
+        same.inputs = RenderInputs::of(&matching, trace, &environment);
+        assert!(same.is_current(&matching, trace, &environment));
+    }
+
+    #[test]
+    fn the_status_strip_stays_inside_the_page_at_both_sizes_in_both_themes_and_stages() {
+        // Y59: the fixed bottom strip (progress, readings, Cancel and stale note) never leaves the
+        // page at the default and minimum window sizes, in both themes and both languages.
+        let label = |message: Message, lang: text::Lang| message.text(lang).to_owned();
+        for screen in [egui::vec2(1280.0, 840.0), egui::vec2(640.0, 480.0)] {
+            let page_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, screen);
+            let strip = status_rect(page_rect);
+            assert!(page_rect.contains_rect(strip), "the strip is inside {screen:?}: {strip:?}");
+            for lang in [text::Lang::En, text::Lang::Ru] {
+                for preference in [egui::ThemePreference::Dark, egui::ThemePreference::Light] {
+                    for (stage, has_picture) in
+                        [(Stage::Idle, false), (Stage::Running(run(3, 8)), true), (Stage::Done(run(8, 8)), true)]
+                    {
+                        let mut page = PageRun::new(stage.clone(), has_picture);
+                        page.screen = screen;
+                        crate::set_language(&page.ctx, lang);
+                        theme::install_with(&page.ctx, preference, theme::ThemePreset::default(), None);
+                        let (action, output) = page.frame(Vec::new());
+                        assert!(action.is_none(), "no action from a plain frame");
+                        let mut found_text = false;
+                        let mut found_cancel = false;
+                        fn walk(
+                            shape: &egui::Shape,
+                            clip: egui::Rect,
+                            at: egui::Rect,
+                            lang: text::Lang,
+                            found_text: &mut bool,
+                            found_cancel: &mut bool,
+                        ) {
+                            match shape {
+                                egui::Shape::Text(text) => {
+                                    let rect = egui::Rect::from_min_size(text.pos, text.galley.size());
+                                    let words = text.galley.job.text.as_str();
+                                    let readings = words.contains("samples")
+                                        || words.contains("сэмпл")
+                                        || words == Message::RenderViewHint.text(lang)
+                                        || words == Message::RenderCameraHint.text(lang)
+                                        || words == Message::RenderRegionHint.text(lang);
+                                    let cancel = words == Message::RenderCancel.text(lang);
+                                    if readings || cancel {
+                                        assert!(
+                                            at.contains_rect(rect),
+                                            "`{words}` lies in the page at {at:?}: {rect:?}"
+                                        );
+                                        assert!(
+                                            at.contains_rect(rect) && clip.contains_rect(rect),
+                                            "`{words}` is clipped at {clip:?}: {rect:?}"
+                                        );
+                                        if cancel {
+                                            *found_cancel = true;
+                                        } else {
+                                            *found_text = true;
+                                        }
+                                    }
+                                }
+                                egui::Shape::Vec(shapes) => {
+                                    for shape in shapes {
+                                        walk(shape, clip, at, lang, found_text, found_cancel);
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        for clipped in &output.shapes {
+                            walk(
+                                &clipped.shape,
+                                clipped.clip_rect,
+                                page_rect,
+                                lang,
+                                &mut found_text,
+                                &mut found_cancel,
+                            );
+                        }
+                        assert!(found_text, "the strip draws its reading or hint in {stage:?} {lang:?}");
+                        if stage.is_running() {
+                            assert!(found_cancel, "Cancel is drawn while running in {lang:?}");
+                        }
+                        // The Cancel button is clickable at the narrow size too.
+                        if stage.is_running() {
+                            let cancel = label(Message::RenderCancel, lang);
+                            let (_, output) = page.frame(Vec::new());
+                            let at = text_center_where(&output, |text| text == cancel).expect("Cancel is drawn");
+                            assert!(page_rect.contains(at), "Cancel is on screen: {at:?}");
+                            assert_eq!(page.click_at(at), Some(Action::Cancel), "Cancel stays clickable");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_camera_free_label_is_drawn_once_during_free_orbit() {
+        // Y59: the Camera section prints "Free orbit" once, beside the reset control.
+        let mut page = PageRun::new(Stage::Done(run(4, 4)), true);
+        page.screen = egui::vec2(1400.0, 2800.0);
+        page.cameras = vec![CameraOption {
+            choice: CameraChoice::View,
+            name: Message::RenderViewCameraName.text(text::Lang::En).to_owned(),
+        }];
+        page.camera_selected = CameraChoice::View;
+        page.camera_free = true;
+        let (_, output) = page.frame(Vec::new());
+        let wanted = Message::RenderCameraFree.text(text::Lang::En);
+        let mut count = 0;
+        fn walk(shape: &egui::Shape, wanted: &str, count: &mut usize) {
+            match shape {
+                egui::Shape::Text(text) if text.galley.job.text == wanted => *count += 1,
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        walk(shape, wanted, count);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for clipped in &output.shapes {
+            walk(&clipped.shape, wanted, &mut count);
+        }
+        assert_eq!(count, 1, "RenderCameraFree appears once during free orbit, not {count} times");
+        assert!(
+            text_center_where(&output, |text| text == Message::RenderCameraReset.text(text::Lang::En)).is_some(),
+            "the reset control stays beside the label"
+        );
+    }
+
+    #[test]
+    fn frame_region_is_disabled_with_render_first_without_a_picture() {
+        // Y59: Frame region needs a picture to drag over; before Render it is disabled, names the
+        // reason on hover, and a click neither selects the crop area nor enters Region mode.
+        for lang in [text::Lang::En, text::Lang::Ru] {
+            let mut page = PageRun::new(Stage::Idle, false);
+            page.screen = egui::vec2(1400.0, 2800.0);
+            crate::set_language(&page.ctx, lang);
+            page.ctx.all_styles_mut(|style| style.interaction.tooltip_delay = 0.0);
+            let frame_region = Message::RenderAreaCrop.text(lang).to_owned();
+            let (_, output) = page.frame(Vec::new());
+            let at = text_center_where(&output, |text| text == frame_region).expect("Frame region is drawn");
+            let _ = page.frame(vec![egui::Event::PointerMoved(at)]);
+            let _ = page.frame(Vec::new());
+            let (_, hovered) = page.frame(Vec::new());
+            let reason = Message::RenderAreaNeedsPicture.text(lang);
+            assert!(
+                text_center_where(&hovered, |text| text == reason).is_some(),
+                "the disabled Frame region names `{reason}` on hover"
+            );
+            assert_eq!(page.click_at(at), None, "a disabled Frame region click asks for nothing");
+            assert_eq!(page.settings.area, RenderArea::Full, "the area stays whole scene");
+            assert_eq!(page.mode, PictureMode::View, "Region mode is not entered without a picture");
+        }
+    }
+
+    #[test]
+    fn every_pre_render_input_marks_the_finished_picture_old() {
+        // Y59: Run::is_current covers every input that needs another trace; post-render tone and
+        // denoise controls stay live and do not mark the picture stale.
+        let mut settings = Settings::draft();
+        settings.auto_size = false;
+        settings.width = 64;
+        settings.height = 48;
+        settings.samples = 4;
+        let camera = scene::Camera::new(geom::DVec3::ZERO, 2_000.0).expect("a camera");
+        let trace = SceneTrace { camera, frame: FrameStamp::default() };
+        let environment = model::Environment::None;
+        let inputs = RenderInputs::of(&settings, trace, &environment);
+        let run =
+            Run { width: 64, height: 48, done: 4, total: 4, elapsed: Duration::from_secs(1), estimate: None, inputs };
+        assert!(run.is_current(&settings, trace, &environment));
+
+        let check = |description: &str, settings: &Settings, trace: SceneTrace, environment: &model::Environment| {
+            assert!(!run.is_current(settings, trace, environment), "{description} must mark the picture old");
+        };
+        let changed_size = Settings { width: 80, ..settings.clone() };
+        check("width", &changed_size, trace, &environment);
+        let changed_height = Settings { height: 60, ..settings.clone() };
+        check("height", &changed_height, trace, &environment);
+        let changed_samples = Settings { samples: 8, ..settings.clone() };
+        check("samples", &changed_samples, trace, &environment);
+        let changed_bounces = Settings { bounces: 8, ..settings.clone() };
+        check("bounces", &changed_bounces, trace, &environment);
+        let changed_clamp = Settings { sample_clamp: 100.0, ..settings.clone() };
+        check("sample clamp", &changed_clamp, trace, &environment);
+        let changed_budget = Settings { budget_seconds: 60, ..settings.clone() };
+        check("time budget", &changed_budget, trace, &environment);
+        let changed_neural = Settings { neural: true, ..settings.clone() };
+        check("neural denoise", &changed_neural, trace, &environment);
+        let changed_studio = Settings { studio: 60.0, ..settings.clone() };
+        check("studio", &changed_studio, trace, &environment);
+        let changed_global = Settings { global_light: true, ..settings.clone() };
+        check("global light", &changed_global, trace, &environment);
+        let changed_mix = Settings { light_mix: true, ..settings.clone() };
+        check("light mix", &changed_mix, trace, &environment);
+        let changed_area = Settings { area: RenderArea::Crop, ..settings.clone() };
+        check("frame area", &changed_area, trace, &environment);
+        let crop_base = Settings { area: RenderArea::Crop, ..settings.clone() };
+        let crop_inputs = RenderInputs::of(&crop_base, trace, &environment);
+        let changed_crop = Settings { crop_x: 1, ..crop_base.clone() };
+        assert_ne!(RenderInputs::of(&changed_crop, trace, &environment), crop_inputs);
+        let changed_region = Settings { area: RenderArea::Region, region: model::Id::new(7), ..settings.clone() };
+        let region_inputs = RenderInputs::of(&changed_region, trace, &environment);
+        assert_ne!(region_inputs, run.inputs, "a region node is part of the inputs");
+
+        let other_camera = scene::Camera::new(geom::DVec3::new(10.0, 0.0, 0.0), 2_500.0).expect("another camera");
+        check("camera", &settings, SceneTrace { camera: other_camera, frame: FrameStamp::default() }, &environment);
+        let lensed = camera.with_lens(12.0, 1_200.0).expect("a lens");
+        check("lens", &settings, SceneTrace { camera: lensed, frame: FrameStamp::default() }, &environment);
+        let ortho = camera.with_projection(scene::Projection::Orthographic { height: 1_000.0 });
+        check("projection", &settings, SceneTrace { camera: ortho, frame: FrameStamp::default() }, &environment);
+        for (name, frame) in [
+            ("scene revision / lights", FrameStamp { revision: 1, ..FrameStamp::default() }),
+            ("visibility", FrameStamp { visibility: 1, ..FrameStamp::default() }),
+            ("product", FrameStamp { product: 2, ..FrameStamp::default() }),
+            ("directory", FrameStamp { directory: 1, ..FrameStamp::default() }),
+            ("materials", FrameStamp { materials: 1, ..FrameStamp::default() }),
+            ("interior", FrameStamp { interior: 1, ..FrameStamp::default() }),
+        ] {
+            check(name, &settings, SceneTrace { camera, frame }, &environment);
+        }
+        let hdri = model::Environment::hdri("map.hdr", units::Degrees::ZERO, 1.0).expect("an environment");
+        check("environment", &settings, trace, &hdri);
+
+        // Post-render controls re-tone or re-blend the kept picture and must not mark it old.
+        let exposure = Settings { exposure: 2.0, ..settings.clone() };
+        assert!(run.is_current(&exposure, trace, &environment), "exposure re-tones the kept image");
+        let denoise = Settings { denoise: false, denoise_strength: 50.0, ..settings.clone() };
+        assert!(run.is_current(&denoise, trace, &environment), "denoise re-blends the kept image");
+        let look = Settings { contrast: 120.0, temperature: 5_000.0, ..settings.clone() };
+        assert!(run.is_current(&look, trace, &environment), "the look re-tones the kept image");
+    }
+
+    #[test]
+    fn the_status_row_says_when_a_pre_render_change_made_the_picture_old() {
+        // Y59: the UI shows the stale note after a camera, light/frame, environment or quality
+        // change, and keeps it hidden while the picture matches.
+        let mut page = PageRun::new(Stage::Idle, true);
+        page.screen = egui::vec2(1400.0, 1600.0);
+        page.settings.auto_size = false;
+        page.settings.width = 64;
+        page.settings.height = 48;
+        page.settings.samples = 4;
+        page.picture = Some(Picture {
+            texture: egui::TextureId::Managed(7),
+            width: 64,
+            height: 48,
+            frame: PictureFrame::full(64, 48),
+        });
+        let note = Message::RenderPictureOlder.text(text::Lang::En);
+        let inputs = RenderInputs::of(&page.settings, page.trace, &page.environment);
+        page.stage = Stage::Done(Run {
+            width: 64,
+            height: 48,
+            done: 4,
+            total: 4,
+            elapsed: Duration::from_secs(1),
+            estimate: None,
+            inputs,
+        });
+        let (_, output) = page.frame(Vec::new());
+        assert!(text_center_where(&output, |text| text == note).is_none(), "a fresh picture has no stale note");
+
+        let stale = |page: &mut PageRun, stale: bool| {
+            let (_, output) = page.frame(Vec::new());
+            let shown = text_center_where(&output, |text| text == note).is_some();
+            assert_eq!(shown, stale, "the stale note should be {stale}");
+        };
+        page.trace.camera = scene::Camera::new(geom::DVec3::new(50.0, 0.0, 0.0), 2_500.0).expect("a camera");
+        stale(&mut page, true);
+        page.trace.camera = SceneTrace::default().camera;
+        stale(&mut page, false);
+
+        page.trace.frame.visibility += 1;
+        stale(&mut page, true);
+        page.trace.frame = FrameStamp::default();
+        stale(&mut page, false);
+
+        page.environment = model::Environment::hdri("map.hdr", units::Degrees::ZERO, 1.0).expect("an environment");
+        stale(&mut page, true);
+        page.environment = model::Environment::None;
+        stale(&mut page, false);
+
+        page.settings.bounces += 1;
+        stale(&mut page, true);
+        page.settings.bounces -= 1;
+        stale(&mut page, false);
+
+        page.settings.light_mix = true;
+        stale(&mut page, true);
+        page.settings.light_mix = false;
+        stale(&mut page, false);
+
+        page.settings.width = 80;
+        stale(&mut page, true);
     }
 
     #[test]
@@ -4096,6 +4528,7 @@ mod tests {
                         camera_size: None,
                         camera_free: false,
                         environment: &model::Environment::None,
+                        trace: SceneTrace::default(),
                         settings: &mut settings,
                         bounds: bounds(),
                         stage: &stage,
@@ -4157,6 +4590,7 @@ mod tests {
                             camera_size: None,
                             camera_free: false,
                             environment: &model::Environment::None,
+                            trace: SceneTrace::default(),
                             settings: &mut settings,
                             bounds: bounds(),
                             stage: &stage,
@@ -4439,6 +4873,7 @@ mod tests {
                             camera_size: None,
                             camera_free: false,
                             environment: &model::Environment::None,
+                            trace: SceneTrace::default(),
                             settings: &mut settings,
                             bounds: bounds(),
                             stage: &stage,
@@ -4671,7 +5106,8 @@ mod tests {
     fn the_frame_area_offers_whole_scene_and_drawn_region_without_numbers_or_node_picker() {
         // Y50: the area controls sit at the top, the selector offers Whole scene / Frame region, and
         // choosing the region arms the picture drag; typed crop coordinates and the node dropdown are gone.
-        let mut page = PageRun::new(Stage::Idle, false);
+        // Y59: a picture is present, because Frame region is disabled before the first render.
+        let mut page = PageRun::new(Stage::Done(run(4, 4)), true);
         page.screen = egui::vec2(1400.0, 1600.0);
         page.regions = vec![
             RegionOption { id: model::Id::new(7).expect("a node id"), name: "Door".to_owned() },
@@ -5146,6 +5582,7 @@ mod tests {
                                 camera_size: Some(model::CameraSize::DEFAULT),
                                 camera_free: true,
                                 environment: &model::Environment::None,
+                                trace: SceneTrace::default(),
                                 settings: &mut settings,
                                 bounds: bounds(),
                                 stage: &stage,
@@ -5545,6 +5982,7 @@ mod tests {
                     camera_size: None,
                     camera_free: false,
                     environment: &model::Environment::None,
+                    trace: SceneTrace::default(),
                     settings: &mut settings,
                     bounds: bounds(),
                     stage: &empty_stage,
@@ -5576,6 +6014,7 @@ mod tests {
                     camera_size: None,
                     camera_free: false,
                     environment: &model::Environment::None,
+                    trace: SceneTrace::default(),
                     settings: &mut settings,
                     bounds: bounds(),
                     stage: &settled_stage,
@@ -5609,6 +6048,7 @@ mod tests {
                     camera_size: None,
                     camera_free: false,
                     environment: &model::Environment::None,
+                    trace: SceneTrace::default(),
                     settings: &mut settings,
                     bounds: bounds(),
                     stage: &running_stage,
@@ -5713,6 +6153,7 @@ mod tests {
                         camera_size: None,
                         camera_free: false,
                         environment: &model::Environment::None,
+                        trace: SceneTrace::default(),
                         settings: &mut self.settings,
                         bounds: bounds(),
                         stage: &self.stage,
@@ -5830,6 +6271,7 @@ mod tests {
                     camera_size: Some(model::CameraSize::DEFAULT),
                     camera_free: false,
                     environment: &model::Environment::None,
+                    trace: SceneTrace::default(),
                     settings: &mut settings,
                     bounds: bounds(),
                     stage: &stage,

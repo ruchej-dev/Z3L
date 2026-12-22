@@ -504,6 +504,7 @@ struct RenderPageArgs {
     camera_size: Option<model::CameraSize>,
     camera_free: bool,
     environment: model::Environment,
+    trace: ui::render_page::SceneTrace,
 }
 
 /// One open scene and everything derived from it.
@@ -2803,6 +2804,19 @@ impl Document {
     /// A marked wall omits its branch from the viewport frame; the render keeps every face for
     /// shadows and secondary rays and marks the branch drawables for the camera ray alone. It builds
     /// on the same handles a rebuild does, so a render starts at its own frame.
+    /// The document identity of the frame a render traces, which a finished picture compares
+    /// against to know whether it is still of the scene in front (Y59).
+    pub(crate) fn render_stamp(&self) -> ui::render_page::FrameStamp {
+        ui::render_page::FrameStamp {
+            revision: self.session.project().revision().get(),
+            visibility: self.editor.visibility_revision(),
+            product: self.session.active_product().map_or(0, model::Id::get),
+            directory: self.session.directory_version(),
+            materials: self.session.materials_version(),
+            interior: self.session.interior_version(),
+        }
+    }
+
     pub(crate) fn render_frame(&mut self) -> Result<Arc<SceneFrame>, String> {
         let key = RenderFrameKey {
             revision: self.session.project().revision(),
@@ -8351,6 +8365,7 @@ impl Document {
         render_state: Option<&eframe::egui_wgpu::RenderState>,
     ) -> Result<(), String> {
         let frame = self.render_frame()?;
+        let stamp = self.render_stamp();
         let (camera, revision, light_ids, light_bases, plan) = {
             let project = self.session.project();
             let choice = self
@@ -8383,6 +8398,7 @@ impl Document {
             place.set_light_ids(light_ids);
             place.set_light_bases(light_bases);
             place.set_plan(plan);
+            place.set_trace(ui::render_page::SceneTrace { camera, frame: stamp });
             place.prepare_environment(scene_path.as_deref(), &environment)?;
         }
         self.render_slot_mut(slot).start(ctx, render_state, frame, camera, revision)
@@ -8471,6 +8487,7 @@ impl Document {
                 camera_size: args.camera_size,
                 camera_free: args.camera_free,
                 environment: &args.environment,
+                trace: args.trace,
                 settings,
                 bounds: crate::render_place::RenderPlace::bounds(),
                 stage: &stage,
@@ -8538,6 +8555,7 @@ impl Document {
         let camera_base = crate::render_camera_base(project, self.camera(), camera_selected);
         let region_camera = place.camera_for(camera_base);
         let region_frame = place.region_frame(region_camera, Some(project));
+        let trace = ui::render_page::SceneTrace { camera: region_camera, frame: self.render_stamp() };
         let flags = self.editor.flags();
         let lights: Vec<ui::render_page::LightOption> = project
             .query(&model::NodeQuery::any().with_kind(model::StructuralKind::Light))
@@ -8592,6 +8610,7 @@ impl Document {
             camera_size,
             camera_free: place.is_free_camera(),
             environment: project.environment().clone(),
+            trace,
         }
     }
 
