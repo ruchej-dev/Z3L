@@ -147,45 +147,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    ≤16 ms and 0 spontaneous full-render restarts where measurable; docs/performance.md and note
    updated; cargo xtask ci is green.
   `files: crates/final/src/gpu/mod.rs,crates/final/src/job.rs,crates/final/src/lib.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,crates/ui/src/settings.rs,crates/text/src/messages.rs,app/src/main.rs,app/src/ui_shots.rs,app/src/frame_tests.rs,docs/performance.md,docs/research/render-performance-Y64-Y68.md`
-- `[ ]` **O47** Fix P0 nomenclature audit defects: registry save routing, bulk values confirmation, currency minor-scale display, dirty drafts, folder delete confirm, read-only gating
-  Why: P0 bugfixes from the nomenclature application audit (crates/ui/src/catalogue.rs,
-   app/src/catalogue_app.rs; see .pi/skills/ui-design/SKILL.md, references/audit.md,
-   references/checklist.md, references/controls.md, references/layout.md,
-   references/furniture-workflows.md and .pi/skills/workshop-output/SKILL.md): (1) save_active
-   on the Registries tab saves via save_rule instead of save_registry_edit, so an open registry
-   row is not saved and Ctrl+S/Save disagree when a rule is open; (2) bulk_bar
-   BulkConfirm::Values shows the archive text instead of an edit-fields confirmation with a
-   count; (3) prices show raw minor units in the table cell(Price), PropertyType::Money card
-   and "Where to buy" block instead of human units using Currency::minor_scale (RUB 100 ->
-   1234.50 RUB, JPY scale 1 -> integer), with lossless major<->minor conversion and untouch
-   price preserving provenance; (4) unsaved draft edits are lost when selecting another record,
-   New item, Reload or closing the window — show the dirty card and confirm/keep edits via an
-   explicit Save/Discard; (5) deleting a folder has no confirmation; (6) the read-only starter
-   package only refuses after a click instead of disabling New item/Save/New*/editors with a
-   reason/tooltip.
-  Shape: Fix the six audited defects in crates/ui/src/catalogue.rs and
-   app/src/catalogue_app.rs, following the UI skills (.pi/skills/ui-design/SKILL.md with
-   references/controls.md, layout.md, audit.md, checklist.md, furniture-workflows.md and
-   .pi/skills/workshop-output/SKILL.md): save_active must route an open registry row to
-   save_registry_edit and an open rule to save_rule, with Ctrl+S and Save button using the same
-   path; give BulkConfirm::Values its own localized confirmation message with record count
-   (separate from archive text); format and parse prices through Currency::minor_scale in the
-   table cell, Money property card and Where-to-buy block, losslessly major<->minor and
-   preserving untouch provenance; implement dirty-draft tracking with explicit Save/Discard
-   confirmation when switching records/New item/Reload/closing the window and show which card
-   is dirty; add a confirmation dialog before folder deletion; disable creation/editing
-   controls (New item, Save, New catalog/registry/etc, editors) for a read-only starter package
-   with a visible reason/tooltip instead of a late refusal; update EN/RU messages, add
-   RawInput/egui tests for every path and both-theme ui-shots of the card/window; run
-   audit/checklist and full ci.
-  Done: All six P0 defects are fixed with RawInput/egui regression tests and both-theme
-   ui-shots: Registries Save/Ctrl+S save the open registry row (or rule when a rule is open),
-   BulkConfirm::Values shows its own count message, prices display/edit human currency units
-   with minor_scale losslessly and untouch keeps provenance, dirty drafts are shown and never
-   silently lost (Save/Discard confirmation), folder deletion asks confirmation, and a
-   read-only starter package disables creation/editing with an explained reason; EN/RU messages
-   updated, UI audit recorded, cargo xtask ci is green.
-  `files: crates/ui/src/catalogue.rs,app/src/catalogue_app.rs,crates/text/src/messages.rs,crates/catalog/src/money.rs,crates/catalog/src/import.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
 - `[ ]` **O48** Nomenclature window P1 layout rework: compact 720px toolbar, Packages management, single view selector, sort arrow, filtered counts, Registries search and shortcuts (spec first)
   Why: P1 layout/structure findings from the nomenclature application audit
    (crates/ui/src/catalogue.rs, app/src/catalogue_app.rs; see .pi/skills/ui-design/SKILL.md and
@@ -372,6 +333,46 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/ui/src/render_page.rs,app/src/render_place.rs,app/src/main.rs,crates/text/src/messages.rs,.pi/skills/ui-design/references/surfaces.md,.pi/skills/ui-design/references/render-screen.md,app/src/ui_shots.rs,app/src/frame_tests.rs,docs/decisions`
 
 ## Done
+
+- `[x]` **O47** Fix P0 nomenclature audit defects: registry save routing, bulk values confirmation, currency minor-scale display, dirty drafts, folder delete confirm, read-only gating
+  Why: P0 bugfixes from the nomenclature application audit (crates/ui/src/catalogue.rs,
+   app/src/catalogue_app.rs; see .pi/skills/ui-design/SKILL.md, references/audit.md,
+   references/checklist.md, references/controls.md, references/layout.md,
+   references/furniture-workflows.md and .pi/skills/workshop-output/SKILL.md): (1) save_active
+   on the Registries tab saves via save_rule instead of save_registry_edit, so an open registry
+   row is not saved and Ctrl+S/Save disagree when a rule is open; (2) bulk_bar
+   BulkConfirm::Values shows the archive text instead of an edit-fields confirmation with a
+   count; (3) prices show raw minor units in the table cell(Price), PropertyType::Money card
+   and "Where to buy" block instead of human units using Currency::minor_scale (RUB 100 ->
+   1234.50 RUB, JPY scale 1 -> integer), with lossless major<->minor conversion and untouch
+   price preserving provenance; (4) unsaved draft edits are lost when selecting another record,
+   New item, Reload or closing the window — show the dirty card and confirm/keep edits via an
+   explicit Save/Discard; (5) deleting a folder has no confirmation; (6) the read-only starter
+   package only refuses after a click instead of disabling New item/Save/New*/editors with a
+   reason/tooltip.
+  Shape: Fix the six audited defects in crates/ui/src/catalogue.rs and
+   app/src/catalogue_app.rs, following the UI skills (.pi/skills/ui-design/SKILL.md with
+   references/controls.md, layout.md, audit.md, checklist.md, furniture-workflows.md and
+   .pi/skills/workshop-output/SKILL.md): save_active must route an open registry row to
+   save_registry_edit and an open rule to save_rule, with Ctrl+S and Save button using the same
+   path; give BulkConfirm::Values its own localized confirmation message with record count
+   (separate from archive text); format and parse prices through Currency::minor_scale in the
+   table cell, Money property card and Where-to-buy block, losslessly major<->minor and
+   preserving untouch provenance; implement dirty-draft tracking with explicit Save/Discard
+   confirmation when switching records/New item/Reload/closing the window and show which card
+   is dirty; add a confirmation dialog before folder deletion; disable creation/editing
+   controls (New item, Save, New catalog/registry/etc, editors) for a read-only starter package
+   with a visible reason/tooltip instead of a late refusal; update EN/RU messages, add
+   RawInput/egui tests for every path and both-theme ui-shots of the card/window; run
+   audit/checklist and full ci.
+  Done: All six P0 defects are fixed with RawInput/egui regression tests and both-theme
+   ui-shots: Registries Save/Ctrl+S save the open registry row (or rule when a rule is open),
+   BulkConfirm::Values shows its own count message, prices display/edit human currency units
+   with minor_scale losslessly and untouch keeps provenance, dirty drafts are shown and never
+   silently lost (Save/Discard confirmation), folder deletion asks confirmation, and a
+   read-only starter package disables creation/editing with an explained reason; EN/RU messages
+   updated, UI audit recorded, cargo xtask ci is green.
+  `files: crates/ui/src/catalogue.rs,app/src/catalogue_app.rs,crates/text/src/messages.rs,crates/catalog/src/money.rs,crates/catalog/src/import.rs,app/src/ui_shots.rs,app/src/frame_tests.rs` — `158aed2`
 
 - `[x]` **Y64** Fine-grained GPU duty-cycle pacing and no full-FPS idle repaint during a background render
   Why: Owner decision and the expert analysis in docs/research/render-performance-Y64-Y68.md

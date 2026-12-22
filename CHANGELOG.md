@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- The nomenclature window now saves the open registry row with Save/Ctrl+S, asks its own count confirmation when bulk-editing fields, shows and edits prices in human currency units with exact minor-scale conversion and keeps imported provenance until edited, guards unsaved drafts with Save/Discard before switching/New/Reload/close, confirms folder deletion, and disables creation/editing in a read-only starter package with an explained reason (O47).
+
 - Rendering runs continuously at full speed again: the GPU load pauses and the Advanced GPU load control are removed (the legacy setting defaults to 100 and no longer delays a run); a live render pane opens with a light draft and runs a full render only on Render, camera moves no longer restart a heavy render, background renders no longer repaint the window and panels at 60 fps, and a live pane marks its frozen picture Out of date when the scene changes (Y64).
 
 - The Render window's Advanced section gains a GPU load limit (10–100%, default 75%) that pauses between samples by duty cycle so a full render or live draft leaves the desktop responsive; 100% keeps the previous full-speed behaviour, and the limit is workspace/render state recorded in render metadata (Y63).
