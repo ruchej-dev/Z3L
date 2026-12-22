@@ -482,6 +482,45 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    integration call it for dimension arithmetic; tests and EN/RU UI messages where needed pass
    cargo xtask ci.
   `files: crates/mcp/src/tools.rs,crates/mcp/src/openai.rs,crates/mcp/src/server.rs,crates/mcp/src/reads.rs,crates/mcp/src/chat.rs,crates/mcp/src/acp.rs,crates/mcp/src/lib.rs,app/src/main.rs,crates/units,crates/text/src/messages.rs,docs/decisions,plan/notes`
+- `[ ]` **U248** Furniture buildability / interference checker: exact solid collisions across panels, bodies and hardware with intended machining allowances (spec first)
+  Why: Owner: when building furniture it is critical to detect intersections between furniture
+   elements at all: panels, panel vs hardware (for example a handle entering the panel body
+   unless the construction intentionally cuts it through milling/drilling), and anything else
+   that in reality would cause a defect or make the furniture impossible to build. Existing
+   session.inspect()/crates/engine/src/inspect.rs (BodyOverlap, CoplanarFaces, FastenFit,
+   Connection* and others) and the U243 Findings panel must be extended and deepened, not
+   duplicated.
+  Shape: SPEC-FIRST: first write and show the owner a specification in plan/notes/U248.md and
+   WAIT for approval before code. Define the complete set of checked solids (panels with
+   contour/thickness, primitives/meshes/imported bodies, hardware/instances, handles,
+   fasteners) and an exact volume-intersection test (not just AABB; triangles/meshes/BVH or
+   exact contours, touching vs penetration tolerances, penetration depth/volume/intersection
+   points). Define intended-construction semantics: subtract declared
+   milling/drilling/grooves/cutouts/contours from the panel body, allow fastener seating
+   (leg/screw/dowel in a hole/bore) by hardware type and geometry, but forbid the handle/plate
+   body intersecting the panel body without matching milling/cutout; check hardware-hardware,
+   fastener-fastener and body-body/panel-panel (a joint contact is legal, mutual penetration is
+   an error; area coplanarity is a warning or error). Include assembly/real-build checks
+   (out-of-envelope, inaccessible or blocked holes, impossible installation) — state the MVP
+   and what is deferred. New Finding codes carry severity Error/Warning, blamed nodes, readable
+   description, penetration depth/coords, and suggested fixes (Plan/Build with confirmation, no
+   document mutation). Determinism and performance (BVH/spatial acceleration), limits;
+   hardware/installation geometry missing from the model goes into questions for the owner with
+   defaults. UI goes through U243 Findings; expose the checks to MCP/inspect/CLI/assistant.
+   Tests: handle in panel without milling is Error; handle in a cutout/groove is ok;
+   screw/dowel in a drilled hole is ok; screw in solid body without a hole is Error;
+   panel-panel joint contact is ok and penetration is Error; panel-hardware and
+   hardware-hardware; tolerances/contact; 0 document mutations; EN/RU messages, both-theme
+   ui-shots, docs/domain, ADR if needed, cargo xtask ci green.
+  Done: The owner-approved U248 specification is recorded in plan/notes/U248.md before any
+   code; the implementation extends session.inspect()/Findings with exact solid collision and
+   buildability findings for panels, bodies and hardware using declared machining allowances
+   and fastener seating rules, depth/coords, severity and suggested fixes without mutating the
+   document; panel-panel joint contact and intended fixings pass while unintended handle/panel
+   or body intersections fail; tests cover all listed cases, deterministic performance limits
+   and 0 mutations; EN/RU messages, ui-shots, docs/domain, any ADR and cargo xtask ci are
+   green.
+  `files: crates/engine/src/inspect.rs,crates/engine/src/diagnostics.rs,crates/engine/src/session.rs,crates/model/src,crates/mesh/src,crates/kernel/src,app/src/chat.rs,crates/mcp/src/reads.rs,crates/text/src/messages.rs,app/src/ui_shots.rs,docs/domain,plan/notes`
 
 ## Bugs
 
