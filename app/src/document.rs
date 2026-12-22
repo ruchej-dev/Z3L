@@ -846,6 +846,11 @@ pub(crate) struct Document {
     ///
     /// View state: it moves no revision and dies with the tab.
     pub(crate) focus_pick: Option<Id>,
+    /// The last pointer seen over the active view and its rectangle (U238), for focus-under-cursor.
+    ///
+    /// View state: it lets the card's button and the `F` key score the same pointer the viewport
+    /// last showed, without turning a card click into a pick.
+    view_pointer: Option<(egui::Rect, egui::Pos2)>,
     /// The rubber band a primary drag on empty space draws, between its press and its release (U103).
     ///
     /// Only work-area paint and the selection read it: no mode owns the rectangle, and the document
@@ -1212,6 +1217,7 @@ impl Document {
             box_grips: BoxGrips::default(),
             focus_gizmo: FocusGizmo::default(),
             focus_pick: None,
+            view_pointer: None,
             band: None,
             distance_fields: DistanceFields::default(),
             distances: None,
@@ -2919,7 +2925,20 @@ impl Document {
             self.redo();
         }
         if shortcuts.frame {
-            self.frame_all();
+            // In a camera view the view's own key focuses the surface under the pointer; everywhere
+            // else F keeps fitting the active view to the scene (U238).
+            let camera = self.layout.active_camera_mode().camera();
+            if camera.is_some() && self.view_pointer.is_some() {
+                if let Some(camera) = camera {
+                    match self.focus_under_cursor(camera, lang) {
+                        Ok(true) => self.last_error = None,
+                        Ok(false) => self.last_error = Some(Message::FocusNoSurface.text(lang).to_owned()),
+                        Err(error) => self.last_error = Some(error),
+                    }
+                }
+            } else {
+                self.frame_all();
+            }
         }
         if shortcuts.projection {
             self.toggle_view_projection();
@@ -3115,7 +3134,36 @@ impl Document {
                     self.last_error = None;
                 }
             }
+            CameraFocusRequest::Cursor { camera } => {
+                if self.session.project().camera(camera).is_none() {
+                    return;
+                }
+                match self.focus_under_cursor(camera, lang) {
+                    Ok(true) => self.last_error = None,
+                    Ok(false) => self.last_error = Some(Message::FocusNoSurface.text(lang).to_owned()),
+                    Err(error) => self.last_error = Some(error),
+                }
+            }
         }
+    }
+
+    /// Focuses `camera` on the solid surface under the pointer last seen in the active view (U238).
+    ///
+    /// Reuses `pick_focus_in_view` and the stored `camera.lens.set` command, so the pick is one undo
+    /// entry. A miss returns `false` and writes nothing; a hit also leaves the selected camera's
+    /// ring at that screen point when the view looks through it.
+    pub(crate) fn focus_under_cursor(&mut self, camera: Id, lang: Lang) -> Result<bool, String> {
+        let Some((rect, pointer)) = self.view_pointer else {
+            return Ok(false);
+        };
+        let hit = self.pick_focus_in_view(camera, rect, pointer, lang)?;
+        if hit
+            && self.layout.active_camera_mode().camera() == Some(camera)
+            && self.editor.selected_nodes().contains(&camera)
+        {
+            self.focus_gizmo.set_pick(camera, pointer);
+        }
+        Ok(hit)
     }
 
     /// Aims one camera at a world target through `camera.aim.set`, keeping its eye fixed.
@@ -3160,7 +3208,9 @@ impl Document {
             .ok_or_else(|| Message::FocusNoSurface.text(lang).to_owned())?;
         let focus = focus_gizmo::nearest_focus(scene_camera, &self.scene)
             .ok_or_else(|| Message::FocusNoSurface.text(lang).to_owned())?;
-        self.write_camera_focus(camera, focus, None, lang)
+        self.write_camera_focus(camera, focus, None, lang)?;
+        self.focus_gizmo.reset_pick();
+        Ok(())
     }
 
     /// Picks the focus depth from the solid surface under `pointer` through the view ray.
@@ -3201,6 +3251,7 @@ impl Document {
         if let Some(leaf) = self.layout.leaf_mut(active) {
             leaf.set_camera_mode(mode);
         }
+        self.focus_gizmo.reset_pick();
         self.scene.camera = self.active_view_camera();
     }
 
@@ -6488,6 +6539,7 @@ impl Document {
     /// The view rectangle already starts below the ribbon band and the panels never narrow it, so the
     /// fit needs no further narrowing: what is framed lands below the strip (U72).
     pub(crate) fn frame_bounds(&mut self, bounds: Bounds) {
+        self.focus_gizmo.reset_pick();
         let fit = match home_camera(bounds) {
             Ok(fit) => fit,
             Err(error) => {
@@ -6504,6 +6556,7 @@ impl Document {
     /// The familiar angle is not a standard view: it writes yaw and pitch only, so the model does
     /// not move and the view keeps its target, its distance and its projection (ADR 0049).
     pub(crate) fn home_view(&mut self) {
+        self.focus_gizmo.reset_pick();
         self.layout.active_leaf_mut().home();
         self.scene.camera = self.active_view_camera();
     }
@@ -6558,6 +6611,7 @@ impl Document {
     /// that holds it, unless the person has already framed this view by hand and chosen its size
     /// (X121).
     pub(crate) fn apply_view_preset(&mut self, preset: ui::display::OpeningView) {
+        self.focus_gizmo.reset_pick();
         let fit = self.scene_fit();
         self.layout.active_leaf_mut().apply_preset(preset, fit);
         self.scene.camera = self.active_view_camera();
@@ -6568,6 +6622,7 @@ impl Document {
     /// The picker's standard views and the view preset menu both end here; the leaf returns to Free
     /// and takes the standard direction, projection and framing with no document revision.
     fn apply_standard_view(&mut self, preset: ui::display::OpeningView) {
+        self.focus_gizmo.reset_pick();
         let active = self.layout.active();
         let fit = self.scene_fit();
         if let Some(leaf) = self.layout.leaf_mut(active) {
@@ -6585,6 +6640,7 @@ impl Document {
     /// fitted on the scene instead of being clamped: the fit frame is one both projections show, so
     /// the switch keeps its promise, and the bar says the view was refitted (X120).
     pub(crate) fn toggle_view_projection(&mut self) {
+        self.focus_gizmo.reset_pick();
         let outcome = self.layout.active_leaf_mut().toggle_projection();
         if outcome.needs_refit() {
             // *Frame all* is the fit every projection can show, and it reports its own refusal: a
@@ -6737,6 +6793,9 @@ impl Document {
         let target_camera = self.leaf_camera(target_leaf);
         let pointer_over_active = !active_leaf_render
             && pointer.is_some_and(|pointer| !chrome.covers(pointer) && target_rect.contains(pointer));
+        if pointer_over_active && let Some(pointer) = pointer {
+            self.view_pointer = Some((target_rect, pointer));
+        }
         // The scene's camera is the active view's effective camera (U184).
         self.scene.camera = target_camera;
         let rect = target_rect;
@@ -6927,7 +6986,8 @@ impl Document {
             FocusUpdate::Idle => {}
             FocusUpdate::Press { camera, pointer } => {
                 let scope = self.session.edit_scope();
-                self.focus_gizmo.begin_aim(camera, scope, pointer);
+                let look_through = focus_target.is_some_and(|target| target.look_through);
+                self.focus_gizmo.begin_aim(camera, scope, pointer, look_through);
             }
             FocusUpdate::PressTarget { camera, pointer, .. } => {
                 let scope = self.session.edit_scope();
@@ -8677,6 +8737,7 @@ impl Document {
 
     /// Divides the workspace into `kind`, keeping the cameras the views already have.
     pub(crate) fn set_layout(&mut self, kind: LayoutKind) {
+        self.focus_gizmo.reset_pick();
         self.layout.set_kind(kind);
         // The layout that was just shown may never have been on screen, so its views are still the
         // ones the document opened with: an unframed view among them follows the scene at once

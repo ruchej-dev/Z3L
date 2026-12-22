@@ -10035,6 +10035,95 @@ fn escape_rolls_back_a_live_aim_drag_and_keeps_the_camera_view() {
     assert_eq!(harness.selected(), vec![camera], "the camera stays selected");
 }
 
+#[test]
+fn the_ring_stays_at_the_picked_point_and_clears_on_view_change() {
+    // U238: a completed ring focus drag keeps the ring at the chosen screen point; leaving the
+    // camera view resets the marker, while the focus stays written.
+    let (mut harness, camera) = still_life_camera_harness("frame-focus-ring-persist");
+    let rect = harness.app.tabs.active().scene_rect().expect("a scene rectangle");
+    let centre = rect.center();
+    let started = centre + egui::vec2(0.0, 25.0);
+    let picked = {
+        let document = harness.app.tabs.active();
+        let project = document.session.project();
+        let panel = project
+            .query(&model::NodeQuery::any().with_kind(model::StructuralKind::Panel))
+            .into_iter()
+            .next()
+            .expect("the sample scene has a panel");
+        let (min, max) = project.bounds_world(panel).expect("the panel has a world box");
+        let scene_camera = crate::scene_build::camera_by_id(project, camera).expect("the camera");
+        crate::gizmo_math::screen_point(scene_camera, rect, (min + max) * 0.5).expect("the panel is on screen")
+    };
+    let before = harness.app.tabs.active().session.project().camera(camera).expect("camera").lens().focus();
+    harness.press_at(started, egui::PointerButton::Primary);
+    harness.run(vec![egui::Event::PointerMoved(picked)]);
+    harness.release_at(picked, egui::PointerButton::Primary);
+    harness.settle();
+    let document = harness.app.tabs.active();
+    assert_ne!(
+        document.session.project().camera(camera).expect("camera").lens().focus(),
+        before,
+        "the ring picked focus"
+    );
+    assert_eq!(
+        document.focus_gizmo.target_pointer(),
+        Some(picked),
+        "the ring stays at the chosen screen point after release"
+    );
+    harness.app.tabs.active_mut().apply_view_camera_request(ui::ViewCameraRequest::Free);
+    harness.settle();
+    assert_eq!(
+        harness.app.tabs.active().focus_gizmo.target_pointer(),
+        None,
+        "leaving the camera view resets the picked ring marker"
+    );
+}
+
+#[test]
+fn the_f_key_in_the_camera_view_focuses_the_surface_under_the_pointer_in_one_undo() {
+    // U238: F in the camera view reuses the focus pick and writes one undo entry; in the free view
+    // F still fits the active view to the scene.
+    let (mut harness, camera) = still_life_camera_harness("frame-focus-under-cursor");
+    let rect = harness.app.tabs.active().scene_rect().expect("a scene rectangle");
+    let target = {
+        let document = harness.app.tabs.active();
+        let camera_scene = crate::scene_build::camera_by_id(document.session.project(), camera).expect("the camera");
+        crate::gizmo_math::screen_point(camera_scene, rect, geom::DVec3::new(360.0, 520.0, 330.0))
+            .expect("the brass ball projects")
+    };
+    let before = harness.app.tabs.active().session.project().camera(camera).expect("camera").lens().focus();
+    harness.run(vec![egui::Event::PointerMoved(target)]);
+    harness.settle();
+    harness.press(egui::Key::F, egui::Modifiers::NONE);
+    harness.settle();
+    let document = harness.app.tabs.active();
+    let after = document.session.project().camera(camera).expect("camera").lens().focus();
+    assert_ne!(after, before, "F focused the surface under the pointer");
+    assert_eq!(document.focus_gizmo.target_pointer(), Some(target), "the ring marks the point the quick focus chose");
+    assert!(document.session.can_undo(), "the quick focus is one undo entry");
+    // One undo returns the whole focus write.
+    harness.app.tabs.active_mut().session.undo().expect("undo the quick focus");
+    assert_eq!(
+        harness.app.tabs.active().session.project().camera(camera).expect("camera").lens().focus(),
+        before,
+        "one undo restores the focus distance"
+    );
+    // A miss leaves the document untouched and reports the missing surface.
+    let empty = egui::pos2(rect.left() + 5.0, rect.top() + 5.0);
+    harness.run(vec![egui::Event::PointerMoved(empty)]);
+    harness.settle();
+    let revision = harness.revision();
+    harness.press(egui::Key::F, egui::Modifiers::NONE);
+    harness.settle();
+    assert_eq!(harness.revision(), revision, "a miss writes nothing");
+    assert_eq!(
+        harness.app.tabs.active().last_error.as_deref(),
+        Some(Message::FocusNoSurface.text(Lang::En)),
+        "a miss names the missing surface"
+    );
+}
+
 /// The number of live focus-distance overlay labels drawn in one frame.
 fn focus_label_count(harness: &Harness) -> usize {
     harness.drawn.iter().filter(|line| line.starts_with("Focus ") && line.contains(" mm")).count()

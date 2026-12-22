@@ -3346,6 +3346,11 @@ messages! {
     PresetInvalid = ["This camera preset is outside the camera's range.", "Этот пресет камеры вне допустимого диапазона."],
     FocusPick = ["Pick focus", "Указать фокус"],
     FocusPickHint = ["Click a surface in the viewport to set the focus.", "Щёлкните по поверхности во вьюпорте, чтобы задать фокус."],
+    FocusCursor = ["Focus under cursor", "Фокус под курсором"],
+    FocusCursorHint = [
+        "Focus the surface under the pointer in the camera view; the F key does the same.",
+        "Навести фокус на поверхность под курсором в виде из камеры; клавиша F делает то же."
+    ],
     FocusNoSurface = ["No solid surface lies along the camera's path.", "На пути камеры нет твёрдой поверхности."],
     FocusDistance = ["Focus {}", "Фокус {}"],
     LensRange = [

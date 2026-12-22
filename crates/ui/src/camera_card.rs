@@ -84,6 +84,11 @@ pub enum CameraFocusRequest {
         /// The camera whose focus the click writes.
         camera: Id,
     },
+    /// Focus the surface under the pointer last seen in the active view (U238).
+    Cursor {
+        /// The camera whose focus changes.
+        camera: Id,
+    },
 }
 
 /// What one draw of the camera card asks of the shell (U227).
@@ -413,10 +418,18 @@ impl CameraCard {
                 if ui.selectable_label(armed, Message::FocusPick.text(lang)).clicked() {
                     focus_request = Some(CameraFocusRequest::Pick { camera: camera_id });
                 }
+                if ui
+                    .button(Message::FocusCursor.text(lang))
+                    .on_hover_text(Message::FocusCursorHint.text(lang))
+                    .clicked()
+                {
+                    focus_request = Some(CameraFocusRequest::Cursor { camera: camera_id });
+                }
             });
             if view.focus_pick == Some(camera_id) {
                 ui.label(Message::FocusPickHint.text(lang));
             }
+            ui.label(Message::FocusCursorHint.text(lang));
             ui.label(if draft.perspective {
                 Message::LensRange.text(lang)
             } else {
@@ -1262,6 +1275,49 @@ mod tests {
             output.drop_without_applying_deltas();
         }
         assert_eq!(focus, Some(CameraFocusRequest::Pick { camera }));
+
+        // Focus under cursor: the card asks the shell and shows its hint (U238).
+        let (output, _) = frame(&ctx, &mut session, &mut card, camera, screen, ViewCameraState::default(), Vec::new());
+        let at = label_center(&output, Message::FocusCursor.text(crate::Lang::En))
+            .expect("the card offers Focus under cursor");
+        output.drop_without_applying_deltas();
+        let press = |pressed| Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let mut cursor_focus = None;
+        for events in [vec![Event::PointerMoved(at)], vec![press(true)], vec![press(false)]] {
+            let (output, asked) =
+                frame(&ctx, &mut session, &mut card, camera, screen, ViewCameraState::default(), events);
+            if asked.focus.is_some() {
+                cursor_focus = asked.focus;
+            }
+            output.drop_without_applying_deltas();
+        }
+        assert_eq!(cursor_focus, Some(CameraFocusRequest::Cursor { camera }));
+        let (output, _) = frame(&ctx, &mut session, &mut card, camera, screen, ViewCameraState::default(), Vec::new());
+        let mut hint_words = Vec::new();
+        fn walk_hint(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) => out.push(text.galley.text().to_owned()),
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        walk_hint(shape, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for clipped in &output.shapes {
+            walk_hint(&clipped.shape, &mut hint_words);
+        }
+        output.drop_without_applying_deltas();
+        assert!(
+            hint_words.iter().any(|text| text == Message::FocusCursorHint.text(crate::Lang::En)),
+            "the focus-under-cursor hint is visible: {hint_words:?}"
+        );
 
         let armed = ViewCameraState { focus_pick: Some(camera), ..ViewCameraState::default() };
         let (output, _) = frame(&ctx, &mut session, &mut card, camera, screen, armed, Vec::new());
