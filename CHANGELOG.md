@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- The window header now shows the running build version and commit beside the wordmark (with the full build line on hover and in the window title), and Settings gains an About page showing the full build line and a hint; the display is read-only and uses the binary's own build info with dirty preserved (U234).
+
 - A render window now keeps a compact view switcher above its picture controls — Scene/Render content, the Layout/View preset/Active view menu and a way back to the scene — while the live picture and controls stay clear; switching content or layout is view state with no undo entry (U233).
 
 - The authored camera stays visible in the viewport and a selected camera draws the selection halo; lowering the focus distance or using Auto-focus/Pick focus now reaches the final render, the focus-centre handle drags continuously and snaps to the surface in front, a separate aim-target handle appears only for a selected camera in its camera view, and camera presets are an ordinary dropdown with search inside the popup (U232).
