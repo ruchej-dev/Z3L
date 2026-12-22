@@ -118,40 +118,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    ≤16 ms and 0 spontaneous full-render restarts where measurable; docs/performance.md and note
    updated; cargo xtask ci is green.
   `files: crates/final/src/gpu/mod.rs,crates/final/src/job.rs,crates/final/src/lib.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,crates/ui/src/settings.rs,crates/text/src/messages.rs,app/src/main.rs,app/src/ui_shots.rs,app/src/frame_tests.rs,docs/performance.md,docs/research/render-performance-Y64-Y68.md`
-- `[ ]` **O48** Nomenclature window P1 layout rework: compact 720px toolbar, Packages management, single view selector, sort arrow, filtered counts, Registries search and shortcuts (spec first)
-  Why: P1 layout/structure findings from the nomenclature application audit
-   (crates/ui/src/catalogue.rs, app/src/catalogue_app.rs; see .pi/skills/ui-design/SKILL.md
-   with references/layout.md, controls.md, audit.md, checklist.md, furniture-workflows.md and
-   .pi/skills/workshop-output/SKILL.md), with owner/lead decisions now recorded: remove the
-   duplicated view ComboBox (keep By folder/By kind + tree), default sort on navigator switch,
-   package management must be safe (Disconnect only, no Delete package; date not invented), the
-   toolbar is overloaded and overflows, Packages is a dead end, sort
-   direction/counters/Registries search/shortcuts are missing. stream-catalog is already
-   implementing O48.
-  Shape: Implement O48 (stream-catalog already coding, no spec wait): remove the duplicated
-   view ComboBox and keep By folder / By kind plus the folder tree; when switching the
-   navigator default the sort to Folder or Kind, and a click on a column header preserves the
-   chosen sort; compact toolbar fitting 720 px (document title/folder with ellipsis+tooltip,
-   Reload, dirty status; labelled package selector, New item, primary Save; price/set import in
-   an overflow/secondary row with ellipsis); Packages shows only safe Disconnect with inline
-   confirmation (no Delete package), Open folder through the shell system opener, manifest
-   without an invented date (show id/version/rules/records/read-only, shared Revision in
-   status/header, date as "—"), plus a read-only catalogue API detecting packages in packages/
-   for Connect; inline confirmation for Disconnect and Import set; remove or explicitly
-   synchronize the duplicated view selector; add sort direction arrow; distinguish All from
-   Found/filtered counts; search/filter in Registries directory with count, empty state and
-   Escape; local Ctrl+N/Ctrl+F/Ctrl+S/Escape with explicit focus rule; add new EN/RU message
-   ids; tests and both-theme ui-shots; audit and full ci.
-  Done: O48 delivers: no duplicated view ComboBox (By folder/By kind + tree only), navigator
-   switch sets default sort Folder/Kind and clicking a column preserves sort, toolbar fits 720
-   px with compact document/dirty/package/New/Save/overflow actions, Packages offers safe
-   Disconnect with inline confirmation (no Delete package), shell Open folder, manifest fields
-   without invented date (id/version/rules/records/read-only, Revision in status/header, date
-   "—") and a read-only package-discovery API for Connect, inline Disconnect/Import-set
-   confirmations, sort direction arrow, total vs filtered counts, Registries search/filter with
-   empty state and Escape, local Ctrl+N/F/S/Escape with focus rule, new EN/RU messages,
-   RawInput/egui tests and both-theme ui-shots pass, cargo xtask ci is green.
-  `files: crates/ui/src/catalogue.rs,app/src/catalogue_app.rs,crates/text/src/messages.rs,crates/catalog/src/money.rs,crates/catalog/src/import.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
 - `[ ]` **O49** Nomenclature table/card P1 domain rework: kind-specific columns and swatches, clear board vs render material, grouped card with inline errors and ellipsis (spec first)
   Why: P1 nomenclature table/card domain rework from the application audit
    (crates/ui/src/catalogue.rs, app/src/catalogue_app.rs; UI skills
@@ -437,6 +403,41 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/ui/src/render_page.rs,app/src/render_place.rs,app/src/main.rs,crates/text/src/messages.rs,.pi/skills/ui-design/references/surfaces.md,.pi/skills/ui-design/references/render-screen.md,app/src/ui_shots.rs,app/src/frame_tests.rs,docs/decisions`
 
 ## Done
+
+- `[x]` **O48** Nomenclature window P1 layout rework: compact 720px toolbar, Packages management, single view selector, sort arrow, filtered counts, Registries search and shortcuts (spec first)
+  Why: P1 layout/structure findings from the nomenclature application audit
+   (crates/ui/src/catalogue.rs, app/src/catalogue_app.rs; see .pi/skills/ui-design/SKILL.md
+   with references/layout.md, controls.md, audit.md, checklist.md, furniture-workflows.md and
+   .pi/skills/workshop-output/SKILL.md), with owner/lead decisions now recorded: remove the
+   duplicated view ComboBox (keep By folder/By kind + tree), default sort on navigator switch,
+   package management must be safe (Disconnect only, no Delete package; date not invented), the
+   toolbar is overloaded and overflows, Packages is a dead end, sort
+   direction/counters/Registries search/shortcuts are missing. stream-catalog is already
+   implementing O48.
+  Shape: Implement O48 (stream-catalog already coding, no spec wait): remove the duplicated
+   view ComboBox and keep By folder / By kind plus the folder tree; when switching the
+   navigator default the sort to Folder or Kind, and a click on a column header preserves the
+   chosen sort; compact toolbar fitting 720 px (document title/folder with ellipsis+tooltip,
+   Reload, dirty status; labelled package selector, New item, primary Save; price/set import in
+   an overflow/secondary row with ellipsis); Packages shows only safe Disconnect with inline
+   confirmation (no Delete package), Open folder through the shell system opener, manifest
+   without an invented date (show id/version/rules/records/read-only, shared Revision in
+   status/header, date as "—"), plus a read-only catalogue API detecting packages in packages/
+   for Connect; inline confirmation for Disconnect and Import set; remove or explicitly
+   synchronize the duplicated view selector; add sort direction arrow; distinguish All from
+   Found/filtered counts; search/filter in Registries directory with count, empty state and
+   Escape; local Ctrl+N/Ctrl+F/Ctrl+S/Escape with explicit focus rule; add new EN/RU message
+   ids; tests and both-theme ui-shots; audit and full ci.
+  Done: O48 delivers: no duplicated view ComboBox (By folder/By kind + tree only), navigator
+   switch sets default sort Folder/Kind and clicking a column preserves sort, toolbar fits 720
+   px with compact document/dirty/package/New/Save/overflow actions, Packages offers safe
+   Disconnect with inline confirmation (no Delete package), shell Open folder, manifest fields
+   without invented date (id/version/rules/records/read-only, Revision in status/header, date
+   "—") and a read-only package-discovery API for Connect, inline Disconnect/Import-set
+   confirmations, sort direction arrow, total vs filtered counts, Registries search/filter with
+   empty state and Escape, local Ctrl+N/F/S/Escape with focus rule, new EN/RU messages,
+   RawInput/egui tests and both-theme ui-shots pass, cargo xtask ci is green.
+  `files: crates/ui/src/catalogue.rs,app/src/catalogue_app.rs,crates/text/src/messages.rs,crates/catalog/src/money.rs,crates/catalog/src/import.rs,app/src/ui_shots.rs,app/src/frame_tests.rs` — `fefd440`
 
 - `[x]` **Y65** Adaptive GPU Batch Scheduler: bounded strips/tiles per sample with in-flight 1, adaptive batch sizing and cancellation per batch
   Why: Expert analysis docs/research/render-performance-Y64-Y68.md (Y65 P1: Adaptive GPU Batch
