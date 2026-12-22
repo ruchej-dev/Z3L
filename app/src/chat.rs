@@ -31,8 +31,10 @@
 //!
 //! Changes when: the panel's states, its words, its buttons or the turn's presentation change.
 
+use std::collections::{HashMap, HashSet};
+
 use eframe::egui::{self, Context, Id, RichText, Ui};
-use engine::{AgentMode, EditScope, Finding, Session};
+use engine::{AgentMode, BatchEffect, BatchReport, Code, EditScope, Finding, Session, Severity, SuggestedCommand};
 use mcp::{ChatBackend, Conversation, Speaker, Turn};
 use text::{Lang, Message};
 use ui::settings::EndpointProblem;
@@ -45,11 +47,175 @@ use ui::theme;
 const WIDTH: f32 = 420.0;
 const HEIGHT: f32 = 520.0;
 
-/// The findings a panel lists before it says how many are left.
+/// The tallest the findings list grows before it scrolls inside (U243).
 ///
-/// Six rows keep the conversation, the findings and the field in one window a person can read at a
-/// glance; the tool answer carries the whole list for the model.
-const FINDINGS_SHOWN: usize = 6;
+/// The panel sits between the chat header and the transcript; a bounded list leaves the
+/// conversation and the pinned field readable even when the rules found thirty mistakes.
+const FINDINGS_MAX_HEIGHT: f32 = 150.0;
+
+/// The tallest an expanded reasoning block grows before its own inner scroll takes over (U246).
+///
+/// A model can think for tens of thousands of tokens; without a cap the block would push the
+/// answer, the input and the rest of the conversation out of the window.
+pub(crate) const REASONING_MAX_HEIGHT: f32 = 200.0;
+
+/// Which severity of finding the panel lists.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum SeverityFilter {
+    /// Every finding.
+    #[default]
+    All,
+    /// Only one severity.
+    Only(Severity),
+}
+
+impl SeverityFilter {
+    /// Whether `severity` belongs to this filter.
+    fn accepts(self, severity: Severity) -> bool {
+        match self {
+            Self::All => true,
+            Self::Only(only) => only == severity,
+        }
+    }
+}
+
+/// A suggested fix waiting for the person's explicit confirmation (U243).
+#[derive(Clone, Debug, PartialEq)]
+struct PendingFix {
+    /// The row or child that asked for it, so its card sits under that row.
+    key: String,
+    /// The commands the finding's rule proposed; nothing runs until confirmed.
+    commands: Vec<SuggestedCommand>,
+}
+
+/// The findings surface's own view state: hidden by default, filters, expanded groups and selection.
+///
+/// None of this is document data: closing, filtering, expanding and selecting leave the revision,
+/// the history and `session.inspect()` untouched (ADR 0029, ADR 0191).
+#[derive(Clone, Debug, Default)]
+struct FindingsView {
+    /// Whether the findings panel is shown under the chat header.
+    open: bool,
+    /// The severity chip chosen.
+    severity: SeverityFilter,
+    /// The rule-code chip chosen, or `None` for every rule.
+    rule: Option<&'static str>,
+    /// Aggregate rows the person expanded, by their key.
+    expanded: HashSet<String>,
+    /// The row or child last clicked, so its highlight stays readable.
+    selected: Option<String>,
+    /// A suggested fix waiting for confirmation.
+    pending_fix: Option<PendingFix>,
+    /// The panel's rectangle last frame, for headless geometry checks.
+    last_panel_rect: Option<egui::Rect>,
+    /// The scroll area's rectangle last frame, for headless height checks.
+    last_scroll_rect: Option<egui::Rect>,
+}
+
+/// One row of the findings panel: either one finding or an aggregate of repeated findings.
+#[derive(Clone, Debug)]
+struct FindingRow {
+    /// Stable view-state key built from code, severity and the node set.
+    key: String,
+    /// The rule code.
+    code: Code,
+    /// The severity.
+    severity: Severity,
+    /// The nodes the first finding blames.
+    nodes: Vec<model::Id>,
+    /// Indices into the derived findings list, in report order.
+    indices: Vec<usize>,
+}
+
+/// The key that aggregates findings with the same code, severity and node set (U243).
+fn aggregate_key(finding: &Finding) -> String {
+    let mut nodes: Vec<u64> = finding.nodes.iter().map(|id| id.get()).collect();
+    nodes.sort_unstable();
+    nodes.dedup();
+    let nodes = nodes.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
+    format!("{}|{}|{}", finding.code.id(), finding.severity.word(), nodes)
+}
+
+/// Groups the derived findings by severity, rule code and same-node-set repetitions.
+///
+/// The report is already severity then code ordered; sorting after aggregation keeps that order even
+/// when a test hands the panel findings in another order.
+fn finding_groups(findings: &[Finding], severity: SeverityFilter, rule: Option<&str>) -> Vec<FindingRow> {
+    let mut rows: Vec<FindingRow> = Vec::new();
+    let mut index: HashMap<String, usize> = HashMap::new();
+    for (at, finding) in findings.iter().enumerate() {
+        if !severity.accepts(finding.severity) {
+            continue;
+        }
+        if let Some(rule) = rule
+            && finding.code.id() != rule
+        {
+            continue;
+        }
+        let key = aggregate_key(finding);
+        if let Some(&row) = index.get(&key) {
+            if let Some(existing) = rows.get_mut(row) {
+                existing.indices.push(at);
+            }
+        } else {
+            index.insert(key.clone(), rows.len());
+            rows.push(FindingRow {
+                key,
+                code: finding.code,
+                severity: finding.severity,
+                nodes: finding.nodes.clone(),
+                indices: vec![at],
+            });
+        }
+    }
+    rows.sort_by_key(|row| (row.severity, row.code));
+    rows
+}
+
+/// Counts findings by severity: errors, warnings and info.
+fn severity_counts(findings: &[Finding]) -> (usize, usize, usize) {
+    let mut errors = 0;
+    let mut warnings = 0;
+    let mut info = 0;
+    for finding in findings {
+        match finding.severity {
+            Severity::Error => errors += 1,
+            Severity::Warning => warnings += 1,
+            Severity::Info => info += 1,
+        }
+    }
+    (errors, warnings, info)
+}
+
+/// Distinct rule codes present under `severity` with their counts, in the code's stable order.
+fn code_counts(findings: &[Finding], severity: SeverityFilter) -> Vec<(Code, usize)> {
+    let mut counts: Vec<(Code, usize)> = Vec::new();
+    for finding in findings.iter().filter(|finding| severity.accepts(finding.severity)) {
+        if let Some((_, count)) = counts.iter_mut().find(|(code, _)| *code == finding.code) {
+            *count = count.saturating_add(1);
+        } else {
+            counts.push((finding.code, 1));
+        }
+    }
+    counts.sort_by_key(|(code, _)| *code);
+    counts
+}
+
+/// The sentence a confirmed suggested fix leaves in the conversation.
+pub(crate) fn fix_report_sentence(report: &BatchReport, lang: Lang) -> String {
+    let counts =
+        [report.created().len().to_string(), report.changed().len().to_string(), report.removed().len().to_string()];
+    let mut sentence = match report.effect() {
+        BatchEffect::Planned => Message::AssistantPlanLine.with(lang, counts),
+        BatchEffect::Landed | BatchEffect::PartlyLanded => Message::AssistantLandedLine.with(lang, counts),
+        BatchEffect::RolledBack => Message::AssistantRolledBackLine.with(lang, counts),
+    };
+    if let Some((_, error)) = report.refusal() {
+        sentence.push(' ');
+        sentence.push_str(&Message::AssistantRefusedPart.with(lang, [error.to_string()]));
+    }
+    sentence
+}
 
 /// The most rows the chat input grows to before it scrolls inside (J41).
 const INPUT_MAX_ROWS: usize = 6;
@@ -73,7 +239,7 @@ fn new_session_id() -> String {
 }
 
 /// What the panel asked the shell to do this frame, if anything.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) enum ChatAction {
     /// Nothing was clicked.
     #[default]
@@ -96,6 +262,10 @@ pub(crate) enum ChatAction {
     OpenSettings,
     /// Close the panel.
     Close,
+    /// Select, reveal and highlight these document nodes in the tree and inspector (U243).
+    SelectNodes(Vec<model::Id>),
+    /// Run these suggested commands after the person confirmed them (U243).
+    SuggestedFix(Vec<SuggestedCommand>),
 }
 
 /// The assistant's panel state: what a person typed, what was said and the turn in flight.
@@ -145,6 +315,8 @@ pub(crate) struct Chat {
     findings: Vec<Finding>,
     /// The revision [`Self::findings`] was derived from, so a frame polls the rules once.
     findings_revision: Option<u64>,
+    /// Hidden-by-default findings panel state, filters, expansion and selection (U243).
+    findings_view: FindingsView,
     /// The rectangle the panel drew last frame, so the shell can highlight it (J37).
     last_window_rect: Option<egui::Rect>,
     /// The rectangle the message field drew last frame, for the same highlight (J37).
@@ -172,15 +344,18 @@ pub(crate) struct Chat {
     key_folder: Option<std::path::PathBuf>,
     /// Which reasoning blocks the person has expanded, keyed by the reasoning line's index (J40).
     reasoning_open: std::collections::HashSet<usize>,
-    /// A fingerprint of the transcript last scrolled into view, so a new line or a growing stream
-    /// follows to the bottom without fighting the person's own scroll (J41).
-    scroll_mark: usize,
+    /// The reasoning block's inner scroll rectangle last frame, for bounded-height checks (U246).
+    last_reasoning_rect: Option<egui::Rect>,
+    /// The reasoning block's inner scroll offset last frame, so streaming can prove it did not move (U246).
+    last_reasoning_offset: f32,
     /// Whether the transcript was at its bottom on the last drawn frame (J42).
     at_bottom: bool,
     /// The transcript scroll offset carried between frames so a user scroll stays put (J42).
     scroll_offset: f32,
     /// The transcript's last known maximum scroll offset, for the jump-to-latest button (J42).
     max_scroll: f32,
+    /// A click on Jump to latest asks the next frame to follow the bottom again (U246).
+    jump_to_latest: bool,
     /// The epoch seconds each drawn line arrived, parallel to the conversation lines (J42).
     line_times: Vec<u64>,
     /// The last person prompt and its images, for Retry (J42).
@@ -214,6 +389,7 @@ impl Chat {
             field_focus: false,
             findings: Vec::new(),
             findings_revision: None,
+            findings_view: FindingsView::default(),
             last_window_rect: None,
             last_field_rect: None,
             activity: None,
@@ -227,10 +403,12 @@ impl Chat {
             last_elapsed: None,
             key_folder: None,
             reasoning_open: std::collections::HashSet::new(),
-            scroll_mark: 0,
+            last_reasoning_rect: None,
+            last_reasoning_offset: 0.0,
             at_bottom: true,
             scroll_offset: 0.0,
             max_scroll: 0.0,
+            jump_to_latest: false,
             line_times: Vec::new(),
             last_prompt: None,
         }
@@ -362,6 +540,67 @@ impl Chat {
         &self.findings
     }
 
+    /// Replaces the derived list with a fixture for headless UI tests, pinned to `revision`.
+    #[cfg(test)]
+    pub(crate) fn set_findings_for_test(&mut self, findings: Vec<Finding>, revision: u64) {
+        self.findings = findings;
+        self.findings_revision = Some(revision);
+        self.findings_view = FindingsView::default();
+    }
+
+    /// Opens the findings panel for a headless screenshot.
+    #[cfg(test)]
+    pub(crate) fn open_findings_for_test(&mut self) {
+        self.findings_view.open = true;
+    }
+
+    /// Whether the findings panel is visible, for headless tests.
+    #[cfg(test)]
+    pub(crate) fn findings_open(&self) -> bool {
+        self.findings_view.open
+    }
+
+    /// The findings panel's rectangle last frame.
+    #[cfg(test)]
+    pub(crate) fn findings_panel_rect(&self) -> Option<egui::Rect> {
+        self.findings_view.last_panel_rect
+    }
+
+    /// The findings scroll area's rectangle last frame.
+    #[cfg(test)]
+    pub(crate) fn findings_scroll_rect(&self) -> Option<egui::Rect> {
+        self.findings_view.last_scroll_rect
+    }
+
+    /// The expanded reasoning block's inner scroll rectangle last frame (U246).
+    #[cfg(test)]
+    pub(crate) fn reasoning_scroll_rect(&self) -> Option<egui::Rect> {
+        self.last_reasoning_rect
+    }
+
+    /// The expanded reasoning block's inner scroll offset last frame (U246).
+    #[cfg(test)]
+    pub(crate) const fn reasoning_scroll_offset(&self) -> f32 {
+        self.last_reasoning_offset
+    }
+
+    /// The transcript's scroll offset last frame, for offset-stability checks (U246).
+    #[cfg(test)]
+    pub(crate) const fn scroll_offset(&self) -> f32 {
+        self.scroll_offset
+    }
+
+    /// Expands one reasoning block for a headless screenshot or test (U246).
+    #[cfg(test)]
+    pub(crate) fn expand_reasoning_for_test(&mut self, index: usize) {
+        self.reasoning_open.insert(index);
+    }
+
+    /// The header button's label, so a test presses the same counts a person reads.
+    pub(crate) fn findings_button_text(&self, lang: Lang) -> String {
+        findings_button_text(&self.findings, lang)
+    }
+
     /// Whether a turn is running: the field says so and Send gives way to Stop.
     pub(crate) fn is_busy(&self) -> bool {
         self.turn.is_some()
@@ -431,12 +670,15 @@ impl Chat {
         self.last_turn_calls = 0;
         self.last_elapsed = None;
         self.reasoning_open.clear();
-        self.scroll_mark = 0;
+        self.last_reasoning_rect = None;
+        self.last_reasoning_offset = 0.0;
         self.at_bottom = true;
         self.scroll_offset = 0.0;
         self.max_scroll = 0.0;
+        self.jump_to_latest = false;
         self.line_times.clear();
         self.last_prompt = None;
+        self.findings_view = FindingsView::default();
         self.session = new_session_id();
         if let Some(endpoint) = self.model.clone() {
             self.backend =
@@ -537,6 +779,7 @@ impl Chat {
         }
         self.findings = session.inspect();
         self.findings_revision = Some(revision);
+        self.findings_view.pending_fix = None;
     }
 
     /// Starts a turn on `text`, or says why it cannot.
@@ -701,7 +944,15 @@ impl Chat {
             action = ChatAction::Close;
         }
         if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-            action = ChatAction::Close;
+            // The findings panel is the innermost surface: Escape closes its confirmation first,
+            // then the panel, and only then the chat window itself (U243).
+            if self.findings_view.pending_fix.is_some() {
+                self.findings_view.pending_fix = None;
+            } else if self.findings_view.open {
+                self.findings_view.open = false;
+            } else {
+                action = ChatAction::Close;
+            }
         }
         action
     }
@@ -721,6 +972,11 @@ impl Chat {
             ui.add_space(theme::STEP);
             self.info_panel(ui, lang);
         }
+        if self.findings_view.open {
+            ui.add_space(theme::STEP);
+            let Self { findings, findings_view, .. } = self;
+            show_findings_panel(ui, lang, mode, findings, findings_view, &mut action);
+        }
         ui.add_space(theme::STEP);
         ui.separator();
         egui::Panel::bottom("assistant_footer")
@@ -734,16 +990,15 @@ impl Chat {
         } else if self.line_times.len() > count {
             self.line_times.truncate(count);
         }
-        let mark = self.conversation.lines().iter().fold(count, |acc, line| acc.saturating_add(line.text.len()));
-        let follow = mark != self.scroll_mark || self.scroll_mark == usize::MAX;
-        let jumping = self.scroll_mark == usize::MAX;
-        let mut area = egui::ScrollArea::vertical().stick_to_bottom(true).animated(false).auto_shrink([false, false]);
-        if jumping {
-            area = area.vertical_scroll_offset(self.max_scroll);
-        }
-        let shown = area.show(ui, |ui| {
+        // Follow only while the person is really at the bottom and not scrolling or dragging this
+        // frame. A person who scrolled up pauses follow; new chunks keep arriving without moving the
+        // offset, and only returning to the bottom or Jump to latest resumes it (U246).
+        let user_scrolling = ui.input(|input| input.smooth_scroll_delta.y.abs() > 0.0);
+        let jumping = std::mem::take(&mut self.jump_to_latest);
+        let follow = self.at_bottom && !user_scrolling;
+        let shown = egui::ScrollArea::vertical().animated(false).auto_shrink([false, false]).show(ui, |ui| {
             self.transcript(ui, lang);
-            if follow && !jumping {
+            if jumping || follow {
                 ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
             }
         });
@@ -751,16 +1006,13 @@ impl Chat {
         self.max_scroll = max_offset.max(0.0);
         self.scroll_offset = shown.state.clamped_offset().y;
         self.at_bottom = self.scroll_offset >= (max_offset - 8.0).max(0.0);
-        if follow && self.at_bottom {
-            self.scroll_mark = mark;
-        }
         action
     }
 
-    /// Everything under the conversation: the rules' findings, the model's checklist, what the turn
-    /// is doing and the one field with its button.
+    /// Everything under the conversation: the model's checklist, what the turn is doing and the one
+    /// field with its button. The rules' findings are behind the header button, not pinned here
+    /// (U243).
     fn footer(&mut self, ui: &mut Ui, lang: Lang, held: bool, action: &mut ChatAction) {
-        self.findings_section(ui, lang);
         if !self.checklist.is_empty() {
             ui.separator();
             ui.label(RichText::new(Message::AssistantChecklist.text(lang)).strong());
@@ -816,10 +1068,20 @@ impl Chat {
                     .button(Message::AssistantJumpLatest.text(lang))
                     .on_hover_text(Message::AssistantJumpLatestHint.text(lang));
                 if jump.clicked() {
-                    self.scroll_mark = usize::MAX;
-                    self.scroll_offset = self.max_scroll;
+                    self.jump_to_latest = true;
                     ui.ctx().request_repaint();
                 }
+            }
+            let findings_label = self.findings_button_text(lang);
+            let (errors, warnings, info) = severity_counts(&self.findings);
+            let findings_hint =
+                Message::AssistantFindingsHint.with(lang, [errors.to_string(), warnings.to_string(), info.to_string()]);
+            let findings_fill = if self.findings_view.open { theme::accent_fill(ui) } else { theme::control(ui) };
+            let findings_button = ui
+                .add(egui::Button::new(RichText::new(findings_label).small()).fill(findings_fill))
+                .on_hover_text(findings_hint);
+            if findings_button.clicked() {
+                self.findings_view.open = !self.findings_view.open;
             }
             let label = self.quick_backend().map_or_else(
                 || Message::AssistantQuickNone.text(lang).to_owned(),
@@ -980,34 +1242,6 @@ impl Chat {
         ui.label(RichText::new(hint.text(lang)).color(theme::text_dim(ui)));
     }
 
-    /// The rules' findings: what the code proved, before the model explains it.
-    ///
-    /// The person reads this list with or without a model connected, so it is the panel's own and
-    /// never the model's answer. A row is one finding: the severity in its ink and the sentence the
-    /// rule wrote, in the interface's language. The list is capped so a scene with thirty mistakes
-    /// still leaves the conversation readable; the tool answer carries every one.
-    fn findings_section(&self, ui: &mut Ui, lang: Lang) {
-        ui.separator();
-        ui.label(RichText::new(Message::AssistantFindings.text(lang)).strong());
-        if self.findings.is_empty() {
-            ui.label(RichText::new(Message::AssistantFindingsNone.text(lang)).color(theme::text_dim(ui)));
-            return;
-        }
-        for finding in self.findings.iter().take(FINDINGS_SHOWN) {
-            let (ink, word) = match finding.severity {
-                engine::Severity::Error => (theme::danger(ui), Message::FindingSeverityError),
-                engine::Severity::Warning => (theme::warn(ui), Message::FindingSeverityWarning),
-                engine::Severity::Info => (theme::text_dim(ui), Message::FindingSeverityInfo),
-            };
-            ui.label(RichText::new(format!("{}: {}", word.text(lang), finding.text(lang))).color(ink));
-        }
-        if let Some(more) = self.findings.len().checked_sub(FINDINGS_SHOWN).filter(|more| *more > 0) {
-            ui.label(
-                RichText::new(Message::AssistantFindingsMore.with(lang, [more.to_string()])).color(theme::text_dim(ui)),
-            );
-        }
-    }
-
     /// The conversation: who spoke, in the ink the speaker deserves, with each assistant turn's
     /// reasoning in a separate collapsible block (J40).
     fn transcript(&mut self, ui: &mut Ui, lang: Lang) {
@@ -1016,6 +1250,7 @@ impl Chat {
             return;
         }
         let mut toggle = None;
+        let mut reasoning_geometry = None;
         for (index, line) in self.conversation.lines().iter().enumerate() {
             let stamp = self.line_times.get(index).map_or_else(String::new, |seconds| clock(*seconds));
             match line.speaker {
@@ -1060,12 +1295,24 @@ impl Chat {
                                 }
                             });
                             if open {
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(line.text.as_str()).italics().color(theme::text_dim(ui)),
-                                    )
-                                    .wrap(),
-                                );
+                                // The header stays outside this bounded inner scroll, so Collapse/Expand
+                                // and Copy remain visible at any point of a long stream. No
+                                // stick_to_bottom: new chunks must not move a reader who scrolled up.
+                                let shown = egui::ScrollArea::vertical()
+                                    .id_salt(("assistant_reasoning_scroll", index))
+                                    .max_height(REASONING_MAX_HEIGHT)
+                                    .auto_shrink([false, true])
+                                    .show(ui, |ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(line.text.as_str()).italics().color(theme::text_dim(ui)),
+                                            )
+                                            .wrap(),
+                                        );
+                                    });
+                                reasoning_geometry = Some((Some(shown.inner_rect), shown.state.clamped_offset().y));
+                            } else {
+                                reasoning_geometry = Some((None, 0.0));
                             }
                         });
                 }
@@ -1089,6 +1336,10 @@ impl Chat {
                 ),
             }
             ui.add_space(theme::STEP);
+        }
+        if let Some((rect, offset)) = reasoning_geometry {
+            self.last_reasoning_rect = rect;
+            self.last_reasoning_offset = offset;
         }
         if let Some(index) = toggle
             && !self.reasoning_open.remove(&index)
@@ -1236,6 +1487,365 @@ impl Chat {
             *action = ChatAction::Send;
         }
     }
+}
+
+/// The header button's text: the total and the non-zero severity counts, in the interface language.
+fn findings_button_text(findings: &[Finding], lang: Lang) -> String {
+    let (errors, warnings, info) = severity_counts(findings);
+    let total = errors.saturating_add(warnings).saturating_add(info);
+    if total == 0 {
+        return Message::AssistantFindingsBadgeEmpty.text(lang).to_owned();
+    }
+    let mut parts = Vec::new();
+    if errors > 0 {
+        parts.push(Message::AssistantFindingsErrorShort.with(lang, [errors]));
+    }
+    if warnings > 0 {
+        parts.push(Message::AssistantFindingsWarningShort.with(lang, [warnings]));
+    }
+    if info > 0 {
+        parts.push(Message::AssistantFindingsInfoShort.with(lang, [info]));
+    }
+    Message::AssistantFindingsBadge.with(lang, [total.to_string(), parts.join(" ")])
+}
+
+/// The node list a finding row shows, in the document's own ids.
+fn findings_nodes_label(nodes: &[model::Id], lang: Lang) -> String {
+    let list = nodes.iter().map(|id| format!("#{}", id.get())).collect::<Vec<_>>().join(", ");
+    Message::AssistantFindingsNodes.with(lang, [list])
+}
+
+/// The severity's colour and local word.
+fn severity_ink(ui: &Ui, lang: Lang, severity: Severity) -> (egui::Color32, String) {
+    let (ink, word) = match severity {
+        Severity::Error => (theme::danger(ui), Message::FindingSeverityError),
+        Severity::Warning => (theme::warn(ui), Message::FindingSeverityWarning),
+        Severity::Info => (theme::text_dim(ui), Message::FindingSeverityInfo),
+    };
+    (ink, word.text(lang).to_owned())
+}
+
+/// Draws the hidden-by-default findings panel under the chat header (U243).
+///
+/// The rows are derived from `findings` (which came from `session.inspect()`); this function only
+/// changes view state, and returns a shell action for a row click or a confirmed suggested fix.
+fn show_findings_panel(
+    ui: &mut Ui,
+    lang: Lang,
+    mode: AgentMode,
+    findings: &[Finding],
+    view: &mut FindingsView,
+    action: &mut ChatAction,
+) {
+    let (errors, warnings, info) = severity_counts(findings);
+    let total = errors.saturating_add(warnings).saturating_add(info);
+    let panel = egui::Frame::new()
+        .fill(theme::control(ui))
+        .stroke(egui::Stroke::new(1.0, theme::line(ui)))
+        .corner_radius(egui::CornerRadius::same(theme::RADIUS))
+        .inner_margin(egui::Margin::same(6))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(Message::AssistantFindingsTitle.with(lang, [total])).strong());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button(Message::Close.text(lang)).clicked() {
+                        view.open = false;
+                    }
+                });
+            });
+            if findings.is_empty() {
+                ui.label(RichText::new(Message::AssistantFindingsNone.text(lang)).color(theme::text_dim(ui)));
+                return;
+            }
+
+            // Severity filter chips with counts, then rule-code chips for the chosen severity.
+            ui.horizontal_wrapped(|ui| {
+                let choices = [
+                    (SeverityFilter::All, Message::TreeFilterAll.text(lang).to_owned(), total),
+                    (
+                        SeverityFilter::Only(Severity::Error),
+                        Message::FindingSeverityError.text(lang).to_owned(),
+                        errors,
+                    ),
+                    (
+                        SeverityFilter::Only(Severity::Warning),
+                        Message::FindingSeverityWarning.text(lang).to_owned(),
+                        warnings,
+                    ),
+                    (SeverityFilter::Only(Severity::Info), Message::FindingSeverityInfo.text(lang).to_owned(), info),
+                ];
+                for (filter, word, count) in choices {
+                    let label = format!("{word} ({count})");
+                    if ui.selectable_label(view.severity == filter, RichText::new(label).small()).clicked() {
+                        view.severity = filter;
+                        // If the chosen rule is not under this severity, keep it: the list then
+                        // shows the filtered-empty sentence and All rules clears it.
+                    }
+                }
+            });
+            let codes = code_counts(findings, view.severity);
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .selectable_label(
+                        view.rule.is_none(),
+                        RichText::new(Message::AssistantFindingsRuleAll.text(lang)).small(),
+                    )
+                    .clicked()
+                {
+                    view.rule = None;
+                }
+                for (code, count) in codes {
+                    let chosen = view.rule == Some(code.id());
+                    let label = format!("{} ({count})", code.id());
+                    if ui.selectable_label(chosen, RichText::new(label).small()).clicked() {
+                        view.rule = if chosen { None } else { Some(code.id()) };
+                    }
+                }
+            });
+
+            let rows = finding_groups(findings, view.severity, view.rule);
+            if rows.is_empty() {
+                ui.label(RichText::new(Message::AssistantFindingsNoMatch.text(lang)).color(theme::text_dim(ui)));
+                return;
+            }
+            let shown = egui::ScrollArea::vertical()
+                .id_salt("assistant_findings_scroll")
+                .max_height(FINDINGS_MAX_HEIGHT)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    let mut last_severity: Option<Severity> = None;
+                    for row in &rows {
+                        if last_severity != Some(row.severity) {
+                            last_severity = Some(row.severity);
+                            let (ink, word) = severity_ink(ui, lang, row.severity);
+                            let count: usize = rows
+                                .iter()
+                                .filter(|other| other.severity == row.severity)
+                                .map(|other| other.indices.len())
+                                .sum();
+                            ui.label(RichText::new(format!("{word} · {count}")).small().strong().color(ink));
+                        }
+                        let selected = view.selected.as_deref() == Some(row.key.as_str());
+                        let expanded = view.expanded.contains(&row.key);
+                        let first = row.indices.first().and_then(|at| findings.get(*at));
+                        let repeated = row.indices.len() > 1;
+                        let row_fill = if selected { theme::accent_fill(ui) } else { theme::surface(ui) };
+                        egui::Frame::new()
+                            .fill(row_fill)
+                            .corner_radius(egui::CornerRadius::same(theme::RADIUS))
+                            .inner_margin(egui::Margin::symmetric(5, 3))
+                            .show(ui, |ui| {
+                                ui.set_min_width(ui.available_width());
+                                if repeated {
+                                    let caret = if expanded { "▾" } else { "▸" };
+                                    ui.horizontal(|ui| {
+                                        if ui.small_button(caret).clicked() {
+                                            toggle_expanded(view, &row.key);
+                                        }
+                                        let shape_word = match row.code {
+                                            Code::ConnectionLost => {
+                                                Message::AssistantFindingsConnections.with(lang, [row.indices.len()])
+                                            }
+                                            _ => Message::AssistantFindingsRepeated.with(lang, [row.indices.len()]),
+                                        };
+                                        let text = format!(
+                                            "{} · {} · {}",
+                                            row.code.id(),
+                                            shape_word,
+                                            findings_nodes_label(&row.nodes, lang)
+                                        );
+                                        let clicked = ui
+                                            .add(
+                                                egui::Label::new(RichText::new(text).strong())
+                                                    .wrap()
+                                                    .sense(egui::Sense::click()),
+                                            )
+                                            .clicked();
+                                        if clicked {
+                                            view.selected = Some(row.key.clone());
+                                            toggle_expanded(view, &row.key);
+                                            if !row.nodes.is_empty() {
+                                                *action = ChatAction::SelectNodes(row.nodes.clone());
+                                            }
+                                        }
+                                    });
+                                } else if let Some(finding) = first {
+                                    let reason = finding.text(lang);
+                                    let text = format!(
+                                        "{} · {} · {}",
+                                        finding.code.id(),
+                                        reason,
+                                        findings_nodes_label(&finding.nodes, lang)
+                                    );
+                                    let clicked = ui
+                                        .add(egui::Label::new(RichText::new(text)).wrap().sense(egui::Sense::click()))
+                                        .clicked();
+                                    if clicked {
+                                        view.selected = Some(row.key.clone());
+                                        if !finding.nodes.is_empty() {
+                                            *action = ChatAction::SelectNodes(finding.nodes.clone());
+                                        }
+                                    }
+                                }
+                                let commands = group_commands(findings, row);
+                                if !commands.is_empty() {
+                                    ui.horizontal_wrapped(|ui| {
+                                        let names = commands
+                                            .iter()
+                                            .map(|command| command.command.as_str())
+                                            .collect::<Vec<_>>()
+                                            .join(", ");
+                                        let label = Message::AssistantFindingsCommands.with(lang, [names]);
+                                        ui.label(RichText::new(label).small().color(theme::text_dim(ui)));
+                                        if ui.small_button(Message::AssistantFindingsSuggestFix.text(lang)).clicked() {
+                                            view.pending_fix =
+                                                Some(PendingFix { key: row.key.clone(), commands: commands.clone() });
+                                        }
+                                    });
+                                    if view.pending_fix.as_ref().is_some_and(|pending| pending.key == row.key) {
+                                        show_fix_confirmation(ui, lang, mode, view, action);
+                                    }
+                                }
+                                if repeated && expanded {
+                                    for (child_index, at) in row.indices.iter().enumerate() {
+                                        let Some(finding) = findings.get(*at) else { continue };
+                                        let child_key = format!("{}/{}", row.key, child_index);
+                                        let child_selected = view.selected.as_deref() == Some(child_key.as_str());
+                                        ui.horizontal(|ui| {
+                                            ui.add_space(14.0);
+                                            let fill = if child_selected {
+                                                theme::accent_fill(ui)
+                                            } else {
+                                                theme::control(ui)
+                                            };
+                                            egui::Frame::new()
+                                                .fill(fill)
+                                                .corner_radius(egui::CornerRadius::same(theme::RADIUS))
+                                                .inner_margin(egui::Margin::symmetric(5, 2))
+                                                .show(ui, |ui| {
+                                                    ui.set_min_width(ui.available_width());
+                                                    let text = format!(
+                                                        "{} · {} · {}",
+                                                        finding.code.id(),
+                                                        finding.text(lang),
+                                                        findings_nodes_label(&finding.nodes, lang)
+                                                    );
+                                                    let clicked = ui
+                                                        .add(
+                                                            egui::Label::new(RichText::new(text))
+                                                                .wrap()
+                                                                .sense(egui::Sense::click()),
+                                                        )
+                                                        .clicked();
+                                                    if clicked {
+                                                        view.selected = Some(child_key.clone());
+                                                        if !finding.nodes.is_empty() {
+                                                            *action = ChatAction::SelectNodes(finding.nodes.clone());
+                                                        }
+                                                    }
+                                                    if !finding.suggested_commands.is_empty() {
+                                                        ui.horizontal_wrapped(|ui| {
+                                                            let names = finding
+                                                                .suggested_commands
+                                                                .iter()
+                                                                .map(|command| command.command.as_str())
+                                                                .collect::<Vec<_>>()
+                                                                .join(", ");
+                                                            let label =
+                                                                Message::AssistantFindingsCommands.with(lang, [names]);
+                                                            ui.label(
+                                                                RichText::new(label).small().color(theme::text_dim(ui)),
+                                                            );
+                                                            if ui
+                                                                .small_button(
+                                                                    Message::AssistantFindingsSuggestFix.text(lang),
+                                                                )
+                                                                .clicked()
+                                                            {
+                                                                view.pending_fix = Some(PendingFix {
+                                                                    key: child_key.clone(),
+                                                                    commands: finding.suggested_commands.clone(),
+                                                                });
+                                                            }
+                                                        });
+                                                        if view
+                                                            .pending_fix
+                                                            .as_ref()
+                                                            .is_some_and(|pending| pending.key == child_key)
+                                                        {
+                                                            show_fix_confirmation(ui, lang, mode, view, action);
+                                                        }
+                                                    }
+                                                });
+                                        });
+                                    }
+                                }
+                            });
+                    }
+                });
+            view.last_scroll_rect = Some(shown.inner_rect);
+        });
+    view.last_panel_rect = Some(panel.response.rect);
+}
+
+/// Flips one aggregate row's expansion.
+fn toggle_expanded(view: &mut FindingsView, key: &str) {
+    if !view.expanded.remove(key) {
+        view.expanded.insert(key.to_owned());
+    }
+}
+
+/// The distinct commands a row's findings propose, in report order.
+fn group_commands(findings: &[Finding], row: &FindingRow) -> Vec<SuggestedCommand> {
+    let mut commands: Vec<SuggestedCommand> = Vec::new();
+    for at in &row.indices {
+        let Some(finding) = findings.get(*at) else { continue };
+        for command in &finding.suggested_commands {
+            if !commands.iter().any(|seen| seen == command) {
+                commands.push(command.clone());
+            }
+        }
+    }
+    commands
+}
+
+/// The inline confirmation card for one suggested fix: Plan never writes, Build lands one undo entry.
+fn show_fix_confirmation(ui: &mut Ui, lang: Lang, mode: AgentMode, view: &mut FindingsView, action: &mut ChatAction) {
+    let Some(pending) = view.pending_fix.clone() else { return };
+    let count = pending.commands.len().to_string();
+    let (sentence, confirm_word) = match mode {
+        AgentMode::Plan => {
+            (Message::AssistantFindingsFixPlan.with(lang, [count]), Message::AssistantFindingsFixConfirmPlan.text(lang))
+        }
+        AgentMode::Build => (
+            Message::AssistantFindingsFixBuild.with(lang, [count]),
+            Message::AssistantFindingsFixConfirmBuild.text(lang),
+        ),
+    };
+    egui::Frame::new()
+        .fill(theme::panel(ui))
+        .stroke(egui::Stroke::new(1.0, theme::line(ui)))
+        .corner_radius(egui::CornerRadius::same(theme::RADIUS))
+        .inner_margin(egui::Margin::same(5))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.label(RichText::new(sentence).small().color(theme::text_dim(ui)));
+            for command in &pending.commands {
+                let text = format!("{} {}", command.command, command.params);
+                ui.add(egui::Label::new(RichText::new(text).small().color(theme::text_dim(ui))).truncate());
+            }
+            ui.horizontal(|ui| {
+                let confirm = ui.button(confirm_word);
+                let cancel = ui.button(Message::Cancel.text(lang));
+                if confirm.clicked() {
+                    view.pending_fix = None;
+                    *action = ChatAction::SuggestedFix(pending.commands.clone());
+                } else if cancel.clicked() {
+                    view.pending_fix = None;
+                }
+            });
+        });
 }
 
 /// Draws one chat dialogue as a framed block with a quiet role caption and wrapped body text (J41).
@@ -1408,5 +2018,105 @@ mod tests {
         assert!(ru.contains("Модель не подключена"), "{ru}");
         assert!(ru.contains("не сообщает"), "{ru}");
         assert!(ru.contains("Рассуждения: этот backend их не сообщает"), "{ru}");
+    }
+    /// One fixture finding with the fields the panel reads.
+    fn fixture_finding(code: Code, severity: Severity, nodes: Vec<model::Id>, args: &[&str]) -> Finding {
+        Finding {
+            code,
+            severity,
+            nodes,
+            message: match code {
+                Code::ConnectionLost => Message::FindingConnectionLost,
+                Code::EdgeBand => Message::FindingEdgeMissing,
+                Code::CoplanarFaces => Message::FindingCoplanarFaces,
+                _ => Message::FindingShelfWide,
+            },
+            args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+            suggested_commands: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn findings_aggregate_same_code_and_nodes_and_filter_by_severity_and_rule() {
+        let a = model::Id::new(2).expect("id");
+        let b = model::Id::new(4).expect("id");
+        let mut findings = Vec::new();
+        for _ in 0..100 {
+            // Node order differs between findings of one set, and the key is the set.
+            findings.push(fixture_finding(Code::ConnectionLost, Severity::Error, vec![a, b], &["7", "8"]));
+        }
+        for n in 0..15 {
+            let other = model::Id::new(100 + n).expect("id");
+            findings.push(fixture_finding(Code::ShelfFit, Severity::Warning, vec![a, other], &["Shelf", "1", "600"]));
+        }
+        for n in 0..5 {
+            let other = model::Id::new(200 + n).expect("id");
+            findings.push(fixture_finding(Code::EdgeBand, Severity::Warning, vec![a, other], &["Panel", "1"]));
+        }
+        for n in 0..3 {
+            let other = model::Id::new(300 + n).expect("id");
+            findings.push(fixture_finding(Code::CoplanarFaces, Severity::Info, vec![a, other], &["A", "B", "0", "1"]));
+        }
+
+        let all = finding_groups(&findings, SeverityFilter::All, None);
+        assert_eq!(severity_counts(&findings), (100, 20, 3));
+        let lost =
+            all.iter().find(|row| row.code == Code::ConnectionLost).expect("the repeated code has one aggregate row");
+        assert_eq!(lost.indices.len(), 100, "100 connection_lost findings collapse into one row");
+        assert_eq!(all.len(), 1 + 15 + 5 + 3, "every distinct code/node set keeps its row");
+
+        let warnings = finding_groups(&findings, SeverityFilter::Only(Severity::Warning), None);
+        assert_eq!(warnings.len(), 20);
+        assert!(warnings.iter().all(|row| row.severity == Severity::Warning));
+
+        let edge = finding_groups(&findings, SeverityFilter::Only(Severity::Warning), Some("edge_band"));
+        assert_eq!(edge.len(), 5);
+        assert!(edge.iter().all(|row| row.code == Code::EdgeBand));
+
+        let codes = code_counts(&findings, SeverityFilter::Only(Severity::Warning));
+        assert_eq!(
+            codes.iter().map(|(code, count)| (code.id(), *count)).collect::<Vec<_>>(),
+            vec![("shelf_fit", 15), ("edge_band", 5)]
+        );
+        assert_eq!(finding_groups(&findings, SeverityFilter::All, Some("connection_lost"))[0].indices.len(), 100);
+    }
+
+    #[test]
+    fn findings_header_counts_are_localized_in_english_and_russian() {
+        let a = model::Id::new(2).expect("id");
+        let mut chat = Chat::new();
+        assert_eq!(chat.findings_button_text(Lang::En), "Findings 0");
+        assert_eq!(chat.findings_button_text(Lang::Ru), "Замечания 0");
+        chat.findings = vec![
+            fixture_finding(Code::ConnectionLost, Severity::Error, vec![a], &["1", "2"]),
+            fixture_finding(Code::ShelfFit, Severity::Warning, vec![a], &["Shelf", "1", "2"]),
+            fixture_finding(Code::CoplanarFaces, Severity::Info, vec![a], &["A", "B", "0", "1"]),
+        ];
+        let en = chat.findings_button_text(Lang::En);
+        assert!(en.contains("Findings 3") && en.contains("1E") && en.contains("1W") && en.contains("1I"), "{en}");
+        let ru = chat.findings_button_text(Lang::Ru);
+        assert!(ru.contains("Замечания 3") && ru.contains("1О") && ru.contains("1П") && ru.contains("1С"), "{ru}");
+        assert!(
+            Message::AssistantFindingsConnections.with(Lang::Ru, ["100"]).contains("100"),
+            "the Russian aggregate label carries its count"
+        );
+    }
+
+    #[test]
+    fn reasoning_block_height_is_bounded_and_its_labels_exist_in_both_languages() {
+        // U246: the expanded reasoning block stays within the 180-240 pt band and reuses the
+        // existing translated controls rather than adding new English-only strings.
+        assert!((180.0..=240.0).contains(&REASONING_MAX_HEIGHT), "{REASONING_MAX_HEIGHT}");
+        for lang in [Lang::En, Lang::Ru] {
+            for message in [
+                Message::AssistantReasoning,
+                Message::AssistantReasoningHint,
+                Message::AssistantCopyMessage,
+                Message::AssistantJumpLatest,
+                Message::AssistantJumpLatestHint,
+            ] {
+                assert!(!message.text(lang).trim().is_empty(), "{message:?} in {lang:?}");
+            }
+        }
     }
 }

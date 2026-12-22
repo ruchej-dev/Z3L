@@ -6015,8 +6015,8 @@ fn the_contact_mate_candidates_are_depth_tested_in_both_themes() {
 #[test]
 #[ignore = "needs a GPU adapter; writes target/ui-shots/chat-{dark,light}.png"]
 fn the_chat_dialogue_blocks_are_painted_offscreen_in_both_themes() {
-    // J41: person, agent, tool/note and reasoning blocks are distinct in both themes and the
-    // multi-line input, chips and hint stay inside the panel.
+    // J41, U246: person, agent, tool/note and a bounded expanded reasoning block are distinct in
+    // both themes and the multi-line input, chips and hint stay inside the panel.
     let render_state = match render_state() {
         Ok(render_state) => render_state,
         Err(reason) => {
@@ -6040,7 +6040,12 @@ fn the_chat_dialogue_blocks_are_painted_offscreen_in_both_themes() {
         {
             let chat = app.chat_mut();
             chat.conversation.push(mcp::Speaker::Person, "Собери шкаф 800 × 400 × 1800");
-            chat.conversation.push(mcp::Speaker::Reasoning, "Проверяю размеры и зазор двери.");
+            let reasoning = (0..18)
+                .map(|n| format!("Проверяю размеры и зазор двери, шаг {n}: боковина 800, полка 764, зазор 2 мм."))
+                .collect::<Vec<_>>()
+                .join("\n");
+            chat.conversation.push(mcp::Speaker::Reasoning, reasoning);
+            chat.expand_reasoning_for_test(1);
             chat.conversation.push(
                 mcp::Speaker::Agent,
                 "Собрал корпус: боковины, полки и цоколь готовы.\nПроверьте полку по центру.",
@@ -6063,6 +6068,98 @@ fn the_chat_dialogue_blocks_are_painted_offscreen_in_both_themes() {
         app.tabs.active_mut().release_target();
         let picture = Picture { width: size[0], height: size[1], rgba };
         assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/chat-findings-{dark,light}.png"]
+fn the_chat_findings_panel_is_painted_offscreen_in_both_themes() {
+    // U243: the header button with severity counts opens a bounded scrollable list over a real
+    // conversation; the chat bodies and the pinned input stay readable in both themes.
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    let catalogue = catalog::default_catalogue().expect("the starter catalogue");
+    let node = model::Id::new(2).expect("a node id");
+    let mut findings = Vec::new();
+    for _ in 0..100 {
+        findings.push(engine::Finding {
+            code: engine::Code::ConnectionLost,
+            severity: engine::Severity::Error,
+            nodes: vec![node, model::Id::new(999).expect("id")],
+            message: text::Message::FindingConnectionLost,
+            args: vec!["7".to_owned(), "8".to_owned()],
+            suggested_commands: Vec::new(),
+        });
+    }
+    for n in 0..15 {
+        findings.push(engine::Finding {
+            code: engine::Code::ShelfFit,
+            severity: engine::Severity::Warning,
+            nodes: vec![node, model::Id::new(1_000 + n).expect("id")],
+            message: text::Message::FindingShelfWide,
+            args: vec!["Shelf".to_owned(), "1".to_owned(), "600".to_owned()],
+            suggested_commands: if n == 0 {
+                vec![engine::SuggestedCommand {
+                    command: "panel.resize".to_owned(),
+                    params: serde_json::json!({"panel": node.get(), "size": {"length": 700000, "width": 599000}}),
+                }]
+            } else {
+                Vec::new()
+            },
+        });
+    }
+    for n in 0..5 {
+        findings.push(engine::Finding {
+            code: engine::Code::EdgeBand,
+            severity: engine::Severity::Warning,
+            nodes: vec![node, model::Id::new(2_000 + n).expect("id")],
+            message: text::Message::FindingEdgeMissing,
+            args: vec!["Panel".to_owned(), "1".to_owned()],
+            suggested_commands: Vec::new(),
+        });
+    }
+    for variant in VARIANTS {
+        let name = if variant == ThemeChoice::Dark { "dark" } else { "light" };
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let workspace = testkit::scratch_dir("ui-shots").join(format!("chat-findings-workspace-{name}.json"));
+        let session = engine::Session::with_directory(testkit::sample_project(), catalogue.clone());
+        let revision = session.project().revision().get();
+        let mut settings = Settings::default();
+        settings.appearance.theme = variant;
+        let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, settings, session)
+            .expect("the application builds");
+        app.assistant_open = true;
+        {
+            let chat = app.chat_mut();
+            chat.conversation.push(mcp::Speaker::Person, "Проверь шкаф 800 × 400 × 1800");
+            chat.conversation
+                .push(mcp::Speaker::Agent, "Проверил корпус: полка не помещается в проём, снимите 1 мм с длины.");
+            chat.set_findings_for_test(findings.clone(), revision);
+            chat.open_findings_for_test();
+            chat.input = "Сделай полку по проёму".to_owned();
+        }
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+        let jobs = settle(&mut app, &ctx, &render_state, screen);
+        let pixels_per_point = ctx.pixels_per_point();
+        let size = [
+            (WINDOW.x * pixels_per_point).round().max(1.0) as u32,
+            (WINDOW.y * pixels_per_point).round().max(1.0) as u32,
+        ];
+        let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the chat findings paint");
+        let path = directory.join(format!("chat-findings-{name}.png"));
+        testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+        app.tabs.active_mut().release_target();
+        let picture = Picture { width: size[0], height: size[1], rgba };
+        assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+        println!("the chat findings shot is in {}", path.display());
     }
 }
 

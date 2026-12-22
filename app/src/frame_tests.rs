@@ -10622,6 +10622,244 @@ fn chat_message_actions_copy_retry_show_timestamps_and_open_settings_from_the_mo
     harness.app.tabs.active_mut().session.undo().expect("the fixture creation is still the only entry");
 }
 
+/// A finding fixture for the findings-panel tests: 100 repeated errors, 20 warnings in two codes
+/// and 3 info findings, all naming the real panel plus a distinct second node.
+fn findings_fixture(panel: Id) -> Vec<engine::Finding> {
+    let mut findings = Vec::new();
+    for _ in 0..100 {
+        findings.push(engine::Finding {
+            code: engine::Code::ConnectionLost,
+            severity: engine::Severity::Error,
+            nodes: vec![panel, Id::new(999).expect("id")],
+            message: Message::FindingConnectionLost,
+            args: vec!["7".to_owned(), "8".to_owned()],
+            suggested_commands: Vec::new(),
+        });
+    }
+    for n in 0..15 {
+        findings.push(engine::Finding {
+            code: engine::Code::ShelfFit,
+            severity: engine::Severity::Warning,
+            nodes: vec![panel, Id::new(1_000 + n).expect("id")],
+            message: Message::FindingShelfWide,
+            args: vec!["Shelf".to_owned(), "1".to_owned(), "600".to_owned()],
+            suggested_commands: Vec::new(),
+        });
+    }
+    for n in 0..5 {
+        findings.push(engine::Finding {
+            code: engine::Code::EdgeBand,
+            severity: engine::Severity::Warning,
+            nodes: vec![panel, Id::new(2_000 + n).expect("id")],
+            message: Message::FindingEdgeMissing,
+            args: vec!["Panel".to_owned(), "1".to_owned()],
+            suggested_commands: Vec::new(),
+        });
+    }
+    for n in 0..3 {
+        findings.push(engine::Finding {
+            code: engine::Code::CoplanarFaces,
+            severity: engine::Severity::Info,
+            nodes: vec![panel, Id::new(3_000 + n).expect("id")],
+            message: Message::FindingCoplanarFaces,
+            args: vec!["A".to_owned(), "B".to_owned(), "0".to_owned(), "1".to_owned()],
+            suggested_commands: Vec::new(),
+        });
+    }
+    findings
+}
+
+/// The middle of the first drawn text containing `fragment`.
+fn drawn_containing(harness: &Harness, fragment: &str) -> egui::Pos2 {
+    harness
+        .drawn_rects
+        .iter()
+        .find(|(_, text)| text.contains(fragment))
+        .map(|(rect, _)| rect.center())
+        .unwrap_or_else(|| panic!("the frame drew no text containing `{fragment}`: {:?}", harness.drawn))
+}
+
+#[test]
+fn chat_findings_are_hidden_by_default_behind_a_severity_counted_header_button() {
+    // U243: the footer list is gone; the header button carries severity counts and opens a bounded
+    // scrollable panel. The panel groups and filters 123 findings, aggregates 100 connection_lost
+    // rows into one expandable "100 connections" row, and a row click selects/reveals/highlights
+    // the real node with no document change. Close and Escape close the panel before the chat.
+    let (mut harness, panel) = chat_fixture("frame-chat-findings-panel");
+    harness.app.assistant_open = true;
+    let before = harness.revision();
+    let revision = before.get();
+    harness.app.chat_mut().set_findings_for_test(findings_fixture(panel), revision);
+    harness.settle();
+
+    assert!(!harness.app.chat().findings_open(), "the findings panel starts hidden");
+    assert!(!harness.drew(Message::AssistantFindingsTitle.text(Lang::En)), "no findings panel is drawn yet");
+    assert!(!harness.drew("Joint 7 names panel 8"), "and no finding row is in the footer");
+    let button = harness.app.chat().findings_button_text(Lang::En);
+    assert!(
+        button.contains("123") && button.contains("100E") && button.contains("20W") && button.contains("3I"),
+        "{button}"
+    );
+    assert!(harness.drew(&button), "the header button shows the severity counts: {:?}", harness.drawn);
+
+    harness.click(drawn_point(&harness, &button), egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.app.chat().findings_open(), "the header button opens the findings panel");
+    assert!(harness.drew(&Message::AssistantFindingsTitle.with(Lang::En, ["123"])), "the panel names its total");
+    assert!(harness.drew("Error · 100"), "the severity groups name their counts");
+    assert!(harness.drew("connection_lost · 100 connections"), "100 repeated findings are one aggregate row");
+    let scroll = harness.app.chat().findings_scroll_rect().expect("the list has a scroll rectangle");
+    let panel_rect = harness.app.chat().findings_panel_rect().expect("the panel has a rectangle");
+    assert!(scroll.height() <= 152.0, "the list is bounded and scrolls: {scroll:?}");
+    assert!(panel_rect.height() <= 280.0, "the whole panel leaves the chat readable: {panel_rect:?}");
+    assert!(harness.app.chat().last_field_rect().is_some_and(|rect| rect.height() > 0.0), "the input stays drawn");
+    assert!(harness.drew(Message::AssistantInputHint.text(Lang::En)), "and its hint stays readable");
+
+    // Severity and rule-code filters both narrow the list and keep their counts.
+    harness.click(drawn_point(&harness, "Warning (20)"), egui::PointerButton::Primary);
+    harness.settle();
+    assert!(
+        harness.drew("Shelf is 1 mm wider than its 600 mm opening"),
+        "warning rows are listed: {:?}",
+        harness.drawn
+    );
+    assert!(!harness.drew("Error · 100"), "the error group is filtered out");
+    harness.click(drawn_point(&harness, "edge_band (5)"), egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.drew("Panel has no banding on the visible edge 1"), "the chosen rule code is listed");
+    assert!(!harness.drew("Shelf is 1 mm wider than its 600 mm opening"), "the other rule code is filtered out");
+    assert!(harness.drew("Warning · 5"), "the visible severity count follows the filter");
+    harness.click(drawn_point(&harness, "All (123)"), egui::PointerButton::Primary);
+    harness.settle();
+    harness
+        .click(drawn_point(&harness, Message::AssistantFindingsRuleAll.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+
+    // The aggregate row starts collapsed; clicking it expands the children and selects the node.
+    assert!(!harness.drew("Joint 7 names panel 8"), "children stay hidden until the aggregate row expands");
+    harness.app.shell.panels.scene.visible = false;
+    harness.app.shell.panels.scene.expanded = false;
+    harness.settle();
+    harness.click(drawn_containing(&harness, "connection_lost · 100 connections"), egui::PointerButton::Primary);
+    harness.settle();
+    assert!(
+        harness.drew("Joint 7 names panel 8"),
+        "clicking the aggregate row expands its children: {:?}",
+        harness.drawn
+    );
+    assert_eq!(harness.selected(), vec![panel], "clicking the row selects the existing node");
+    assert!(harness.highlighted().contains(&panel), "the node is highlighted in the viewport");
+    assert!(
+        harness.app.shell.panels.scene.visible && harness.app.shell.panels.scene.expanded,
+        "the scene tree is shown and unfolded to reveal the node"
+    );
+
+    // Close button closes the panel; Escape closes the panel before the chat window.
+    harness.click(drawn_point(&harness, Message::Close.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+    assert!(!harness.app.chat().findings_open(), "Close hides the findings panel");
+    assert!(harness.app.assistant_open, "the chat stays open");
+    harness.click(drawn_point(&harness, &button), egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.app.chat().findings_open());
+    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(!harness.app.chat().findings_open(), "Escape closes the findings panel");
+    assert!(harness.app.assistant_open, "and not the chat on the first press");
+    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(!harness.app.assistant_open, "the second Escape closes the chat");
+    assert_eq!(harness.revision(), before, "opening, filtering, selecting and closing findings wrote nothing");
+}
+
+#[test]
+fn chat_findings_empty_state_and_suggested_fix_confirm_in_plan_and_build() {
+    // U243: no findings says so; a suggested fix never auto-writes, Plan runs it as a dry run and
+    // Build applies it only after the confirmation click as one undo entry.
+    let (mut harness, panel) = chat_fixture("frame-chat-findings-fix");
+    harness.app.assistant_open = true;
+    let before = harness.revision();
+    harness.app.chat_mut().set_findings_for_test(Vec::new(), before.get());
+    harness.settle();
+    let button = harness.app.chat().findings_button_text(Lang::En);
+    harness.click(drawn_point(&harness, &button), egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.drew(Message::AssistantFindingsNone.text(Lang::En)), "the empty state is a sentence");
+
+    let fix = engine::Finding {
+        code: engine::Code::ShelfFit,
+        severity: engine::Severity::Warning,
+        nodes: vec![panel],
+        message: Message::FindingShelfWide,
+        args: vec!["Shelf".to_owned(), "1".to_owned(), "600".to_owned()],
+        suggested_commands: vec![engine::SuggestedCommand {
+            command: "node.rename".to_owned(),
+            params: serde_json::json!({"node": panel.get(), "name": "Fixed"}),
+        }],
+    };
+    harness.app.chat_mut().set_findings_for_test(vec![fix], before.get());
+    harness.settle();
+    let button = harness.app.chat().findings_button_text(Lang::En);
+    harness.click(drawn_point(&harness, &button), egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.drew("Commands: node.rename"), "the suggested command is readable text");
+    harness.click(
+        drawn_point(&harness, Message::AssistantFindingsSuggestFix.text(Lang::En)),
+        egui::PointerButton::Primary,
+    );
+    harness.settle();
+    assert!(
+        harness.drew(&Message::AssistantFindingsFixPlan.with(Lang::En, ["1"])),
+        "Plan shows the confirmation and says nothing is written: {:?}",
+        harness.drawn
+    );
+    assert_eq!(harness.revision(), before, "Suggest fix alone writes nothing");
+    assert_eq!(panel_name(&harness, panel).as_deref(), Some("Side"), "and the panel keeps its name");
+    harness.click(
+        drawn_point(&harness, Message::AssistantFindingsFixConfirmPlan.text(Lang::En)),
+        egui::PointerButton::Primary,
+    );
+    harness.settle();
+    assert_eq!(harness.revision(), before, "the confirmed Plan is a dry run");
+    assert_eq!(panel_name(&harness, panel).as_deref(), Some("Side"));
+    assert!(
+        harness
+            .app
+            .chat()
+            .conversation
+            .lines()
+            .iter()
+            .any(|line| line.text.starts_with("Plan:") && line.text.contains("Nothing is written")),
+        "the plan report lands in the conversation: {:?}",
+        harness.app.chat().conversation.lines()
+    );
+
+    harness.app.tabs.active_mut().session.set_agent_mode(engine::AgentMode::Build);
+    harness.settle();
+    harness.click(
+        drawn_point(&harness, Message::AssistantFindingsSuggestFix.text(Lang::En)),
+        egui::PointerButton::Primary,
+    );
+    harness.settle();
+    assert!(
+        harness.drew(&Message::AssistantFindingsFixBuild.with(Lang::En, ["1"])),
+        "Build asks for confirmation as one undo entry: {:?}",
+        harness.drawn
+    );
+    assert_eq!(panel_name(&harness, panel).as_deref(), Some("Side"), "still nothing written before confirm");
+    harness.click(
+        drawn_point(&harness, Message::AssistantFindingsFixConfirmBuild.text(Lang::En)),
+        egui::PointerButton::Primary,
+    );
+    harness.settle();
+    assert_ne!(harness.revision(), before, "the confirmed Build applies the fix");
+    assert_eq!(panel_name(&harness, panel).as_deref(), Some("Fixed"), "the command did its work");
+    assert!(
+        harness.app.chat().conversation.lines().iter().any(|line| line.text.contains("as one undo entry")),
+        "the landed report names the one undo entry"
+    );
+    harness.app.tabs.active_mut().session.undo().expect("the fix is one undo entry");
+    assert_eq!(panel_name(&harness, panel).as_deref(), Some("Side"), "one undo takes the fix back");
+}
+
 #[test]
 fn the_chat_input_is_multiline_grows_bounded_and_sends_on_enter_but_not_shift_enter() {
     // J41: Shift+Enter adds a line, plain Enter sends, the draft survives a running turn, and the
@@ -10694,6 +10932,217 @@ fn assistant_reasoning_is_a_collapsible_block_separate_from_the_answer() {
     assert_eq!(panel_name(&harness, panel).as_deref(), Some("Side"));
     harness.app.tabs.active_mut().session.undo().expect("the fixture creation is the only entry");
     assert!(panel_name(&harness, panel).is_none(), "reasoning left no undo entry");
+}
+
+/// A streamed reasoning reply carrying the text so far (U246).
+fn reasoning_chunk(lines: usize) -> mcp::Reply {
+    let reasoning = (0..lines)
+        .map(|n| format!("reasoning line {n}: checking the shelf opening and door gap"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    mcp::Reply { reasoning, more: true, ..Default::default() }
+}
+
+/// Waits, bounded, until the streamed reasoning block has drawn its first text (U246).
+fn wait_for_reasoning(harness: &mut Harness) {
+    for _ in 0..16 {
+        harness.frame();
+        if harness.app.chat().conversation.lines().iter().any(|line| line.speaker == mcp::Speaker::Reasoning)
+            && harness.drew(Message::AssistantReasoning.text(Lang::En))
+        {
+            return;
+        }
+    }
+    panic!("the streamed reasoning block never appeared");
+}
+
+/// Waits, bounded, until the inner reasoning scroll offset stops changing (U246).
+fn settle_reasoning_scroll(harness: &mut Harness) -> f32 {
+    let mut previous = harness.app.chat().reasoning_scroll_offset();
+    let mut stable = 0;
+    for _ in 0..24 {
+        harness.frame();
+        let current = harness.app.chat().reasoning_scroll_offset();
+        if (current - previous).abs() < 0.01 {
+            stable += 1;
+            if stable >= 3 {
+                return current;
+            }
+        } else {
+            stable = 0;
+        }
+        previous = current;
+    }
+    previous
+}
+
+#[test]
+fn streaming_reasoning_leaves_chat_and_inner_offsets_put_while_reading_above() {
+    // U246: a long streaming reasoning block is bounded, has its own non-following scroll area,
+    // and neither the chat nor the reasoning body moves while the person reads above. Jump latest
+    // returns the chat to the bottom and resumes follow.
+    let (mut harness, _panel) = chat_fixture("frame-chat-reasoning-scroll");
+    harness.app.assistant_open = true;
+    let before = harness.revision();
+    for n in 0..30 {
+        harness.app.chat_mut().conversation.push(mcp::Speaker::Agent, format!("history line {n}"));
+    }
+    let mut script = Vec::new();
+    for n in 0..80 {
+        script.push(reasoning_chunk(80 + n * 3));
+    }
+    script.push(mcp::Reply::with_reasoning("The shelf fits.", "Checked the opening and the door."));
+    harness.app.chat_mut().backend = Some(Box::new(mcp::Scripted::new(script)));
+    harness.app.send_chat("does the shelf fit?".to_owned(), Lang::En);
+    wait_for_reasoning(&mut harness);
+    assert!(harness.app.chat().is_busy(), "the reasoning stream is still running");
+
+    // Expand while the turn is in flight; the block is capped to its bounded inner viewport.
+    let toggle = harness.text_rect(&format!("▸ {}", Message::AssistantReasoning.text(Lang::En))).center();
+    harness.click(toggle, egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.drew("reasoning line 0:"), "the reasoning body is expanded during the stream");
+    let inner = harness.app.chat().reasoning_scroll_rect().expect("the reasoning body has a scroll viewport");
+    assert!(inner.height() <= super::chat::REASONING_MAX_HEIGHT + 0.5, "bounded reasoning height: {inner:?}");
+    assert!(harness.drew(&format!("▾ {}", Message::AssistantReasoning.text(Lang::En))));
+    assert!(harness.app.chat().is_busy(), "still streaming after expanding");
+
+    // Scroll the inner reasoning body down to a middle offset, then let chunks keep arriving:
+    // the offset must stay put instead of following the growing tail.
+    let point = inner.center();
+    harness.run(vec![
+        egui::Event::PointerMoved(point),
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -90.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+        },
+    ]);
+    let inner_offset = settle_reasoning_scroll(&mut harness);
+    assert!(inner_offset > 0.0, "the reasoning body scrolled down: {inner_offset}");
+    let header_toggle = harness.text_rect(&format!("▾ {}", Message::AssistantReasoning.text(Lang::En))).center();
+    let header_copy = harness
+        .drawn_rects
+        .iter()
+        .filter(|(_, text)| text == Message::AssistantCopyMessage.text(Lang::En))
+        .map(|(rect, _)| rect.center())
+        .min_by(|a, b| (a.y - header_toggle.y).abs().total_cmp(&(b.y - header_toggle.y).abs()))
+        .expect("the reasoning header keeps its copy action");
+    assert!((header_copy.y - header_toggle.y).abs() < 20.0, "copy stays in the pinned header");
+    for _ in 0..6 {
+        harness.frame();
+        let current = harness.app.chat().reasoning_scroll_offset();
+        assert!((current - inner_offset).abs() < 0.5, "streaming moved the inner offset: {inner_offset} -> {current}");
+    }
+    assert!(harness.drew(&format!("▾ {}", Message::AssistantReasoning.text(Lang::En))), "the header stays visible");
+    assert!(harness.app.chat().is_busy(), "the stream still runs after the offset checks");
+
+    // Scroll the whole chat up over the reasoning header (outside the inner body) and keep streaming:
+    // follow pauses and new chunks do not pull the transcript back to the bottom.
+    harness.run(vec![
+        egui::Event::PointerMoved(header_toggle),
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, 400.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+        },
+    ]);
+    harness.frame();
+    assert!(!harness.app.chat().is_at_bottom(), "the chat scrolled away from the bottom");
+    let mut outer_offset = harness.app.chat().scroll_offset();
+    let mut stable = 0;
+    for _ in 0..24 {
+        harness.frame();
+        let current = harness.app.chat().scroll_offset();
+        if (current - outer_offset).abs() < 0.01 {
+            stable += 1;
+            if stable >= 3 {
+                break;
+            }
+        } else {
+            stable = 0;
+        }
+        outer_offset = current;
+    }
+    outer_offset = harness.app.chat().scroll_offset();
+    assert!(!harness.app.chat().is_at_bottom(), "the chat stayed away from the bottom while settling");
+    for _ in 0..6 {
+        harness.frame();
+        let current = harness.app.chat().scroll_offset();
+        assert!((current - outer_offset).abs() < 0.5, "new chunks moved the chat offset: {outer_offset} -> {current}");
+        assert!(!harness.app.chat().is_at_bottom(), "follow stays paused while the person reads above");
+    }
+    assert!(harness.drew(Message::AssistantJumpLatest.text(Lang::En)), "Jump latest is offered");
+
+    let jump = harness.face(Message::AssistantJumpLatest.text(Lang::En)).expect("Jump latest is published");
+    harness.click(jump, egui::PointerButton::Primary);
+    for _ in 0..4 {
+        harness.frame();
+    }
+    assert!(harness.app.chat().is_at_bottom(), "Jump latest returns the chat to the bottom");
+    assert!(!harness.drew(Message::AssistantJumpLatest.text(Lang::En)), "the jump affordance hides at bottom");
+    assert_eq!(harness.revision(), before, "scrolling and jumping write no document");
+}
+
+#[test]
+fn reasoning_block_collapses_and_expands_during_streaming() {
+    // U246: the header with Collapse/Expand and Copy stays pinned and usable while reasoning
+    // streams; collapsing hides the bounded body and expanding brings it back mid-turn.
+    let (mut harness, _panel) = chat_fixture("frame-chat-reasoning-toggle");
+    harness.app.assistant_open = true;
+    let before = harness.revision();
+    let mut script = Vec::new();
+    for n in 0..80 {
+        script.push(reasoning_chunk(40 + n * 2));
+    }
+    script.push(mcp::Reply::with_reasoning("Done.", "All checked."));
+    harness.app.chat_mut().backend = Some(Box::new(mcp::Scripted::new(script)));
+    harness.app.send_chat("check it".to_owned(), Lang::En);
+    wait_for_reasoning(&mut harness);
+    assert!(harness.app.chat().is_busy());
+
+    let expand = harness.text_rect(&format!("▸ {}", Message::AssistantReasoning.text(Lang::En))).center();
+    harness.click(expand, egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.app.chat().is_busy(), "still streaming after expanding");
+    assert!(harness.drew("reasoning line 0:"), "expanded during streaming");
+    let inner = harness.app.chat().reasoning_scroll_rect().expect("bounded inner viewport");
+    assert!(inner.height() <= super::chat::REASONING_MAX_HEIGHT + 0.5, "bounded height: {inner:?}");
+
+    let collapse = harness.text_rect(&format!("▾ {}", Message::AssistantReasoning.text(Lang::En))).center();
+    harness.click(collapse, egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.app.chat().is_busy(), "still streaming after collapsing");
+    assert!(!harness.drew("reasoning line 0:"), "collapsed hides the reasoning body");
+    assert!(harness.app.chat().reasoning_scroll_rect().is_none(), "no inner viewport is drawn collapsed");
+
+    let expand_again = harness.text_rect(&format!("▸ {}", Message::AssistantReasoning.text(Lang::En))).center();
+    harness.click(expand_again, egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.app.chat().is_busy(), "still streaming after expanding again");
+    assert!(harness.drew("reasoning line 0:"), "re-expanded during the same stream");
+    assert!(harness.app.chat().reasoning_scroll_rect().is_some_and(|rect| rect.height() <= 200.5));
+
+    // The reasoning header's own Copy action works mid-stream and copies its reasoning text.
+    let toggle_y = harness.text_rect(&format!("▾ {}", Message::AssistantReasoning.text(Lang::En))).center().y;
+    let reasoning_copy = harness
+        .drawn_rects
+        .iter()
+        .filter(|(_, text)| text == Message::AssistantCopyMessage.text(Lang::En))
+        .min_by(|(a, _), (b, _)| (a.center().y - toggle_y).abs().total_cmp(&(b.center().y - toggle_y).abs()))
+        .map(|(rect, _)| rect.center())
+        .expect("a copy button on the reasoning header row");
+    harness.click(reasoning_copy, egui::PointerButton::Primary);
+    assert!(
+        harness.copied.iter().any(|text| text.starts_with("reasoning line 0:")),
+        "Copy on the pinned reasoning header copies the reasoning: {:?}",
+        harness.copied
+    );
+    assert_eq!(harness.revision(), before, "reasoning controls write no document");
 }
 
 #[test]

@@ -87,65 +87,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    xtask ci green.
   `files: app/src/chat.rs,crates/ui/src/theme.rs,crates/text/src/messages.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
 
-- `[ ]` **U246** Reasoning stream must not force-scroll: chat follows only at bottom, bounded inner reasoning ScrollArea with pinned collapse/copy header and Jump to latest
-  Why: Owner complaint: opening the agent reasoning block while it streams makes the text
-   continuously run away — the user cannot collapse it, cannot scroll up, and it keeps
-   auto-scrolling. Cause in app/src/chat.rs: while Speaker::Reasoning streams the text grows
-   every frame, mark changes, follow is always true, and ui.scroll_to_cursor(BOTTOM) is called
-   without checking at_bottom (plus ScrollArea::stick_to_bottom(true)), so auto-scroll drags to
-   the bottom even after the user scrolled up; the reasoning header (collapse/copy button)
-   scrolls off the top; and the expanded reasoning block has no height limit and can be huge
-   (56k tokens), stretching the chat.
-  Shape: Fix the chat Reasoning streaming UX in app/src/chat.rs (and mcp chat/acp/openai only
-   if reasoning deltas need separating): (1) auto-scroll the chat only when the user is really
-   at the bottom (`at_bottom`); when the user scrolls up, pause auto-follow and do not resume
-   it just because new streaming chunks arrive — resume only when the user returns to the
-   bottom or presses Jump to latest; remove unconditional scroll_to_cursor/stick_to_bottom; (2)
-   bound the expanded Reasoning block height (for example 180–240 pt) with its own ScrollArea
-   and no auto-scroll-to-bottom while reading; keep its header with Collapse/Expand and Copy
-   buttons pinned/visible; collapsing/expanding works at any time during streaming; (3) prove
-   new reasoning chunks do not move the inner scroll offset when the user is reading above; (4)
-   add RawInput/egui tests: streaming reasoning with the user scrolled up keeps offset
-   unchanged; collapse/expand during streaming; Jump latest returns to bottom; block height is
-   bounded; update both-theme ui-shots if needed and EN/RU messages; audit and cargo xtask ci
-   green.
-  Done: Streaming reasoning no longer forcibly scrolls the chat or its own block: auto-follow
-   only when the user is at the bottom, scrolling up pauses follow until the user returns to
-   bottom or presses Jump to latest; the expanded Reasoning block has a bounded height with its
-   own non-auto-scrolling ScrollArea and a persistent header with collapse/expand and copy
-   working during streaming; tests cover offset stability while reading above during streaming,
-   collapse/expand mid-stream, Jump latest and bounded height; both-theme ui-shots updated
-   where needed and cargo xtask ci is green.
-  `files: app/src/chat.rs,crates/mcp/src/chat.rs,crates/mcp/src/acp.rs,crates/mcp/src/openai.rs,crates/text/src/messages.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
-
-- `[ ]` **Y70** Restore first-frame latency and render throughput after Y65 adaptive tiling (revisit batch target/modes, multi-inflight/larger tiles, keep p95 ≤16 ms and no pauses)
-  Why: Urgent performance regression after Y65: the adaptive tiling scheduler default batch
-   target of 8 ms dropped throughput by ~54% (balanced tile occupancy floor) and the old
-   880×600 first-frame probe grew to 1485.7 ms against its 150 ms budget (measured and recorded
-   in plan/notes/Y66.md and docs/performance.md). Y64 removed pauses and Y66 added a persistent
-   worker, but the first interactive frame and full render throughput must be restored without
-   reintroducing pauses or 60 fps idle repaint.
-  Shape: Restore first-frame latency and render throughput without bringing back
-   pauses/throttling or full-FPS idle repaint: revisit the Default batch target and separate
-   interactive vs progressive vs final batch modes; evaluate multi-inflight (2+) or larger
-   tiles/adaptive size/more work per submit while keeping p95 Balanced ≤16 ms, per-batch
-   cancellation, no partial-sample publication, no pauses, correct accumulation/seams and Y66
-   latest-wins/worker semantics. Measure the 4/8/16/32/64 ms targets and first-frame/full
-   throughput against the 1.58 Msample-px/s baseline (and the 150 ms first-picture budget) on
-   the same scene, returning p95 Balanced ≤16 ms and the first-frame budget; if no single
-   default satisfies both, justify and select the optimal targets/modes with measured data.
-   Add/update perf tests and docs/performance.md; record an ADR if the scheduling decision
-   changes; keep Y54–Y66 fixes intact and cargo xtask ci green.
-  Done: First-frame latency and full throughput are restored (first 880×600 picture within its
-   150 ms budget where physically feasible and throughput close to the 1.58 Msample-px/s
-   baseline) with no pauses, no 60 fps idle repaint, p95 Balanced GPU batch ≤16 ms, per-batch
-   cancellation ≤50 ms, unchanged image/seams/sample counts and Y66
-   persistent-worker/latest-wins behavior; target experiments 4/8/16/32/64 ms,
-   multi-inflight/larger-tile findings and the chosen default are measured and documented in
-   docs/performance.md (and an ADR if a scheduling decision changes) with tests; cargo xtask ci
-   is green.
-  `files: crates/final/src/gpu/mod.rs,crates/final/src/job.rs,crates/final/src/lib.rs,crates/final/src/device_tests.rs,app/src/render_place.rs,app/src/frame_tests.rs,docs/performance.md,docs/research/render-performance-Y64-Y68.md`
-
 - `[ ]` **Y67** GPU Scene Cache: profile reloads, cache by geometry/material/light/camera revisions with selective invalidation and zero BVH rebuild on camera rotation
   Why: Expert analysis docs/research/render-performance-Y64-Y68.md (Y67 P2: GPU Scene Cache):
    repeated geometry/BVH/pipeline/bind-group/texture uploads may be happening during live
@@ -340,41 +281,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    docs/performance.md, plan/notes and docs/decisions, with no default change without owner
    approval.
   `files: crates/final/src/gpu/mod.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/job.rs,crates/final/src/lib.rs,crates/final/src/device_tests.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,docs/performance.md,docs/decisions,plan/notes`
-- `[ ]` **U243** Move chat Findings out of the permanent footer into a hidden-by-default header button with severity count, bounded scrollable panel, close/Escape and empty state
-  Why: Owner audit of the agent window/Findings: the old permanent footer was removed by moving
-   Findings to a hidden-by-default header button, but the list itself must be genuinely useful
-   rather than just hidden. Findings are derived from session.inspect() and must not be deleted
-   or mutate the document; the owner wants the header button with severity counts, a
-   height-bounded scrollable list of all findings (or Show all), severity/rule-code grouping
-   and filter, readable per-row context (rule code, short reason, Finding.nodes), clicking a
-   row selects/reveals the node(s) in tree/inspector and highlights them, suggested_commands
-   shown as "Suggest fix" actions (Plan/Build with confirmation, never auto-write) or text, and
-   aggregation of repeated same-code/node findings (for example connection_lost over 100
-   fasteners as one expandable "N connections" row).
-  Shape: Extend the chat Findings panel (hidden by default, header button with severity
-   counts/badge; bounded scrollable panel/popover, close/Escape, empty state, readable with no
-   model, view-state open/filter/expanded only, no document/library change or finding
-   deletion): show the scrollable list of ALL findings (or a Show all control), group/filter by
-   severity and rule code, and give each row a readable context (rule code/short reason and
-   Finding.nodes); clicking a row selects/reveals the node(s) in the scene tree and inspector
-   through the existing select/find-in-tree actions and highlights them; render
-   suggested_commands as a "Suggest fix" button (Plan/Build with explicit confirmation, never
-   auto-write) or as readable text; aggregate repeated findings with the same code/node set
-   (for example connection_lost over 100 fasteners as one expandable row "N connections" with
-   children); keep EN/RU messages, RawInput/egui tests with 30+ rows and repeated findings,
-   both-theme ui-shots proving chat/input readability, and the finding data stays derived from
-   session.inspect() with no mutation. Keep the U243 header button/severity
-   count/close/Escape/default-hidden contract.
-  Done: The chat Findings panel remains hidden by default behind a header button with severity
-   counts, bounded scrollable, close/Escape and empty state; it lists all findings (or Show
-   all), groups/filters by severity/rule code, shows rule code/reason/Finding.nodes per row,
-   clicking a row selects/reveals/highlights the node(s) through existing select/find-in-tree,
-   suggested_commands appear as Suggest fix Plan/Build actions requiring confirmation (never
-   auto-written) or text, and repeated same-code/node findings aggregate into one expandable
-   row (e.g. N connections); findings stay derived from session.inspect with view-state-only
-   hide/filter/expand, readable without a model; EN/RU messages, tests with 30+ and repeated
-   findings, both-theme ui-shots and cargo xtask ci are green.
-  `files: app/src/chat.rs,crates/text/src/messages.rs,app/src/main.rs,crates/ui/src/icons.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
 - `[ ]` **U244** MaterialWindow view-state API for agent: open on tab, reveal/select material by id or name, scroll/highlight via AssistantUi and expose inspect state
   Why: From a real owner/agent dialogue: the agent created render material "Procedural Oak
    Demo" and used ui_action open materials, the window opened, but the agent could not select
@@ -686,6 +592,101 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/ui/src/render_page.rs,app/src/render_place.rs,app/src/main.rs,crates/text/src/messages.rs,.pi/skills/ui-design/references/surfaces.md,.pi/skills/ui-design/references/render-screen.md,app/src/ui_shots.rs,app/src/frame_tests.rs,docs/decisions`
 
 ## Done
+
+- `[x]` **U246** Reasoning stream must not force-scroll: chat follows only at bottom, bounded inner reasoning ScrollArea with pinned collapse/copy header and Jump to latest
+  Why: Owner complaint: opening the agent reasoning block while it streams makes the text
+   continuously run away — the user cannot collapse it, cannot scroll up, and it keeps
+   auto-scrolling. Cause in app/src/chat.rs: while Speaker::Reasoning streams the text grows
+   every frame, mark changes, follow is always true, and ui.scroll_to_cursor(BOTTOM) is called
+   without checking at_bottom (plus ScrollArea::stick_to_bottom(true)), so auto-scroll drags to
+   the bottom even after the user scrolled up; the reasoning header (collapse/copy button)
+   scrolls off the top; and the expanded reasoning block has no height limit and can be huge
+   (56k tokens), stretching the chat.
+  Shape: Fix the chat Reasoning streaming UX in app/src/chat.rs (and mcp chat/acp/openai only
+   if reasoning deltas need separating): (1) auto-scroll the chat only when the user is really
+   at the bottom (`at_bottom`); when the user scrolls up, pause auto-follow and do not resume
+   it just because new streaming chunks arrive — resume only when the user returns to the
+   bottom or presses Jump to latest; remove unconditional scroll_to_cursor/stick_to_bottom; (2)
+   bound the expanded Reasoning block height (for example 180–240 pt) with its own ScrollArea
+   and no auto-scroll-to-bottom while reading; keep its header with Collapse/Expand and Copy
+   buttons pinned/visible; collapsing/expanding works at any time during streaming; (3) prove
+   new reasoning chunks do not move the inner scroll offset when the user is reading above; (4)
+   add RawInput/egui tests: streaming reasoning with the user scrolled up keeps offset
+   unchanged; collapse/expand during streaming; Jump latest returns to bottom; block height is
+   bounded; update both-theme ui-shots if needed and EN/RU messages; audit and cargo xtask ci
+   green.
+  Done: Streaming reasoning no longer forcibly scrolls the chat or its own block: auto-follow
+   only when the user is at the bottom, scrolling up pauses follow until the user returns to
+   bottom or presses Jump to latest; the expanded Reasoning block has a bounded height with its
+   own non-auto-scrolling ScrollArea and a persistent header with collapse/expand and copy
+   working during streaming; tests cover offset stability while reading above during streaming,
+   collapse/expand mid-stream, Jump latest and bounded height; both-theme ui-shots updated
+   where needed and cargo xtask ci is green.
+  `files: app/src/chat.rs,crates/mcp/src/chat.rs,crates/mcp/src/acp.rs,crates/mcp/src/openai.rs,crates/text/src/messages.rs,app/src/ui_shots.rs,app/src/frame_tests.rs` — `9ddf3c9`
+
+- `[x]` **U243** Move chat Findings out of the permanent footer into a hidden-by-default header button with severity count, bounded scrollable panel, close/Escape and empty state
+  Why: Owner audit of the agent window/Findings: the old permanent footer was removed by moving
+   Findings to a hidden-by-default header button, but the list itself must be genuinely useful
+   rather than just hidden. Findings are derived from session.inspect() and must not be deleted
+   or mutate the document; the owner wants the header button with severity counts, a
+   height-bounded scrollable list of all findings (or Show all), severity/rule-code grouping
+   and filter, readable per-row context (rule code, short reason, Finding.nodes), clicking a
+   row selects/reveals the node(s) in tree/inspector and highlights them, suggested_commands
+   shown as "Suggest fix" actions (Plan/Build with confirmation, never auto-write) or text, and
+   aggregation of repeated same-code/node findings (for example connection_lost over 100
+   fasteners as one expandable "N connections" row).
+  Shape: Extend the chat Findings panel (hidden by default, header button with severity
+   counts/badge; bounded scrollable panel/popover, close/Escape, empty state, readable with no
+   model, view-state open/filter/expanded only, no document/library change or finding
+   deletion): show the scrollable list of ALL findings (or a Show all control), group/filter by
+   severity and rule code, and give each row a readable context (rule code/short reason and
+   Finding.nodes); clicking a row selects/reveals the node(s) in the scene tree and inspector
+   through the existing select/find-in-tree actions and highlights them; render
+   suggested_commands as a "Suggest fix" button (Plan/Build with explicit confirmation, never
+   auto-write) or as readable text; aggregate repeated findings with the same code/node set
+   (for example connection_lost over 100 fasteners as one expandable row "N connections" with
+   children); keep EN/RU messages, RawInput/egui tests with 30+ rows and repeated findings,
+   both-theme ui-shots proving chat/input readability, and the finding data stays derived from
+   session.inspect() with no mutation. Keep the U243 header button/severity
+   count/close/Escape/default-hidden contract.
+  Done: The chat Findings panel remains hidden by default behind a header button with severity
+   counts, bounded scrollable, close/Escape and empty state; it lists all findings (or Show
+   all), groups/filters by severity/rule code, shows rule code/reason/Finding.nodes per row,
+   clicking a row selects/reveals/highlights the node(s) through existing select/find-in-tree,
+   suggested_commands appear as Suggest fix Plan/Build actions requiring confirmation (never
+   auto-written) or text, and repeated same-code/node findings aggregate into one expandable
+   row (e.g. N connections); findings stay derived from session.inspect with view-state-only
+   hide/filter/expand, readable without a model; EN/RU messages, tests with 30+ and repeated
+   findings, both-theme ui-shots and cargo xtask ci are green.
+  `files: app/src/chat.rs,crates/text/src/messages.rs,app/src/main.rs,crates/ui/src/icons.rs,app/src/ui_shots.rs,app/src/frame_tests.rs` — `132891d`
+
+- `[x]` **Y70** Restore first-frame latency and render throughput after Y65 adaptive tiling (revisit batch target/modes, multi-inflight/larger tiles, keep p95 ≤16 ms and no pauses)
+  Why: Urgent performance regression after Y65: the adaptive tiling scheduler default batch
+   target of 8 ms dropped throughput by ~54% (balanced tile occupancy floor) and the old
+   880×600 first-frame probe grew to 1485.7 ms against its 150 ms budget (measured and recorded
+   in plan/notes/Y66.md and docs/performance.md). Y64 removed pauses and Y66 added a persistent
+   worker, but the first interactive frame and full render throughput must be restored without
+   reintroducing pauses or 60 fps idle repaint.
+  Shape: Restore first-frame latency and render throughput without bringing back
+   pauses/throttling or full-FPS idle repaint: revisit the Default batch target and separate
+   interactive vs progressive vs final batch modes; evaluate multi-inflight (2+) or larger
+   tiles/adaptive size/more work per submit while keeping p95 Balanced ≤16 ms, per-batch
+   cancellation, no partial-sample publication, no pauses, correct accumulation/seams and Y66
+   latest-wins/worker semantics. Measure the 4/8/16/32/64 ms targets and first-frame/full
+   throughput against the 1.58 Msample-px/s baseline (and the 150 ms first-picture budget) on
+   the same scene, returning p95 Balanced ≤16 ms and the first-frame budget; if no single
+   default satisfies both, justify and select the optimal targets/modes with measured data.
+   Add/update perf tests and docs/performance.md; record an ADR if the scheduling decision
+   changes; keep Y54–Y66 fixes intact and cargo xtask ci green.
+  Done: First-frame latency and full throughput are restored (first 880×600 picture within its
+   150 ms budget where physically feasible and throughput close to the 1.58 Msample-px/s
+   baseline) with no pauses, no 60 fps idle repaint, p95 Balanced GPU batch ≤16 ms, per-batch
+   cancellation ≤50 ms, unchanged image/seams/sample counts and Y66
+   persistent-worker/latest-wins behavior; target experiments 4/8/16/32/64 ms,
+   multi-inflight/larger-tile findings and the chosen default are measured and documented in
+   docs/performance.md (and an ADR if a scheduling decision changes) with tests; cargo xtask ci
+   is green.
+  `files: crates/final/src/gpu/mod.rs,crates/final/src/job.rs,crates/final/src/lib.rs,crates/final/src/device_tests.rs,app/src/render_place.rs,app/src/frame_tests.rs,docs/performance.md,docs/research/render-performance-Y64-Y68.md` — `67b1971`
 
 - `[x]` **U242** Show the camera target cube/focus marker only when that camera is selected, in look-through and free views; no overlay or hit without selection
   Why: Owner feedback: the camera target marker (the cube with the focus label) should appear
