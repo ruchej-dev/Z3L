@@ -6015,8 +6015,8 @@ fn the_contact_mate_candidates_are_depth_tested_in_both_themes() {
 #[test]
 #[ignore = "needs a GPU adapter; writes target/ui-shots/chat-{dark,light}.png"]
 fn the_chat_dialogue_blocks_are_painted_offscreen_in_both_themes() {
-    // J41: person, agent, tool/note and reasoning blocks are distinct in both themes and the
-    // multi-line input, chips and hint stay inside the panel.
+    // J41, U246: person, agent, tool/note and a bounded expanded reasoning block are distinct in
+    // both themes and the multi-line input, chips and hint stay inside the panel.
     let render_state = match render_state() {
         Ok(render_state) => render_state,
         Err(reason) => {
@@ -6040,7 +6040,12 @@ fn the_chat_dialogue_blocks_are_painted_offscreen_in_both_themes() {
         {
             let chat = app.chat_mut();
             chat.conversation.push(mcp::Speaker::Person, "Собери шкаф 800 × 400 × 1800");
-            chat.conversation.push(mcp::Speaker::Reasoning, "Проверяю размеры и зазор двери.");
+            let reasoning = (0..18)
+                .map(|n| format!("Проверяю размеры и зазор двери, шаг {n}: боковина 800, полка 764, зазор 2 мм."))
+                .collect::<Vec<_>>()
+                .join("\n");
+            chat.conversation.push(mcp::Speaker::Reasoning, reasoning);
+            chat.expand_reasoning_for_test(1);
             chat.conversation.push(
                 mcp::Speaker::Agent,
                 "Собрал корпус: боковины, полки и цоколь готовы.\nПроверьте полку по центру.",

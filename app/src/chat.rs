@@ -53,6 +53,12 @@ const HEIGHT: f32 = 520.0;
 /// conversation and the pinned field readable even when the rules found thirty mistakes.
 const FINDINGS_MAX_HEIGHT: f32 = 150.0;
 
+/// The tallest an expanded reasoning block grows before its own inner scroll takes over (U246).
+///
+/// A model can think for tens of thousands of tokens; without a cap the block would push the
+/// answer, the input and the rest of the conversation out of the window.
+pub(crate) const REASONING_MAX_HEIGHT: f32 = 200.0;
+
 /// Which severity of finding the panel lists.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum SeverityFilter {
@@ -338,15 +344,18 @@ pub(crate) struct Chat {
     key_folder: Option<std::path::PathBuf>,
     /// Which reasoning blocks the person has expanded, keyed by the reasoning line's index (J40).
     reasoning_open: std::collections::HashSet<usize>,
-    /// A fingerprint of the transcript last scrolled into view, so a new line or a growing stream
-    /// follows to the bottom without fighting the person's own scroll (J41).
-    scroll_mark: usize,
+    /// The reasoning block's inner scroll rectangle last frame, for bounded-height checks (U246).
+    last_reasoning_rect: Option<egui::Rect>,
+    /// The reasoning block's inner scroll offset last frame, so streaming can prove it did not move (U246).
+    last_reasoning_offset: f32,
     /// Whether the transcript was at its bottom on the last drawn frame (J42).
     at_bottom: bool,
     /// The transcript scroll offset carried between frames so a user scroll stays put (J42).
     scroll_offset: f32,
     /// The transcript's last known maximum scroll offset, for the jump-to-latest button (J42).
     max_scroll: f32,
+    /// A click on Jump to latest asks the next frame to follow the bottom again (U246).
+    jump_to_latest: bool,
     /// The epoch seconds each drawn line arrived, parallel to the conversation lines (J42).
     line_times: Vec<u64>,
     /// The last person prompt and its images, for Retry (J42).
@@ -394,10 +403,12 @@ impl Chat {
             last_elapsed: None,
             key_folder: None,
             reasoning_open: std::collections::HashSet::new(),
-            scroll_mark: 0,
+            last_reasoning_rect: None,
+            last_reasoning_offset: 0.0,
             at_bottom: true,
             scroll_offset: 0.0,
             max_scroll: 0.0,
+            jump_to_latest: false,
             line_times: Vec::new(),
             last_prompt: None,
         }
@@ -561,6 +572,30 @@ impl Chat {
         self.findings_view.last_scroll_rect
     }
 
+    /// The expanded reasoning block's inner scroll rectangle last frame (U246).
+    #[cfg(test)]
+    pub(crate) fn reasoning_scroll_rect(&self) -> Option<egui::Rect> {
+        self.last_reasoning_rect
+    }
+
+    /// The expanded reasoning block's inner scroll offset last frame (U246).
+    #[cfg(test)]
+    pub(crate) const fn reasoning_scroll_offset(&self) -> f32 {
+        self.last_reasoning_offset
+    }
+
+    /// The transcript's scroll offset last frame, for offset-stability checks (U246).
+    #[cfg(test)]
+    pub(crate) const fn scroll_offset(&self) -> f32 {
+        self.scroll_offset
+    }
+
+    /// Expands one reasoning block for a headless screenshot or test (U246).
+    #[cfg(test)]
+    pub(crate) fn expand_reasoning_for_test(&mut self, index: usize) {
+        self.reasoning_open.insert(index);
+    }
+
     /// The header button's label, so a test presses the same counts a person reads.
     pub(crate) fn findings_button_text(&self, lang: Lang) -> String {
         findings_button_text(&self.findings, lang)
@@ -635,10 +670,12 @@ impl Chat {
         self.last_turn_calls = 0;
         self.last_elapsed = None;
         self.reasoning_open.clear();
-        self.scroll_mark = 0;
+        self.last_reasoning_rect = None;
+        self.last_reasoning_offset = 0.0;
         self.at_bottom = true;
         self.scroll_offset = 0.0;
         self.max_scroll = 0.0;
+        self.jump_to_latest = false;
         self.line_times.clear();
         self.last_prompt = None;
         self.findings_view = FindingsView::default();
@@ -953,16 +990,15 @@ impl Chat {
         } else if self.line_times.len() > count {
             self.line_times.truncate(count);
         }
-        let mark = self.conversation.lines().iter().fold(count, |acc, line| acc.saturating_add(line.text.len()));
-        let follow = mark != self.scroll_mark || self.scroll_mark == usize::MAX;
-        let jumping = self.scroll_mark == usize::MAX;
-        let mut area = egui::ScrollArea::vertical().stick_to_bottom(true).animated(false).auto_shrink([false, false]);
-        if jumping {
-            area = area.vertical_scroll_offset(self.max_scroll);
-        }
-        let shown = area.show(ui, |ui| {
+        // Follow only while the person is really at the bottom and not scrolling or dragging this
+        // frame. A person who scrolled up pauses follow; new chunks keep arriving without moving the
+        // offset, and only returning to the bottom or Jump to latest resumes it (U246).
+        let user_scrolling = ui.input(|input| input.smooth_scroll_delta.y.abs() > 0.0);
+        let jumping = std::mem::take(&mut self.jump_to_latest);
+        let follow = self.at_bottom && !user_scrolling;
+        let shown = egui::ScrollArea::vertical().animated(false).auto_shrink([false, false]).show(ui, |ui| {
             self.transcript(ui, lang);
-            if follow && !jumping {
+            if jumping || follow {
                 ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
             }
         });
@@ -970,9 +1006,6 @@ impl Chat {
         self.max_scroll = max_offset.max(0.0);
         self.scroll_offset = shown.state.clamped_offset().y;
         self.at_bottom = self.scroll_offset >= (max_offset - 8.0).max(0.0);
-        if follow && self.at_bottom {
-            self.scroll_mark = mark;
-        }
         action
     }
 
@@ -1035,8 +1068,7 @@ impl Chat {
                     .button(Message::AssistantJumpLatest.text(lang))
                     .on_hover_text(Message::AssistantJumpLatestHint.text(lang));
                 if jump.clicked() {
-                    self.scroll_mark = usize::MAX;
-                    self.scroll_offset = self.max_scroll;
+                    self.jump_to_latest = true;
                     ui.ctx().request_repaint();
                 }
             }
@@ -1218,6 +1250,7 @@ impl Chat {
             return;
         }
         let mut toggle = None;
+        let mut reasoning_geometry = None;
         for (index, line) in self.conversation.lines().iter().enumerate() {
             let stamp = self.line_times.get(index).map_or_else(String::new, |seconds| clock(*seconds));
             match line.speaker {
@@ -1262,12 +1295,24 @@ impl Chat {
                                 }
                             });
                             if open {
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(line.text.as_str()).italics().color(theme::text_dim(ui)),
-                                    )
-                                    .wrap(),
-                                );
+                                // The header stays outside this bounded inner scroll, so Collapse/Expand
+                                // and Copy remain visible at any point of a long stream. No
+                                // stick_to_bottom: new chunks must not move a reader who scrolled up.
+                                let shown = egui::ScrollArea::vertical()
+                                    .id_salt(("assistant_reasoning_scroll", index))
+                                    .max_height(REASONING_MAX_HEIGHT)
+                                    .auto_shrink([false, true])
+                                    .show(ui, |ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(line.text.as_str()).italics().color(theme::text_dim(ui)),
+                                            )
+                                            .wrap(),
+                                        );
+                                    });
+                                reasoning_geometry = Some((Some(shown.inner_rect), shown.state.clamped_offset().y));
+                            } else {
+                                reasoning_geometry = Some((None, 0.0));
                             }
                         });
                 }
@@ -1291,6 +1336,10 @@ impl Chat {
                 ),
             }
             ui.add_space(theme::STEP);
+        }
+        if let Some((rect, offset)) = reasoning_geometry {
+            self.last_reasoning_rect = rect;
+            self.last_reasoning_offset = offset;
         }
         if let Some(index) = toggle
             && !self.reasoning_open.remove(&index)
@@ -2051,5 +2100,23 @@ mod tests {
             Message::AssistantFindingsConnections.with(Lang::Ru, ["100"]).contains("100"),
             "the Russian aggregate label carries its count"
         );
+    }
+
+    #[test]
+    fn reasoning_block_height_is_bounded_and_its_labels_exist_in_both_languages() {
+        // U246: the expanded reasoning block stays within the 180-240 pt band and reuses the
+        // existing translated controls rather than adding new English-only strings.
+        assert!((180.0..=240.0).contains(&REASONING_MAX_HEIGHT), "{REASONING_MAX_HEIGHT}");
+        for lang in [Lang::En, Lang::Ru] {
+            for message in [
+                Message::AssistantReasoning,
+                Message::AssistantReasoningHint,
+                Message::AssistantCopyMessage,
+                Message::AssistantJumpLatest,
+                Message::AssistantJumpLatestHint,
+            ] {
+                assert!(!message.text(lang).trim().is_empty(), "{message:?} in {lang:?}");
+            }
+        }
     }
 }

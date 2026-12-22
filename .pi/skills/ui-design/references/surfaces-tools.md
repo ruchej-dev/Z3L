@@ -82,4 +82,7 @@ calls), 0189 (the model is an OpenAI-compatible endpoint and the key is never in
 tier's session header stays the program's), 0190 (plan and build are the person's switch, held by the session), 0230 (an answer may arrive in pieces and the
 stop is the protocol's cancel); a `Window` like Settings and Home, one mode switch beside the sentence it stands for, one field with Send or Stop, a
 progress line carrying the seconds, the request count and the step the turn last dispatched while it works, and the turn's note line saying *plan* or *one
-undo entry*
+undo entry*; U246: the transcript follows only while the person is at the bottom (scrolling up pauses
+follow until returning to the bottom or pressing Jump latest), and an expanded reasoning block is
+bounded to 200 pt in its own non-auto-scrolling ScrollArea with its Collapse/Expand and Copy header
+pinned outside it
