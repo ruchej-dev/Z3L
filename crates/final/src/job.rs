@@ -542,17 +542,42 @@ impl Settings {
     }
 }
 
-/// What a render traces: the frame, the view it is seen from and the revision the frame is keyed by.
+/// The independent revisions the tracer's caches are keyed by (Y67).
 ///
-/// One value rather than three parameters, so the call site reads as the same sentence a person says
-/// — "this frame, from this camera, at this revision" — and a fourth input later has a home.
+/// One value keeps geometry, materials, lights and the camera apart, so an edit that moves one
+/// invalidates only its cache: a camera turn touches no GPU buffer, a material edit keeps the BVH,
+/// and a light edit replaces only the light tables. A caller that has only one document counter
+/// uses [`Revisions::at`], which moves all four together.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Revisions {
+    /// Geometry revision: BVH, nodes and the frame's extents.
+    pub geometry: u64,
+    /// Material revision: face records, emitters, tables and decor texels.
+    pub material: u64,
+    /// Light revision: environment map, photometry and portal tables.
+    pub light: u64,
+    /// Camera revision: never invalidates a GPU scene resource, only carries its own clock.
+    pub camera: u64,
+}
+
+impl Revisions {
+    /// All four revisions at one document counter.
+    pub const fn at(revision: u64) -> Self {
+        Self { geometry: revision, material: revision, light: revision, camera: revision }
+    }
+}
+
+/// What a render traces: the frame, the view it is seen from and the revisions its cache is keyed by.
+///
+/// One value rather than several parameters, so the call site reads as the same sentence a person
+/// says — "this frame, from this camera, at these revisions" — and a later input has a home.
 pub struct Input<'a> {
     /// The frame the viewport shows, whose triangles, lights and colours are the render's input.
     pub frame: &'a SceneFrame,
     /// The session's camera: a final render is the view a person was looking at.
     pub camera: Camera,
-    /// The document counter the frame was built at, which keys the tracer's BVH cache.
-    pub revision: u64,
+    /// The independent cache revisions for geometry, material, light and camera (Y67).
+    pub revisions: Revisions,
     /// The caller's identity for each light of the frame, for a mixed render (Y27).
     pub light_ids: &'a LightIds,
 }
@@ -616,9 +641,9 @@ pub fn run(
     if progress.total() != request.samples() {
         return Err(FinalError::Progress { total: progress.total(), samples: request.samples() });
     }
-    let Input { frame, camera, revision, light_ids } = input;
+    let Input { frame, camera, revisions, light_ids } = input;
     check_combinations(settings)?;
-    tracer.prepare(device, frame, revision)?;
+    tracer.prepare_revisions(device, frame, revisions)?;
     // The frame's lights are the scene's; the studio is this render's, so it is written over the
     // frame's own value on the copy the tracer reads and never into the frame a viewport shares.
     let mut lighting = frame.lighting.clone();

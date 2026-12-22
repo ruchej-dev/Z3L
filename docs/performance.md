@@ -949,3 +949,77 @@ needed because a dead holder's OS lock is released automatically. Tests:
 `xtask::tests::the_ci_run_takes_the_ci_lock_and_every_gpu_device_creator_takes_the_gpu_lock`.
 ADR 0397 records the decision.
 
+### 1.17 GPU scene cache and selective invalidation (Y67)
+
+**What was actually re-uploaded or rebuilt before Y67.** Profiling the two consumers:
+
+- The viewport renderer (`crates/render`) already caches its scene resources: face and edge
+  buffers per drawable by `(mesh Arc, transform, colour/ink, decor)` (`SlotCache`, X57), decor
+  textures by `DecorId`, grid/polylines/envelopes by their own inputs (`Rebuilt`), the shadow map
+  by upload generation and key-light direction, and the ground mask by upload generation, light
+  and extent. A camera orbit rewrites only the camera uniform and the draw calls; it allocates no
+  geometry buffer and rebuilds neither the shadow map nor the ground (`shadow_rebuilds`,
+  `a_map_is_stale_when_the_scene_or_the_light_moves_and_not_when_the_camera_does`).
+- The final tracer (`crates/final/src/gpu/mod.rs`) compiled its pipelines once per `Tracer`
+  (persistent worker since Y66) and kept the BVH by one document revision, so a camera move did not
+  rebuild the BVH. Every `render` call, however, still allocated a fresh photon grid, a fresh
+  `scene_data` buffer, the whole band accumulator set (`GpuPixel` = 176 bytes per pixel, plus mix
+  buffers, uniforms and a picture buffer), and every bind group; the decor texels, environment
+  map and IES tables were re-packed and uploaded in `scene_data` on every request. A material
+  edit or light edit bumped the same document revision, so `prepare` re-flattened the frame and
+  rebuilt the BVH, faces and decor tables together. `EnvironmentMap` was deep-cloned into render
+  settings and its texels repacked per draft request.
+
+**Cache shape (Y67).** The tracer owns four keys — `Revisions { geometry, material, light,
+camera }` — and three scene caches plus one run cache:
+
+- `GeometryCache` (key: geometry revision): `Bvh`, its node buffer and world bounds. It also keeps
+  the source-face index of each tree face so `Bvh::update_materials` can replace material records
+  over the same triangle order without re-sorting or rebuilding the tree.
+- `MaterialCache` (key: material revision): face records, emitters, shared-geometry instance
+  records, static tables and decor texels/entries in one buffer (binding 3 combines them because
+  the eight storage bindings per compute stage leave no ninth slot). A material edit updates the
+  tree's faces in place when the triangles match, and rewrites these buffers; a geometry change
+  rebuilds the BVH and the material cache; the decor bytes are uploaded only when the material
+  revision changes.
+- `LightCache` (key: light revision plus the actual `Lighting` and `EnvironmentMap` used by the
+  run, so render settings that move without a document revision are still honoured): the
+  environment map, IES profiles and portal meshes in a separate buffer (binding 4). A light edit
+  replaces only this buffer; a material edit leaves it untouched.
+- `RunCache` (key: image size, mix channels, reservoir switch, photon buffer size): band
+  accumulators, mix buffers, uniforms, picture buffer, photon grid and bind groups. The shader
+  overwrites accumulator sums at sample zero instead of adding to them, so the same buffers are
+  safe across runs with no full clear; the photon grid is cleared before its pass. When a scene
+  buffer is replaced the run keeps its buffers and recreates only the scene bind groups.
+- The camera revision is deliberately not an input to any GPU upload: a camera turn changes
+  `Uniform` per tile and nothing else, so the BVH, material/light buffers, run buffers and bind
+  groups are all reused.
+
+`app/src/document.rs` compares the previous and next `SceneFrame` on each rebuild
+(`scene_build::geometry_changed` / `material_changed` / lighting equality) and bumps only the
+affected revision: a colour/decor change moves material, a transform/mesh change moves geometry
+and material, a light edit moves light, and a camera-only move advances `camera` alone while
+`render_frame` stays cached.
+
+**Counters and tests.** `Tracer` exposes measured counters (`build_count`,
+`material_build_count`, `light_build_count`, `run_build_count`,
+`bind_group_build_count`, `uploaded_bytes`):
+
+- `a_camera_revision_turn_rebuilds_no_bvh_and_reuses_the_run_cache` — after one 32 × 24 render,
+  a camera revision turn + render adds **0** geometry/material/light/run/bind-group builds and
+  **0** uploaded bytes; returning to the first camera reproduces the first raw picture exactly
+  from the reused accumulators.
+- `a_material_edit_keeps_the_bvh_and_a_light_edit_rebuilds_only_light_tables` — a colour edit
+  leaves `build_count` at 1 and moves `material_build_count` 1 → 2; a light edit leaves geometry
+  and material builds unchanged, does not rebuild the run buffers, recreates only the scene bind
+  groups and uploads only the small light tables (< 64 KiB on the fixture, where no HDRI is
+  loaded; a 128 × 64 HDRI light table is 196,608 bytes); a transform edit finally moves
+  `build_count` 1 → 2 and material 2 → 3.
+- The ignored probe `scene_cache_probe_reports_uploads_and_selective_rebuilds` prints the same
+  counters and timings at 480 × 270 (a draft-sized request) with a 128 × 64 HDRI; it is the
+  repeatable measurement for a clean machine.
+- `app::scene_build::tests::render_frame_comparisons_split_geometry_material_and_light` checks
+  the document-level classification (`geometry_changed`, `material_changed`, lighting equality).
+- Existing Y54–Y62 and Y64–Y70 tests remain: checkpoint pitch/reduce, checkpoint publication,
+  last preview, draft coalescing, zoom/FOV, authored-camera aspect, seeded GPU tests, no pauses,
+  tiled sample loop, persistent worker/latest-wins states, cancel timings and mode batch targets.

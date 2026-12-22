@@ -299,16 +299,14 @@ struct Uniform {
 @group(0) @binding(0) var<uniform> camera: Uniform;
 @group(0) @binding(1) var<storage, read> faces: array<Face>;
 @group(0) @binding(2) var<storage, read> nodes: array<Node>;
-// The static tables (Y27): the single-scattering albedo table's words first, then Sobol's
-// direction numbers, four dimensions of thirty-two words.
-@group(0) @binding(3) var<storage, read> tables: array<u32>;
-// The board a face is cut from: its picture, packed one texel per word, and the table that finds it.
-// A storage buffer and not a sampled texture, for the reason the Sobol directions are: the shader
-// wraps and filters the coordinate itself, so the viewport and the tracer read one picture with the
-// same arithmetic instead of trusting two views of it to agree.
-// The pictures and their entries packed into one buffer (Y26): the texels first and the entries
-// after, which frees a binding for the photon grid.
-@group(0) @binding(5) var<storage, read> decor_data: array<u32>;
+// The static tables (Y27), shared-geometry instances (Y48) and decor pictures (Y26) in one
+// material buffer: the energy table's words first, then Sobol's direction numbers, then the
+// instance records, then the decor texels and entries. Binding 3 serves both arrays because the
+// eight storage bindings per compute stage leave no ninth slot.
+@group(0) @binding(3) var<storage, read> material_data: array<u32>;
+// The render's environment map, IES tables and portal meshes (Y67): light-side tables only, so a
+// material edit and a light edit re-upload different buffers.
+@group(0) @binding(4) var<storage, read> scene_data: array<u32>;
 // The world-space photon grid: four words per cell — fixed-point flux in rgb and a count (Y26).
 @group(0) @binding(6) var<storage, read_write> photon_grid: array<atomic<u32>>;
 // The emitting faces and the alias table that samples one of them by emitted power (Y18): slot zero
@@ -452,7 +450,7 @@ fn scramble(x: u32, seed: u32) -> u32 {
 }
 
 fn direction(dimension: u32, bit: u32) -> u32 {
-    return tables[SOBOL_BASE + (dimension % DIMENSIONS) * 32u + bit];
+    return material_data[SOBOL_BASE + (dimension % DIMENSIONS) * 32u + bit];
 }
 
 // The direction-number word of one dimension at one index, read along the index's Gray code.
@@ -592,7 +590,7 @@ fn intersect_face(ray: Ray, face: Face, t_max: f32) -> Hit {
 // all eight storage bindings on the frame's faces, nodes, tables, decors, photon grid, emitters,
 // accumulator and light mix.
 fn instance_word_f32(index: u32) -> f32 {
-    return bitcast<f32>(tables[index]);
+    return bitcast<f32>(material_data[index]);
 }
 
 fn instance_at(index: u32) -> Instance {
@@ -623,10 +621,10 @@ fn instance_at(index: u32) -> Instance {
         instance_word_f32(base + 15u),
     );
     inst.info = vec4<u32>(
-        tables[base + 16u],
-        tables[base + 17u],
-        tables[base + 18u],
-        tables[base + 19u],
+        material_data[base + 16u],
+        material_data[base + 17u],
+        material_data[base + 18u],
+        material_data[base + 19u],
     );
     return inst;
 }
@@ -1032,7 +1030,7 @@ fn wrapped(value: i32, size: i32) -> u32 {
 fn decor_entry(index: u32) -> Decor {
     let base = camera.decor_base.x + index * 4u;
     var entry: Decor;
-    entry.info = vec4<u32>(decor_data[base], decor_data[base + 1u], decor_data[base + 2u], decor_data[base + 3u]);
+    entry.info = vec4<u32>(material_data[base], material_data[base + 1u], material_data[base + 2u], material_data[base + 3u]);
     return entry;
 }
 
@@ -1040,7 +1038,7 @@ fn decor_entry(index: u32) -> Decor {
 fn decor_texel(entry: Decor, x: u32, y: u32) -> vec3<f32> {
     let width = max(entry.info.y, 1u);
     let height = max(entry.info.z, 1u);
-    let packed = decor_data[entry.info.x + (y % height) * width + (x % width)];
+    let packed = material_data[entry.info.x + (y % height) * width + (x % width)];
     let red = f32(packed & 255u) / 255.0;
     let green = f32((packed >> 8u) & 255u) / 255.0;
     let blue = f32((packed >> 16u) & 255u) / 255.0;
@@ -1075,7 +1073,7 @@ fn decor_sample(index: u32, uv: vec2<f32>) -> vec3<f32> {
 fn decor_texel_raw(entry: Decor, x: u32, y: u32) -> vec4<f32> {
     let width = max(entry.info.y, 1u);
     let height = max(entry.info.z, 1u);
-    let packed = decor_data[entry.info.x + (y % height) * width + (x % width)];
+    let packed = material_data[entry.info.x + (y % height) * width + (x % width)];
     let red = f32(packed & 255u) / 255.0;
     let green = f32((packed >> 8u) & 255u) / 255.0;
     let blue = f32((packed >> 16u) & 255u) / 255.0;
@@ -1936,7 +1934,7 @@ fn steps_of(value: f32) -> Steps {
 }
 
 fn energy_at(index: u32) -> f32 {
-    return bitcast<f32>(tables[ENERGY_BASE + min(index, 1087u)]);
+    return bitcast<f32>(material_data[ENERGY_BASE + min(index, 1087u)]);
 }
 
 fn energy_cell(layer: u32, row: u32, column: u32) -> f32 {
@@ -2522,7 +2520,7 @@ struct EnvironmentSample {
 };
 
 fn data_f32(index: u32) -> f32 {
-    return bitcast<f32>(decor_data[index]);
+    return bitcast<f32>(scene_data[index]);
 }
 
 fn environment_uv(direction: vec3<f32>) -> vec2<f32> {
@@ -2657,7 +2655,7 @@ fn sample_environment_map(pick: vec2<f32>, jitter: vec2<f32>) -> EnvironmentSamp
     let threshold = data_f32(column_base);
     var index = column;
     if ((scaled - f32(column)) >= threshold) {
-        index = decor_data[column_base + 1u];
+        index = scene_data[column_base + 1u];
     }
     if (index >= count) {
         return sample;
@@ -2687,8 +2685,8 @@ fn ies_weight(start: u32, direction_local: vec3<f32>, hemisphere: bool) -> f32 {
     if (start == 0u) {
         return 1.0;
     }
-    let nv = decor_data[start];
-    let nh = decor_data[start + 1u];
+    let nv = scene_data[start];
+    let nh = scene_data[start + 1u];
     if (nv == 0u || nh == 0u || nv > 256u || nh > 256u) {
         return 1.0;
     }
@@ -3066,7 +3064,7 @@ fn portal_has(index: u32) -> bool {
 }
 
 fn portal_f32(word: u32) -> f32 {
-    return bitcast<f32>(decor_data[word]);
+    return bitcast<f32>(scene_data[word]);
 }
 
 fn portal_count(index: u32) -> u32 {
@@ -4694,12 +4692,14 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     guide_visibility_sum = 0.0;
     guide_visibility_count = 0.0;
     guide_visibility_active = false;
+    let sample = camera.counts.z;
     // A converged pixel costs nothing from here on: the sample it would take cannot move its mean
     // further than the image tolerates, and the count it stops at is the divisor the host averages by.
-    if (retires(pixel)) {
+    // Sample zero always runs: the accumulators are reused between runs (Y67), so its sums replace
+    // the previous run's values instead of adding to them.
+    if (sample != 0u && retires(pixel)) {
         return;
     }
-    let sample = camera.counts.z;
     // The sampler's seed is the pixel's place in the full frame, not in the cropped window, so a
     // cropped render takes the same samples as the full render at the same pixels.
     let full_col = u32(clamp(
@@ -5030,24 +5030,46 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     // One clamp, documented rather than felt: a pane can concentrate a light into a number an `f32`
     // accumulator has no room for. Its bias is measured against an unclamped reference in the note.
     radiance = clamp(radiance, vec3<f32>(0.0), vec3<f32>(sample_ceiling));
-    pixels[pixel].sum = pixels[pixel].sum + vec4<f32>(radiance, 1.0);
-    pixels[pixel].squares = pixels[pixel].squares + vec4<f32>(radiance * radiance, 0.0);
     let direct_radiance = clamp(direct_sum, vec3<f32>(0.0), vec3<f32>(sample_ceiling));
     let indirect_radiance = clamp(indirect_sum, vec3<f32>(0.0), vec3<f32>(sample_ceiling));
-    pixels[pixel].direct = pixels[pixel].direct + vec4<f32>(direct_radiance, 1.0);
-    pixels[pixel].direct_squares = pixels[pixel].direct_squares + vec4<f32>(direct_radiance * direct_radiance, 0.0);
-    pixels[pixel].indirect = pixels[pixel].indirect + vec4<f32>(indirect_radiance, 1.0);
-    pixels[pixel].indirect_squares =
-        pixels[pixel].indirect_squares + vec4<f32>(indirect_radiance * indirect_radiance, 0.0);
-    pixels[pixel].visibility =
-        pixels[pixel].visibility + vec4<f32>(guide_visibility_sum, guide_visibility_count, 0.0, 0.0);
+    let visibility = vec4<f32>(guide_visibility_sum, guide_visibility_count, 0.0, 0.0);
+    /// The accumulators of a run reuse the buffers of the previous run (Y67), so the first sample
+    // replaces every sum instead of adding to the old values; later samples add as before.
+    let sample_radiance = vec4<f32>(radiance, 1.0);
+    let sample_squares = vec4<f32>(radiance * radiance, 0.0);
+    let sample_direct = vec4<f32>(direct_radiance, 1.0);
+    let sample_direct_squares = vec4<f32>(direct_radiance * direct_radiance, 0.0);
+    let sample_indirect = vec4<f32>(indirect_radiance, 1.0);
+    let sample_indirect_squares = vec4<f32>(indirect_radiance * indirect_radiance, 0.0);
+    if (sample == 0u) {
+        pixels[pixel].sum = sample_radiance;
+        pixels[pixel].squares = sample_squares;
+        pixels[pixel].direct = sample_direct;
+        pixels[pixel].direct_squares = sample_direct_squares;
+        pixels[pixel].indirect = sample_indirect;
+        pixels[pixel].indirect_squares = sample_indirect_squares;
+        pixels[pixel].visibility = visibility;
+    } else {
+        pixels[pixel].sum = pixels[pixel].sum + sample_radiance;
+        pixels[pixel].squares = pixels[pixel].squares + sample_squares;
+        pixels[pixel].direct = pixels[pixel].direct + sample_direct;
+        pixels[pixel].direct_squares = pixels[pixel].direct_squares + sample_direct_squares;
+        pixels[pixel].indirect = pixels[pixel].indirect + sample_indirect;
+        pixels[pixel].indirect_squares = pixels[pixel].indirect_squares + sample_indirect_squares;
+        pixels[pixel].visibility = pixels[pixel].visibility + visibility;
+    }
     // The per-light sums of this sample (Y27). Each channel is bounded by the same ceiling the
     // combined sample is clamped to, and a mix-off run stores nothing here.
     if (mix_count > 0u) {
         let base = pixel * mix_count;
         for (var channel = 0u; channel < mix_count; channel = channel + 1u) {
             let value = clamp(mix_sums[channel], vec3<f32>(0.0), vec3<f32>(sample_ceiling));
-            light_mix[base + channel] = light_mix[base + channel] + vec4<f32>(value, 0.0);
+            let sample_value = vec4<f32>(value, 0.0);
+            if (sample == 0u) {
+                light_mix[base + channel] = sample_value;
+            } else {
+                light_mix[base + channel] = light_mix[base + channel] + sample_value;
+            }
         }
     }
 }

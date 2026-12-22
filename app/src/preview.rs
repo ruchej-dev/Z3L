@@ -505,7 +505,7 @@ mod tests {
             r#final::Input {
                 frame: &frame,
                 camera,
-                revision: session.project().revision().get(),
+                revisions: r#final::Revisions::at(session.project().revision().get()),
                 light_ids: &r#final::LightIds::default(),
             },
             &settings,

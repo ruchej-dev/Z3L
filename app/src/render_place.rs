@@ -252,7 +252,7 @@ impl<T> LatestWins<T> {
 struct WorkRequest {
     frame: Arc<scene::SceneFrame>,
     camera: scene::Camera,
-    revision: u64,
+    revisions: r#final::Revisions,
     light_ids: r#final::LightIds,
     settings: RenderSettings,
     snapshots: Arc<Snapshots>,
@@ -421,7 +421,7 @@ fn spawn_worker(
                     Input {
                         frame: request.payload.frame.as_ref(),
                         camera: request.payload.camera,
-                        revision: request.payload.revision,
+                        revisions: request.payload.revisions,
                         light_ids: &request.payload.light_ids,
                     },
                     &request.payload.settings,
@@ -658,6 +658,8 @@ pub(crate) struct RenderPlace {
     pending_plan: Option<Result<crate::render_plan::WindowPlan, String>>,
     /// The camera and frame identity the shell computed for the next run (Y59).
     pending_trace: Option<SceneTrace>,
+    /// The independent cache revisions the shell computed for the next ask (Y67).
+    pending_revisions: Option<r#final::Revisions>,
     /// Each scene light's own linear colour by node id, for turning a chosen colour into a scale (Y27).
     light_bases: Vec<(u64, [f32; 3])>,
     /// Whether a full run has ever been started here, so a live pane starts its first picture once
@@ -721,6 +723,7 @@ impl RenderPlace {
             light_ids: r#final::LightIds::default(),
             pending_plan: None,
             pending_trace: None,
+            pending_revisions: None,
             light_bases: Vec::new(),
             started: false,
             view_menu_open: false,
@@ -818,6 +821,10 @@ impl RenderPlace {
     }
 
     /// Hands the next full run the camera and frame identity the shell computed now (Y59).
+    pub(crate) fn set_revisions(&mut self, revisions: r#final::Revisions) {
+        self.pending_revisions = Some(revisions);
+    }
+
     pub(crate) fn set_trace(&mut self, trace: SceneTrace) {
         self.pending_trace = Some(trace);
     }
@@ -944,7 +951,12 @@ impl RenderPlace {
                     &mut tracer,
                     &device,
                     &queue,
-                    r#final::Input { frame: &frame, camera, revision: 0, light_ids: &light_ids },
+                    r#final::Input {
+                        frame: &frame,
+                        camera,
+                        revisions: r#final::Revisions::at(0),
+                        light_ids: &light_ids,
+                    },
                     &settings,
                     &progress,
                     &snapshots,
@@ -2048,6 +2060,7 @@ impl RenderPlace {
             .unwrap_or(SceneTrace { camera, frame: FrameStamp { revision, ..FrameStamp::default() } });
         let inputs = RenderInputs::of(&self.settings, trace, &environment);
         let light_ids = self.light_ids.clone();
+        let revisions = self.pending_revisions.take().unwrap_or_else(|| r#final::Revisions::at(revision));
         let worker = self.ensure_worker(render_state)?;
         let Some((generation, freshness)) = worker.shared.begin(WorkKind::Final, revision) else {
             return Err("the render worker refused the request".to_owned());
@@ -2063,7 +2076,7 @@ impl RenderPlace {
             payload: WorkRequest {
                 frame: Arc::clone(&frame),
                 camera,
-                revision,
+                revisions,
                 light_ids,
                 settings,
                 snapshots: Arc::clone(&snapshots),
@@ -2123,6 +2136,7 @@ impl RenderPlace {
         let settings = self.draft_settings(request)?.with_batch_target(preview_batch_target(kind));
         let metadata =
             RenderMetadata::from_settings(&settings, request.samples(), r#final::Format::Png8, &self.grade());
+        let revisions = self.pending_revisions.take().unwrap_or_else(|| r#final::Revisions::at(revision));
         let worker = match self.ensure_worker(render_state) {
             Ok(worker) => worker,
             Err(error) => {
@@ -2151,7 +2165,7 @@ impl RenderPlace {
             payload: WorkRequest {
                 frame,
                 camera,
-                revision,
+                revisions,
                 light_ids: r#final::LightIds::default(),
                 settings,
                 snapshots: Arc::clone(&snapshots),
