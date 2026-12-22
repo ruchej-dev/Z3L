@@ -117,9 +117,26 @@ impl SnapshotShape {
     }
 }
 
-/// The default target duration of one GPU batch (Y65): balanced/background uses 8–16 ms, the
-/// interactive mode starts at the bottom of its 4–8 ms band.
-pub const DEFAULT_BATCH_TARGET: Duration = Duration::from_millis(8);
+/// The default Balanced target duration of one GPU batch (Y70): 16 ms is the top of the 8–16 ms
+/// band whose adaptive tile still keeps p95 at or under 16 ms while giving a preview roughly twice
+/// the throughput of the Y65 8 ms default (measured 0.89 vs 0.47 Msample-px/s on the etalon scene).
+pub const DEFAULT_BATCH_TARGET: Duration = Duration::from_millis(16);
+
+/// The batch target of an interactive preview draft (Y70): 8 ms keeps the draft's individual
+/// batches short for a responsive camera move; the draft has only 480 px and four samples.
+pub const INTERACTIVE_BATCH_TARGET: Duration = Duration::from_millis(8);
+
+/// The batch target of a progressive preview (Y70): the Balanced mode, p95 within 16 ms.
+pub const PROGRESSIVE_BATCH_TARGET: Duration = Duration::from_millis(16);
+
+/// The batch target of an explicit final render (Y70): 256 ms lets the adaptive balanced tile grow
+/// to the roughly 400 px square that occupies the device's SMs, restoring full-render throughput
+/// to within a few percent of the single-tile-per-band baseline (measured 1.37 vs 1.41 Msample-px/s).
+/// A cancel is answered inside the 50 ms budget by the timed poll in [`wait_tile`].
+pub const FINAL_BATCH_TARGET: Duration = Duration::from_millis(256);
+
+/// The target the initial tile side is scaled from (Y70): 64 px at 8 ms, square-root scaled.
+const REFERENCE_BATCH_TARGET_MS: f32 = 8.0;
 
 /// The side of the first tile a sample is split into (Y65): 64 × 64 px is small enough that its
 /// first batch is a few milliseconds on a heavy scene, and the scheduler grows or shrinks it from
@@ -140,7 +157,7 @@ const BATCH_SHRINK_THRESHOLD_MS: f32 = 22.0;
 
 /// Exponential smoothing of the tile area when a batch is faster than the target or between the
 /// target and the hard shrink threshold; shrinking below the target is faster than growing.
-const BATCH_GROW_SMOOTHING: f32 = 0.15;
+const BATCH_GROW_SMOOTHING: f32 = 0.35;
 const BATCH_SHRINK_SMOOTHING: f32 = 0.5;
 
 /// How many recent batch timings one report keeps; the count, total and maximum cover every batch.
@@ -166,13 +183,17 @@ struct BatchScheduler {
 }
 
 impl BatchScheduler {
-    /// A scheduler for `target` milliseconds whose first tile is [`INITIAL_TILE_SIDE`].
+    /// A scheduler for `target` milliseconds whose first tile is [`INITIAL_TILE_SIDE`] scaled by
+    /// the square root of the target's ratio to [`REFERENCE_BATCH_TARGET_MS`] (Y70): a 16 ms
+    /// Balanced batch starts around 90 px and a 256 ms final batch around 362 px, so the first
+    /// sample is already near the target instead of spending samples growing from 64 px.
     fn new(target: Duration, override_side: Option<u32>) -> Self {
         let ms = target.as_secs_f64() * 1000.0;
         let target_ms =
             if ms.is_finite() && ms > 0.0 { ms as f32 } else { DEFAULT_BATCH_TARGET.as_secs_f64() as f32 * 1000.0 };
-        let start = override_side.map_or(INITIAL_TILE_SIDE, |side| side.clamp(MIN_TILE_SIDE, MAX_TILE_SIDE));
-        Self { target_ms, tile_side: start as f32, floor_side: MIN_TILE_SIDE as f32, previous: None }
+        let scaled = INITIAL_TILE_SIDE as f32 * (target_ms / REFERENCE_BATCH_TARGET_MS).clamp(0.25, 64.0).sqrt();
+        let start = override_side.map_or(scaled, |side| side as f32).clamp(MIN_TILE_SIDE as f32, MAX_TILE_SIDE as f32);
+        Self { target_ms, tile_side: start, floor_side: MIN_TILE_SIDE as f32, previous: None }
     }
 
     /// The current tile side in pixels, a multiple of the 8 px workgroup.
@@ -180,13 +201,14 @@ impl BatchScheduler {
         quantize_side(self.tile_side)
     }
 
-    /// Adapts the tile side after one row strip of `side` measured `mean` and `max` milliseconds.
+    /// Adapts the tile side after one sample of `side` measured `mean` and `max` milliseconds.
     ///
-    /// One row strip is the unit where the side actually changes, so observing it avoids reacting
-    /// many times to the same fixed tile size. When a shrunk strip did not get at least 10 % faster
-    /// than the previous strip, the previous size is restored and becomes the floor: below that the
-    /// GPU is dominated by one workgroup's latency and smaller tiles only add submissions.
-    fn observe_row(&mut self, side: f32, mean: Duration, max: Duration) {
+    /// One sample is the unit where the side changes (Y70), so content differences between rows
+    /// of the same sample cannot oscillate the size. When a shrunk sample did not get at least
+    /// 10 % faster than the previous one, the previous size is restored and becomes the floor:
+    /// below that the GPU is dominated by one workgroup's latency and smaller tiles only add
+    /// submissions.
+    fn observe_sample(&mut self, side: f32, mean: Duration, max: Duration) {
         let mean_ms = (mean.as_secs_f64() * 1000.0) as f32;
         let max_ms = (max.as_secs_f64() * 1000.0) as f32;
         if !mean_ms.is_finite() || mean_ms <= 0.0 || !max_ms.is_finite() || max_ms <= 0.0 {
@@ -203,11 +225,16 @@ impl BatchScheduler {
             return;
         }
         self.previous = Some((side, mean_ms, max_ms));
-        let driving_ms = if max_ms >= BATCH_SHRINK_THRESHOLD_MS { max_ms } else { mean_ms };
+        // Adapt from the strip's slowest full tile, not its mean: content varies across rows, and
+        // sizing for an easy strip lets a heavy strip run far past the target (Y70 measured p95
+        // 86 ms for a 32 ms target with the mean). The hard threshold scales with the target so a
+        // 32 ms final batch is not shrunk by the preview's 22 ms rule.
+        let threshold_ms = BATCH_SHRINK_THRESHOLD_MS.max(self.target_ms * 2.0);
+        let driving_ms = max_ms.max(mean_ms * 0.5);
         let ratio = (self.target_ms / driving_ms.max(0.05)).clamp(0.25, 2.0);
         // Over the hard threshold the shrink is immediate so a pathological batch cannot repeat;
         // otherwise the area change is smoothed differently up and down.
-        let factor = if driving_ms >= BATCH_SHRINK_THRESHOLD_MS {
+        let factor = if driving_ms >= threshold_ms {
             (self.target_ms / driving_ms).clamp(0.25, 1.0)
         } else if ratio < 1.0 {
             1.0 + BATCH_SHRINK_SMOOTHING * (ratio - 1.0)
@@ -224,6 +251,64 @@ impl BatchScheduler {
 fn quantize_side(side: f32) -> u32 {
     let rounded = side.round().clamp(MIN_TILE_SIDE as f32, MAX_TILE_SIDE as f32) as u32;
     rounded.div_ceil(8).saturating_mul(8).clamp(MIN_TILE_SIDE, MAX_TILE_SIDE)
+}
+
+/// A band's balanced tile partition (Y70): the grid that covers `rows` x `width` with tiles no
+/// larger than `side`, spreading the remainder across every tile instead of leaving a thin strip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TileGrid {
+    /// How many tiles across the band.
+    columns: u32,
+    /// The nominal tile width in pixels.
+    width: u32,
+    /// How many tile rows down the band.
+    rows: u32,
+    /// The nominal tile height in pixels.
+    height: u32,
+}
+
+/// Partitions `width` by `rows` into near-equal tiles sized around `side` (Y70).
+///
+/// Ceil division is used twice: `ceil(width / side)` columns, each `ceil(width / columns)` wide,
+/// so a 1568 px band cut at 256 px becomes seven 224 px tiles rather than six 256 px tiles and a
+/// thin 32 px remainder that cannot occupy the device. Every tile is within one pixel of the
+/// others and the grid covers the band exactly once.
+fn tile_grid(width: u32, rows: u32, side: u32) -> TileGrid {
+    let side = side.max(1);
+    let columns = width.max(1).div_ceil(side).max(1);
+    let width = width.max(1).div_ceil(columns).max(1);
+    let tile_rows = rows.max(1).div_ceil(side).max(1);
+    let height = rows.max(1).div_ceil(tile_rows).max(1);
+    TileGrid { columns, width, rows: tile_rows, height }
+}
+
+/// How long one cancellation poll waits before checking the flag again (Y70).
+///
+/// A final render's 32–64 ms tile would otherwise make a cancel wait for a whole batch; polling in
+/// short slices keeps the cancel answer inside the 50 ms budget while adding no sleep to the GPU
+/// path (the poll returns as soon as the tile's submission completes).
+const CANCEL_POLL_SLICE: Duration = Duration::from_millis(8);
+
+/// Waits for one tile submission, checking cancellation every [`CANCEL_POLL_SLICE`] (Y70).
+///
+/// A cancelled wait returns the refusal at once; the tile still queued finishes in queue order and
+/// its accumulators are never announced as a completed sample or published as a checkpoint.
+fn wait_tile(device: &wgpu::Device, submission: wgpu::SubmissionIndex, progress: &Progress) -> Result<(), FinalError> {
+    loop {
+        match device
+            .poll(wgpu::PollType::Wait { submission_index: Some(submission.clone()), timeout: Some(CANCEL_POLL_SLICE) })
+        {
+            Ok(_) => return Ok(()),
+            Err(wgpu::PollError::Timeout) => {
+                if progress.outdated() {
+                    return Err(progress.refusal());
+                }
+            }
+            Err(error) => {
+                return Err(FinalError::Device { reason: format!("the device did not finish a sample tile: {error}") });
+            }
+        }
+    }
 }
 
 /// The timing record of one render's GPU batches (Y65): a bounded sample of recent durations
@@ -1246,29 +1331,32 @@ impl Tracer {
             if watch.progress.outdated() {
                 return Err(watch.progress.refusal());
             }
+            // One side per sample: the whole image is tiled with it across every band, and the
+            // scheduler adapts only after the sample's tiles are known (Y70). Adapting per row
+            // strip let a light strip grow the side and the next heavy strip overshoot.
+            let side = scheduler.side();
+            let mut tile_total = Duration::ZERO;
+            let mut tile_count = 0u32;
+            let mut tile_max = Duration::ZERO;
             for band in &accumulators.bands {
                 let mut band_quality = quality;
                 band_quality.reservoir_base = layout::reservoir_base(band.rows, request.width(), mix.channels);
-                // A row strip fixes its tile side before its columns are laid out, so every tile of
-                // the strip has one height and the strips tile the band exactly once. The next
-                // strip reads the side the completed batches adapted to.
                 let width = request.width();
-                let mut row = 0u32;
-                while row < band.rows {
+                // Balanced tile partition: no thin remainder strip whose low occupancy reads as
+                // "faster" or multiplies submissions (Y70).
+                let grid = tile_grid(width, band.rows, side);
+                for row_index in 0..grid.rows {
                     if watch.progress.outdated() {
                         return Err(watch.progress.refusal());
                     }
-                    let side = scheduler.side();
-                    let tile_height = side.min(band.rows - row).max(1);
-                    let mut column = 0u32;
-                    let mut row_total = Duration::ZERO;
-                    let mut row_count = 0u32;
-                    let mut row_max = Duration::ZERO;
-                    while column < width {
+                    let row = row_index.saturating_mul(grid.height);
+                    let tile_height = grid.height.min(band.rows.saturating_sub(row)).max(1);
+                    for column_index in 0..grid.columns {
                         if watch.progress.outdated() {
                             return Err(watch.progress.refusal());
                         }
-                        let tile_width = side.min(width - column).max(1);
+                        let column = column_index.saturating_mul(grid.width);
+                        let tile_width = grid.width.min(width.saturating_sub(column)).max(1);
                         band_quality.tile = [column, row, tile_width, tile_height];
                         let uniform = layout::uniform_quality(
                             camera,
@@ -1279,8 +1367,8 @@ impl Tracer {
                             sample,
                             band_quality,
                         )?;
-                        // One band uniform is written per tile only after the previous submission
-                        // completed (in-flight one), so no uniform write can race a live batch.
+                        // The previous tile's submission completed before this write, so no
+                        // uniform write can race a live batch.
                         queue.write_buffer(&band.uniform, 0, bytemuck::bytes_of(&uniform));
                         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
                             label: Some("Z3L final render sample tile"),
@@ -1298,28 +1386,22 @@ impl Tracer {
                         }
                         let batch_started = Instant::now();
                         let submission = queue.submit([encoder.finish()]);
-                        device
-                            .poll(wgpu::PollType::Wait { submission_index: Some(submission), timeout: None })
-                            .map_err(|error| FinalError::Device {
-                                reason: format!("the device did not finish a sample tile: {error}"),
-                            })?;
+                        wait_tile(device, submission, watch.progress)?;
                         let elapsed = batch_started.elapsed();
                         report.record(elapsed);
-                        row_total = row_total.saturating_add(elapsed);
-                        row_count = row_count.saturating_add(1);
-                        row_max = row_max.max(elapsed);
+                        tile_total = tile_total.saturating_add(elapsed);
+                        tile_count = tile_count.saturating_add(1);
+                        tile_max = tile_max.max(elapsed);
                         // A cancel is honoured after every batch, not at a sample boundary (Y65).
                         if watch.progress.outdated() {
                             return Err(watch.progress.refusal());
                         }
-                        column = column.saturating_add(tile_width);
                     }
-                    if row_count > 0 {
-                        let row_mean = row_total / row_count;
-                        scheduler.observe_row(side as f32, row_mean, row_max);
-                    }
-                    row = row.saturating_add(tile_height);
                 }
+            }
+            if tile_count > 0 {
+                let tile_mean = tile_total / tile_count;
+                scheduler.observe_sample(side as f32, tile_mean, tile_max);
             }
             watch.progress.advance();
             // A cancel that arrived during the sample stops here, before the checkpoint's reduce and
@@ -2243,56 +2325,99 @@ mod tests {
 
     #[test]
     fn the_batch_scheduler_starts_at_64_and_adapts_with_bounds_and_smoothing() {
-        // Y65: 64 px is the initial tile, the target is a field the 4/8/16/32 ms experiments set,
-        // a slow batch shrinks at once at the 20–25 ms threshold and a fast one grows smoothly,
-        // all inside the 8 px workgroup minimum and the 1024 px maximum.
-        let scheduler = BatchScheduler::new(DEFAULT_BATCH_TARGET, None);
+        // Y70: the initial tile scales with the target (64 px at the 8 ms reference, 96 px at the
+        // 16 ms Balanced default, 362 px at the 256 ms final target). A slow sample shrinks at once
+        // at the target-scaled hard threshold and a fast one grows smoothly, all inside the 8 px
+        // workgroup minimum and the 8192 px maximum.
+        assert_eq!(DEFAULT_BATCH_TARGET, Duration::from_millis(16), "Balanced default is 16 ms");
+        assert_eq!(INTERACTIVE_BATCH_TARGET, Duration::from_millis(8));
+        assert_eq!(PROGRESSIVE_BATCH_TARGET, Duration::from_millis(16));
+        assert_eq!(FINAL_BATCH_TARGET, Duration::from_millis(256));
+        assert!(PROGRESSIVE_BATCH_TARGET <= Duration::from_millis(16), "Balanced budget is 16 ms");
+        let scheduler = BatchScheduler::new(Duration::from_millis(8), None);
         assert_eq!(scheduler.side(), INITIAL_TILE_SIDE);
-        assert_eq!(scheduler.target_ms, 8.0, "the default balanced target is 8 ms");
+        assert_eq!(scheduler.target_ms, 8.0);
+        let balanced = BatchScheduler::new(DEFAULT_BATCH_TARGET, None);
+        assert_eq!(balanced.target_ms, 16.0, "the default balanced target is 16 ms");
+        assert!(balanced.side() > INITIAL_TILE_SIDE, "a larger target starts with a larger tile: {}", balanced.side());
+        let final_run = BatchScheduler::new(FINAL_BATCH_TARGET, None);
+        assert!(final_run.side() > balanced.side(), "the final target starts larger still: {}", final_run.side());
+        assert!(final_run.side() <= MAX_TILE_SIDE);
         assert_eq!(quantize_side(60.0), 64, "a tile side quantises to the 8 px workgroup");
         assert_eq!(quantize_side(1.0), MIN_TILE_SIDE);
         assert_eq!(MIN_TILE_SIDE, 48, "the practical floor is one 36-workgroup wave");
         assert_eq!(quantize_side(5000.0), 5000);
         assert_eq!(quantize_side(9000.0), MAX_TILE_SIDE);
 
-        // A strip over the hard shrink threshold shrinks immediately instead of waiting for smoothing.
+        // A sample over the hard shrink threshold shrinks immediately instead of waiting for smoothing.
         let mut slow = BatchScheduler::new(Duration::from_millis(8), None);
-        slow.observe_row(64.0, Duration::from_millis(25), Duration::from_millis(25));
-        assert!(slow.side() < INITIAL_TILE_SIDE, "a 25 ms strip shrinks the tile at once: {}", slow.side());
+        slow.observe_sample(64.0, Duration::from_millis(25), Duration::from_millis(25));
+        assert!(slow.side() < INITIAL_TILE_SIDE, "a 25 ms sample shrinks the tile at once: {}", slow.side());
 
-        // A strip well under target grows by one smoothed step, not by the full ratio.
+        // A sample well under target grows by one smoothed step, not by the full ratio.
         let mut fast = BatchScheduler::new(Duration::from_millis(8), None);
-        fast.observe_row(64.0, Duration::from_millis(1), Duration::from_millis(1));
-        assert!(fast.side() > INITIAL_TILE_SIDE, "a 1 ms strip grows the tile: {}", fast.side());
-        assert!(fast.side() < 80, "growth is smoothed, not a jump to the clamp: {}", fast.side());
+        fast.observe_sample(64.0, Duration::from_millis(1), Duration::from_millis(1));
+        assert!(fast.side() > INITIAL_TILE_SIDE, "a 1 ms sample grows the tile: {}", fast.side());
+        assert!(fast.side() < 96, "growth is smoothed, not a jump to the clamp: {}", fast.side());
 
         // Even a tiny strip at a huge target never leaves the bounds.
         let mut tiny = BatchScheduler::new(Duration::from_millis(8), Some(8));
         for _ in 0..100 {
             let side = tiny.side() as f32;
-            tiny.observe_row(side, Duration::from_micros(10), Duration::from_micros(10));
+            tiny.observe_sample(side, Duration::from_micros(10), Duration::from_micros(10));
         }
         assert!(tiny.side() <= MAX_TILE_SIDE, "the side stops at the maximum: {}", tiny.side());
         let mut pinned = BatchScheduler::new(Duration::from_millis(4), None);
         for _ in 0..100 {
             let side = pinned.side();
             let took = Duration::from_millis(u64::from(side));
-            pinned.observe_row(side as f32, took, took);
+            pinned.observe_sample(side as f32, took, took);
         }
         assert_eq!(pinned.side(), MIN_TILE_SIDE, "a strip that keeps improving stops at the practical floor");
 
         // A shrink that does not improve the time finds the one-wave latency floor and restores the
         // previous side instead of shrinking all the way down (target 4 ms on a heavy scene).
         let mut plateau = BatchScheduler::new(Duration::from_millis(4), Some(64));
-        plateau.observe_row(64.0, Duration::from_millis(8), Duration::from_millis(8));
+        plateau.observe_sample(64.0, Duration::from_millis(8), Duration::from_millis(8));
         let shrunk = plateau.side();
         assert!(shrunk < 64, "the first slow strip shrinks: {shrunk}");
         let before = plateau.side();
-        plateau.observe_row(before as f32, Duration::from_millis(8), Duration::from_millis(8));
+        plateau.observe_sample(before as f32, Duration::from_millis(8), Duration::from_millis(8));
         assert!(plateau.side() >= before, "a plateau stops the shrink and restores a usable side: {}", plateau.side());
         assert_eq!(BatchScheduler::new(Duration::from_millis(4), None).target_ms, 4.0);
         assert_eq!(BatchScheduler::new(Duration::from_millis(16), None).target_ms, 16.0);
         assert_eq!(BatchScheduler::new(Duration::from_millis(32), None).target_ms, 32.0);
+    }
+
+    #[test]
+    fn the_balanced_tile_grid_covers_a_band_without_a_thin_remainder() {
+        // Y70: ceil division on both axes turns a 1568 x 318 band cut at 256 px into seven 224 px
+        // columns and two 159 px rows, covering the band exactly with no thin 62 px remainder.
+        let grid = tile_grid(1568, 318, 256);
+        assert_eq!((grid.columns, grid.width, grid.rows, grid.height), (7, 224, 2, 159));
+        assert_eq!(grid.columns * grid.width, 1568, "columns cover the width exactly here");
+        assert_eq!(grid.rows * grid.height, 318, "rows cover the band height exactly here");
+        for (width, rows, side) in [(880, 568, 181), (131, 97, 48), (192, 144, 96), (1000, 301, 64), (7, 3, 8192)] {
+            let grid = tile_grid(width, rows, side);
+            assert!(grid.columns >= 1 && grid.rows >= 1);
+            assert!(grid.width >= 1 && grid.height >= 1);
+            let mut covered_width = 0u32;
+            for _ in 0..grid.columns {
+                let left = covered_width;
+                let tile = grid.width.min(width.saturating_sub(left)).max(1);
+                covered_width = covered_width.saturating_add(tile);
+            }
+            assert_eq!(covered_width, width.max(1), "tiles cover {width} px once");
+            let mut covered_rows = 0u32;
+            for _ in 0..grid.rows {
+                let top = covered_rows;
+                let tile = grid.height.min(rows.saturating_sub(top)).max(1);
+                covered_rows = covered_rows.saturating_add(tile);
+            }
+            assert_eq!(covered_rows, rows.max(1), "tiles cover {rows} rows once");
+            assert!(grid.width <= side.max(1), "a tile width never exceeds the side target");
+            assert!(grid.height <= side.max(1), "a tile height never exceeds the side target");
+        }
     }
 
     #[test]
@@ -2313,9 +2438,10 @@ mod tests {
 
     #[test]
     fn the_sample_loop_is_tiled_with_in_flight_one_and_no_pause() {
-        // Y65 supersedes Y64's one submit per sample: the sample is split into bounded tiles with
-        // one submit and a per-submission wait each, no sleep/pause anywhere, cancellation checked
-        // after every batch and no readback inside the loop. Y64's continuous full-speed path stays.
+        // Y65/Y70: the sample is split into bounded balanced tiles with one submit and a
+        // per-submission wait each, no sleep/pause anywhere, cancellation checked after every
+        // batch and inside the timed wait, and no readback inside the loop. Y64's continuous
+        // full-speed path stays.
         let source = include_str!("mod.rs");
         let trace = &source[source.find("fn trace_batches(").expect("trace_batches exists")..];
         let loop_start = trace.find("for sample in 0..request.samples()").expect("the sample loop");
@@ -2331,13 +2457,23 @@ mod tests {
         ] {
             assert!(!loop_body.contains(forbidden), "the sample loop must not contain `{forbidden}`");
         }
-        assert!(loop_body.contains("let side = scheduler.side();"), "the row strip adapts the tile side");
+        assert!(loop_body.contains("let side = scheduler.side();"), "one side tiles the sample");
+        assert!(loop_body.contains("let grid = tile_grid(width, band.rows, side);"), "the band is balanced tiled");
         assert!(loop_body.contains("queue.submit([encoder.finish()])"), "one tile is one submit");
         assert!(
-            loop_body.contains("PollType::Wait { submission_index: Some(submission), timeout: None }"),
-            "each batch waits for its own submission"
+            loop_body.contains("wait_tile(device, submission, watch.progress)?;"),
+            "each batch waits through the cancelling tile wait"
         );
-        assert!(loop_body.contains("scheduler.observe_row("), "the row strip timing feeds the adaptation");
+        let wait = &source[source.find("fn wait_tile(").expect("wait_tile exists")..];
+        assert!(
+            wait.contains(
+                "PollType::Wait { submission_index: Some(submission.clone()), timeout: Some(CANCEL_POLL_SLICE) }"
+            ),
+            "the tile wait polls in slices so a cancel answers inside 50 ms"
+        );
+        assert!(wait.contains("Err(wgpu::PollError::Timeout)"), "a timeout polls the cancel flag again");
+        assert!(wait.contains("progress.outdated()"), "the timed wait checks cancellation");
+        assert!(loop_body.contains("scheduler.observe_sample("), "the sample timing feeds the adaptation");
         assert!(loop_body.contains("watch.progress.outdated()"), "cancellation is checked between batches");
         assert!(loop_body.contains("watch.progress.advance()"), "progress advances only after the sample");
         let shader = include_str!("shader.wgsl");
