@@ -110,7 +110,10 @@ Before changing anything under `crates/ui/` or the app chrome in `app/src`, read
 `.pi/skills/ui-design/references/audit.md` is mandatory before and after adding or changing any
 panel, card, form, dialog, menu (a context-menu row above all), button, field or shortcut: the
 pre-flight audit goes in the task note before the first edit, the post-flight audit before the task
-is called done. A context menu carries only the actions the object under the pointer owns and an
+is called done. The ownership map is `.pi/skills/ui-design/references/surfaces.md`, an index into
+`surfaces-cards.md`, `surfaces-render.md`, `surfaces-materials.md` and `surfaces-tools.md`; read the
+matching area, not the whole table. `references/render-screen.md` is the unapproved Y60 proposal,
+not a live specification until the owner approves it. A context menu carries only the actions the object under the pointer owns and an
 engineer expects there; a new form, button or menu row that was not audited is not finished.
 **A new kind of object ships with its creation control.** A feature that introduces a new body, part
 or document entity is not finished until the interface has a control that creates one — a ribbon
@@ -132,7 +135,14 @@ viewport picture or a suspected image defect, and `.pi/skills/scene-clean-materi
 before cleaning an imported or messy scene. Read `.pi/skills/material-authoring/SKILL.md` when authoring or tuning a render material: the
 family ranges, the decor scale and fibre axis, the coat and normal choices, and the preview/render
 check; read `.pi/skills/material-library/SKILL.md` for the asset, texture, emboss, external-library
-and package operations through the `z3l materials` command line and the MCP `materials` tool. Naming another program
+and package operations through the `z3l materials` command line and the MCP `materials` tool. Read
+`.pi/skills/drafting/SKILL.md` for drawings, dimensions, views and drafting icons;
+`.pi/skills/interior-assets/SKILL.md` and `.pi/skills/interior-placement/SKILL.md` for interior
+assets and contact-plane placement; `.pi/skills/enforce-architecture/SKILL.md` before changing crate
+layers or dependencies. For workshop output and the order package read
+`.pi/skills/workshop-output/SKILL.md`; for bug reproduction, logs and layer triage read
+`.pi/skills/debugging-runbook/SKILL.md`; when choosing or adding tests, GUI evidence or GPU/CI gates
+read `.pi/skills/test-strategy/SKILL.md`. Naming another program
 — Blender included — states a quality bar, never a specification: decompose the borrowed behaviour
 into the button, the modifier, the feedback, the cancel and the awkward case, decide them in our
 words, and record an ADR when the decision is not reversible. A UI change is verified silently by
