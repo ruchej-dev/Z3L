@@ -286,6 +286,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `map:figure-object-card` | map | Figure object card | `plan/map.md` |
 | `map:fill-plan` | map | Fill plan | `plan/map.md` |
 | `map:final-render-tracer-image-png` | map | Final render (tracer, image, PNG) | `plan/map.md` |
+| `map:findings-panel` | map | Findings panel | `plan/map.md` |
 | `map:finish-channels-subsurface-anisotropy-dispersion` | map | Finish channels (subsurface, anisotropy, dispersion) | `plan/map.md` |
 | `map:flat-path-value` | map | Flat path value | `plan/map.md` |
 | `map:floating-side-panels` | map | Floating side panels | `plan/map.md` |
@@ -293,6 +294,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `map:frustum-culling` | map | Frustum culling | `plan/map.md` |
 | `map:furniture-profile-profile-linear-member` | map | Furniture profile (profile linear member) | `plan/map.md` |
 | `map:geometry-naming` | map | Geometry naming | `plan/map.md` |
+| `map:gpu-test-and-ci-locks` | map | GPU test and CI locks | `plan/map.md` |
 | `map:ground-shadow` | map | Ground shadow | `plan/map.md` |
 | `map:guide-ink-and-widths` | map | Guide ink and widths | `plan/map.md` |
 | `map:hardware-set-import` | map | Hardware set import | `plan/map.md` |
@@ -833,6 +835,8 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `adr:0394` | adr | 0394. Live render checkpoints read the accumulator pitch and the draft holds until a clean frame | `docs/decisions/0394-live-render-checkpoints-read-the-accumulator-and-hold-the-draft.md` |
 | `adr:0395` | adr | 0395. Camera moves coalesce into one pending draft instead of cancelling the running draft | `docs/decisions/0395-camera-moves-coalesce-into-one-pending-draft.md` |
 | `adr:0396` | adr | 0396. Render batch targets follow the render mode and tiles partition each band evenly | `docs/decisions/0396-render-batch-targets-follow-the-mode-and-tiles-partition-each-band-evenly.md` |
+| `adr:0397` | adr | 0397. GPU use and `cargo xtask ci` are serialized across processes by lock files | `docs/decisions/0397-gpu-use-and-ci-runs-are-serialized-across-processes-by-lock-files.md` |
+| `adr:0398` | adr | 0398. Assistant request timeouts bound phases and idle reads, not the stream | `docs/decisions/0398-assistant-request-timeouts-bound-phases-and-idle-reads-not-the-stream.md` |
 | `domain:basis-file` | domain | The Basis-Mebelshchik files: container, documents and the objects they carry | `docs/domain/basis-file.md` |
 | `domain:basis-file#contours-and-trajectories` | domain | Contours and trajectories | `docs/domain/basis-file.md` |
 | `domain:basis-file#materials-the-catalogue-and-the-library-set` | domain | Materials, the catalogue and the library set | `docs/domain/basis-file.md` |

@@ -388,6 +388,8 @@ pub(crate) struct Chat {
     /// The settings folder last handed to [`Self::apply_model`], so a new session can rebuild the
     /// endpoint backend with the new id without touching the workspace settings.
     key_folder: Option<std::path::PathBuf>,
+    /// The configured per-read idle timeout of a streamed answer (J45), shared with J46's setting.
+    idle_timeout: std::time::Duration,
     /// Which reasoning blocks the person has expanded, keyed by the reasoning line's index (J40).
     reasoning_open: std::collections::HashSet<usize>,
     /// The reasoning block's inner scroll rectangle last frame, for bounded-height checks (U246).
@@ -451,6 +453,7 @@ impl Chat {
             last_turn_calls: 0,
             last_elapsed: None,
             key_folder: None,
+            idle_timeout: ui::settings::AssistantSettings::default().idle_timeout(),
             reasoning_open: std::collections::HashSet::new(),
             last_reasoning_rect: None,
             last_reasoning_offset: 0.0,
@@ -513,19 +516,27 @@ impl Chat {
     /// the message is finished. The key is not read here: it is the backend's to find when a message
     /// is sent, so no frame touches the file and a key written while the window runs is picked up by
     /// the next message (ADR 0189).
-    pub(crate) fn apply_model(&mut self, wanted: Option<mcp::Endpoint>, key_folder: Option<std::path::PathBuf>) {
+    pub(crate) fn apply_model(
+        &mut self,
+        wanted: Option<mcp::Endpoint>,
+        key_folder: Option<std::path::PathBuf>,
+        idle_timeout: std::time::Duration,
+    ) {
         let same = match (&self.model, &wanted) {
             (Some(current), Some(next)) => current == next,
             // A backend this shell did not create is left alone.
             (None, None) => true,
             _ => false,
         };
-        if same || self.turn.is_some() {
+        if (same && self.idle_timeout == idle_timeout) || self.turn.is_some() {
             return;
         }
         self.key_folder = key_folder.clone();
+        self.idle_timeout = idle_timeout;
         self.backend = wanted.clone().map(|endpoint| {
-            Box::new(mcp::OpenAi::with_session(endpoint, key_folder, self.session.clone())) as Box<dyn ChatBackend>
+            Box::new(
+                mcp::OpenAi::with_session(endpoint, key_folder, self.session.clone()).with_idle_timeout(idle_timeout),
+            ) as Box<dyn ChatBackend>
         });
         self.model = wanted;
     }
@@ -737,9 +748,10 @@ impl Chat {
         self.findings_view = FindingsView::default();
         self.session = new_session_id();
         if let Some(endpoint) = self.model.clone() {
-            self.backend =
-                Some(Box::new(mcp::OpenAi::with_session(endpoint, self.key_folder.clone(), self.session.clone()))
-                    as Box<dyn ChatBackend>);
+            self.backend = Some(Box::new(
+                mcp::OpenAi::with_session(endpoint, self.key_folder.clone(), self.session.clone())
+                    .with_idle_timeout(self.idle_timeout),
+            ) as Box<dyn ChatBackend>);
         } else if let Some(program) = self.agent.clone() {
             self.backend = Some(Box::new(mcp::Acp::new(program)) as Box<dyn ChatBackend>);
         }
@@ -893,10 +905,14 @@ impl Chat {
         self.turn = Some(Turn::new());
     }
 
-    /// The person's stop: it lands at the turn's next call boundary, never inside a batch.
+    /// The person's stop: it lands at the turn's next call boundary, never inside a batch, and the
+    /// backend's request in flight is aborted at once instead of waiting for the next frame (J45).
     pub(crate) fn stop(&mut self) {
         if let Some(turn) = self.turn.as_mut() {
             turn.stop();
+        }
+        if let Some(backend) = self.backend.as_deref_mut() {
+            backend.cancel();
         }
     }
 
@@ -1531,6 +1547,22 @@ impl Chat {
                         strong: false,
                     },
                 ),
+                Speaker::Error => dialogue_block(
+                    ui,
+                    lang,
+                    Message::AssistantError,
+                    &line.text,
+                    &stamp,
+                    BlockStyle {
+                        fill: theme::chat_error_fill(ui),
+                        edge: theme::danger(ui),
+                        role_ink: theme::danger(ui),
+                        body_ink: theme::danger(ui),
+                        compact: false,
+                        small: false,
+                        strong: false,
+                    },
+                ),
             }
         }
         if let Some((rect, offset)) = reasoning_geometry {
@@ -1554,6 +1586,7 @@ impl Chat {
                 Speaker::Agent => Message::AssistantAgent,
                 Speaker::Tool => Message::AssistantTool,
                 Speaker::Note => Message::AssistantNote,
+                Speaker::Error => Message::AssistantError,
                 Speaker::Reasoning => Message::AssistantReasoning,
             };
             text.push_str(who.text(lang));
@@ -2193,6 +2226,10 @@ mod tests {
         chat.conversation.push(Speaker::Agent, "Готово");
         chat.conversation.push(Speaker::Tool, "объект создан");
         chat.conversation.push(Speaker::Note, "одна запись истории");
+        chat.conversation.push(
+            Speaker::Error,
+            "`https://api.example.com/v1` sent nothing; the local idle timeout stopped the answer",
+        );
 
         let text = chat.transcript_text(Lang::En);
 
@@ -2200,6 +2237,33 @@ mod tests {
         assert!(text.contains("Agent: Готово"), "{text}");
         assert!(text.contains("Tool: объект создан"), "{text}");
         assert!(text.contains("Note: одна запись истории"), "{text}");
+        assert!(text.contains("Error: `https://api.example.com/v1` sent nothing"), "{text}");
+    }
+
+    #[derive(Debug)]
+    struct Cancellable(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+    impl mcp::ChatBackend for Cancellable {
+        fn ask(&mut self, _transcript: &mcp::Conversation) {}
+        fn take(&mut self) -> Option<Result<mcp::Reply, mcp::BackendError>> {
+            None
+        }
+        fn cancel(&mut self) {
+            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn stop_cancels_the_backend_request_immediately() {
+        let mut chat = Chat::new();
+        let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        chat.backend = Some(Box::new(Cancellable(cancelled.clone())));
+        chat.turn = Some(mcp::Turn::new());
+        chat.stop();
+        assert!(
+            cancelled.load(std::sync::atomic::Ordering::SeqCst),
+            "the stop reaches the backend on the click, before the next frame's serve"
+        );
     }
 
     #[test]

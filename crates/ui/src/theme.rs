@@ -741,6 +741,11 @@ pub fn chat_input_placeholder(ui: &egui::Ui) -> Color32 {
     mix(text_dim(ui), text(ui), 25)
 }
 
+/// The fill of a failed-backend chat block (J45), tinted toward the danger ink.
+pub fn chat_error_fill(ui: &egui::Ui) -> Color32 {
+    mix(surface(ui), danger(ui), 14)
+}
+
 /// A destructive action's text.
 pub fn danger(ui: &egui::Ui) -> Color32 {
     ui.visuals().error_fg_color

@@ -105,6 +105,15 @@ impl Currency {
         Ok(Self { code, minor_scale })
     }
 
+    /// Builds a currency from its ISO 4217 code, using the catalog's own minor-scale table.
+    ///
+    /// This is the one way a person's typed code becomes a [`Currency`] outside the wire reader:
+    /// a code the table does not know still gets scale 1 and is refused only when it is not
+    /// ISO-shaped, matching the loader's rule.
+    pub fn for_code(code: &str) -> Result<Self, CurrencyError> {
+        Self::new(code, currency_scale(code))
+    }
+
     /// The ISO 4217 code, three upper-case letters.
     pub fn code(&self) -> &str {
         &self.code
@@ -248,6 +257,15 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
+
+    #[test]
+    fn a_currency_code_can_be_built_with_the_scale_table() {
+        let euro = Currency::for_code("EUR").expect("a known currency");
+        assert_eq!((euro.code(), euro.minor_scale()), ("EUR", 100));
+        let yen = Currency::for_code("JPY").expect("a zero-decimal currency");
+        assert_eq!(yen.minor_scale(), 1);
+        assert!(Currency::for_code("eur").is_err(), "lower-case is refused, not folded");
+    }
 
     #[test]
     fn a_currency_names_its_code_and_its_scale() {

@@ -58,6 +58,8 @@ const ROW_HEIGHT: f32 = 24.0;
 const REFUSALS_SHOWN: usize = 3;
 /// The width of the card's label column, in points.
 const CARD_LABEL_WIDTH: f32 = 92.0;
+/// The label column of the registry editor, in points.
+const REGISTRY_LABEL_WIDTH: f32 = 112.0;
 
 /// The tab the window shows: one surface per tab, never one tab per kind (ADR 0257).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -167,14 +169,185 @@ enum RegistryRow {
     Folder(u16),
 }
 
+/// Which control of the registry editor an inline refusal belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum RegistryErrorField {
+    Slug,
+    Label,
+    FieldType,
+    Fields,
+    Groups,
+    Traits,
+    Entries,
+    Default(PropertyCode),
+    Scale,
+    Decimals,
+    Parent,
+}
+
+/// The property type and its limits while a property row is edited.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum FieldTypeDraft {
+    Length { min: String, max: String },
+    Number { unit: String, min: String, max: String },
+    Count { max: String },
+    Text { max: String },
+    Enum { values: Vec<String>, new_value: String },
+    Bool,
+    Money,
+    Ref,
+    Rule { family: RuleFamily },
+    Date,
+    Color,
+    Asset,
+}
+
+/// One of the twelve property types, as the picker names them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FieldTypeChoice {
+    Length,
+    Number,
+    Count,
+    Text,
+    Enum,
+    Bool,
+    Money,
+    Ref,
+    Rule,
+    Date,
+    Color,
+    Asset,
+}
+
+impl FieldTypeChoice {
+    const ALL: [Self; 12] = [
+        Self::Length,
+        Self::Number,
+        Self::Count,
+        Self::Text,
+        Self::Enum,
+        Self::Bool,
+        Self::Money,
+        Self::Ref,
+        Self::Rule,
+        Self::Date,
+        Self::Color,
+        Self::Asset,
+    ];
+
+    const fn label(self) -> Message {
+        match self {
+            Self::Length => Message::CatalogueTypeNameLength,
+            Self::Number => Message::CatalogueTypeNameNumber,
+            Self::Count => Message::CatalogueTypeNameCount,
+            Self::Text => Message::CatalogueTypeNameText,
+            Self::Enum => Message::CatalogueTypeNameEnum,
+            Self::Bool => Message::CatalogueTypeNameBool,
+            Self::Money => Message::CatalogueTypeNameMoney,
+            Self::Ref => Message::CatalogueTypeNameRef,
+            Self::Rule => Message::CatalogueTypeNameRule,
+            Self::Date => Message::CatalogueTypeNameDate,
+            Self::Color => Message::CatalogueTypeNameColor,
+            Self::Asset => Message::CatalogueTypeNameAsset,
+        }
+    }
+
+    const fn of(draft: &FieldTypeDraft) -> Self {
+        match draft {
+            FieldTypeDraft::Length { .. } => Self::Length,
+            FieldTypeDraft::Number { .. } => Self::Number,
+            FieldTypeDraft::Count { .. } => Self::Count,
+            FieldTypeDraft::Text { .. } => Self::Text,
+            FieldTypeDraft::Enum { .. } => Self::Enum,
+            FieldTypeDraft::Bool => Self::Bool,
+            FieldTypeDraft::Money => Self::Money,
+            FieldTypeDraft::Ref => Self::Ref,
+            FieldTypeDraft::Rule { .. } => Self::Rule,
+            FieldTypeDraft::Date => Self::Date,
+            FieldTypeDraft::Color => Self::Color,
+            FieldTypeDraft::Asset => Self::Asset,
+        }
+    }
+
+    fn draft(self) -> FieldTypeDraft {
+        match self {
+            Self::Length => FieldTypeDraft::Length { min: "1".to_owned(), max: "40".to_owned() },
+            Self::Number => FieldTypeDraft::Number { unit: String::new(), min: "0".to_owned(), max: "100".to_owned() },
+            Self::Count => FieldTypeDraft::Count { max: "10".to_owned() },
+            Self::Text => FieldTypeDraft::Text { max: "64".to_owned() },
+            Self::Enum => FieldTypeDraft::Enum { values: Vec::new(), new_value: String::new() },
+            Self::Bool => FieldTypeDraft::Bool,
+            Self::Money => FieldTypeDraft::Money,
+            Self::Ref => FieldTypeDraft::Ref,
+            Self::Rule => FieldTypeDraft::Rule { family: RuleFamily::Fastener },
+            Self::Date => FieldTypeDraft::Date,
+            Self::Color => FieldTypeDraft::Color,
+            Self::Asset => FieldTypeDraft::Asset,
+        }
+    }
+}
+
+/// The value a new record starts at, while a set entry is edited.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum DefaultDraft {
+    None,
+    Length(String),
+    Number(String),
+    Count(String),
+    Text(String),
+    Enum(String),
+    Bool(bool),
+    /// A stored default of a type the window does not edit: kept byte for byte.
+    Kept(PropertyValue),
+}
+
+/// One field a property group names, whether it is required and its default.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SetEntryDraft {
+    property: PropertyCode,
+    required: bool,
+    default: DefaultDraft,
+}
+
 /// The row fields the registry editor is typing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum RegistryFields {
-    Kind { code: String, slug: String, label: String, accepts: String, required: String, sets: String, traits: String },
-    Set { code: String, slug: String, label: String, entries: String },
-    Property { code: String, slug: String, label: String, ty: String, params: String },
-    Unit { code: String, slug: String, label: String, quantity: String, scale: String, decimals: String },
-    Folder { code: String, slug: String, label: String, parent: String },
+    Kind {
+        code: u16,
+        slug: String,
+        label: String,
+        accepts: Vec<PropertyCode>,
+        required: BTreeSet<PropertyCode>,
+        sets: Vec<String>,
+        traits: BTreeSet<catalog::Trait>,
+    },
+    Set {
+        code: u16,
+        slug: String,
+        label: String,
+        entries: Vec<SetEntryDraft>,
+    },
+    Property {
+        code: u16,
+        slug: String,
+        label: String,
+        ty: FieldTypeDraft,
+        list: bool,
+    },
+    Unit {
+        code: u16,
+        slug: String,
+        label: String,
+        quantity: catalog::Quantity,
+        scale: String,
+        decimals: String,
+    },
+    Folder {
+        code: u16,
+        slug: String,
+        label: String,
+        parent: Option<FolderCode>,
+    },
 }
 
 /// The registry row the Registries tab is editing, and the package it is written into.
@@ -188,43 +361,43 @@ struct RegistryEdit {
 impl RegistryFields {
     fn kind(code: u16) -> Self {
         Self::Kind {
-            code: code.to_string(),
+            code,
             slug: String::new(),
             label: String::new(),
-            accepts: String::new(),
-            required: String::new(),
-            sets: String::new(),
-            traits: String::new(),
+            accepts: Vec::new(),
+            required: BTreeSet::new(),
+            sets: Vec::new(),
+            traits: BTreeSet::new(),
         }
     }
 
     fn set(code: u16) -> Self {
-        Self::Set { code: code.to_string(), slug: String::new(), label: String::new(), entries: String::new() }
+        Self::Set { code, slug: String::new(), label: String::new(), entries: Vec::new() }
     }
 
     fn property(code: u16) -> Self {
         Self::Property {
-            code: code.to_string(),
+            code,
             slug: String::new(),
             label: String::new(),
-            ty: "length".to_owned(),
-            params: "1,40".to_owned(),
+            ty: FieldTypeChoice::Length.draft(),
+            list: false,
         }
     }
 
     fn unit(code: u16) -> Self {
         Self::Unit {
-            code: code.to_string(),
+            code,
             slug: String::new(),
             label: String::new(),
-            quantity: "length".to_owned(),
+            quantity: catalog::Quantity::Length,
             scale: "1".to_owned(),
             decimals: "0".to_owned(),
         }
     }
 
     fn folder(code: u16) -> Self {
-        Self::Folder { code: code.to_string(), slug: String::new(), label: String::new(), parent: String::new() }
+        Self::Folder { code, slug: String::new(), label: String::new(), parent: None }
     }
 }
 
@@ -329,6 +502,14 @@ pub struct CatalogueEditor {
     rule: Option<RuleDraft>,
     /// The registry row the Registries tab is editing, when one is open.
     registry_edit: Option<RegistryEdit>,
+    /// Inline refusals of the open registry row, keyed by the control they belong to.
+    registry_errors: BTreeMap<RegistryErrorField, String>,
+    /// Whether the next registry frame scrolls to and focuses the first refused control.
+    registry_scroll_error: bool,
+    /// Whether the user opened the technical registry group in the directory.
+    registry_technical_open: bool,
+    /// Whether the user opened the workshop standards group in the directory.
+    registry_standards_open: bool,
     /// The records the table has selected for a bulk edit, and the row a shift-click ranges from.
     selected: BTreeSet<ItemId>,
     anchor: Option<usize>,
@@ -341,6 +522,12 @@ pub struct CatalogueEditor {
     folder_delete: Option<FolderCode>,
     /// The preferred source the card lists first, read from the workspace settings (O24).
     preferred_source: Option<String>,
+    /// A preferred-source choice the shell persists into the workspace settings (O51).
+    preferred_source_requested: Option<Option<String>>,
+    /// The quote or stock row being authored inline in the card.
+    overlay_edit: Option<OverlayEdit>,
+    /// The quote or stock row waiting for its one inline removal confirmation.
+    overlay_remove: Option<OverlayRemoval>,
     /// Today, and the age past which a price is called stale, as the shell supplies them.
     ///
     /// The catalogue has no clock: the day a card judges a price against is the shell's, and the limit
@@ -377,10 +564,82 @@ impl PriceAging {
     }
 }
 
+/// Which overlay a manual card edit is writing: a supplier quote or a stock count.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OverlayEditKind {
+    Quote,
+    Stock,
+}
+
+/// Which field of an overlay form an inline refusal belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum OverlayField {
+    Source,
+    Amount,
+    Currency,
+    Date,
+    Count,
+}
+
+/// One quote or stock row being authored in the card.
+#[derive(Clone, Debug, PartialEq)]
+struct OverlayEdit {
+    kind: OverlayEditKind,
+    item: ItemId,
+    /// The overlay file being edited, when the row already exists.
+    overlay: Option<String>,
+    source: String,
+    amount: f64,
+    currency: String,
+    date: String,
+    count: f64,
+    errors: BTreeMap<OverlayField, String>,
+    scroll_error: bool,
+}
+
+/// A removal waiting for one inline confirmation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct OverlayRemoval {
+    kind: OverlayEditKind,
+    item: ItemId,
+    overlay: String,
+    source: String,
+}
+
+/// What the overlay controls did in one frame, to run after the card's borrow ends.
+enum OverlayAction {
+    Save(OverlayEdit),
+    Remove(OverlayRemoval),
+}
+
+/// What the inline overlay form asked to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OverlayFormAction {
+    None,
+    Save,
+    Cancel,
+}
+
 /// A section heading in the record card.
 fn card_section(ui: &mut Ui, title: Message, lang: Lang) {
     ui.add_space(8.0);
     ui.strong(title.text(lang));
+}
+
+/// A small helper sentence that wraps inside the card's column with a little right slack.
+fn wrapped_small(ui: &mut Ui, sentence: &str) {
+    ui.scope(|ui| {
+        ui.set_max_width((ui.available_width() - 8.0).max(40.0));
+        ui.add(egui::Label::new(egui::RichText::new(sentence).small()).wrap());
+    });
+}
+
+/// A wrapped inline refusal in danger ink.
+fn wrapped_error(ui: &mut Ui, sentence: &str) {
+    ui.scope(|ui| {
+        ui.set_max_width((ui.available_width() - 8.0).max(40.0));
+        ui.add(egui::Label::new(egui::RichText::new(sentence).small().color(theme::danger(ui))).wrap());
+    });
 }
 
 /// One label cell of the card, truncated with the full label on hover.
@@ -597,6 +856,10 @@ impl CatalogueEditor {
             read_only: false,
             rule: None,
             registry_edit: None,
+            registry_errors: BTreeMap::new(),
+            registry_scroll_error: false,
+            registry_technical_open: false,
+            registry_standards_open: false,
             selected: BTreeSet::new(),
             anchor: None,
             bulk_drafts: BTreeMap::new(),
@@ -604,6 +867,9 @@ impl CatalogueEditor {
             bulk_confirm: None,
             folder_delete: None,
             preferred_source: None,
+            preferred_source_requested: None,
+            overlay_edit: None,
+            overlay_remove: None,
             price_aging: PriceAging::default(),
         };
         editor.reload();
@@ -783,6 +1049,18 @@ impl CatalogueEditor {
             }
         }
         self.available = self.source.available_packages().unwrap_or_default();
+        let writable: Vec<usize> = self
+            .packages
+            .iter()
+            .enumerate()
+            .filter(|(_, package)| !package.read_only)
+            .map(|(index, _)| index)
+            .collect();
+        if !writable.contains(&self.new_package)
+            && let Some(first) = writable.first()
+        {
+            self.new_package = *first;
+        }
         self.new_package = self.new_package.min(self.packages.len().saturating_sub(1));
         // A folder that lists no package is the starter package (`docs/domain/nomenclature.md` §13):
         // the window needs rows to offer, and the bundled one is read-only (ADR 0148).
@@ -846,6 +1124,49 @@ impl CatalogueEditor {
         self.read_only
     }
 
+    /// Whether `folder` may be written: the bundled fallback never is, and a package the directory
+    /// lists as read-only refuses every write.
+    fn package_writable(&self, folder: &str) -> bool {
+        !self.read_only && !self.packages.iter().any(|package| package.folder == folder && package.read_only)
+    }
+
+    /// The sentence a read-only package shows beside its disabled controls, when it cannot write.
+    fn package_read_only_reason(&self, folder: &str, lang: Lang) -> Option<String> {
+        if self.package_writable(folder) {
+            return None;
+        }
+        if self.read_only {
+            Some(Message::CatalogueStarterReadOnly.text(lang).to_owned())
+        } else if self.packages.iter().any(|package| package.folder == folder && package.read_only) {
+            Some(Message::CataloguePackageReadOnly.with(lang, [folder]))
+        } else {
+            Some(Message::CatalogueNoWritablePackage.text(lang).to_owned())
+        }
+    }
+
+    /// The package new rows, records and rules go into: the selected writable one, or the first
+    /// writable package when the selected one is read-only.
+    fn writable_new_package(&self) -> Option<&PackageInfo> {
+        let selected = self.packages.get(self.new_package).filter(|package| !package.read_only);
+        selected.or_else(|| self.packages.iter().find(|package| !package.read_only))
+    }
+
+    /// The sentence the creation controls show when no package can take a new row.
+    fn no_writable_reason(&self, lang: Lang) -> String {
+        if self.read_only {
+            Message::CatalogueStarterReadOnly.text(lang).to_owned()
+        } else if let Some(package) = self.packages.iter().find(|package| package.read_only) {
+            Message::CataloguePackageReadOnly.with(lang, [package.folder.clone()])
+        } else {
+            Message::CatalogueNoWritablePackage.text(lang).to_owned()
+        }
+    }
+
+    /// The package that declares the folder row `code`, when a connected package does.
+    fn folder_package(&self, code: FolderCode) -> Option<&PackageInfo> {
+        self.packages.iter().find(|package| package.registry.folders.iter().any(|folder| folder.code == code.get()))
+    }
+
     /// Gives the card the workshop's render library for its appearance row (O46).
     pub fn set_materials(&mut self, library: materials::Catalog) {
         self.materials = library;
@@ -877,6 +1198,8 @@ impl CatalogueEditor {
 
     /// Opens one record from the current snapshot and makes it the clean baseline.
     fn select_now(&mut self, id: ItemId) {
+        self.overlay_edit = None;
+        self.overlay_remove = None;
         let Some(catalogue) = self.catalogue.clone() else { return };
         let Some(item) = catalogue.item(id) else { return };
         let draft = Draft::of(&catalogue, item, false);
@@ -898,6 +1221,11 @@ impl CatalogueEditor {
             let _ = self.refuse_read_only(lang);
             return;
         }
+        if self.writable_new_package().is_none() {
+            let sentence = self.no_writable_reason(lang);
+            self.status = Some(sentence);
+            return;
+        }
         if self.is_dirty() {
             self.guard = Some(Guarded::NewItem);
             return;
@@ -907,8 +1235,10 @@ impl CatalogueEditor {
 
     /// Creates the blank record draft now, without the dirty guard.
     fn new_item_now(&mut self) {
+        self.overlay_edit = None;
+        self.overlay_remove = None;
         let Some(catalogue) = self.catalogue.clone() else { return };
-        let Some(package) = self.packages.get(self.new_package).cloned() else { return };
+        let Some(package) = self.writable_new_package().cloned() else { return };
         let serial = catalogue
             .items()
             .filter(|item| item.id().package() == package.id)
@@ -1066,15 +1396,13 @@ impl CatalogueEditor {
             let _ = self.refuse_read_only(lang);
             return;
         }
-        let Some(package) = self
-            .packages
-            .get(self.new_package.min(self.packages.len().saturating_sub(1)))
-            .map(|package| &package.folder)
-        else {
+        let Some(package) = self.writable_new_package().map(|package| package.folder.clone()) else {
+            let sentence = self.no_writable_reason(lang);
+            self.status = Some(sentence);
             return;
         };
         self.registry_edit = None;
-        self.rule = Some(RuleDraft::new(package.clone()));
+        self.rule = Some(RuleDraft::new(package));
         self.status = None;
     }
 
@@ -1164,6 +1492,350 @@ impl CatalogueEditor {
     /// Sets the source the card lists first in its *Where to buy* block.
     pub fn set_preferred_source(&mut self, source: Option<String>) {
         self.preferred_source = source;
+    }
+
+    /// The preferred source the maker chose in the card, for the shell to persist in the workspace
+    /// settings: `Some(None)` clears the preference, `None` means nothing changed this frame.
+    pub fn take_preferred_source_request(&mut self) -> Option<Option<String>> {
+        self.preferred_source_requested.take()
+    }
+
+    /// The preferred source the card shows first, for a test.
+    pub fn preferred_source(&self) -> Option<&str> {
+        self.preferred_source.as_deref()
+    }
+
+    /// The package folder that carries overlay `name`, when a connected package does.
+    fn overlay_package(&self, name: &str) -> Option<String> {
+        self.packages
+            .iter()
+            .find(|package| {
+                self.root.join("packages").join(&package.folder).join("overlays").join(format!("{name}.json")).is_file()
+            })
+            .map(|package| package.folder.clone())
+    }
+
+    /// Writes one manually authored quote or stock row as one validated overlay write.
+    fn write_overlay_edit(&mut self, edit: OverlayEdit, lang: Lang) -> Result<String, String> {
+        if self.read_only {
+            return Err(self.refuse_read_only(lang));
+        }
+        if self.is_dirty() {
+            let sentence = Message::CatalogueSaveRecordFirst.text(lang).to_owned();
+            self.status = Some(sentence.clone());
+            return Err(sentence);
+        }
+        let Some(catalogue) = self.catalogue.clone() else {
+            let sentence = Message::CatalogueEmpty.text(lang).to_owned();
+            self.status = Some(sentence.clone());
+            return Err(sentence);
+        };
+        let mut edit = edit;
+        edit.errors.clear();
+        let source_text = edit.source.trim().to_owned();
+        let source_ok =
+            catalog::ExternalSystemId::new(source_text.clone()).ok().filter(|source| catalogue.systems().has(source));
+        let source = match source_ok {
+            Some(source) => source,
+            None => {
+                edit.errors.insert(OverlayField::Source, Message::CatalogueOverlaySourceRequired.text(lang).to_owned());
+                let sentence = Message::CatalogueOverlaySourceRequired.text(lang).to_owned();
+                self.status = Some(sentence.clone());
+                self.overlay_edit = Some(edit);
+                return Err(sentence);
+            }
+        };
+        let date = match catalog::Date::parse(edit.date.trim()) {
+            Ok(date) => date,
+            Err(_) => {
+                let sentence = Message::CatalogueOverlayDateInvalid.with(lang, [edit.date.trim()]);
+                edit.errors.insert(OverlayField::Date, sentence.clone());
+                self.status = Some(sentence.clone());
+                self.overlay_edit = Some(edit);
+                return Err(sentence);
+            }
+        };
+        let item = edit.item;
+        let (overlay_name, overlay) = match edit.kind {
+            OverlayEditKind::Quote => {
+                let code = edit.currency.trim().to_ascii_uppercase();
+                let currency = match catalog::Currency::for_code(&code) {
+                    Ok(currency) => currency,
+                    Err(_) => {
+                        let sentence = Message::CatalogueOverlayCurrencyInvalid.with(lang, [&code]);
+                        edit.errors.insert(OverlayField::Currency, sentence.clone());
+                        self.status = Some(sentence.clone());
+                        self.overlay_edit = Some(edit);
+                        return Err(sentence);
+                    }
+                };
+                let scaled = edit.amount * f64::from(currency.minor_scale());
+                if !edit.amount.is_finite() || edit.amount < 0.0 || (scaled - scaled.round()).abs() > 1.0e-4 {
+                    let sentence = if edit.amount.is_finite() && edit.amount >= 0.0 {
+                        Message::CatalogueOverlayAmountPrecision.with(lang, [currency.code()])
+                    } else {
+                        Message::CatalogueOverlayAmountInvalid.text(lang).to_owned()
+                    };
+                    edit.errors.insert(OverlayField::Amount, sentence.clone());
+                    self.status = Some(sentence.clone());
+                    self.overlay_edit = Some(edit);
+                    return Err(sentence);
+                }
+                let Some(amount) = currency.minor_from_major(edit.amount) else {
+                    let sentence = Message::CatalogueOverlayAmountInvalid.text(lang).to_owned();
+                    edit.errors.insert(OverlayField::Amount, sentence.clone());
+                    self.status = Some(sentence.clone());
+                    self.overlay_edit = Some(edit);
+                    return Err(sentence);
+                };
+                if edit.overlay.is_none()
+                    && let Some(other) = catalogue.quotes(item).find(|quote| quote.source() == &source)
+                {
+                    let sentence = Message::CatalogueOverlayDuplicate.with(lang, [source.as_str(), other.overlay()]);
+                    edit.errors.insert(OverlayField::Source, sentence.clone());
+                    self.status = Some(sentence.clone());
+                    self.overlay_edit = Some(edit);
+                    return Err(sentence);
+                }
+                let overlay_name = edit.overlay.clone().unwrap_or_else(|| format!("prices-{}", source.as_str()));
+                let mut rows: BTreeMap<ItemId, Money> = BTreeMap::new();
+                if let Some(existing) = catalogue.overlays().iter().find(|held| held.name() == overlay_name)
+                    && let catalog::Overlay::Prices(prices) = existing
+                {
+                    for (id, amount) in prices.rows() {
+                        rows.insert(id, amount);
+                    }
+                }
+                rows.insert(item, amount);
+                let overlay = match catalog::PriceOverlay::new(overlay_name.clone(), source, date, currency, rows) {
+                    Ok(overlay) => catalog::Overlay::Prices(overlay),
+                    Err(error) => {
+                        let sentence = error.to_string();
+                        edit.errors.insert(OverlayField::Amount, sentence.clone());
+                        self.status = Some(sentence.clone());
+                        self.overlay_edit = Some(edit);
+                        return Err(sentence);
+                    }
+                };
+                (overlay_name, overlay)
+            }
+            OverlayEditKind::Stock => {
+                if !edit.count.is_finite()
+                    || edit.count < 0.0
+                    || edit.count.fract().abs() > 1.0e-9
+                    || edit.count > 9.0e15
+                {
+                    let sentence = Message::CatalogueOverlayCountInvalid.text(lang).to_owned();
+                    edit.errors.insert(OverlayField::Count, sentence.clone());
+                    self.status = Some(sentence.clone());
+                    self.overlay_edit = Some(edit);
+                    return Err(sentence);
+                }
+                if edit.overlay.is_none()
+                    && let Some(other) = catalogue.stocks(item).find(|stock| stock.source() == &source)
+                {
+                    let sentence = Message::CatalogueOverlayDuplicate.with(lang, [source.as_str(), other.overlay()]);
+                    edit.errors.insert(OverlayField::Source, sentence.clone());
+                    self.status = Some(sentence.clone());
+                    self.overlay_edit = Some(edit);
+                    return Err(sentence);
+                }
+                let default_name = format!("stock-{}", source.as_str());
+                let overlay_name = if let Some(name) = edit.overlay.clone() {
+                    name
+                } else if catalogue.overlays().iter().any(|held| held.name() == default_name) {
+                    default_name.clone()
+                } else if let Some(existing) = catalogue
+                    .overlays()
+                    .iter()
+                    .find(|held| held.source() == &source && matches!(held, catalog::Overlay::Stock(_)))
+                {
+                    existing.name().to_owned()
+                } else {
+                    default_name.clone()
+                };
+                let mut rows: BTreeMap<ItemId, u64> = BTreeMap::new();
+                if let Some(existing) = catalogue.overlays().iter().find(|held| held.name() == overlay_name)
+                    && let catalog::Overlay::Stock(stock) = existing
+                {
+                    for (id, count) in stock.rows() {
+                        rows.insert(id, count);
+                    }
+                }
+                rows.insert(item, edit.count as u64);
+                let overlay = match catalog::StockOverlay::new(overlay_name.clone(), source, date, rows) {
+                    Ok(overlay) => catalog::Overlay::Stock(overlay),
+                    Err(error) => {
+                        let sentence = error.to_string();
+                        edit.errors.insert(OverlayField::Source, sentence.clone());
+                        self.status = Some(sentence.clone());
+                        self.overlay_edit = Some(edit);
+                        return Err(sentence);
+                    }
+                };
+                (overlay_name, overlay)
+            }
+        };
+        let package = self
+            .overlay_package(&overlay_name)
+            .or_else(|| {
+                self.packages.iter().find(|package| package.id == item.package()).map(|package| package.folder.clone())
+            })
+            .ok_or_else(|| {
+                let sentence = format!("no connected package carries the id {}", item.serial());
+                sentence
+            })?;
+        if !self.package_writable(&package) {
+            let sentence = self
+                .package_read_only_reason(&package, lang)
+                .unwrap_or_else(|| Message::CatalogueStarterReadOnly.text(lang).to_owned());
+            self.status = Some(sentence.clone());
+            self.overlay_edit = Some(edit);
+            return Err(sentence);
+        }
+        let mut writer = match FolderWriter::open(&self.root) {
+            Ok(writer) => writer,
+            Err(error) => {
+                let sentence = error.to_string();
+                self.status = Some(sentence.clone());
+                self.overlay_edit = Some(edit);
+                return Err(sentence);
+            }
+        };
+        if let Err(error) = writer.save_overlay(&package, &overlay) {
+            let sentence = error.to_string();
+            self.status = Some(sentence.clone());
+            self.overlay_edit = Some(edit);
+            return Err(sentence);
+        }
+        writer.close();
+        self.overlay_edit = None;
+        self.overlay_remove = None;
+        self.reload_now();
+        self.select_now(item);
+        let sentence = match edit.kind {
+            OverlayEditKind::Quote => Message::CatalogueQuoteSaved.text(lang),
+            OverlayEditKind::Stock => Message::CatalogueStockSaved.text(lang),
+        }
+        .to_owned();
+        self.status = Some(sentence.clone());
+        Ok(sentence)
+    }
+
+    /// Confirms removing one quote or stock row; its last row removes the overlay file too.
+    fn confirm_overlay_removal(&mut self, removal: OverlayRemoval, lang: Lang) -> Result<String, String> {
+        if self.read_only {
+            return Err(self.refuse_read_only(lang));
+        }
+        if self.is_dirty() {
+            let sentence = Message::CatalogueSaveRecordFirst.text(lang).to_owned();
+            self.status = Some(sentence.clone());
+            return Err(sentence);
+        }
+        let Some(catalogue) = self.catalogue.clone() else {
+            let sentence = Message::CatalogueEmpty.text(lang).to_owned();
+            self.status = Some(sentence.clone());
+            return Err(sentence);
+        };
+        let Some(existing) = catalogue.overlays().iter().find(|held| held.name() == removal.overlay).cloned() else {
+            self.overlay_remove = None;
+            let sentence = "the overlay is already gone".to_owned();
+            self.status = Some(sentence.clone());
+            return Err(sentence);
+        };
+        let package = self
+            .overlay_package(&removal.overlay)
+            .or_else(|| {
+                self.packages
+                    .iter()
+                    .find(|package| package.id == removal.item.package())
+                    .map(|package| package.folder.clone())
+            })
+            .ok_or_else(|| format!("no connected package carries the id {}", removal.item.serial()))?;
+        if !self.package_writable(&package) {
+            let sentence = self
+                .package_read_only_reason(&package, lang)
+                .unwrap_or_else(|| Message::CatalogueStarterReadOnly.text(lang).to_owned());
+            self.status = Some(sentence.clone());
+            return Err(sentence);
+        }
+        let mut writer = match FolderWriter::open(&self.root) {
+            Ok(writer) => writer,
+            Err(error) => {
+                let sentence = error.to_string();
+                self.status = Some(sentence.clone());
+                return Err(sentence);
+            }
+        };
+        let mut empty = false;
+        let result = match (removal.kind, existing) {
+            (OverlayEditKind::Quote, catalog::Overlay::Prices(prices)) => {
+                let rows: Vec<(ItemId, Money)> = prices.rows().filter(|(id, _)| *id != removal.item).collect();
+                if rows.is_empty() {
+                    empty = true;
+                    writer.remove_overlay(&package, &removal.overlay)
+                } else {
+                    match catalog::PriceOverlay::new(
+                        removal.overlay.clone(),
+                        prices.source().clone(),
+                        prices.date(),
+                        prices.currency().clone(),
+                        rows,
+                    ) {
+                        Ok(overlay) => writer.save_overlay(&package, &catalog::Overlay::Prices(overlay)).map(|_| ()),
+                        Err(error) => {
+                            let sentence = error.to_string();
+                            self.status = Some(sentence.clone());
+                            return Err(sentence);
+                        }
+                    }
+                }
+            }
+            (OverlayEditKind::Stock, catalog::Overlay::Stock(stock)) => {
+                let rows: Vec<(ItemId, u64)> = stock.rows().filter(|(id, _)| *id != removal.item).collect();
+                if rows.is_empty() {
+                    empty = true;
+                    writer.remove_overlay(&package, &removal.overlay)
+                } else {
+                    match catalog::StockOverlay::new(
+                        removal.overlay.clone(),
+                        stock.source().clone(),
+                        stock.date(),
+                        rows,
+                    ) {
+                        Ok(overlay) => writer.save_overlay(&package, &catalog::Overlay::Stock(overlay)).map(|_| ()),
+                        Err(error) => {
+                            let sentence = error.to_string();
+                            self.status = Some(sentence.clone());
+                            return Err(sentence);
+                        }
+                    }
+                }
+            }
+            _ => {
+                let sentence = "the overlay is not the kind the row named".to_owned();
+                self.status = Some(sentence.clone());
+                return Err(sentence);
+            }
+        };
+        if let Err(error) = result {
+            let sentence = error.to_string();
+            self.status = Some(sentence.clone());
+            return Err(sentence);
+        }
+        writer.close();
+        let _ = empty;
+        self.overlay_remove = None;
+        self.overlay_edit = None;
+        self.reload_now();
+        self.select_now(removal.item);
+        let sentence = match removal.kind {
+            OverlayEditKind::Quote => Message::CatalogueQuoteRemoved.text(lang),
+            OverlayEditKind::Stock => Message::CatalogueStockRemoved.text(lang),
+        }
+        .to_owned();
+        self.status = Some(sentence.clone());
+        Ok(sentence)
     }
 
     pub fn set_price_aging(&mut self, today: Option<catalog::Date>, max_age_days: Option<u32>) {
@@ -1380,7 +2052,11 @@ impl CatalogueEditor {
             self.new_item(lang);
         }
         if ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-            if let Some(id) = ui.ctx().memory(|memory| memory.focused()) {
+            if self.overlay_edit.take().is_some() {
+                // Escape closes the inline quote/stock form without a write.
+            } else if self.overlay_remove.take().is_some() {
+                // Escape cancels the inline removal confirmation.
+            } else if let Some(id) = ui.ctx().memory(|memory| memory.focused()) {
                 ui.ctx().memory_mut(|memory| memory.surrender_focus(id));
             } else if self.set_confirm {
                 self.set_confirm = false;
@@ -1463,8 +2139,25 @@ impl CatalogueEditor {
 
     /// The document row, the action row, and the inline confirmations the window asks for.
     fn toolbar(&mut self, ui: &mut Ui, lang: Lang) {
-        let writable = !self.read_only;
-        let reason = Message::CatalogueStarterReadOnly.text(lang).to_owned();
+        let writable = self.writable_new_package().is_some();
+        let reason = self.no_writable_reason(lang);
+        let save_writable = if self.read_only {
+            false
+        } else if let Some(package) =
+            self.draft.as_ref().and_then(|draft| self.packages.iter().find(|package| package.id == draft.id.package()))
+        {
+            !package.read_only
+        } else {
+            writable
+        };
+        let save_reason = self
+            .draft
+            .as_ref()
+            .and_then(|draft| {
+                self.packages.iter().find(|package| package.id == draft.id.package() && package.read_only)
+            })
+            .map(|package| Message::CataloguePackageReadOnly.with(lang, [package.folder.clone()]))
+            .unwrap_or_else(|| reason.clone());
         ui.horizontal(|ui| {
             ui.strong(Message::CatalogueTitle.text(lang));
             ui.separator();
@@ -1483,24 +2176,27 @@ impl CatalogueEditor {
             }
         });
         ui.horizontal(|ui| {
-            if !self.packages.is_empty() {
+            let writable_packages: Vec<(usize, String)> = self
+                .packages
+                .iter()
+                .enumerate()
+                .filter(|(_, package)| !package.read_only)
+                .map(|(index, package)| (index, package.label.clone()))
+                .collect();
+            if !writable_packages.is_empty() {
                 ui.small(Message::CataloguePackage.text(lang));
-                egui::ComboBox::from_id_salt("catalogue-package")
-                    .selected_text(
-                        self.packages.get(self.new_package).map_or_else(String::new, |package| package.label.clone()),
-                    )
-                    .show_ui(ui, |ui| {
-                        for index in 0..self.packages.len() {
-                            let label = self.packages.get(index).map_or_else(String::new, |p| p.label.clone());
-                            ui.selectable_value(&mut self.new_package, index, label);
-                        }
-                    });
+                let selected = self.writable_new_package().map_or_else(String::new, |package| package.label.clone());
+                egui::ComboBox::from_id_salt("catalogue-package").selected_text(selected).show_ui(ui, |ui| {
+                    for (index, label) in &writable_packages {
+                        ui.selectable_value(&mut self.new_package, *index, label.as_str());
+                    }
+                });
                 ui.separator();
             }
             if action_button(ui, writable, Message::CatalogueNewItem.text(lang), &reason) {
                 self.new_item(lang);
             }
-            if action_button(ui, writable, Message::CatalogueSave.text(lang), &reason) {
+            if action_button(ui, save_writable, Message::CatalogueSave.text(lang), &save_reason) {
                 // The refusal is already the status line: the save writes its own sentence.
                 let _ = self.save_active(lang);
             }
@@ -1528,6 +2224,11 @@ impl CatalogueEditor {
         });
         if self.read_only {
             ui.small(&reason);
+        } else if let Some(draft) = self.draft.as_ref()
+            && let Some(package) =
+                self.packages.iter().find(|package| package.id == draft.id.package() && package.read_only)
+        {
+            ui.small(Message::CataloguePackageReadOnly.with(lang, [package.folder.clone()]));
         }
         if self.set_confirm {
             ui.separator();
@@ -1732,13 +2433,19 @@ impl CatalogueEditor {
             && let Some(folder) = catalogue.folders().get(code)
         {
             let folder_label = folder.label().to_owned();
-            let writable = !self.read_only;
-            let reason = Message::CatalogueStarterReadOnly.text(lang).to_owned();
+            let reason = self
+                .folder_package(code)
+                .and_then(|package| self.package_read_only_reason(&package.folder, lang))
+                .or_else(|| {
+                    (self.read_only || self.folder_package(code).is_none()).then(|| self.no_writable_reason(lang))
+                })
+                .unwrap_or_default();
+            let writable = reason.is_empty();
             ui.separator();
             ui.small(&folder_label);
             ui.horizontal_wrapped(|ui| {
                 if action_button(ui, writable, Message::CatalogueNewSubfolder.text(lang), &reason) {
-                    self.open_new_subfolder(code);
+                    self.open_new_subfolder(code, lang);
                 }
                 if action_button(ui, writable, Message::CatalogueEditFolder.text(lang), &reason) {
                     self.open_registry_row(RegistryRow::Folder(code.get()));
@@ -1811,7 +2518,7 @@ impl CatalogueEditor {
     }
 
     /// Opens a new subfolder draft under `parent` in the package that declares it.
-    fn open_new_subfolder(&mut self, parent: FolderCode) {
+    fn open_new_subfolder(&mut self, parent: FolderCode, lang: Lang) {
         let Some(package) = self
             .packages
             .iter()
@@ -1820,15 +2527,16 @@ impl CatalogueEditor {
         else {
             return;
         };
+        if let Some(reason) = self.package_read_only_reason(&package.folder, lang) {
+            self.status = Some(reason);
+            return;
+        }
         let next = package.registry.folders.iter().map(|folder| folder.code).max().unwrap_or(0).saturating_add(1);
-        let fields = RegistryFields::Folder {
-            code: next.to_string(),
-            slug: String::new(),
-            label: String::new(),
-            parent: parent.get().to_string(),
-        };
+        let fields =
+            RegistryFields::Folder { code: next, slug: String::new(), label: String::new(), parent: Some(parent) };
         self.registry_edit = Some(RegistryEdit { package: package.folder, row: None, fields });
         self.rule = None;
+        self.registry_errors.clear();
         self.status = None;
     }
 
@@ -2386,16 +3094,20 @@ impl CatalogueEditor {
         else {
             return;
         };
-        let fields = registry_fields(&package.registry, &row);
+        let Some(catalogue) = self.catalogue.as_deref().cloned() else {
+            return;
+        };
+        let fields = registry_fields(&package.registry, &row, &catalogue);
         self.registry_edit = Some(RegistryEdit { package: package.folder, row: Some(row), fields });
+        self.registry_errors.clear();
+        self.registry_scroll_error = false;
         self.rule = None;
         self.status = None;
     }
 
     /// Opens a blank editor for a new registry row in the package the toolbar names.
     fn new_registry_row(&mut self, fields: RegistryFields) {
-        let Some(package) = self.packages.get(self.new_package.min(self.packages.len().saturating_sub(1))).cloned()
-        else {
+        let Some(package) = self.writable_new_package().cloned() else {
             return;
         };
         let next = |codes: Vec<u16>| codes.into_iter().max().unwrap_or(0).saturating_add(1);
@@ -2422,6 +3134,8 @@ impl CatalogueEditor {
             }
         };
         self.registry_edit = Some(RegistryEdit { package: package.folder, row: None, fields: filled });
+        self.registry_errors.clear();
+        self.registry_scroll_error = false;
         self.rule = None;
         self.status = None;
     }
@@ -2440,139 +3154,345 @@ impl CatalogueEditor {
         let Some(mut edit) = self.registry_edit.take() else {
             return;
         };
-        ui.small(format!("{}: {}", Message::CataloguePackage.text(lang), edit.package));
-        ui.add_enabled_ui(!self.read_only, |ui| match &mut edit.fields {
+        let Some(catalogue) = self.catalogue.clone() else {
+            self.registry_edit = Some(edit);
+            ui.small(Message::CatalogueEmpty.text(lang));
+            return;
+        };
+        let catalogue = catalogue.as_ref();
+        let errors = std::mem::take(&mut self.registry_errors);
+        let mut scroll = self.registry_scroll_error;
+        self.registry_scroll_error = false;
+        let writable = self.package_read_only_reason(&edit.package, lang);
+        let reason = writable.clone().unwrap_or_default();
+        ui.horizontal(|ui| {
+            ui.small(format!("{}: {}", Message::CataloguePackage.text(lang), edit.package));
+            if writable.is_some() {
+                ui.small(format!("({})", Message::CatalogueReadOnly.text(lang)));
+            }
+        });
+        ui.add_enabled_ui(writable.is_none(), |ui| match &mut edit.fields {
             RegistryFields::Kind { code, slug, label, accepts, required, sets, traits } => {
-                ui.horizontal(|ui| {
-                    ui.small(Message::CatalogueCode.text(lang));
-                    ui.add(TextEdit::singleline(code).desired_width(50.0));
-                    ui.small(Message::CatalogueSlug.text(lang));
-                    ui.add(TextEdit::singleline(slug).desired_width(120.0));
+                registry_identity_fields(ui, lang, slug, label, &errors, &mut scroll);
+                ui.add_space(6.0);
+                ui.strong(Message::CatalogueProperties.text(lang));
+                let mut remove_field = None;
+                for property in accepts.iter() {
+                    let Some(row) = catalogue.properties().get(*property) else {
+                        ui.horizontal(|ui| {
+                            ui.label(Message::CatalogueUnknownField.with(lang, [property.get()]));
+                            if ui.small_button("×").on_hover_text(Message::CatalogueRemove.text(lang)).clicked() {
+                                remove_field = Some(*property);
+                            }
+                        });
+                        continue;
+                    };
+                    let name = property_label(row.slug().as_str(), row.label(), lang);
+                    let hint = type_name(row.ty(), lang, number_unit(catalogue, row.ty()));
+                    let mut is_required = required.contains(property);
+                    ui.horizontal(|ui| {
+                        if ui.checkbox(&mut is_required, Message::CatalogueRequired.text(lang)).changed() {
+                            if is_required {
+                                required.insert(*property);
+                            } else {
+                                required.remove(property);
+                            }
+                        }
+                        ui.label(name.as_str());
+                        ui.small(hint.as_str());
+                        if ui.small_button("×").on_hover_text(Message::CatalogueRemove.text(lang)).clicked() {
+                            remove_field = Some(*property);
+                        }
+                    });
+                }
+                if let Some(property) = remove_field {
+                    accepts.retain(|code| *code != property);
+                    required.remove(&property);
+                }
+                let candidates: Vec<(PropertyCode, String)> = catalogue
+                    .properties()
+                    .iter()
+                    .filter(|row| !accepts.contains(&row.code()))
+                    .map(|row| (row.code(), property_label(row.slug().as_str(), row.label(), lang)))
+                    .collect();
+                if candidates.is_empty() {
+                    ui.small(Message::CatalogueAllFieldsAdded.text(lang));
+                } else {
+                    let mut chosen = None;
+                    egui::ComboBox::from_id_salt("catalogue-registry-kind-add-field")
+                        .selected_text(Message::CatalogueAddFieldOption.text(lang))
+                        .show_ui(ui, |ui| {
+                            for (code, name) in &candidates {
+                                if ui.selectable_label(false, name.as_str()).clicked() {
+                                    chosen = Some(*code);
+                                }
+                            }
+                        });
+                    if let Some(code) = chosen {
+                        accepts.push(code);
+                    }
+                }
+                card_error(ui, errors.get(&RegistryErrorField::Fields), &mut scroll, None);
+                ui.add_space(6.0);
+                ui.strong(Message::CatalogueSets.text(lang));
+                let mut remove_set = None;
+                ui.horizontal_wrapped(|ui| {
+                    for slug in sets.iter() {
+                        let name = catalogue
+                            .sets()
+                            .by_slug(slug.as_str())
+                            .map_or_else(|| slug.clone(), |set| set.label().to_owned());
+                        if ui
+                            .small_button(format!("{name}  ×"))
+                            .on_hover_text(Message::CatalogueRemove.text(lang))
+                            .clicked()
+                        {
+                            remove_set = Some(slug.clone());
+                        }
+                    }
                 });
-                ui.horizontal(|ui| {
-                    ui.small(Message::CatalogueLabel.text(lang));
-                    ui.add(TextEdit::singleline(label).desired_width(200.0));
+                if let Some(slug) = remove_set {
+                    sets.retain(|entry| entry != &slug);
+                }
+                let group_candidates: Vec<(String, String)> = catalogue
+                    .sets()
+                    .iter()
+                    .filter(|set| !sets.iter().any(|slug| slug == set.slug().as_str()))
+                    .map(|set| {
+                        let fields = Message::counted(
+                            set.entries().len(),
+                            Message::CatalogueFieldOne,
+                            Message::CatalogueFieldFew,
+                            Message::CatalogueFieldMany,
+                        );
+                        (set.slug().as_str().to_owned(), format!("{} · {}", set.label(), fields.text(lang)))
+                    })
+                    .collect();
+                if group_candidates.is_empty() {
+                    ui.small(Message::CatalogueAllGroupsAdded.text(lang));
+                } else {
+                    let mut chosen = None;
+                    egui::ComboBox::from_id_salt("catalogue-registry-kind-add-set")
+                        .selected_text(Message::CatalogueAddGroupOption.text(lang))
+                        .show_ui(ui, |ui| {
+                            for (slug, name) in &group_candidates {
+                                if ui.selectable_label(false, name.as_str()).clicked() {
+                                    chosen = Some(slug.clone());
+                                }
+                            }
+                        });
+                    if let Some(slug) = chosen {
+                        sets.push(slug);
+                    }
+                }
+                ui.small(Message::CatalogueFieldGroupHint.text(lang));
+                card_error(ui, errors.get(&RegistryErrorField::Groups), &mut scroll, None);
+                let mut from_groups = Vec::new();
+                for slug in sets.iter() {
+                    let Some(set) = catalogue.sets().by_slug(slug.as_str()) else { continue };
+                    for entry in set.entries() {
+                        if let Some(row) = catalogue.properties().get(entry.property()) {
+                            let name = property_label(row.slug().as_str(), row.label(), lang);
+                            if !from_groups.contains(&name) {
+                                from_groups.push(name);
+                            }
+                        }
+                    }
+                }
+                if !from_groups.is_empty() {
+                    ui.small(Message::CatalogueFromGroups.with(lang, [from_groups.join(", ")]));
+                }
+                ui.add_space(6.0);
+                ui.strong(Message::CatalogueTraits.text(lang));
+                ui.horizontal_wrapped(|ui| {
+                    for trait_name in catalog::Trait::ALL {
+                        let selected = traits.contains(&trait_name);
+                        let label = trait_label(trait_name, lang);
+                        if ui.selectable_label(selected, label.as_str()).on_hover_text(label.as_str()).clicked() {
+                            if selected {
+                                traits.remove(&trait_name);
+                            } else {
+                                if is_price_trait(trait_name) {
+                                    for price in PRICE_TRAITS {
+                                        traits.remove(&price);
+                                    }
+                                }
+                                traits.insert(trait_name);
+                            }
+                        }
+                    }
                 });
-                ui.horizontal(|ui| {
-                    ui.small(Message::CatalogueProperties.text(lang));
-                    ui.add(TextEdit::singleline(accepts).desired_width(140.0));
-                });
-                ui.horizontal(|ui| {
-                    ui.small(Message::CatalogueRequired.text(lang));
-                    ui.add(TextEdit::singleline(required).desired_width(140.0));
-                });
-                ui.horizontal(|ui| {
-                    ui.small(Message::CatalogueSets.text(lang));
-                    ui.add(TextEdit::singleline(sets).desired_width(200.0));
-                });
-                ui.horizontal(|ui| {
-                    ui.small(Message::CatalogueTraits.text(lang));
-                    ui.add(TextEdit::singleline(traits).desired_width(240.0));
-                });
+                card_error(ui, errors.get(&RegistryErrorField::Traits), &mut scroll, None);
+                registry_number_summary(ui, lang, *code);
             }
             RegistryFields::Set { code, slug, label, entries } => {
-                ui.horizontal(|ui| {
-                    ui.small(Message::CatalogueCode.text(lang));
-                    ui.add(TextEdit::singleline(code).desired_width(50.0));
-                    ui.small(Message::CatalogueSlug.text(lang));
-                    ui.add(TextEdit::singleline(slug).desired_width(120.0));
-                });
-                ui.horizontal(|ui| {
-                    ui.small(Message::CatalogueLabel.text(lang));
-                    ui.add(TextEdit::singleline(label).desired_width(200.0));
-                });
-                ui.horizontal(|ui| {
-                    ui.small(Message::CatalogueEntries.text(lang));
-                    ui.add(TextEdit::singleline(entries).desired_width(240.0));
-                });
-            }
-            RegistryFields::Property { code, slug, label, ty, params } => {
-                ui.horizontal(|ui| {
-                    ui.small(Message::CatalogueCode.text(lang));
-                    ui.add(TextEdit::singleline(code).desired_width(50.0));
-                    ui.small(Message::CatalogueSlug.text(lang));
-                    ui.add(TextEdit::singleline(slug).desired_width(120.0));
-                });
-                ui.horizontal(|ui| {
-                    ui.small(Message::CatalogueLabel.text(lang));
-                    ui.add(TextEdit::singleline(label).desired_width(200.0));
-                });
-                ui.horizontal(|ui| {
-                    ui.small(Message::CatalogueType.text(lang));
-                    egui::ComboBox::from_id_salt("catalogue-registry-property-type").selected_text(ty.clone()).show_ui(
-                        ui,
-                        |ui| {
-                            for name in [
-                                "length", "number", "count", "text", "enum", "bool", "money", "ref", "date", "color",
-                                "asset",
-                            ] {
-                                ui.selectable_value(ty, name.to_owned(), name);
+                registry_identity_fields(ui, lang, slug, label, &errors, &mut scroll);
+                ui.add_space(6.0);
+                ui.strong(Message::CatalogueEntries.text(lang));
+                let mut remove = None;
+                for (index, entry) in entries.iter_mut().enumerate() {
+                    let Some(property) = catalogue.properties().get(entry.property) else {
+                        ui.horizontal(|ui| {
+                            ui.label(Message::CatalogueUnknownField.with(lang, [entry.property.get()]));
+                            if ui.small_button("×").on_hover_text(Message::CatalogueRemove.text(lang)).clicked() {
+                                remove = Some(index);
                             }
-                        },
-                    );
-                });
-                ui.horizontal(|ui| {
-                    ui.small(Message::CatalogueParams.text(lang));
-                    ui.add(TextEdit::singleline(params).desired_width(200.0));
-                });
-            }
-            RegistryFields::Unit { code, slug, label, quantity, scale, decimals } => {
-                ui.horizontal(|ui| {
-                    ui.small(Message::CatalogueCode.text(lang));
-                    ui.add(TextEdit::singleline(code).desired_width(50.0));
-                    ui.small(Message::CatalogueSlug.text(lang));
-                    ui.add(TextEdit::singleline(slug).desired_width(120.0));
-                });
-                ui.horizontal(|ui| {
-                    ui.small(Message::CatalogueLabel.text(lang));
-                    ui.add(TextEdit::singleline(label).desired_width(200.0));
-                });
-                ui.horizontal(|ui| {
-                    ui.small(Message::CatalogueQuantity.text(lang));
-                    egui::ComboBox::from_id_salt("catalogue-registry-unit-quantity")
-                        .selected_text(quantity.clone())
+                        });
+                        continue;
+                    };
+                    let name = property_label(property.slug().as_str(), property.label(), lang);
+                    let hint = type_name(property.ty(), lang, number_unit(catalogue, property.ty()));
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut entry.required, Message::CatalogueRequired.text(lang));
+                        ui.label(name.as_str());
+                        ui.small(hint.as_str());
+                        if ui.small_button("×").on_hover_text(Message::CatalogueRemove.text(lang)).clicked() {
+                            remove = Some(index);
+                        }
+                    });
+                    set_default_editor(ui, lang, property.ty(), &mut entry.default);
+                    card_error(ui, errors.get(&RegistryErrorField::Default(entry.property)), &mut scroll, None);
+                }
+                if let Some(index) = remove {
+                    entries.remove(index);
+                }
+                let candidates: Vec<(PropertyCode, String)> = catalogue
+                    .properties()
+                    .iter()
+                    .filter(|row| !entries.iter().any(|entry| entry.property == row.code()))
+                    .map(|row| (row.code(), property_label(row.slug().as_str(), row.label(), lang)))
+                    .collect();
+                if candidates.is_empty() {
+                    ui.small(Message::CatalogueAllFieldsAdded.text(lang));
+                } else {
+                    let mut chosen = None;
+                    egui::ComboBox::from_id_salt("catalogue-registry-set-add-field")
+                        .selected_text(Message::CatalogueAddFieldOption.text(lang))
                         .show_ui(ui, |ui| {
-                            for row in catalog::Quantity::ALL {
-                                ui.selectable_value(quantity, row.slug().to_owned(), row.slug());
+                            for (code, name) in &candidates {
+                                if ui.selectable_label(false, name.as_str()).clicked() {
+                                    chosen = Some(*code);
+                                }
+                            }
+                        });
+                    if let Some(property) = chosen {
+                        entries.push(SetEntryDraft { property, required: false, default: DefaultDraft::None });
+                    }
+                }
+                card_error(ui, errors.get(&RegistryErrorField::Entries), &mut scroll, None);
+                registry_number_summary(ui, lang, *code);
+            }
+            RegistryFields::Property { code, slug, label, ty, list } => {
+                registry_identity_fields(ui, lang, slug, label, &errors, &mut scroll);
+                ui.add_space(6.0);
+                let current = FieldTypeChoice::of(ty);
+                let mut chosen = current;
+                ui.horizontal(|ui| {
+                    ui.add_sized(
+                        [REGISTRY_LABEL_WIDTH, 20.0],
+                        egui::Label::new(egui::RichText::new(Message::CatalogueType.text(lang)).small()).truncate(),
+                    )
+                    .on_hover_text(Message::CatalogueType.text(lang));
+                    egui::ComboBox::from_id_salt("catalogue-registry-property-type")
+                        .selected_text(current.label().text(lang))
+                        .show_ui(ui, |ui| {
+                            for option in FieldTypeChoice::ALL {
+                                ui.selectable_value(&mut chosen, option, option.label().text(lang));
                             }
                         });
                 });
+                if chosen != current {
+                    *ty = chosen.draft();
+                }
+                field_type_editor(ui, lang, catalogue, ty, errors.get(&RegistryErrorField::FieldType), &mut scroll);
+                ui.add_space(4.0);
+                ui.checkbox(list, Message::CatalogueListOfValues.text(lang));
+                registry_number_summary(ui, lang, *code);
+            }
+            RegistryFields::Unit { code, slug, label, quantity, scale, decimals } => {
+                registry_identity_fields(ui, lang, slug, label, &errors, &mut scroll);
+                ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    ui.small(Message::CatalogueScale.text(lang));
-                    ui.add(TextEdit::singleline(scale).desired_width(70.0));
-                    ui.small(Message::CatalogueDecimals.text(lang));
-                    ui.add(TextEdit::singleline(decimals).desired_width(40.0));
+                    ui.add_sized(
+                        [REGISTRY_LABEL_WIDTH, 20.0],
+                        egui::Label::new(egui::RichText::new(Message::CatalogueQuantity.text(lang)).small()).truncate(),
+                    )
+                    .on_hover_text(Message::CatalogueQuantity.text(lang));
+                    let mut chosen = *quantity;
+                    egui::ComboBox::from_id_salt("catalogue-registry-unit-quantity")
+                        .selected_text(quantity_label(*quantity, lang))
+                        .show_ui(ui, |ui| {
+                            for option in catalog::Quantity::ALL {
+                                ui.selectable_value(&mut chosen, option, quantity_label(option, lang));
+                            }
+                        });
+                    *quantity = chosen;
                 });
+                registry_scrub_field(
+                    ui,
+                    lang,
+                    Message::CatalogueScale,
+                    scale,
+                    0,
+                    "",
+                    80.0,
+                    errors.get(&RegistryErrorField::Scale),
+                    &mut scroll,
+                );
+                registry_scrub_field(
+                    ui,
+                    lang,
+                    Message::CatalogueDecimals,
+                    decimals,
+                    0,
+                    "",
+                    50.0,
+                    errors.get(&RegistryErrorField::Decimals),
+                    &mut scroll,
+                );
+                registry_number_summary(ui, lang, *code);
             }
             RegistryFields::Folder { code, slug, label, parent } => {
+                registry_identity_fields(ui, lang, slug, label, &errors, &mut scroll);
+                ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    ui.small(Message::CatalogueCode.text(lang));
-                    ui.add(TextEdit::singleline(code).desired_width(50.0));
-                    ui.small(Message::CatalogueSlug.text(lang));
-                    ui.add(TextEdit::singleline(slug).desired_width(120.0));
+                    ui.add_sized(
+                        [REGISTRY_LABEL_WIDTH, 20.0],
+                        egui::Label::new(egui::RichText::new(Message::CatalogueParent.text(lang)).small()).truncate(),
+                    )
+                    .on_hover_text(Message::CatalogueParent.text(lang));
+                    let selected = parent
+                        .and_then(|code| catalogue.folders().get(code))
+                        .map_or_else(|| Message::CatalogueTopLevel.text(lang).to_owned(), |row| row.label().to_owned());
+                    let mut chosen = *parent;
+                    egui::ComboBox::from_id_salt("catalogue-registry-folder-parent").selected_text(selected).show_ui(
+                        ui,
+                        |ui| {
+                            ui.selectable_value(&mut chosen, None, Message::CatalogueTopLevel.text(lang));
+                            for (code, name) in folder_parent_choices(catalogue, *code) {
+                                ui.selectable_value(&mut chosen, Some(code), name);
+                            }
+                        },
+                    );
+                    *parent = chosen;
                 });
-                ui.horizontal(|ui| {
-                    ui.small(Message::CatalogueLabel.text(lang));
-                    ui.add(TextEdit::singleline(label).desired_width(200.0));
-                });
-                ui.horizontal(|ui| {
-                    ui.small(Message::CatalogueParent.text(lang));
-                    ui.add(TextEdit::singleline(parent).desired_width(70.0));
-                });
+                card_error(ui, errors.get(&RegistryErrorField::Parent), &mut scroll, None);
+                registry_number_summary(ui, lang, *code);
             }
         });
         ui.separator();
         let mut save = false;
-        let reason = Message::CatalogueStarterReadOnly.text(lang).to_owned();
         ui.horizontal(|ui| {
-            if action_button(ui, !self.read_only, Message::CatalogueSaveRegistry.text(lang), &reason) {
+            if action_button(ui, writable.is_none(), Message::CatalogueSaveRegistry.text(lang), &reason) {
                 save = true;
             }
         });
-        if self.read_only {
-            ui.small(reason);
+        if let Some(reason) = writable.as_ref() {
+            ui.small(reason.as_str());
         }
         self.registry_edit = Some(edit);
+        self.registry_errors = errors;
+        self.registry_scroll_error = scroll;
         if save {
             let _ = self.save_registry_edit(lang);
         }
@@ -2619,7 +3539,15 @@ impl CatalogueEditor {
             return Err(sentence);
         }
         let mut registry = package.registry.clone();
-        if let Err(sentence) = apply_registry_edit(&mut registry, &edit, &catalogue) {
+        let problems = validate_registry_edit(&registry, &edit, &catalogue, lang);
+        if let Some((_, first)) = problems.first() {
+            let sentence = first.clone();
+            self.registry_errors = problems.into_iter().collect();
+            self.registry_scroll_error = true;
+            self.status = Some(sentence.clone());
+            return Err(sentence);
+        }
+        if let Err(sentence) = apply_registry_edit(&mut registry, &edit, &catalogue, lang) {
             self.status = Some(sentence.clone());
             return Err(sentence);
         }
@@ -2639,6 +3567,8 @@ impl CatalogueEditor {
         writer.close();
         self.reload_now();
         self.registry_edit = None;
+        self.registry_errors.clear();
+        self.registry_scroll_error = false;
         let sentence = Message::CatalogueRegistrySaved.text(lang).to_owned();
         self.status = Some(sentence);
         Ok(())
@@ -2678,8 +3608,9 @@ impl CatalogueEditor {
 
     /// The directory: every row the connected packages declare, searchable by name or slug.
     fn directory(&mut self, ui: &mut Ui, lang: Lang, catalogue: &Catalogue) {
-        let writable = !self.read_only;
-        let reason = Message::CatalogueStarterReadOnly.text(lang).to_owned();
+        let writable_reason =
+            if self.writable_new_package().is_some() { String::new() } else { self.no_writable_reason(lang) };
+        let writable = self.writable_new_package().is_some();
         let response = ui.add(
             TextEdit::singleline(&mut self.registry_filter)
                 .id(egui::Id::unique("catalogue-registry-search"))
@@ -2732,11 +3663,21 @@ impl CatalogueEditor {
             ui.small(Message::CatalogueRegistryNothingMatched.text(lang));
             return;
         }
-        if !writable {
-            ui.small(&reason);
+        if self.read_only {
+            ui.small(Message::CatalogueStarterReadOnly.text(lang));
+            ui.separator();
+        } else if !writable {
+            ui.small(&writable_reason);
             ui.separator();
         }
-        if !kinds.is_empty() || needle.is_empty() {
+        let searching = !needle.is_empty();
+        let show_kinds = !kinds.is_empty() || needle.is_empty();
+        let show_fields = !properties.is_empty() || needle.is_empty();
+        if show_kinds || show_fields {
+            ui.add_space(6.0);
+            ui.strong(Message::CatalogueRegistryMain.text(lang));
+        }
+        if show_kinds {
             registry_section(ui, Message::CatalogueKinds, lang, kinds.len());
             if catalogue.kinds().is_empty() {
                 ui.small(Message::CatalogueNoRegistry.text(lang));
@@ -2747,50 +3688,35 @@ impl CatalogueEditor {
                     .registry_edit
                     .as_ref()
                     .is_some_and(|edit| edit.row == Some(RegistryRow::Kind(kind.code().get())));
-                let text = format!("{name}  ({})", kind.slug());
-                let label =
-                    egui::Label::new(if open { egui::RichText::new(text).strong() } else { egui::RichText::new(text) })
-                        .truncate()
-                        .sense(egui::Sense::click_and_drag());
-                if ui.add(label).clicked() {
+                let label = egui::Label::new(if open {
+                    egui::RichText::new(&name).strong()
+                } else {
+                    egui::RichText::new(&name)
+                })
+                .truncate()
+                .sense(egui::Sense::click_and_drag());
+                if ui.add(label).on_hover_text(kind.slug().as_str()).clicked() {
                     self.open_registry_row(RegistryRow::Kind(kind.code().get()));
                 }
-                ui.small(format!(
-                    "{} {} · {} {}",
+                let fields = Message::counted(
                     kind.accepts().len(),
-                    Message::CatalogueProperties.text(lang),
+                    Message::CatalogueFieldOne,
+                    Message::CatalogueFieldFew,
+                    Message::CatalogueFieldMany,
+                );
+                let groups = Message::counted(
                     kind.sets().len(),
-                    Message::CatalogueSets.text(lang)
-                ));
+                    Message::CatalogueGroupOne,
+                    Message::CatalogueGroupFew,
+                    Message::CatalogueGroupMany,
+                );
+                ui.small(format!("{} · {}", fields.text(lang), groups.text(lang)));
             }
-            if action_button(ui, writable, Message::CatalogueNewKind.text(lang), &reason) {
+            if action_button(ui, writable, Message::CatalogueNewKind.text(lang), &writable_reason) {
                 self.new_registry_row(RegistryFields::kind(0));
             }
         }
-
-        if !sets.is_empty() || needle.is_empty() {
-            registry_section(ui, Message::CatalogueSets, lang, sets.len());
-            for set in &sets {
-                let open = self
-                    .registry_edit
-                    .as_ref()
-                    .is_some_and(|edit| edit.row == Some(RegistryRow::Set(set.code().get())));
-                let text = format!("{}  ({})", set.label(), set.slug());
-                let label =
-                    egui::Label::new(if open { egui::RichText::new(text).strong() } else { egui::RichText::new(text) })
-                        .truncate()
-                        .sense(egui::Sense::click_and_drag());
-                if ui.add(label).clicked() {
-                    self.open_registry_row(RegistryRow::Set(set.code().get()));
-                }
-                ui.small(format!("{} {}", set.entries().len(), Message::CatalogueProperties.text(lang)));
-            }
-            if action_button(ui, writable, Message::CatalogueNewSet.text(lang), &reason) {
-                self.new_registry_row(RegistryFields::set(0));
-            }
-        }
-
-        if !properties.is_empty() || needle.is_empty() {
+        if show_fields {
             registry_section(ui, Message::CatalogueProperties, lang, properties.len());
             for row in &properties {
                 let name = property_label(row.slug().as_str(), row.label(), lang);
@@ -2798,85 +3724,162 @@ impl CatalogueEditor {
                     .registry_edit
                     .as_ref()
                     .is_some_and(|edit| edit.row == Some(RegistryRow::Property(row.code().get())));
-                let text = format!("{name}  ({})", row.slug());
-                let label =
-                    egui::Label::new(if open { egui::RichText::new(text).strong() } else { egui::RichText::new(text) })
-                        .truncate()
-                        .sense(egui::Sense::click_and_drag());
-                if ui.add(label).clicked() {
+                let label = egui::Label::new(if open {
+                    egui::RichText::new(&name).strong()
+                } else {
+                    egui::RichText::new(&name)
+                })
+                .truncate()
+                .sense(egui::Sense::click_and_drag());
+                if ui.add(label).on_hover_text(row.slug().as_str()).clicked() {
                     self.open_registry_row(RegistryRow::Property(row.code().get()));
                 }
                 ui.small(type_name(row.ty(), lang, number_unit(catalogue, row.ty())));
             }
-            if action_button(ui, writable, Message::CatalogueNewProperty.text(lang), &reason) {
+            if action_button(ui, writable, Message::CatalogueNewProperty.text(lang), &writable_reason) {
                 self.new_registry_row(RegistryFields::property(0));
             }
         }
 
-        if !units.is_empty() || needle.is_empty() {
-            registry_section(ui, Message::CatalogueUnits, lang, units.len());
-            for unit in &units {
-                let open = self
-                    .registry_edit
-                    .as_ref()
-                    .is_some_and(|edit| edit.row == Some(RegistryRow::Unit(unit.code().get())));
-                let text = format!("{}  ({})", unit.label(), unit.slug());
-                let label =
-                    egui::Label::new(if open { egui::RichText::new(text).strong() } else { egui::RichText::new(text) })
-                        .truncate()
-                        .sense(egui::Sense::click_and_drag());
-                if ui.add(label).clicked() {
-                    self.open_registry_row(RegistryRow::Unit(unit.code().get()));
-                }
-                ui.small(format!("×{}", unit.scale()));
-            }
-            if action_button(ui, writable, Message::CatalogueNewUnit.text(lang), &reason) {
-                self.new_registry_row(RegistryFields::unit(0));
+        let open_row_technical = matches!(
+            self.registry_edit.as_ref().and_then(|edit| edit.row.as_ref()),
+            Some(RegistryRow::Set(_) | RegistryRow::Unit(_) | RegistryRow::Folder(_))
+        );
+        let technical_forced =
+            open_row_technical || (searching && !(sets.is_empty() && units.is_empty() && folders.is_empty()));
+        let technical_open = self.registry_technical_open || technical_forced;
+        if technical_open || needle.is_empty() {
+            let header = egui::CollapsingHeader::new(Message::CatalogueRegistryTechnical.text(lang))
+                .id_salt("catalogue-registry-technical-group")
+                .default_open(false)
+                .open(Some(technical_open))
+                .show(ui, |ui| {
+                    if !sets.is_empty() || needle.is_empty() {
+                        registry_section(ui, Message::CatalogueSets, lang, sets.len());
+                        for set in &sets {
+                            let open = self
+                                .registry_edit
+                                .as_ref()
+                                .is_some_and(|edit| edit.row == Some(RegistryRow::Set(set.code().get())));
+                            let text = set.label();
+                            let label = egui::Label::new(if open {
+                                egui::RichText::new(text).strong()
+                            } else {
+                                egui::RichText::new(text)
+                            })
+                            .truncate()
+                            .sense(egui::Sense::click_and_drag());
+                            if ui.add(label).on_hover_text(set.slug().as_str()).clicked() {
+                                self.open_registry_row(RegistryRow::Set(set.code().get()));
+                            }
+                            let fields = Message::counted(
+                                set.entries().len(),
+                                Message::CatalogueFieldOne,
+                                Message::CatalogueFieldFew,
+                                Message::CatalogueFieldMany,
+                            );
+                            ui.small(fields.text(lang));
+                        }
+                        if action_button(ui, writable, Message::CatalogueNewSet.text(lang), &writable_reason) {
+                            self.new_registry_row(RegistryFields::set(0));
+                        }
+                    }
+                    if !units.is_empty() || needle.is_empty() {
+                        registry_section(ui, Message::CatalogueUnits, lang, units.len());
+                        for unit in &units {
+                            let open = self
+                                .registry_edit
+                                .as_ref()
+                                .is_some_and(|edit| edit.row == Some(RegistryRow::Unit(unit.code().get())));
+                            let text = unit.label();
+                            let label = egui::Label::new(if open {
+                                egui::RichText::new(text).strong()
+                            } else {
+                                egui::RichText::new(text)
+                            })
+                            .truncate()
+                            .sense(egui::Sense::click_and_drag());
+                            if ui.add(label).on_hover_text(unit.slug().as_str()).clicked() {
+                                self.open_registry_row(RegistryRow::Unit(unit.code().get()));
+                            }
+                            ui.small(format!("×{}", unit.scale()));
+                        }
+                        if action_button(ui, writable, Message::CatalogueNewUnit.text(lang), &writable_reason) {
+                            self.new_registry_row(RegistryFields::unit(0));
+                        }
+                    }
+                    if !folders.is_empty() || needle.is_empty() {
+                        registry_section(ui, Message::CatalogueFolders, lang, folders.len());
+                        for folder in &folders {
+                            let open = self
+                                .registry_edit
+                                .as_ref()
+                                .is_some_and(|edit| edit.row == Some(RegistryRow::Folder(folder.code().get())));
+                            let text = folder.label();
+                            let label = egui::Label::new(if open {
+                                egui::RichText::new(text).strong()
+                            } else {
+                                egui::RichText::new(text)
+                            })
+                            .truncate()
+                            .sense(egui::Sense::click_and_drag());
+                            if ui.add(label).on_hover_text(folder.slug().as_str()).clicked() {
+                                self.open_registry_row(RegistryRow::Folder(folder.code().get()));
+                            }
+                        }
+                        if action_button(ui, writable, Message::CatalogueNewFolder.text(lang), &writable_reason) {
+                            self.new_registry_row(RegistryFields::folder(0));
+                        }
+                    }
+                });
+            if header.header_response.clicked() && !technical_forced {
+                self.registry_technical_open = !self.registry_technical_open;
             }
         }
 
-        if !folders.is_empty() || needle.is_empty() {
-            registry_section(ui, Message::CatalogueFolders, lang, folders.len());
-            for folder in &folders {
-                let open = self
-                    .registry_edit
-                    .as_ref()
-                    .is_some_and(|edit| edit.row == Some(RegistryRow::Folder(folder.code().get())));
-                let text = format!("{}  ({})", folder.label(), folder.slug());
-                let label =
-                    egui::Label::new(if open { egui::RichText::new(text).strong() } else { egui::RichText::new(text) })
-                        .truncate()
-                        .sense(egui::Sense::click_and_drag());
-                if ui.add(label).clicked() {
-                    self.open_registry_row(RegistryRow::Folder(folder.code().get()));
-                }
-            }
-            if action_button(ui, writable, Message::CatalogueNewFolder.text(lang), &reason) {
-                self.new_registry_row(RegistryFields::folder(0));
-            }
-        }
-
-        if !rules.is_empty() || needle.is_empty() {
-            registry_section(ui, Message::CatalogueRules, lang, rules.len());
-            for table in &rules {
-                let open = self.rule.as_ref().is_some_and(|draft| draft.id == table.id().as_str());
-                let text = format!("{}  ({})", table.label(), table.id());
-                let label =
-                    egui::Label::new(if open { egui::RichText::new(text).strong() } else { egui::RichText::new(text) })
-                        .truncate()
-                        .sense(egui::Sense::click_and_drag());
-                if ui.add(label).clicked() {
-                    self.select_rule(table.id().as_str(), lang);
-                }
-                ui.small(format!(
-                    "{} · {} → {}",
-                    family_name(table.family(), lang),
-                    table.axes().iter().map(|axis| axis.key().to_string()).collect::<Vec<_>>().join(" × "),
-                    table.fields().iter().map(|field| field.key().to_string()).collect::<Vec<_>>().join(", ")
-                ));
-            }
-            if action_button(ui, writable, Message::CatalogueNewRule.text(lang), &reason) {
-                self.new_rule(lang);
+        let open_row_standards = self.rule.is_some();
+        let standards_forced = open_row_standards || (searching && !rules.is_empty());
+        let standards_open = self.registry_standards_open || standards_forced;
+        if standards_open || needle.is_empty() || !rules.is_empty() {
+            let header = egui::CollapsingHeader::new(Message::CatalogueRegistryStandards.text(lang))
+                .id_salt("catalogue-registry-standards-group")
+                .default_open(false)
+                .open(Some(standards_open))
+                .show(ui, |ui| {
+                    if !rules.is_empty() || needle.is_empty() {
+                        registry_section(ui, Message::CatalogueRules, lang, rules.len());
+                        for table in &rules {
+                            let open = self.rule.as_ref().is_some_and(|draft| draft.id == table.id().as_str());
+                            let text = table.label();
+                            let label = egui::Label::new(if open {
+                                egui::RichText::new(text).strong()
+                            } else {
+                                egui::RichText::new(text)
+                            })
+                            .truncate()
+                            .sense(egui::Sense::click_and_drag());
+                            if ui.add(label).on_hover_text(table.id().as_str()).clicked() {
+                                self.select_rule(table.id().as_str(), lang);
+                            }
+                            ui.small(format!(
+                                "{} · {} → {}",
+                                family_name(table.family(), lang),
+                                table.axes().iter().map(|axis| axis.key().to_string()).collect::<Vec<_>>().join(" × "),
+                                table
+                                    .fields()
+                                    .iter()
+                                    .map(|field| field.key().to_string())
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            ));
+                        }
+                        if action_button(ui, writable, Message::CatalogueNewRule.text(lang), &writable_reason) {
+                            self.new_rule(lang);
+                        }
+                    }
+                });
+            if header.header_response.clicked() && !standards_forced {
+                self.registry_standards_open = !self.registry_standards_open;
             }
         }
     }
@@ -2887,7 +3890,15 @@ impl CatalogueEditor {
             ui.small(Message::CataloguePickRule.text(lang));
             return;
         };
-        ui.add_enabled_ui(!self.read_only, |ui| {
+        let reason = self.package_read_only_reason(&draft.package, lang);
+        let writable = reason.is_none();
+        ui.horizontal(|ui| {
+            ui.small(format!("{}: {}", Message::CataloguePackage.text(lang), draft.package));
+            if !writable {
+                ui.small(format!("({})", Message::CatalogueReadOnly.text(lang)));
+            }
+        });
+        ui.add_enabled_ui(writable, |ui| {
             draft.head(ui, lang);
             ui.separator();
             draft.axes_ui(ui, lang);
@@ -2899,13 +3910,13 @@ impl CatalogueEditor {
         ui.separator();
         self.rule = Some(draft);
         let mut save = false;
-        let reason = Message::CatalogueStarterReadOnly.text(lang).to_owned();
+        let reason_text = reason.clone().unwrap_or_default();
         ui.horizontal(|ui| {
-            if action_button(ui, !self.read_only, Message::CatalogueSaveRule.text(lang), &reason) {
+            if action_button(ui, writable, Message::CatalogueSaveRule.text(lang), &reason_text) {
                 save = true;
             }
         });
-        if self.read_only {
+        if let Some(reason) = reason {
             ui.small(reason);
         }
         if save {
@@ -2936,10 +3947,15 @@ impl CatalogueEditor {
         let mut errors = std::mem::take(&mut self.field_errors);
         let mut scroll_error = self.scroll_to_error;
         self.scroll_to_error = false;
-        let writable = !self.read_only;
+        let card_reason = self
+            .packages
+            .iter()
+            .find(|package| package.id == draft.id.package() && package.read_only)
+            .map(|package| Message::CataloguePackageReadOnly.with(lang, [package.folder.clone()]))
+            .or_else(|| self.read_only.then(|| Message::CatalogueStarterReadOnly.text(lang).to_owned()));
+        let writable = card_reason.is_none();
         let materials = &self.materials;
         let aging = self.price_aging;
-        let preferred = self.preferred_source.as_deref();
         let packages = &self.packages;
         let root = &self.root;
         let kinds: Vec<(KindCode, String)> = catalogue
@@ -2948,6 +3964,11 @@ impl CatalogueEditor {
             .map(|kind| (kind.code(), kind_label(kind.slug().as_str(), kind.label(), lang)))
             .collect();
         let mut model_requested = false;
+        let mut preferred_choice = self.preferred_source.clone();
+        let mut preferred_changed = false;
+        let mut overlay_edit = self.overlay_edit.take();
+        let mut overlay_remove = self.overlay_remove.take();
+        let mut overlay_action: Option<OverlayAction> = None;
         ui.add_enabled_ui(writable, |ui| {
             let kind = catalogue.kinds().get(draft.kind);
             card_section(ui, Message::CatalogueSectionMain, lang);
@@ -3075,14 +4096,20 @@ impl CatalogueEditor {
                     }
                 }
 
-                // Price and purchase: one price row, then the read-only supplier and stock summary.
+                // Price and purchase: the record's own price, preferred source, and editable
+                // supplier quote and on-hand stock lists (O51).
                 let price_code = property_code_for_kind(catalogue, kind, "price");
                 let group_code = property_code_for_kind(catalogue, kind, "group");
+                let systems: Vec<(String, String)> = catalogue
+                    .systems()
+                    .iter()
+                    .map(|system| (system.id().as_str().to_owned(), system.label().to_owned()))
+                    .collect();
                 let existing_item = catalogue.item(draft.id);
-                let summary = existing_item
-                    .map(|item| supplier_stock_text(catalogue, item, preferred, aging, lang))
-                    .unwrap_or_default();
-                if price_code.is_some() || group_code.is_some() || !summary.is_empty() {
+                let has_overlays = existing_item.is_some_and(|item| {
+                    catalogue.quotes(item.id()).next().is_some() || catalogue.stocks(item.id()).next().is_some()
+                });
+                if price_code.is_some() || group_code.is_some() || !systems.is_empty() || has_overlays {
                     card_section(ui, Message::CatalogueSectionPrice, lang);
                     if let Some(code) = price_code {
                         let unit_label = kind.price_unit().map(|unit| price_unit_label(unit, lang));
@@ -3093,12 +4120,243 @@ impl CatalogueEditor {
                         let ctx = CardFieldCtx { catalogue, kind, lang, aging, price_unit: None };
                         draw_property_row(ui, &ctx, &mut draft, code, &mut errors, &mut scroll_error);
                     }
-                    if !summary.is_empty() {
+                    ui.horizontal(|ui| {
+                        card_label(ui, Message::CataloguePreferredSource.text(lang), false);
+                        let selected = match &preferred_choice {
+                            None => Message::CataloguePreferredNone.text(lang).to_owned(),
+                            Some(id) => systems.iter().find(|(system, _)| system == id).map_or_else(
+                                || Message::CataloguePreferredMissing.with(lang, [id]),
+                                |(_, label)| label.clone(),
+                            ),
+                        };
+                        egui::ComboBox::from_id_salt("catalogue-preferred-source").selected_text(selected).show_ui(
+                            ui,
+                            |ui| {
+                                if ui
+                                    .selectable_label(
+                                        preferred_choice.is_none(),
+                                        Message::CataloguePreferredNone.text(lang),
+                                    )
+                                    .clicked()
+                                    && preferred_choice.is_some()
+                                {
+                                    preferred_choice = None;
+                                    preferred_changed = true;
+                                }
+                                for (id, label) in &systems {
+                                    let active = preferred_choice.as_deref() == Some(id.as_str());
+                                    if ui.selectable_label(active, label.as_str()).clicked() && !active {
+                                        preferred_choice = Some(id.clone());
+                                        preferred_changed = true;
+                                    }
+                                }
+                            },
+                        );
+                    });
+                    wrapped_small(ui, Message::CataloguePreferredHint.text(lang));
+                    if let Some(item) = existing_item {
+                        let base_reason = if systems.is_empty() {
+                            Message::CatalogueNoSupplierSystems.text(lang).to_owned()
+                        } else if dirty {
+                            Message::CatalogueSaveRecordFirst.text(lang).to_owned()
+                        } else {
+                            String::new()
+                        };
+                        let ready = base_reason.is_empty();
+                        if !base_reason.is_empty() {
+                            wrapped_small(ui, &base_reason);
+                        }
+                        let preferred_for_rows = preferred_choice.clone();
+                        let rank = |source: &str| {
+                            if preferred_for_rows.as_deref() == Some(source) { 0u8 } else { 1u8 }
+                        };
+                        ui.add_space(4.0);
                         ui.horizontal(|ui| {
-                            card_label(ui, Message::CatalogueWhereToBuy.text(lang), false);
-                            let response = ui.add(egui::Label::new(egui::RichText::new(&summary).small()).truncate());
-                            let _ = response.on_hover_text(&summary);
+                            ui.strong(Message::CatalogueSupplierQuotes.text(lang));
+                            if action_button(ui, ready, Message::CatalogueAddQuote.text(lang), &base_reason) {
+                                overlay_edit = Some(quote_edit_form(catalogue, item, None, aging));
+                                overlay_remove = None;
+                            }
                         });
+                        let mut quotes: Vec<&catalog::Quote> = catalogue.quotes(item.id()).collect();
+                        quotes.sort_by_key(|quote| (rank(quote.source().as_str()), quote.source().as_str().to_owned()));
+                        if quotes.is_empty() {
+                            ui.small(Message::CatalogueNoQuotes.text(lang));
+                        }
+                        for quote in quotes {
+                            let source = quote.source().as_str();
+                            let amount = format!(
+                                "{} {}",
+                                quote.currency().format_money(quote.amount()),
+                                quote.currency().code()
+                            );
+                            let title = if preferred_for_rows.as_deref() == Some(source) {
+                                format!("{} · {} · {}", Message::CataloguePreferredBadge.text(lang), source, amount)
+                            } else {
+                                format!("{source} · {amount}")
+                            };
+                            ui.add(egui::Label::new(egui::RichText::new(&title).strong()).truncate())
+                                .on_hover_text(&title);
+                            ui.horizontal_wrapped(|ui| {
+                                let mut detail = date_text(quote.date());
+                                if let Some(freshness) = aging.freshness_of_date(quote.date()) {
+                                    detail.push_str(" · ");
+                                    detail.push_str(&freshness_text(freshness, lang));
+                                }
+                                ui.small(detail);
+                                if action_button(ui, ready, Message::CatalogueOverlayEdit.text(lang), &base_reason) {
+                                    overlay_edit = Some(quote_edit_form(catalogue, item, Some(quote), aging));
+                                    overlay_remove = None;
+                                }
+                                if action_button(ui, ready, Message::CatalogueRemove.text(lang), &base_reason) {
+                                    overlay_remove = Some(OverlayRemoval {
+                                        kind: OverlayEditKind::Quote,
+                                        item: item.id(),
+                                        overlay: quote.overlay().to_owned(),
+                                        source: source.to_owned(),
+                                    });
+                                }
+                            });
+                            let confirming = overlay_remove.as_ref().is_some_and(|removal| {
+                                removal.kind == OverlayEditKind::Quote
+                                    && removal.item == item.id()
+                                    && removal.overlay == quote.overlay()
+                                    && removal.source == source
+                            });
+                            if confirming {
+                                wrapped_small(
+                                    ui,
+                                    &Message::CatalogueConfirmRemoveQuote.with(lang, [source, item.name()]),
+                                );
+                                ui.horizontal(|ui| {
+                                    if ui.button(Message::CatalogueConfirm.text(lang)).clicked()
+                                        && let Some(removal) = overlay_remove.clone()
+                                    {
+                                        overlay_action = Some(OverlayAction::Remove(removal));
+                                    }
+                                    if ui.button(Message::Cancel.text(lang)).clicked() {
+                                        overlay_remove = None;
+                                    }
+                                });
+                            }
+                        }
+                        let quote_form_open = overlay_edit
+                            .as_ref()
+                            .is_some_and(|form| form.kind == OverlayEditKind::Quote && form.item == item.id());
+                        if quote_form_open {
+                            let mut decision = OverlayFormAction::None;
+                            let mut saved = None;
+                            if let Some(form) = overlay_edit.as_mut() {
+                                decision = show_overlay_form(ui, form, &systems, lang);
+                                if decision == OverlayFormAction::Save {
+                                    saved = Some(form.clone());
+                                }
+                            }
+                            match decision {
+                                OverlayFormAction::Save => {
+                                    if let Some(form) = saved {
+                                        overlay_action = Some(OverlayAction::Save(form));
+                                    }
+                                }
+                                OverlayFormAction::Cancel => overlay_edit = None,
+                                OverlayFormAction::None => {}
+                            }
+                        }
+
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            ui.strong(Message::CatalogueStockOnHand.text(lang));
+                            if action_button(ui, ready, Message::CatalogueAddStock.text(lang), &base_reason) {
+                                overlay_edit = Some(stock_edit_form(catalogue, item, None, aging));
+                                overlay_remove = None;
+                            }
+                        });
+                        let mut stocks: Vec<&catalog::OnHand> = catalogue.stocks(item.id()).collect();
+                        stocks.sort_by_key(|stock| (rank(stock.source().as_str()), stock.source().as_str().to_owned()));
+                        if stocks.is_empty() {
+                            ui.small(Message::CatalogueNoStock.text(lang));
+                        }
+                        for stock in stocks {
+                            let source = stock.source().as_str();
+                            let title = if preferred_for_rows.as_deref() == Some(source) {
+                                format!(
+                                    "{} · {} · {}",
+                                    Message::CataloguePreferredBadge.text(lang),
+                                    source,
+                                    stock.count()
+                                )
+                            } else {
+                                format!("{} · {}", source, stock.count())
+                            };
+                            ui.add(egui::Label::new(egui::RichText::new(&title).strong()).truncate())
+                                .on_hover_text(&title);
+                            ui.horizontal_wrapped(|ui| {
+                                let mut detail = date_text(stock.date());
+                                if let Some(freshness) = aging.freshness_of_date(stock.date()) {
+                                    detail.push_str(" · ");
+                                    detail.push_str(&freshness_text(freshness, lang));
+                                }
+                                ui.small(detail);
+                                if action_button(ui, ready, Message::CatalogueOverlayEdit.text(lang), &base_reason) {
+                                    overlay_edit = Some(stock_edit_form(catalogue, item, Some(stock), aging));
+                                    overlay_remove = None;
+                                }
+                                if action_button(ui, ready, Message::CatalogueRemove.text(lang), &base_reason) {
+                                    overlay_remove = Some(OverlayRemoval {
+                                        kind: OverlayEditKind::Stock,
+                                        item: item.id(),
+                                        overlay: stock.overlay().to_owned(),
+                                        source: source.to_owned(),
+                                    });
+                                }
+                            });
+                            let confirming = overlay_remove.as_ref().is_some_and(|removal| {
+                                removal.kind == OverlayEditKind::Stock
+                                    && removal.item == item.id()
+                                    && removal.overlay == stock.overlay()
+                                    && removal.source == source
+                            });
+                            if confirming {
+                                wrapped_small(
+                                    ui,
+                                    &Message::CatalogueConfirmRemoveStock.with(lang, [source, item.name()]),
+                                );
+                                ui.horizontal(|ui| {
+                                    if ui.button(Message::CatalogueConfirm.text(lang)).clicked()
+                                        && let Some(removal) = overlay_remove.clone()
+                                    {
+                                        overlay_action = Some(OverlayAction::Remove(removal));
+                                    }
+                                    if ui.button(Message::Cancel.text(lang)).clicked() {
+                                        overlay_remove = None;
+                                    }
+                                });
+                            }
+                        }
+                        let stock_form_open = overlay_edit
+                            .as_ref()
+                            .is_some_and(|form| form.kind == OverlayEditKind::Stock && form.item == item.id());
+                        if stock_form_open {
+                            let mut decision = OverlayFormAction::None;
+                            let mut saved = None;
+                            if let Some(form) = overlay_edit.as_mut() {
+                                decision = show_overlay_form(ui, form, &systems, lang);
+                                if decision == OverlayFormAction::Save {
+                                    saved = Some(form.clone());
+                                }
+                            }
+                            match decision {
+                                OverlayFormAction::Save => {
+                                    if let Some(form) = saved {
+                                        overlay_action = Some(OverlayAction::Save(form));
+                                    }
+                                }
+                                OverlayFormAction::Cancel => overlay_edit = None,
+                                OverlayFormAction::None => {}
+                            }
+                        }
+                    } else {
+                        ui.small(Message::CatalogueSaveRecordFirst.text(lang));
                     }
                 }
 
@@ -3220,6 +4478,12 @@ impl CatalogueEditor {
                     });
             }
         });
+        if preferred_changed {
+            self.preferred_source = preferred_choice.clone();
+            self.preferred_source_requested = Some(preferred_choice);
+        }
+        self.overlay_edit = overlay_edit;
+        self.overlay_remove = overlay_remove;
         if draft.slug_follows_name && !draft.name.is_empty() {
             draft.slug = slug_of(&draft.name);
         }
@@ -3228,9 +4492,20 @@ impl CatalogueEditor {
         if model_requested {
             self.model_requested = true;
         }
-        if self.read_only {
+        if let Some(action) = overlay_action {
+            match action {
+                OverlayAction::Save(edit) => {
+                    self.overlay_edit = None;
+                    let _ = self.write_overlay_edit(edit, lang);
+                }
+                OverlayAction::Remove(removal) => {
+                    let _ = self.confirm_overlay_removal(removal, lang);
+                }
+            }
+        }
+        if let Some(reason) = card_reason {
             ui.separator();
-            ui.small(Message::CatalogueStarterReadOnly.text(lang));
+            ui.small(reason);
         }
     }
 
@@ -3259,6 +4534,450 @@ impl CatalogueEditor {
 fn action_button(ui: &mut Ui, enabled: bool, label: &str, reason: &str) -> bool {
     let response = ui.add_enabled(enabled, egui::Button::new(label));
     if enabled { response.clicked() } else { response.on_disabled_hover_text(reason).clicked() }
+}
+
+/// The price traits a kind may carry: one at most, because each names what one price buys.
+const PRICE_TRAITS: [catalog::Trait; 4] =
+    [catalog::Trait::PriceSheet, catalog::Trait::PriceMetre, catalog::Trait::PricePiece, catalog::Trait::PriceSet];
+
+/// Whether `trait_name` is one of the price-unit traits.
+fn is_price_trait(trait_name: catalog::Trait) -> bool {
+    PRICE_TRAITS.contains(&trait_name)
+}
+
+/// A trait in the interface's language.
+fn trait_label(trait_name: catalog::Trait, lang: Lang) -> String {
+    let message = match trait_name {
+        catalog::Trait::Sheet => Message::CatalogueTraitSheet,
+        catalog::Trait::Linear => Message::CatalogueTraitLinear,
+        catalog::Trait::Piece => Message::CatalogueTraitPiece,
+        catalog::Trait::Banded => Message::CatalogueTraitBanded,
+        catalog::Trait::Nestable => Message::CatalogueTraitNestable,
+        catalog::Trait::Consumable => Message::CatalogueTraitConsumable,
+        catalog::Trait::Bought => Message::CatalogueTraitBought,
+        catalog::Trait::Shop => Message::CatalogueTraitShop,
+        catalog::Trait::PriceSheet => Message::CatalogueTraitPriceSheet,
+        catalog::Trait::PriceMetre => Message::CatalogueTraitPriceMetre,
+        catalog::Trait::PricePiece => Message::CatalogueTraitPricePiece,
+        catalog::Trait::PriceSet => Message::CatalogueTraitPriceSet,
+        catalog::Trait::Expandable => Message::CatalogueTraitExpandable,
+        catalog::Trait::Saw => Message::CatalogueTraitSaw,
+        catalog::Trait::Router => Message::CatalogueTraitRouter,
+        catalog::Trait::Drill => Message::CatalogueTraitDrill,
+    };
+    message.text(lang).to_owned()
+}
+
+/// A unit's quantity in the interface's language.
+fn quantity_label(quantity: catalog::Quantity, lang: Lang) -> String {
+    let message = match quantity {
+        catalog::Quantity::Length => Message::CatalogueQuantityLength,
+        catalog::Quantity::Area => Message::CatalogueQuantityArea,
+        catalog::Quantity::Volume => Message::CatalogueQuantityVolume,
+        catalog::Quantity::Mass => Message::CatalogueQuantityMass,
+        catalog::Quantity::Density => Message::CatalogueQuantityDensity,
+        catalog::Quantity::Angle => Message::CatalogueQuantityAngle,
+        catalog::Quantity::Count => Message::CatalogueQuantityCount,
+        catalog::Quantity::Time => Message::CatalogueQuantityTime,
+    };
+    message.text(lang).to_owned()
+}
+
+/// One labelled registry text field with its inline refusal.
+fn registry_text_field(
+    ui: &mut Ui,
+    lang: Lang,
+    caption: Message,
+    value: &mut String,
+    hint: Option<Message>,
+    error: Option<&String>,
+    scroll: &mut bool,
+) {
+    let mut response = None;
+    ui.horizontal(|ui| {
+        let label = ui.add_sized(
+            [REGISTRY_LABEL_WIDTH, 20.0],
+            egui::Label::new(egui::RichText::new(caption.text(lang)).small()).truncate(),
+        );
+        let _ = label.on_hover_text(caption.text(lang));
+        let mut edit = TextEdit::singleline(value).desired_width(200.0);
+        if let Some(hint) = hint {
+            edit = edit.hint_text(hint.text(lang));
+        }
+        response = Some(ui.add(edit));
+    });
+    card_error(ui, error, scroll, response.as_ref());
+}
+
+/// The name and search-name rows shared by every registry row.
+fn registry_identity_fields(
+    ui: &mut Ui,
+    lang: Lang,
+    slug: &mut String,
+    label: &mut String,
+    errors: &BTreeMap<RegistryErrorField, String>,
+    scroll: &mut bool,
+) {
+    registry_text_field(ui, lang, Message::CatalogueLabel, label, None, errors.get(&RegistryErrorField::Label), scroll);
+    registry_text_field(
+        ui,
+        lang,
+        Message::CatalogueSlug,
+        slug,
+        Some(Message::CatalogueSearchNameHint),
+        errors.get(&RegistryErrorField::Slug),
+        scroll,
+    );
+}
+
+/// One number stored as text, edited through the shared scrub field.
+fn scrub_text(ui: &mut Ui, text: &mut String, unit: &str, decimals: usize, width: f32) -> Option<egui::Response> {
+    let mut value = text.trim().parse::<f64>().ok().filter(|value| value.is_finite()).unwrap_or(0.0);
+    let outcome = Scrub::new(&mut value).decimals(decimals).unit(unit).width(width).policy(CommitPolicy::Live).show(ui);
+    if outcome.commit {
+        *text = number_text(value);
+    }
+    Some(outcome.response)
+}
+
+/// One labelled registry scrub field with its inline refusal.
+#[allow(clippy::too_many_arguments)]
+fn registry_scrub_field(
+    ui: &mut Ui,
+    lang: Lang,
+    caption: Message,
+    value: &mut String,
+    decimals: usize,
+    unit: &str,
+    width: f32,
+    error: Option<&String>,
+    scroll: &mut bool,
+) {
+    let mut response = None;
+    ui.horizontal(|ui| {
+        let label = ui.add_sized(
+            [REGISTRY_LABEL_WIDTH, 20.0],
+            egui::Label::new(egui::RichText::new(caption.text(lang)).small()).truncate(),
+        );
+        let _ = label.on_hover_text(caption.text(lang));
+        response = scrub_text(ui, value, unit, decimals, width);
+    });
+    card_error(ui, error, scroll, response.as_ref());
+}
+
+/// The registry number, read-only, under the collapsed Technical fold.
+fn registry_number_summary(ui: &mut Ui, lang: Lang, code: u16) {
+    ui.add_space(6.0);
+    egui::CollapsingHeader::new(Message::CatalogueRegistryTechnical.text(lang))
+        .id_salt("catalogue-registry-technical-number")
+        .default_open(false)
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.small(Message::CatalogueCode.text(lang));
+                ui.monospace(code.to_string());
+            });
+        });
+}
+
+/// The controls that belong to one property type inside a property row.
+fn field_type_editor(
+    ui: &mut Ui,
+    lang: Lang,
+    catalogue: &Catalogue,
+    ty: &mut FieldTypeDraft,
+    error: Option<&String>,
+    scroll: &mut bool,
+) {
+    let mut response: Option<egui::Response> = None;
+    match ty {
+        FieldTypeDraft::Length { min, max } => {
+            let mut response_one = None;
+            ui.horizontal(|ui| {
+                let label = ui.add_sized(
+                    [REGISTRY_LABEL_WIDTH, 20.0],
+                    egui::Label::new(egui::RichText::new(Message::CatalogueMinimumMm.text(lang)).small()).truncate(),
+                );
+                let _ = label.on_hover_text(Message::CatalogueMinimumMm.text(lang));
+                response_one = scrub_text(ui, min, "mm", 1, 70.0);
+            });
+            ui.horizontal(|ui| {
+                let label = ui.add_sized(
+                    [REGISTRY_LABEL_WIDTH, 20.0],
+                    egui::Label::new(egui::RichText::new(Message::CatalogueMaximumMm.text(lang)).small()).truncate(),
+                );
+                let _ = label.on_hover_text(Message::CatalogueMaximumMm.text(lang));
+                let response_two = scrub_text(ui, max, "mm", 1, 70.0);
+                if response.is_none() {
+                    response = response_one.take();
+                }
+                let _ = response_two;
+            });
+        }
+        FieldTypeDraft::Number { unit, min, max } => {
+            ui.horizontal(|ui| {
+                let label = ui.add_sized(
+                    [REGISTRY_LABEL_WIDTH, 20.0],
+                    egui::Label::new(egui::RichText::new(Message::CatalogueUnit.text(lang)).small()).truncate(),
+                );
+                let _ = label.on_hover_text(Message::CatalogueUnit.text(lang));
+                let selected = if unit.trim().is_empty() {
+                    Message::CatalogueChooseUnit.text(lang).to_owned()
+                } else {
+                    catalogue
+                        .units()
+                        .by_slug(unit.trim())
+                        .map_or_else(|| unit.clone(), |row| format!("{} ({})", row.label(), row.slug()))
+                };
+                egui::ComboBox::from_id_salt("catalogue-registry-property-unit").selected_text(selected).show_ui(
+                    ui,
+                    |ui| {
+                        for row in catalogue.units().iter() {
+                            if ui
+                                .selectable_label(
+                                    unit.trim() == row.slug().as_str(),
+                                    format!("{} ({})", row.label(), row.slug()),
+                                )
+                                .clicked()
+                            {
+                                *unit = row.slug().as_str().to_owned();
+                            }
+                        }
+                    },
+                );
+            });
+            ui.horizontal(|ui| {
+                let label = ui.add_sized(
+                    [REGISTRY_LABEL_WIDTH, 20.0],
+                    egui::Label::new(egui::RichText::new(Message::CatalogueMinimum.text(lang)).small()).truncate(),
+                );
+                let _ = label.on_hover_text(Message::CatalogueMinimum.text(lang));
+                response = scrub_text(ui, min, "", 0, 70.0);
+            });
+            ui.horizontal(|ui| {
+                let label = ui.add_sized(
+                    [REGISTRY_LABEL_WIDTH, 20.0],
+                    egui::Label::new(egui::RichText::new(Message::CatalogueMaximum.text(lang)).small()).truncate(),
+                );
+                let _ = label.on_hover_text(Message::CatalogueMaximum.text(lang));
+                let _ = scrub_text(ui, max, "", 0, 70.0);
+            });
+        }
+        FieldTypeDraft::Count { max } => {
+            ui.horizontal(|ui| {
+                let label = ui.add_sized(
+                    [REGISTRY_LABEL_WIDTH, 20.0],
+                    egui::Label::new(egui::RichText::new(Message::CatalogueMaximumCount.text(lang)).small()).truncate(),
+                );
+                let _ = label.on_hover_text(Message::CatalogueMaximumCount.text(lang));
+                response = scrub_text(ui, max, "", 0, 70.0);
+            });
+        }
+        FieldTypeDraft::Text { max } => {
+            ui.horizontal(|ui| {
+                let label = ui.add_sized(
+                    [REGISTRY_LABEL_WIDTH, 20.0],
+                    egui::Label::new(egui::RichText::new(Message::CatalogueMaximumChars.text(lang)).small()).truncate(),
+                );
+                let _ = label.on_hover_text(Message::CatalogueMaximumChars.text(lang));
+                response = scrub_text(ui, max, "", 0, 70.0);
+            });
+        }
+        FieldTypeDraft::Enum { values, new_value } => {
+            ui.strong(Message::CatalogueValues.text(lang));
+            let mut remove = None;
+            let mut up = None;
+            let mut down = None;
+            let len = values.len();
+            for (index, value) in values.iter_mut().enumerate() {
+                ui.horizontal(|ui| {
+                    response = Some(ui.add(TextEdit::singleline(value).desired_width(140.0)));
+                    if index > 0 && ui.small_button("↑").on_hover_text(Message::CatalogueMoveUp.text(lang)).clicked()
+                    {
+                        up = Some(index);
+                    }
+                    if index + 1 < len
+                        && ui.small_button("↓").on_hover_text(Message::CatalogueMoveDown.text(lang)).clicked()
+                    {
+                        down = Some(index);
+                    }
+                    if ui.small_button("×").on_hover_text(Message::CatalogueRemove.text(lang)).clicked() {
+                        remove = Some(index);
+                    }
+                });
+            }
+            if let Some(index) = up {
+                values.swap(index, index - 1);
+            }
+            if let Some(index) = down {
+                values.swap(index, index + 1);
+            }
+            if let Some(index) = remove {
+                values.remove(index);
+            }
+            ui.horizontal(|ui| {
+                let add = ui.add(
+                    TextEdit::singleline(new_value)
+                        .hint_text(Message::CatalogueAddValue.text(lang))
+                        .desired_width(140.0),
+                );
+                let entered = add.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                if (ui.button(Message::CatalogueAddValue.text(lang)).clicked() || entered)
+                    && !new_value.trim().is_empty()
+                {
+                    values.push(new_value.trim().to_owned());
+                    new_value.clear();
+                }
+            });
+        }
+        FieldTypeDraft::Bool
+        | FieldTypeDraft::Money
+        | FieldTypeDraft::Ref
+        | FieldTypeDraft::Rule { .. }
+        | FieldTypeDraft::Date
+        | FieldTypeDraft::Color
+        | FieldTypeDraft::Asset => {
+            if let FieldTypeDraft::Rule { family } = ty {
+                ui.horizontal(|ui| {
+                    let label = ui.add_sized(
+                        [REGISTRY_LABEL_WIDTH, 20.0],
+                        egui::Label::new(egui::RichText::new(Message::CatalogueRuleFamily.text(lang)).small())
+                            .truncate(),
+                    );
+                    let _ = label.on_hover_text(Message::CatalogueRuleFamily.text(lang));
+                    let mut chosen = *family;
+                    egui::ComboBox::from_id_salt("catalogue-registry-property-rule-family")
+                        .selected_text(family_name(*family, lang))
+                        .show_ui(ui, |ui| {
+                            for option in RuleFamily::ALL {
+                                ui.selectable_value(&mut chosen, option, family_name(option, lang));
+                            }
+                        });
+                    *family = chosen;
+                });
+            } else {
+                ui.small(Message::CatalogueFieldNoParameters.text(lang));
+            }
+        }
+    }
+    card_error(ui, error, scroll, response.as_ref());
+}
+
+/// The default for a type that allows one; the rest have no default the window edits.
+fn default_for_type(ty: &PropertyType) -> DefaultDraft {
+    match ty {
+        PropertyType::Length { .. } => DefaultDraft::Length("0".to_owned()),
+        PropertyType::Number { .. } => DefaultDraft::Number("0".to_owned()),
+        PropertyType::Count { .. } => DefaultDraft::Count("0".to_owned()),
+        PropertyType::Text { .. } => DefaultDraft::Text(String::new()),
+        PropertyType::Enum(options) => DefaultDraft::Enum(options.first().cloned().unwrap_or_default()),
+        PropertyType::Bool => DefaultDraft::Bool(false),
+        _ => DefaultDraft::None,
+    }
+}
+
+/// One set entry's default value: editable for the six types that carry one, read-only otherwise.
+fn set_default_editor(ui: &mut Ui, lang: Lang, ty: &PropertyType, default: &mut DefaultDraft) {
+    let supported = matches!(
+        ty,
+        PropertyType::Length { .. }
+            | PropertyType::Number { .. }
+            | PropertyType::Count { .. }
+            | PropertyType::Text { .. }
+            | PropertyType::Enum(_)
+            | PropertyType::Bool
+    );
+    if !supported {
+        ui.horizontal(|ui| {
+            ui.add_space(REGISTRY_LABEL_WIDTH);
+            ui.small(Message::CatalogueNoDefaultForType.text(lang));
+            if let DefaultDraft::Kept(value) = default {
+                ui.monospace(describe(value));
+            }
+        });
+        return;
+    }
+    let mut has = !matches!(default, DefaultDraft::None | DefaultDraft::Kept(_));
+    ui.horizontal(|ui| {
+        ui.add_space(REGISTRY_LABEL_WIDTH);
+        if ui.checkbox(&mut has, Message::CatalogueDefaultValue.text(lang)).changed() {
+            *default = if has { default_for_type(ty) } else { DefaultDraft::None };
+        }
+        if !has {
+            return;
+        }
+        match (ty, default) {
+            (PropertyType::Length { .. }, DefaultDraft::Length(text)) => {
+                let _ = scrub_text(ui, text, "mm", 1, 70.0);
+            }
+            (PropertyType::Number { .. }, DefaultDraft::Number(text)) => {
+                let _ = scrub_text(ui, text, "", 0, 70.0);
+            }
+            (PropertyType::Count { .. }, DefaultDraft::Count(text)) => {
+                let _ = scrub_text(ui, text, "", 0, 60.0);
+            }
+            (PropertyType::Text { .. }, DefaultDraft::Text(text)) => {
+                ui.add(TextEdit::singleline(text).desired_width(150.0));
+            }
+            (PropertyType::Enum(options), DefaultDraft::Enum(text)) => {
+                let mut chosen = text.clone();
+                egui::ComboBox::from_id_salt(("catalogue-registry-default-enum", options.len()))
+                    .selected_text(chosen.as_str())
+                    .show_ui(ui, |ui| {
+                        for option in options {
+                            ui.selectable_value(&mut chosen, option.clone(), option.as_str());
+                        }
+                    });
+                *text = chosen;
+            }
+            (PropertyType::Bool, DefaultDraft::Bool(flag)) => {
+                let label = if *flag { Message::CatalogueYes } else { Message::CatalogueNo };
+                ui.checkbox(flag, label.text(lang));
+            }
+            _ => {
+                ui.small(Message::CatalogueErrorDefault.text(lang));
+            }
+        }
+    });
+}
+
+/// The folder choices a folder row's parent picker offers, without itself or its own subfolders.
+fn folder_parent_choices(catalogue: &Catalogue, code: u16) -> Vec<(FolderCode, String)> {
+    catalogue
+        .folders()
+        .iter()
+        .filter(|folder| {
+            if folder.code().get() == code {
+                return false;
+            }
+            let mut current = Some(folder.code());
+            let mut steps = 0u8;
+            while let Some(ancestor) = current {
+                if ancestor.get() == code {
+                    return false;
+                }
+                if steps > 64 {
+                    break;
+                }
+                steps = steps.saturating_add(1);
+                current = catalogue.folders().get(ancestor).and_then(|row| row.parent());
+            }
+            true
+        })
+        .map(|folder| {
+            let mut depth = 0usize;
+            let mut current = folder.parent();
+            let mut steps = 0u8;
+            while let Some(ancestor) = current {
+                depth = depth.saturating_add(1);
+                if steps > 64 {
+                    break;
+                }
+                steps = steps.saturating_add(1);
+                current = catalogue.folders().get(ancestor).and_then(|row| row.parent());
+            }
+            (folder.code(), format!("{}{}", "  ".repeat(depth), folder.label()))
+        })
+        .collect()
 }
 
 /// A catalogue date in the shape a person reads it.
@@ -3575,71 +5294,62 @@ fn has_registry_row(registry: &RegistryWire, row: &RegistryRow) -> bool {
 }
 
 /// The editor fields of one registry row, read from its package's wire.
-fn registry_fields(registry: &RegistryWire, row: &RegistryRow) -> RegistryFields {
+fn registry_fields(registry: &RegistryWire, row: &RegistryRow, catalogue: &Catalogue) -> RegistryFields {
     match row {
         RegistryRow::Kind(code) => match registry.kinds.iter().find(|entry| entry.code == *code) {
             Some(kind) => RegistryFields::Kind {
-                code: kind.code.to_string(),
+                code: kind.code,
                 slug: kind.slug.clone(),
                 label: kind.label.clone(),
-                accepts: kind.accepts.iter().map(u16::to_string).collect::<Vec<_>>().join(", "),
-                required: kind.required.iter().map(u16::to_string).collect::<Vec<_>>().join(", "),
-                sets: kind.sets.join(", "),
-                traits: kind
-                    .traits
+                accepts: kind.accepts.iter().copied().filter_map(PropertyCode::new).collect(),
+                required: kind
+                    .required
                     .iter()
-                    .filter_map(|trait_name| serde_json::to_string(trait_name).ok())
-                    .map(|text| text.trim_matches('"').to_owned())
-                    .collect::<Vec<_>>()
-                    .join(", "),
+                    .copied()
+                    .filter_map(PropertyCode::new)
+                    .collect::<BTreeSet<PropertyCode>>(),
+                sets: kind.sets.clone(),
+                traits: kind.traits.iter().copied().collect(),
             },
             None => RegistryFields::kind(*code),
         },
         RegistryRow::Set(code) => match registry.sets.iter().find(|entry| entry.code == *code) {
             Some(set) => RegistryFields::Set {
-                code: set.code.to_string(),
+                code: set.code,
                 slug: set.slug.clone(),
                 label: set.label.clone(),
                 entries: set
                     .entries
                     .iter()
-                    .map(|entry| {
-                        let mut text = entry.property.to_string();
-                        if entry.required {
-                            text.push('!');
-                        }
-                        if let Some(default) = &entry.default
-                            && let Some(value) = default_text(default)
-                        {
-                            text.push('=');
-                            text.push_str(&value);
-                        }
-                        text
+                    .filter_map(|entry| {
+                        let property = PropertyCode::new(entry.property)?;
+                        let ty = catalogue.properties().get(property).map(Property::ty);
+                        Some(SetEntryDraft {
+                            property,
+                            required: entry.required,
+                            default: default_draft(ty, entry.default.as_ref()),
+                        })
                     })
-                    .collect::<Vec<_>>()
-                    .join(", "),
+                    .collect(),
             },
             None => RegistryFields::set(*code),
         },
         RegistryRow::Property(code) => match registry.properties.iter().find(|entry| entry.code == *code) {
-            Some(row) => {
-                let (ty, params) = property_type_fields(&row.ty);
-                RegistryFields::Property {
-                    code: row.code.to_string(),
-                    slug: row.slug.clone(),
-                    label: row.label.clone(),
-                    ty,
-                    params,
-                }
-            }
+            Some(row) => RegistryFields::Property {
+                code: row.code,
+                slug: row.slug.clone(),
+                label: row.label.clone(),
+                ty: field_type_draft(&row.ty),
+                list: row.mode == catalog::PropertyMode::Set,
+            },
             None => RegistryFields::property(*code),
         },
         RegistryRow::Unit(code) => match registry.units.iter().find(|entry| entry.code == *code) {
             Some(unit) => RegistryFields::Unit {
-                code: unit.code.to_string(),
+                code: unit.code,
                 slug: unit.slug.clone(),
                 label: unit.label.clone(),
-                quantity: unit.quantity.slug().to_owned(),
+                quantity: unit.quantity,
                 scale: unit.scale.to_string(),
                 decimals: unit.decimals.to_string(),
             },
@@ -3647,132 +5357,373 @@ fn registry_fields(registry: &RegistryWire, row: &RegistryRow) -> RegistryFields
         },
         RegistryRow::Folder(code) => match registry.folders.iter().find(|entry| entry.code == *code) {
             Some(folder) => RegistryFields::Folder {
-                code: folder.code.to_string(),
+                code: folder.code,
                 slug: folder.slug.clone(),
                 label: folder.label.clone(),
-                parent: folder.parent.map(|parent| parent.to_string()).unwrap_or_default(),
+                parent: folder.parent.and_then(FolderCode::new),
             },
             None => RegistryFields::folder(*code),
         },
     }
 }
 
-/// A written default value as the short text a set entry edits it in.
-fn default_text(value: &PropertyValue) -> Option<String> {
-    Some(match value {
-        PropertyValue::Length(length) => format!("{}", length.micrometres() as f64 / 1_000.0),
-        PropertyValue::Count(count) => count.to_string(),
-        PropertyValue::Number(number) => number.to_string(),
-        PropertyValue::Text(text) => text.clone(),
-        PropertyValue::Enum(slug) => slug.clone(),
-        _ => return None,
-    })
-}
-
-/// The type name and the parameters text of a property type row.
-fn property_type_fields(ty: &PropertyTypeWire) -> (String, String) {
+/// The draft of one property type row, read from the wire's tag.
+fn field_type_draft(ty: &PropertyTypeWire) -> FieldTypeDraft {
     match ty {
-        PropertyTypeWire::Length { min_um, max_um } => {
-            ("length".to_owned(), format!("{},{}", *min_um as f64 / 1_000.0, *max_um as f64 / 1_000.0))
+        PropertyTypeWire::Length { min_um, max_um } => FieldTypeDraft::Length {
+            min: number_text(*min_um as f64 / 1_000.0),
+            max: number_text(*max_um as f64 / 1_000.0),
+        },
+        PropertyTypeWire::Number { unit, min, max } => {
+            FieldTypeDraft::Number { unit: unit.clone(), min: min.to_string(), max: max.to_string() }
         }
-        PropertyTypeWire::Number { unit, min, max } => ("number".to_owned(), format!("{unit},{min},{max}")),
-        PropertyTypeWire::Count { max } => ("count".to_owned(), max.to_string()),
-        PropertyTypeWire::Text { max_chars } => ("text".to_owned(), max_chars.to_string()),
-        PropertyTypeWire::Enum { values } => ("enum".to_owned(), values.join(", ")),
-        PropertyTypeWire::Bool => ("bool".to_owned(), String::new()),
-        PropertyTypeWire::Asset => ("asset".to_owned(), String::new()),
-        PropertyTypeWire::Money => ("money".to_owned(), String::new()),
-        PropertyTypeWire::Ref => ("ref".to_owned(), String::new()),
-        PropertyTypeWire::Date => ("date".to_owned(), String::new()),
-        PropertyTypeWire::Color => ("color".to_owned(), String::new()),
-        PropertyTypeWire::Rule { family } => ("rule".to_owned(), format!("{family:?}").to_lowercase()),
+        PropertyTypeWire::Count { max } => FieldTypeDraft::Count { max: max.to_string() },
+        PropertyTypeWire::Text { max_chars } => FieldTypeDraft::Text { max: max_chars.to_string() },
+        PropertyTypeWire::Enum { values } => FieldTypeDraft::Enum { values: values.clone(), new_value: String::new() },
+        PropertyTypeWire::Bool => FieldTypeDraft::Bool,
+        PropertyTypeWire::Asset => FieldTypeDraft::Asset,
+        PropertyTypeWire::Money => FieldTypeDraft::Money,
+        PropertyTypeWire::Ref => FieldTypeDraft::Ref,
+        PropertyTypeWire::Rule { family } => FieldTypeDraft::Rule { family: *family },
+        PropertyTypeWire::Date => FieldTypeDraft::Date,
+        PropertyTypeWire::Color => FieldTypeDraft::Color,
     }
 }
 
-/// Applies one registry editor draft to a package's wire, or names the field that is wrong.
-fn apply_registry_edit(registry: &mut RegistryWire, edit: &RegistryEdit, catalogue: &Catalogue) -> Result<(), String> {
+/// The default draft a set entry starts with, from the property's type and stored value.
+fn default_draft(ty: Option<&PropertyType>, value: Option<&PropertyValue>) -> DefaultDraft {
+    let Some(value) = value else { return DefaultDraft::None };
+    match (ty, value) {
+        (Some(PropertyType::Length { .. }), PropertyValue::Length(length)) => {
+            DefaultDraft::Length(number_text(length.millimetres_f64()))
+        }
+        (Some(PropertyType::Number { .. }), PropertyValue::Number(number)) => DefaultDraft::Number(number.to_string()),
+        (Some(PropertyType::Count { .. }), PropertyValue::Count(count)) => DefaultDraft::Count(count.to_string()),
+        (Some(PropertyType::Text { .. }), PropertyValue::Text(text)) => DefaultDraft::Text(text.clone()),
+        (Some(PropertyType::Enum(_)), PropertyValue::Enum(value)) => DefaultDraft::Enum(value.clone()),
+        (Some(PropertyType::Bool), PropertyValue::Bool(value)) => DefaultDraft::Bool(*value),
+        _ => DefaultDraft::Kept(value.clone()),
+    }
+}
+
+/// A property type row from its draft, with the sentence that says why it is not one.
+fn field_type_wire(ty: &FieldTypeDraft, catalogue: &Catalogue, lang: Lang) -> Result<PropertyTypeWire, String> {
+    match ty {
+        FieldTypeDraft::Length { min, max } => {
+            let min = text_f64(min).ok_or_else(|| Message::CatalogueErrorNumber.text(lang).to_owned())?;
+            let max = text_f64(max).ok_or_else(|| Message::CatalogueErrorNumber.text(lang).to_owned())?;
+            if min > max {
+                return Err(Message::CatalogueErrorRange.text(lang).to_owned());
+            }
+            let min_um = millimetres_checked(min).ok_or_else(|| Message::CatalogueErrorRange.text(lang).to_owned())?;
+            let max_um = millimetres_checked(max).ok_or_else(|| Message::CatalogueErrorRange.text(lang).to_owned())?;
+            Ok(PropertyTypeWire::Length { min_um, max_um })
+        }
+        FieldTypeDraft::Number { unit, min, max } => {
+            let unit = unit.trim();
+            if unit.is_empty() {
+                return Err(Message::CatalogueErrorUnit.text(lang).to_owned());
+            }
+            if catalogue.units().by_slug(unit).is_none() {
+                return Err(Message::CatalogueErrorUnitMissing.with(lang, [unit]));
+            }
+            let min = min.trim().parse::<i64>().map_err(|_| Message::CatalogueErrorNumber.text(lang).to_owned())?;
+            let max = max.trim().parse::<i64>().map_err(|_| Message::CatalogueErrorNumber.text(lang).to_owned())?;
+            if min > max {
+                return Err(Message::CatalogueErrorRange.text(lang).to_owned());
+            }
+            Ok(PropertyTypeWire::Number { unit: unit.to_owned(), min, max })
+        }
+        FieldTypeDraft::Count { max } => {
+            let max = max.trim().parse::<u64>().map_err(|_| Message::CatalogueErrorNumber.text(lang).to_owned())?;
+            Ok(PropertyTypeWire::Count { max })
+        }
+        FieldTypeDraft::Text { max } => {
+            let max = max.trim().parse::<usize>().map_err(|_| Message::CatalogueErrorNumber.text(lang).to_owned())?;
+            Ok(PropertyTypeWire::Text { max_chars: max })
+        }
+        FieldTypeDraft::Enum { values, .. } => {
+            let mut trimmed = Vec::new();
+            let mut seen = BTreeSet::new();
+            for value in values {
+                let value = value.trim();
+                if value.is_empty() {
+                    continue;
+                }
+                if !seen.insert(value.to_owned()) {
+                    return Err(Message::CatalogueErrorDuplicateValue.with(lang, [value]));
+                }
+                trimmed.push(value.to_owned());
+            }
+            if trimmed.is_empty() {
+                return Err(Message::CatalogueErrorValues.text(lang).to_owned());
+            }
+            Ok(PropertyTypeWire::Enum { values: trimmed })
+        }
+        FieldTypeDraft::Bool => Ok(PropertyTypeWire::Bool),
+        FieldTypeDraft::Money => Ok(PropertyTypeWire::Money),
+        FieldTypeDraft::Ref => Ok(PropertyTypeWire::Ref),
+        FieldTypeDraft::Rule { family } => Ok(PropertyTypeWire::Rule { family: *family }),
+        FieldTypeDraft::Date => Ok(PropertyTypeWire::Date),
+        FieldTypeDraft::Color => Ok(PropertyTypeWire::Color),
+        FieldTypeDraft::Asset => Ok(PropertyTypeWire::Asset),
+    }
+}
+
+/// A default value from a set entry draft, validated against the property's own row.
+fn default_value_draft(
+    entry: &SetEntryDraft,
+    property: &Property,
+    lang: Lang,
+) -> Result<Option<PropertyValue>, String> {
+    let value = match (&property.ty(), &entry.default) {
+        (_, DefaultDraft::None) => return Ok(None),
+        (_, DefaultDraft::Kept(value)) => return Ok(Some(value.clone())),
+        (PropertyType::Length { .. }, DefaultDraft::Length(text)) => {
+            let millimetres = text_f64(text).ok_or_else(|| Message::CatalogueErrorDefault.text(lang).to_owned())?;
+            let micrometres =
+                millimetres_checked(millimetres).ok_or_else(|| Message::CatalogueErrorDefault.text(lang).to_owned())?;
+            PropertyValue::Length(Length::from_micrometres(micrometres))
+        }
+        (PropertyType::Number { .. }, DefaultDraft::Number(text)) => {
+            let number =
+                text.trim().parse::<i64>().map_err(|_| Message::CatalogueErrorDefault.text(lang).to_owned())?;
+            PropertyValue::Number(number)
+        }
+        (PropertyType::Count { .. }, DefaultDraft::Count(text)) => {
+            let count = text.trim().parse::<u64>().map_err(|_| Message::CatalogueErrorDefault.text(lang).to_owned())?;
+            PropertyValue::Count(count)
+        }
+        (PropertyType::Text { .. }, DefaultDraft::Text(text)) => PropertyValue::Text(text.clone()),
+        (PropertyType::Enum(_), DefaultDraft::Enum(text)) => PropertyValue::Enum(text.clone()),
+        (PropertyType::Bool, DefaultDraft::Bool(flag)) => PropertyValue::Bool(*flag),
+        _ => return Err(Message::CatalogueErrorDefault.text(lang).to_owned()),
+    };
+    property.check(&value).map_err(|_| Message::CatalogueErrorDefault.text(lang).to_owned())?;
+    Ok(Some(value))
+}
+
+fn text_f64(text: &str) -> Option<f64> {
+    text.trim().parse::<f64>().ok().filter(|value| value.is_finite())
+}
+
+fn millimetres_checked(millimetres: f64) -> Option<i64> {
+    if !millimetres.is_finite() {
+        return None;
+    }
+    let value = (millimetres * 1_000.0).round();
+    if !value.is_finite() || value < i64::MIN as f64 || value > i64::MAX as f64 {
+        return None;
+    }
+    Some(value as i64)
+}
+
+/// Every problem in one registry row, in reading order, in the interface's language.
+fn validate_registry_edit(
+    registry: &RegistryWire,
+    edit: &RegistryEdit,
+    catalogue: &Catalogue,
+    lang: Lang,
+) -> Vec<(RegistryErrorField, String)> {
+    let mut problems = Vec::new();
+    let check_slug = |slug: &str, taken: bool, problems: &mut Vec<(RegistryErrorField, String)>| {
+        if Slug::new(slug.trim()).is_err() {
+            problems.push((RegistryErrorField::Slug, Message::CatalogueSearchNameInvalid.text(lang).to_owned()));
+        } else if taken {
+            problems.push((RegistryErrorField::Slug, Message::CatalogueSearchNameTaken.with(lang, [slug.trim()])));
+        }
+    };
     match &edit.fields {
         RegistryFields::Kind { code, slug, label, accepts, required, sets, traits } => {
-            let code = code_number(code)?;
-            let traits: Vec<catalog::Trait> = split_list(traits)
-                .map(|text| {
-                    serde_json::from_str::<catalog::Trait>(&format!("\"{text}\""))
-                        .map_err(|_| format!("`{text}` is not a trait"))
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            let row = KindWire {
-                code,
-                slug: slug.trim().to_owned(),
-                label: label.trim().to_owned(),
-                accepts: split_list(accepts).map(code_number).collect::<Result<Vec<_>, _>>()?,
-                required: split_list(required).map(code_number).collect::<Result<Vec<_>, _>>()?,
-                sets: split_list(sets).map(str::to_owned).collect(),
-                axes: Vec::new(),
-                traits,
-            };
-            replace_row(&mut registry.kinds, kind_matches(code), row);
+            if label.trim().is_empty() {
+                problems.push((RegistryErrorField::Label, Message::CatalogueNameRequired.text(lang).to_owned()));
+            }
+            let taken = registry.kinds.iter().any(|row| row.code != *code && row.slug.trim() == slug.trim());
+            check_slug(slug, taken, &mut problems);
+            for property in accepts {
+                if catalogue.properties().get(*property).is_none() {
+                    problems.push((
+                        RegistryErrorField::Fields,
+                        Message::CatalogueErrorUnknownField.with(lang, [property.get()]),
+                    ));
+                }
+            }
+            for property in required {
+                if !accepts.contains(property) || catalogue.properties().get(*property).is_none() {
+                    problems.push((
+                        RegistryErrorField::Fields,
+                        Message::CatalogueErrorUnknownField.with(lang, [property.get()]),
+                    ));
+                }
+            }
+            for set in sets {
+                if catalogue.sets().by_slug(set.trim()).is_none() {
+                    problems.push((
+                        RegistryErrorField::Groups,
+                        Message::CatalogueErrorUnknownGroup.with(lang, [set.trim()]),
+                    ));
+                }
+            }
+            if traits.iter().filter(|trait_name| is_price_trait(**trait_name)).count() > 1 {
+                problems.push((RegistryErrorField::Traits, Message::CatalogueErrorPriceTraits.text(lang).to_owned()));
+            }
         }
         RegistryFields::Set { code, slug, label, entries } => {
-            let code = code_number(code)?;
-            let mut rows = Vec::new();
-            for text in split_list(entries) {
-                let (head, default) = match text.split_once('=') {
-                    Some((head, default)) => (head.trim(), Some(default.trim())),
-                    None => (text.trim(), None),
-                };
-                let required = head.ends_with('!');
-                let property_text = head.trim_end_matches('!').trim();
-                let property = code_number(property_text)?;
-                let default = match default {
-                    Some(text) => {
-                        let ty = catalogue
-                            .properties()
-                            .get(PropertyCode::new(property).ok_or_else(|| "a property code is not zero".to_owned())?)
-                            .map(Property::ty);
-                        Some(parse_default(ty, text)?)
-                    }
-                    None => None,
-                };
-                rows.push(SetEntryWire { property, required, default });
+            if label.trim().is_empty() {
+                problems.push((RegistryErrorField::Label, Message::CatalogueNameRequired.text(lang).to_owned()));
             }
-            let row = SetWire { code, slug: slug.trim().to_owned(), label: label.trim().to_owned(), entries: rows };
-            replace_row(&mut registry.sets, set_matches(code), row);
+            let taken = registry.sets.iter().any(|row| row.code != *code && row.slug.trim() == slug.trim());
+            check_slug(slug, taken, &mut problems);
+            if entries.is_empty() {
+                problems.push((RegistryErrorField::Entries, Message::CatalogueErrorEntriesEmpty.text(lang).to_owned()));
+            }
+            let mut seen = BTreeSet::new();
+            for entry in entries {
+                if !seen.insert(entry.property) {
+                    let label = catalogue
+                        .properties()
+                        .get(entry.property)
+                        .map(|row| property_label(row.slug().as_str(), row.label(), lang))
+                        .unwrap_or_else(|| entry.property.get().to_string());
+                    problems
+                        .push((RegistryErrorField::Entries, Message::CatalogueErrorDuplicateField.with(lang, [label])));
+                }
+                let Some(property) = catalogue.properties().get(entry.property) else {
+                    problems.push((
+                        RegistryErrorField::Entries,
+                        Message::CatalogueErrorUnknownField.with(lang, [entry.property.get()]),
+                    ));
+                    continue;
+                };
+                if let Err(sentence) = default_value_draft(entry, property, lang) {
+                    problems.push((RegistryErrorField::Default(entry.property), sentence));
+                }
+            }
         }
-        RegistryFields::Property { code, slug, label, ty, params } => {
-            let code = code_number(code)?;
-            let row = PropertyWire {
-                code,
-                slug: slug.trim().to_owned(),
-                label: label.trim().to_owned(),
-                mode: catalog::PropertyMode::Single,
-                ty: parse_property_type(ty.trim(), params.trim())?,
-            };
-            replace_row(&mut registry.properties, property_matches(code), row);
+        RegistryFields::Property { code, slug, label, ty, .. } => {
+            if label.trim().is_empty() {
+                problems.push((RegistryErrorField::Label, Message::CatalogueNameRequired.text(lang).to_owned()));
+            }
+            let taken = registry.properties.iter().any(|row| row.code != *code && row.slug.trim() == slug.trim());
+            check_slug(slug, taken, &mut problems);
+            if let Err(sentence) = field_type_wire(ty, catalogue, lang) {
+                problems.push((RegistryErrorField::FieldType, sentence));
+            }
         }
-        RegistryFields::Unit { code, slug, label, quantity, scale, decimals } => {
-            let code = code_number(code)?;
-            let quantity = catalog::Quantity::ALL
-                .into_iter()
-                .find(|row| row.slug() == quantity.trim())
-                .ok_or_else(|| format!("`{quantity}` is not a quantity"))?;
-            let row = UnitWire {
-                code,
-                slug: slug.trim().to_owned(),
-                label: label.trim().to_owned(),
-                quantity,
-                scale: scale.trim().parse::<u32>().map_err(|_| format!("`{scale}` is not a whole scale"))?,
-                decimals: decimals
-                    .trim()
-                    .parse::<u8>()
-                    .map_err(|_| format!("`{decimals}` is not a whole count of decimals"))?,
-            };
-            replace_row(&mut registry.units, unit_matches(code), row);
+        RegistryFields::Unit { code, slug, label, scale, decimals, .. } => {
+            if label.trim().is_empty() {
+                problems.push((RegistryErrorField::Label, Message::CatalogueNameRequired.text(lang).to_owned()));
+            }
+            let taken = registry.units.iter().any(|row| row.code != *code && row.slug.trim() == slug.trim());
+            check_slug(slug, taken, &mut problems);
+            if scale.trim().parse::<u32>().map_or(true, |value| value == 0) {
+                problems.push((RegistryErrorField::Scale, Message::CatalogueErrorScale.text(lang).to_owned()));
+            }
+            if decimals.trim().parse::<u8>().map_or(true, |value| value > catalog::MAX_DECIMALS) {
+                problems.push((RegistryErrorField::Decimals, Message::CatalogueErrorDecimals.text(lang).to_owned()));
+            }
         }
         RegistryFields::Folder { code, slug, label, parent } => {
-            let code = code_number(code)?;
-            let parent = if parent.trim().is_empty() { None } else { Some(code_number(parent)?) };
-            let row = FolderWire { code, slug: slug.trim().to_owned(), label: label.trim().to_owned(), parent };
-            replace_row(&mut registry.folders, folder_matches(code), row);
+            if label.trim().is_empty() {
+                problems.push((RegistryErrorField::Label, Message::CatalogueNameRequired.text(lang).to_owned()));
+            }
+            let taken = registry.folders.iter().any(|row| row.code != *code && row.slug.trim() == slug.trim());
+            check_slug(slug, taken, &mut problems);
+            if let Some(parent) = parent {
+                let mut current = Some(*parent);
+                let mut steps = 0u8;
+                let mut cycle = parent.get() == *code;
+                while let Some(folder) = current {
+                    if steps > 64 {
+                        break;
+                    }
+                    steps = steps.saturating_add(1);
+                    if folder.get() == *code {
+                        cycle = true;
+                        break;
+                    }
+                    current = catalogue.folders().get(folder).and_then(|row| row.parent());
+                }
+                if cycle || catalogue.folders().get(*parent).is_none() {
+                    problems.push((RegistryErrorField::Parent, Message::CatalogueErrorParent.text(lang).to_owned()));
+                }
+            }
+        }
+    }
+    problems
+}
+
+/// Applies one validated registry editor draft to a package's wire.
+fn apply_registry_edit(
+    registry: &mut RegistryWire,
+    edit: &RegistryEdit,
+    catalogue: &Catalogue,
+    lang: Lang,
+) -> Result<(), String> {
+    match &edit.fields {
+        RegistryFields::Kind { code, slug, label, accepts, required, sets, traits } => {
+            let axes =
+                registry.kinds.iter().find(|row| row.code == *code).map(|row| row.axes.clone()).unwrap_or_default();
+            let row = KindWire {
+                code: *code,
+                slug: slug.trim().to_owned(),
+                label: label.trim().to_owned(),
+                accepts: accepts.iter().map(|code| code.get()).collect(),
+                required: required.iter().map(|code| code.get()).collect(),
+                sets: sets.iter().map(|set| set.trim().to_owned()).collect(),
+                axes,
+                traits: traits.iter().copied().collect(),
+            };
+            replace_row(&mut registry.kinds, kind_matches(*code), row);
+        }
+        RegistryFields::Set { code, slug, label, entries } => {
+            let mut rows = Vec::with_capacity(entries.len());
+            for entry in entries {
+                let Some(property) = catalogue.properties().get(entry.property) else {
+                    return Err(Message::CatalogueErrorUnknownField.with(lang, [entry.property.get()]));
+                };
+                rows.push(SetEntryWire {
+                    property: entry.property.get(),
+                    required: entry.required,
+                    default: default_value_draft(entry, property, lang)?,
+                });
+            }
+            let row =
+                SetWire { code: *code, slug: slug.trim().to_owned(), label: label.trim().to_owned(), entries: rows };
+            replace_row(&mut registry.sets, set_matches(*code), row);
+        }
+        RegistryFields::Property { code, slug, label, ty, list } => {
+            let row = PropertyWire {
+                code: *code,
+                slug: slug.trim().to_owned(),
+                label: label.trim().to_owned(),
+                mode: if *list { catalog::PropertyMode::Set } else { catalog::PropertyMode::Single },
+                ty: field_type_wire(ty, catalogue, lang)?,
+            };
+            replace_row(&mut registry.properties, property_matches(*code), row);
+        }
+        RegistryFields::Unit { code, slug, label, quantity, scale, decimals } => {
+            let scale = scale.trim().parse::<u32>().map_err(|_| Message::CatalogueErrorScale.text(lang).to_owned())?;
+            let decimals =
+                decimals.trim().parse::<u8>().map_err(|_| Message::CatalogueErrorDecimals.text(lang).to_owned())?;
+            let row = UnitWire {
+                code: *code,
+                slug: slug.trim().to_owned(),
+                label: label.trim().to_owned(),
+                quantity: *quantity,
+                scale,
+                decimals,
+            };
+            replace_row(&mut registry.units, unit_matches(*code), row);
+        }
+        RegistryFields::Folder { code, slug, label, parent } => {
+            let row = FolderWire {
+                code: *code,
+                slug: slug.trim().to_owned(),
+                label: label.trim().to_owned(),
+                parent: parent.map(FolderCode::get),
+            };
+            replace_row(&mut registry.folders, folder_matches(*code), row);
         }
     }
     Ok(())
@@ -3800,72 +5751,6 @@ fn unit_matches(code: u16) -> impl Fn(&UnitWire) -> bool {
 }
 fn folder_matches(code: u16) -> impl Fn(&FolderWire) -> bool {
     move |row| row.code == code
-}
-
-/// A non-zero u16 code from a field.
-fn code_number(text: &str) -> Result<u16, String> {
-    text.trim().parse::<u16>().map_err(|_| format!("`{text}` is not a code"))
-}
-
-/// A property type from its name and its parameters text.
-fn parse_property_type(name: &str, params: &str) -> Result<PropertyTypeWire, String> {
-    let numbers: Vec<&str> = params.split(',').map(str::trim).collect();
-    Ok(match name {
-        "length" => {
-            let min = numbers.first().and_then(|text| text.parse::<f64>().ok()).unwrap_or(f64::NAN);
-            let max = numbers.get(1).and_then(|text| text.parse::<f64>().ok()).unwrap_or(f64::NAN);
-            if !min.is_finite() || !max.is_finite() {
-                return Err("a length needs min and max in millimetres".to_owned());
-            }
-            PropertyTypeWire::Length { min_um: (min * 1_000.0).round() as i64, max_um: (max * 1_000.0).round() as i64 }
-        }
-        "number" => {
-            let unit = numbers.first().unwrap_or(&"");
-            let min = numbers.get(1).and_then(|text| text.parse::<i64>().ok());
-            let max = numbers.get(2).and_then(|text| text.parse::<i64>().ok());
-            let (Some(min), Some(max)) = (min, max) else {
-                return Err("a number needs unit, min and max".to_owned());
-            };
-            if unit.is_empty() {
-                return Err("a number names its unit".to_owned());
-            }
-            PropertyTypeWire::Number { unit: (*unit).to_owned(), min, max }
-        }
-        "count" => {
-            PropertyTypeWire::Count { max: params.parse::<u64>().map_err(|_| "a count needs its maximum".to_owned())? }
-        }
-        "text" => PropertyTypeWire::Text {
-            max_chars: params.parse::<usize>().map_err(|_| "a text needs its longest length".to_owned())?,
-        },
-        "enum" => PropertyTypeWire::Enum { values: split_list(params).map(str::to_owned).collect() },
-        "bool" => PropertyTypeWire::Bool,
-        "money" => PropertyTypeWire::Money,
-        "ref" => PropertyTypeWire::Ref,
-        "date" => PropertyTypeWire::Date,
-        "color" => PropertyTypeWire::Color,
-        "asset" => PropertyTypeWire::Asset,
-        other => return Err(format!("`{other}` is not a property type this window edits")),
-    })
-}
-
-/// A set entry's default value, read through the property's own type.
-fn parse_default(ty: Option<&PropertyType>, text: &str) -> Result<PropertyValue, String> {
-    let ty = ty.ok_or_else(|| "the set names a property the directory does not carry".to_owned())?;
-    match ty {
-        PropertyType::Length { .. } => {
-            let millimetres = text.parse::<f64>().map_err(|_| format!("`{text}` is not a length"))?;
-            Ok(PropertyValue::Length(Length::from_micrometres((millimetres * 1_000.0).round() as i64)))
-        }
-        PropertyType::Count { .. } => {
-            Ok(PropertyValue::Count(text.parse::<u64>().map_err(|_| format!("`{text}` is not a count"))?))
-        }
-        PropertyType::Number { .. } => {
-            Ok(PropertyValue::Number(text.parse::<i64>().map_err(|_| format!("`{text}` is not a number"))?))
-        }
-        PropertyType::Text { .. } => Ok(PropertyValue::Text(text.to_owned())),
-        PropertyType::Enum(_) => Ok(PropertyValue::Enum(text.to_owned())),
-        _ => Err("this property type has no default this window edits".to_owned()),
-    }
 }
 
 /// The unit row a measured number is read in, from the registry the catalogue already carries.
@@ -4300,13 +6185,13 @@ fn price_cell(catalogue: &Catalogue, item: &NomenclatureItem, lang: Lang) -> Str
 /// The freshness sentence of a measured date, when the shell supplied the rule.
 fn freshness_text(freshness: catalog::Freshness, lang: Lang) -> String {
     match freshness {
-        catalog::Freshness::Stale { days, limit_days } => Message::PriceStale.with(lang, [days, limit_days]),
+        catalog::Freshness::Stale { days, limit_days } => Message::PriceExpired.with(lang, [days, limit_days]),
         catalog::Freshness::Fresh { days } => Message::PriceFresh.with(lang, [days]),
         catalog::Freshness::Undated => Message::PriceUndated.text(lang).to_owned(),
     }
 }
 
-/// The read-only supplier, stock and freshness summary for one record, without a price.
+/// The compact supplier, stock and freshness summary for one table cell.
 fn supplier_stock_text(
     catalogue: &Catalogue,
     item: &NomenclatureItem,
@@ -4324,7 +6209,12 @@ fn supplier_stock_text(
     stocks.sort_by_key(|stock| (rank(stock.source().as_str()), stock.source().as_str().to_owned()));
     let mut lines = Vec::new();
     for quote in quotes {
-        let mut line = format!("{} · {}", quote.source().as_str(), date_text(quote.date()));
+        let mut line = format!(
+            "{} · {} {}",
+            quote.source().as_str(),
+            quote.currency().format_money(quote.amount()),
+            quote.currency().code()
+        );
         if let Some(freshness) = aging.freshness_of_date(quote.date()) {
             line.push_str(" · ");
             line.push_str(&freshness_text(freshness, lang));
@@ -4332,7 +6222,7 @@ fn supplier_stock_text(
         lines.push(line);
     }
     for stock in stocks {
-        let mut line = format!("{} · {} · {}", stock.source().as_str(), stock.count(), date_text(stock.date()));
+        let mut line = format!("{} · {}", stock.source().as_str(), stock.count());
         if let Some(freshness) = aging.freshness_of_date(stock.date()) {
             line.push_str(" · ");
             line.push_str(&freshness_text(freshness, lang));
@@ -4340,6 +6230,187 @@ fn supplier_stock_text(
         lines.push(line);
     }
     lines.join("; ")
+}
+
+/// A form for adding or editing one supplier quote or stock count.
+fn show_overlay_form(
+    ui: &mut Ui,
+    form: &mut OverlayEdit,
+    systems: &[(String, String)],
+    lang: Lang,
+) -> OverlayFormAction {
+    let quote = form.kind == OverlayEditKind::Quote;
+    let selected_source = systems
+        .iter()
+        .find(|(id, _)| id == &form.source)
+        .map_or_else(|| form.source.clone(), |(_, label)| label.clone());
+    ui.horizontal(|ui| {
+        card_label(ui, Message::CatalogueOverlaySource.text(lang), true);
+        egui::ComboBox::from_id_salt("catalogue-overlay-source").selected_text(selected_source).show_ui(ui, |ui| {
+            for (id, label) in systems {
+                if ui.selectable_label(form.source == *id, label.as_str()).clicked() {
+                    form.source = id.clone();
+                    form.errors.remove(&OverlayField::Source);
+                }
+            }
+        });
+    });
+    if let Some(error) = form.errors.get(&OverlayField::Source) {
+        wrapped_error(ui, error);
+    }
+    if quote {
+        ui.horizontal(|ui| {
+            card_label(ui, Message::CatalogueOverlayAmount.text(lang), true);
+            let decimals = catalog::Currency::for_code(form.currency.trim()).map(|c| c.decimals()).unwrap_or(2);
+            let max = catalog::Currency::for_code(form.currency.trim())
+                .map(|currency| u64::MAX as f64 / f64::from(currency.minor_scale()))
+                .unwrap_or(1.0e12);
+            let outcome = Scrub::new(&mut form.amount)
+                .decimals(decimals)
+                .width(80.0)
+                .range(0.0..=max)
+                .policy(CommitPolicy::Live)
+                .show(ui);
+            if outcome.commit {
+                form.errors.remove(&OverlayField::Amount);
+            }
+        });
+        if let Some(error) = form.errors.get(&OverlayField::Amount) {
+            wrapped_error(ui, error);
+        }
+        ui.horizontal(|ui| {
+            card_label(ui, Message::CatalogueOverlayCurrency.text(lang), true);
+            let response = ui.add(TextEdit::singleline(&mut form.currency).desired_width(48.0));
+            if response.changed() {
+                form.errors.remove(&OverlayField::Currency);
+            }
+        });
+        if let Some(error) = form.errors.get(&OverlayField::Currency) {
+            wrapped_error(ui, error);
+        }
+    } else {
+        ui.horizontal(|ui| {
+            card_label(ui, Message::CatalogueOverlayCount.text(lang), true);
+            let outcome = Scrub::new(&mut form.count)
+                .decimals(0)
+                .width(80.0)
+                .range(0.0..=9.0e15)
+                .policy(CommitPolicy::Live)
+                .show(ui);
+            if outcome.commit {
+                form.errors.remove(&OverlayField::Count);
+            }
+        });
+        if let Some(error) = form.errors.get(&OverlayField::Count) {
+            wrapped_error(ui, error);
+        }
+    }
+    ui.horizontal(|ui| {
+        card_label(ui, Message::CatalogueOverlayDate.text(lang), true);
+        let response = ui.add(
+            TextEdit::singleline(&mut form.date)
+                .desired_width(84.0)
+                .hint_text(Message::CatalogueOverlayDateHint.text(lang)),
+        );
+        if response.changed() {
+            form.errors.remove(&OverlayField::Date);
+        }
+    });
+    if let Some(error) = form.errors.get(&OverlayField::Date) {
+        wrapped_error(ui, error);
+    }
+    wrapped_small(ui, Message::CatalogueOverlayListNote.text(lang));
+    if quote {
+        wrapped_small(ui, Message::CatalogueOverlayCsvNote.text(lang));
+    }
+    let mut action = OverlayFormAction::None;
+    ui.horizontal(|ui| {
+        if ui.button(Message::CatalogueSave.text(lang)).clicked() {
+            action = OverlayFormAction::Save;
+        }
+        if ui.button(Message::Cancel.text(lang)).clicked() {
+            action = OverlayFormAction::Cancel;
+        }
+    });
+    action
+}
+
+/// The quote form for `quote`, or a new quote form for `item`.
+fn quote_edit_form(
+    catalogue: &Catalogue,
+    item: &NomenclatureItem,
+    quote: Option<&catalog::Quote>,
+    aging: PriceAging,
+) -> OverlayEdit {
+    let systems: Vec<String> = catalogue.systems().iter().map(|s| s.id().as_str().to_owned()).collect();
+    let (overlay, source, amount, currency, date) = match quote {
+        Some(quote) => (
+            Some(quote.overlay().to_owned()),
+            quote.source().as_str().to_owned(),
+            quote.currency().major(quote.amount()),
+            quote.currency().code().to_owned(),
+            quote.date().iso(),
+        ),
+        None => (
+            None,
+            systems.first().cloned().unwrap_or_default(),
+            0.0,
+            catalogue
+                .price(item)
+                .map(|view| view.currency().code().to_owned())
+                .or_else(|| catalogue.currency().map(|currency| currency.code().to_owned()))
+                .unwrap_or_default(),
+            aging.today.map(catalog::Date::iso).unwrap_or_default(),
+        ),
+    };
+    OverlayEdit {
+        kind: OverlayEditKind::Quote,
+        item: item.id(),
+        overlay,
+        source,
+        amount,
+        currency,
+        date,
+        count: 0.0,
+        errors: BTreeMap::new(),
+        scroll_error: false,
+    }
+}
+
+/// The stock form for `stock`, or a new stock form for `item`.
+fn stock_edit_form(
+    catalogue: &Catalogue,
+    item: &NomenclatureItem,
+    stock: Option<&catalog::OnHand>,
+    aging: PriceAging,
+) -> OverlayEdit {
+    let systems: Vec<String> = catalogue.systems().iter().map(|s| s.id().as_str().to_owned()).collect();
+    let (overlay, source, count, date) = match stock {
+        Some(stock) => (
+            Some(stock.overlay().to_owned()),
+            stock.source().as_str().to_owned(),
+            stock.count() as f64,
+            stock.date().iso(),
+        ),
+        None => (
+            None,
+            systems.first().cloned().unwrap_or_default(),
+            0.0,
+            aging.today.map(catalog::Date::iso).unwrap_or_default(),
+        ),
+    };
+    OverlayEdit {
+        kind: OverlayEditKind::Stock,
+        item: item.id(),
+        overlay,
+        source,
+        amount: 0.0,
+        currency: String::new(),
+        date,
+        count,
+        errors: BTreeMap::new(),
+        scroll_error: false,
+    }
 }
 
 /// A known decor word as an RGB colour, or `None` when the value names an unknown colour.
@@ -7121,10 +9192,16 @@ mod tests {
         let mut editor = CatalogueEditor::open(&root);
         assert!(editor.read_only_packages(), "the package is marked read-only");
         editor.new_item(Lang::En);
-        let draft = editor.draft.as_mut().expect("new");
+        assert!(editor.draft.is_none(), "a read-only package opens no new record draft");
+        assert_eq!(editor.status(), Some(Message::CataloguePackageReadOnly.with(Lang::En, ["starter"]).as_str()));
+        // A draft the window did not open still refuses at the save gate.
+        let catalogue = editor.catalogue().cloned().expect("a catalogue");
+        let mut draft =
+            Draft::new(ItemId::new(1, 9).expect("an id"), KindCode::new(1).expect("a kind code"), &catalogue);
         draft.name = "Blocked".to_owned();
         draft.slug = "blocked".to_owned();
         draft.values.insert(PropertyCode::new(1).expect("a code"), ValueDraft::Number(18.0));
+        editor.draft = Some(draft);
         let refusal = editor.save(Lang::En).expect_err("a read-only package refuses");
         assert!(refusal.contains("starter") && refusal.contains("read-only"), "{refusal}");
         assert_eq!(FolderSource::at(&root).revision().expect("a stamp"), before, "nothing was written");
@@ -7136,12 +9213,8 @@ mod tests {
         let mut editor = CatalogueEditor::open(&root);
         editor.new_registry_row(RegistryFields::folder(0));
         let mut edit = editor.registry_edit.clone().expect("an open editor");
-        edit.fields = RegistryFields::Folder {
-            code: "7".to_owned(),
-            slug: "edge".to_owned(),
-            label: "Edge".to_owned(),
-            parent: String::new(),
-        };
+        edit.fields =
+            RegistryFields::Folder { code: 7, slug: "edge".to_owned(), label: "Edge".to_owned(), parent: None };
         editor.registry_edit = Some(edit);
         editor.save_registry_edit(Lang::En).expect("the folder row saves");
         let catalogue = editor.catalogue().expect("read back");
@@ -7223,7 +9296,7 @@ mod tests {
         });
         editor.save_registry_from_wire("starter", &registry, Lang::En).expect("the folder lands");
         editor.folder = FolderFilter::Filed(FolderCode::new(1).expect("a code"));
-        editor.open_new_subfolder(FolderCode::new(1).expect("a code"));
+        editor.open_new_subfolder(FolderCode::new(1).expect("a code"), Lang::En);
         let mut edit = editor.registry_edit.clone().expect("a subfolder draft");
         if let RegistryFields::Folder { slug, label, .. } = &mut edit.fields {
             *slug = "sheets".to_owned();
@@ -7528,12 +9601,8 @@ mod tests {
         let mut editor = CatalogueEditor::open(&root);
         editor.new_registry_row(RegistryFields::folder(0));
         let mut edit = editor.registry_edit.clone().expect("an open registry row");
-        edit.fields = RegistryFields::Folder {
-            code: "7".to_owned(),
-            slug: "edge".to_owned(),
-            label: "Edge".to_owned(),
-            parent: String::new(),
-        };
+        edit.fields =
+            RegistryFields::Folder { code: 7, slug: "edge".to_owned(), label: "Edge".to_owned(), parent: None };
         editor.registry_edit = Some(edit);
         editor.tab = Tab::Registries;
         editor.save_active(Lang::En).expect("the open registry row saves");
@@ -7603,13 +9672,14 @@ mod tests {
         assert!(drawn.iter().any(|text| text == "1234.5"), "the card shows major units: {drawn:?}");
         assert!(drawn.iter().any(|text| text == "RUB / sheet"), "the price row shows its currency and unit: {drawn:?}");
         assert!(
-            drawn.iter().any(|text| text == "erp · 2026-11-20"),
-            "Where to buy is the read-only supplier summary without a second price: {drawn:?}"
+            drawn.iter().any(|text| text == "erp · 9990.50 RUB"),
+            "the quote row shows its amount in major units: {drawn:?}"
         );
-        assert!(
-            !drawn.iter().any(|text| text.contains("9990.50") || text.contains("999050")),
-            "the quote's amount is not repeated: {drawn:?}"
-        );
+        assert!(drawn.iter().any(|text| text == "2026-11-20"), "the quote row shows its date: {drawn:?}");
+        for expected in ["Preferred source", "Add quote", "Add stock", "Edit", "Remove"] {
+            assert!(drawn.iter().any(|text| text == expected), "the card draws `{expected}`: {drawn:?}");
+        }
+        assert!(!drawn.iter().any(|text| text.contains("999050")), "no raw minor units: {drawn:?}");
         assert!(!drawn.iter().any(|text| text == "123450" || text == "1234.50"), "no raw minor units");
 
         editor.draft.as_mut().expect("the open record").name = "Oak board renamed".to_owned();
@@ -8411,7 +10481,7 @@ mod tests {
     }
 
     #[test]
-    fn the_price_is_edited_once_and_where_to_buy_is_a_read_only_summary() {
+    fn the_price_is_edited_once_and_supplier_stock_rows_show_amounts_and_controls() {
         let root = priced_record_folder("catalogue-o49-summary", "RUB", 100, 123_450, 999_050);
         let package = root.join("packages").join("starter");
         std::fs::create_dir_all(package.join("overlays")).expect("the overlays folder");
@@ -8437,12 +10507,786 @@ mod tests {
         assert!(texts.iter().any(|text| text == "RUB / sheet"), "{texts:?}");
         assert!(texts.iter().any(|text| text == "1234.5"), "the one price scrub: {texts:?}");
         assert!(
-            texts.iter().any(|text| text.contains("erp") && text.contains("24") && text.contains("2026-11-20")),
-            "the supplier summary names the stock and date: {texts:?}"
+            texts.iter().any(|text| text.contains("erp") && text.contains("24")),
+            "the on-hand row names the stock count: {texts:?}"
+        );
+        assert!(texts.iter().any(|text| text == "erp · 9990.50 RUB"), "the quote row shows its amount: {texts:?}");
+        assert!(texts.iter().any(|text| text == "2026-11-20 · 0 days old"), "the row shows date and age: {texts:?}");
+        assert!(!texts.iter().any(|text| text.contains("999050")), "no raw minor units: {texts:?}");
+        assert!(texts.iter().any(|text| text == "Add quote"), "the add-quote button is drawn");
+        assert!(texts.iter().any(|text| text == "Add stock"), "the add-stock button is drawn");
+    }
+    /// Adds a second supplier system to a test package, so two sources can quote one record.
+    fn add_dealer_system(root: &Path) {
+        let path = root.join("packages").join("starter").join("registry.json");
+        let mut registry: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).expect("the registry")).expect("registry json");
+        if let Some(systems) = registry["systems"].as_array_mut() {
+            systems.push(json!({ "id": "dealer", "label": "Dealer" }));
+        }
+        std::fs::write(&path, registry.to_string()).expect("the registry with the dealer");
+    }
+
+    #[test]
+    fn a_supplier_quote_is_added_edited_and_removed_and_its_last_row_removes_the_file() {
+        let root = priced_record_folder("catalogue-o51-quote", "RUB", 100, 123_450, 999_050);
+        add_dealer_system(&root);
+        let package = root.join("packages").join("starter");
+        let mut editor = CatalogueEditor::open(&root);
+        assert!(editor.catalogue().is_some(), "{:?}", editor.refusal());
+        editor.set_price_aging(Some(catalog::Date::new(2026, 11, 20).expect("a date")), Some(365));
+        let id = ItemId::new(1, 1).expect("an id");
+        editor.select(id);
+        let context = egui::Context::default();
+        crate::set_language(&context, Lang::En);
+        context.all_styles_mut(|style| style.animation_time = 0.0);
+        let size = egui::vec2(1200.0, 1200.0);
+        let drawn = frame_size(&context, &mut editor, Vec::new(), size);
+        click(&context, &mut editor, &drawn, "Add quote");
+        let mut form = editor.overlay_edit.take().expect("the add-quote form opens");
+        assert_eq!(form.kind, OverlayEditKind::Quote);
+        // A duplicate (item, source) is refused with the existing overlay named and keeps the input.
+        let before = FolderSource::at(&root).revision().expect("a stamp");
+        let mut duplicate = form.clone();
+        duplicate.source = "erp".to_owned();
+        let refusal = editor.write_overlay_edit(duplicate, Lang::En).expect_err("erp already quotes this item");
+        assert!(refusal.contains("erp-prices"), "{refusal}");
+        assert_eq!(FolderSource::at(&root).revision().expect("a stamp"), before, "nothing was written");
+        assert!(editor.overlay_edit.is_some(), "the form and its input stay open");
+
+        form.source = "dealer".to_owned();
+        form.amount = 3500.0;
+        form.currency = "RUB".to_owned();
+        form.date = "2026-11-21".to_owned();
+        editor.overlay_edit = None;
+        let sentence = editor.write_overlay_edit(form, Lang::En).expect("the dealer quote writes");
+        assert_eq!(sentence, Message::CatalogueQuoteSaved.text(Lang::En));
+        assert!(package.join("overlays").join("prices-dealer.json").is_file(), "one overlay per source");
+        {
+            let catalogue = editor.catalogue().expect("read back");
+            let quote =
+                catalogue.quotes(id).find(|quote| quote.source().as_str() == "dealer").expect("the dealer quote");
+            assert_eq!(quote.amount().minor(), 350_000);
+            assert_eq!(quote.date().iso(), "2026-11-21");
+            assert_eq!(quote.currency().code(), "RUB");
+        }
+
+        // Edit an existing row: the shared header keeps its date and currency.
+        let catalogue = editor.catalogue().expect("read").clone();
+        let item = catalogue.item(id).expect("the record");
+        let quote = catalogue.quotes(id).find(|quote| quote.source().as_str() == "erp").expect("the erp quote");
+        let mut edit = quote_edit_form(&catalogue, item, Some(quote), editor.price_aging);
+        edit.amount = 10_000.0;
+        editor.write_overlay_edit(edit, Lang::En).expect("the erp quote edits");
+        let catalogue = editor.catalogue().expect("read back").clone();
+        let quote = catalogue.quotes(id).find(|quote| quote.source().as_str() == "erp").expect("the edited quote");
+        assert_eq!(quote.amount().minor(), 1_000_000);
+        assert_eq!(quote.date().iso(), "2026-11-20", "an amount edit keeps the list date");
+
+        // Removing the last row of erp-prices removes its file.
+        let erp_file = package.join("overlays").join("erp-prices.json");
+        assert!(erp_file.is_file());
+        let removal = OverlayRemoval {
+            kind: OverlayEditKind::Quote,
+            item: id,
+            overlay: "erp-prices".to_owned(),
+            source: "erp".to_owned(),
+        };
+        editor.confirm_overlay_removal(removal, Lang::En).expect("the quote is removed");
+        assert!(!erp_file.exists(), "the last row removes the overlay file");
+        assert!(
+            editor.catalogue().expect("read back").quotes(id).all(|quote| quote.source().as_str() != "erp"),
+            "the removed quote is gone"
+        );
+    }
+
+    #[test]
+    fn an_on_hand_count_is_added_edited_and_removed_and_its_last_row_removes_the_file() {
+        let root = priced_record_folder("catalogue-o51-stock", "RUB", 100, 123_450, 999_050);
+        let package = root.join("packages").join("starter");
+        let mut editor = CatalogueEditor::open(&root);
+        editor.set_price_aging(Some(catalog::Date::new(2026, 11, 20).expect("a date")), Some(365));
+        let id = ItemId::new(1, 1).expect("an id");
+        editor.select(id);
+        let catalogue = editor.catalogue().expect("read").clone();
+        let item = catalogue.item(id).expect("the record");
+        let mut form = stock_edit_form(&catalogue, item, None, editor.price_aging);
+        form.count = 24.0;
+        form.date = "2026-11-20".to_owned();
+        let sentence = editor.write_overlay_edit(form, Lang::En).expect("the stock count writes");
+        assert_eq!(sentence, Message::CatalogueStockSaved.text(Lang::En));
+        let file = package.join("overlays").join("stock-erp.json");
+        assert!(file.is_file(), "manual stock lives in one overlay for the source");
+        assert_eq!(editor.catalogue().expect("read").stocks(id).next().map(|stock| stock.count()), Some(24));
+
+        let catalogue = editor.catalogue().expect("read").clone();
+        let item = catalogue.item(id).expect("the record");
+        let stock = catalogue.stocks(id).next().expect("the stock row");
+        let mut edit = stock_edit_form(&catalogue, item, Some(stock), editor.price_aging);
+        edit.count = 30.0;
+        editor.write_overlay_edit(edit, Lang::En).expect("the stock count edits");
+        assert_eq!(editor.catalogue().expect("read").stocks(id).next().map(|stock| stock.count()), Some(30));
+
+        let removal = OverlayRemoval {
+            kind: OverlayEditKind::Stock,
+            item: id,
+            overlay: "stock-erp".to_owned(),
+            source: "erp".to_owned(),
+        };
+        editor.confirm_overlay_removal(removal, Lang::En).expect("the stock row is removed");
+        assert!(!file.exists(), "the last stock row removes its overlay file");
+        assert!(editor.catalogue().expect("read").stocks(id).next().is_none());
+    }
+
+    #[test]
+    fn overlay_validation_keeps_the_input_and_writes_nothing() {
+        let root = priced_record_folder("catalogue-o51-invalid", "RUB", 100, 123_450, 999_050);
+        add_dealer_system(&root);
+        let package = root.join("packages").join("starter");
+        let mut editor = CatalogueEditor::open(&root);
+        let id = ItemId::new(1, 1).expect("an id");
+        editor.select(id);
+        let catalogue = editor.catalogue().expect("read").clone();
+        let item = catalogue.item(id).expect("the record");
+        let revision = FolderSource::at(&root).revision().expect("a stamp");
+        let mut form = quote_edit_form(&catalogue, item, None, editor.price_aging);
+        form.source = "dealer".to_owned();
+        form.amount = 12.0;
+        form.currency = "RUB".to_owned();
+        form.date = "2026-13-40".to_owned();
+        let refusal = editor.write_overlay_edit(form, Lang::En).expect_err("a bad date is refused");
+        assert_eq!(refusal, Message::CatalogueOverlayDateInvalid.with(Lang::En, ["2026-13-40"]));
+        assert!(editor.overlay_edit.as_ref().is_some_and(|form| form.errors.contains_key(&OverlayField::Date)));
+        assert_eq!(FolderSource::at(&root).revision().expect("a stamp"), revision, "nothing was written");
+        assert!(!package.join("overlays").join("prices-dealer.json").exists());
+
+        editor.set_price_aging(Some(catalog::Date::new(2026, 11, 20).expect("a date")), Some(365));
+        let catalogue = editor.catalogue().expect("read").clone();
+        let item = catalogue.item(id).expect("the record");
+        let mut form = stock_edit_form(&catalogue, item, None, editor.price_aging);
+        form.count = 1.5;
+        let refusal = editor.write_overlay_edit(form, Lang::En).expect_err("a fractional count is refused");
+        assert_eq!(refusal, Message::CatalogueOverlayCountInvalid.text(Lang::En));
+        assert!(editor.overlay_edit.as_ref().is_some_and(|form| form.errors.contains_key(&OverlayField::Count)));
+    }
+
+    #[test]
+    fn preferred_source_sorts_marks_and_requests_settings_persistence() {
+        let root = priced_record_folder("catalogue-o51-preferred", "RUB", 100, 123_450, 999_050);
+        add_dealer_system(&root);
+        let package = root.join("packages").join("starter");
+        std::fs::write(
+            package.join("overlays").join("dealer-prices.json"),
+            json!({
+                "version": 1, "kind": "price", "source": "dealer", "currency": "RUB",
+                "date": { "year": 2026, "month": 11, "day": 20 },
+                "rows": [{ "id": "1-1", "price_minor": 350_000 }]
+            })
+            .to_string(),
+        )
+        .expect("the dealer quote");
+        let mut editor = CatalogueEditor::open(&root);
+        editor.set_price_aging(Some(catalog::Date::new(2026, 11, 20).expect("a date")), Some(365));
+        let id = ItemId::new(1, 1).expect("an id");
+        editor.select(id);
+        let context = egui::Context::default();
+        crate::set_language(&context, Lang::En);
+        context.all_styles_mut(|style| style.animation_time = 0.0);
+        let size = egui::vec2(1200.0, 1200.0);
+        editor.set_preferred_source(Some("dealer".to_owned()));
+        let drawn = frame_size(&context, &mut editor, Vec::new(), size);
+        let dealer_y = drawn
+            .iter()
+            .find(|(text, _)| text == "Preferred · dealer · 3500.00 RUB")
+            .map(|(_, rect)| rect.min.y)
+            .expect("the preferred dealer row is marked");
+        let erp_y = drawn
+            .iter()
+            .find(|(text, _)| text == "erp · 9990.50 RUB")
+            .map(|(_, rect)| rect.min.y)
+            .expect("the erp row is drawn");
+        assert!(dealer_y < erp_y, "the preferred source sorts first");
+
+        editor.set_preferred_source(Some("missing".to_owned()));
+        let drawn = frame_size(&context, &mut editor, Vec::new(), size);
+        let texts = words(&drawn);
+        assert!(
+            texts.iter().any(|text| text == "missing (not in this catalogue)"),
+            "a stored id absent from the package is named: {texts:?}"
         );
         assert!(
-            !texts.iter().any(|text| text.contains("9990.50") || text.contains("999050")),
-            "the quote amount is not repeated as a second price editor: {texts:?}"
+            drawn
+                .iter()
+                .find(|(text, _)| text == "dealer · 3500.00 RUB")
+                .map(|(_, rect)| rect.min.y)
+                .expect("dealer row")
+                < drawn
+                    .iter()
+                    .find(|(text, _)| text == "erp · 9990.50 RUB")
+                    .map(|(_, rect)| rect.min.y)
+                    .expect("erp row"),
+            "a missing preference falls back to name order (dealer before erp)"
         );
+
+        // Choosing a source in the window records one request for the shell to persist.
+        editor.set_preferred_source(None);
+        let drawn = frame_size(&context, &mut editor, Vec::new(), size);
+        click(&context, &mut editor, &drawn, "No preference");
+        let opened = frame_size(&context, &mut editor, Vec::new(), size);
+        click(&context, &mut editor, &opened, "Dealer");
+        assert_eq!(editor.preferred_source(), Some("dealer"));
+        assert_eq!(editor.take_preferred_source_request(), Some(Some("dealer".to_owned())));
+    }
+
+    #[test]
+    fn freshness_and_currency_are_localized_and_use_the_minor_scale() {
+        let root = priced_record_folder("catalogue-o51-freshness", "JPY", 1, 1234, 5000);
+        let mut editor = CatalogueEditor::open(&root);
+        let today = catalog::Date::new(2027, 11, 21).expect("a later date");
+        let quote_date = catalog::Date::new(2026, 11, 20).expect("a quote date");
+        let days = u64::try_from(today.days_since_epoch() - quote_date.days_since_epoch()).expect("days");
+        editor.set_price_aging(Some(today), Some(365));
+        editor.select(ItemId::new(1, 1).expect("an id"));
+        let context = egui::Context::default();
+        crate::set_language(&context, Lang::En);
+        context.all_styles_mut(|style| style.animation_time = 0.0);
+        let size = egui::vec2(1200.0, 1200.0);
+        let drawn = frame_size(&context, &mut editor, Vec::new(), size);
+        let english = words(&drawn);
+        assert!(english.iter().any(|text| text == "erp · 5000 JPY"), "JPY scale 1 is whole: {english:?}");
+        assert!(!english.iter().any(|text| text.contains("5000.00")), "no forced two decimals: {english:?}");
+        let expired = format!("2026-11-20 · {}", Message::PriceExpired.with(Lang::En, [days, 365]));
+        assert!(english.contains(&expired), "English expired age: {english:?}");
+
+        crate::set_language(&context, Lang::Ru);
+        let drawn = frame_size(&context, &mut editor, Vec::new(), size);
+        let russian = words(&drawn);
+        let expired_ru = format!("2026-11-20 · {}", Message::PriceExpired.with(Lang::Ru, [days, 365]));
+        assert!(russian.contains(&expired_ru), "Russian expired age: {russian:?}");
+        assert!(russian.iter().any(|text| text == "Цены поставщиков"), "{russian:?}");
+    }
+
+    #[test]
+    fn editing_the_shared_overlay_header_updates_every_row_of_the_source() {
+        let root = priced_record_folder("catalogue-o51-header", "RUB", 100, 123_450, 999_050);
+        add_dealer_system(&root);
+        let package = root.join("packages").join("starter");
+        std::fs::write(
+            package.join("items").join("sheet-material-2.json"),
+            json!({
+                "id": "1-2", "kind": "sheet-material", "name": "Birch board", "slug": "birch-board",
+                "props": {
+                    "thickness": { "type": "length", "value": 18000 },
+                    "price": serde_json::to_value(PropertyValue::Money(Price::typed(
+                        Money::from_minor(50_000),
+                        Currency::new("RUB", 100).expect("a currency"),
+                    )))
+                    .expect("a price value")
+                }
+            })
+            .to_string(),
+        )
+        .expect("the second record");
+        let mut editor = CatalogueEditor::open(&root);
+        editor.set_price_aging(Some(catalog::Date::new(2026, 11, 22).expect("a date")), Some(365));
+        let first = ItemId::new(1, 1).expect("an id");
+        let second = ItemId::new(1, 2).expect("an id");
+        let catalogue = editor.catalogue().expect("read").clone();
+        let item = catalogue.item(first).expect("the first record");
+        let mut form = quote_edit_form(&catalogue, item, None, editor.price_aging);
+        form.source = "dealer".to_owned();
+        form.amount = 3500.0;
+        form.currency = "RUB".to_owned();
+        form.date = "2026-11-21".to_owned();
+        editor.select(first);
+        editor.write_overlay_edit(form, Lang::En).expect("the first dealer quote writes");
+
+        let catalogue = editor.catalogue().expect("read").clone();
+        let item = catalogue.item(second).expect("the second record");
+        let mut form = quote_edit_form(&catalogue, item, None, editor.price_aging);
+        form.source = "dealer".to_owned();
+        form.amount = 4000.0;
+        form.currency = "RUB".to_owned();
+        form.date = "2026-11-22".to_owned();
+        editor.select(second);
+        editor.write_overlay_edit(form, Lang::En).expect("the second dealer quote joins the same list");
+        let catalogue = editor.catalogue().expect("read").clone();
+        assert_eq!(
+            catalogue.quotes(first).find(|q| q.source().as_str() == "dealer").map(|q| q.date().iso()),
+            Some("2026-11-22".to_owned())
+        );
+        assert_eq!(
+            catalogue.quotes(second).find(|q| q.source().as_str() == "dealer").map(|q| q.date().iso()),
+            Some("2026-11-22".to_owned())
+        );
+        let rows = catalog::FolderSource::at(&root)
+            .snapshot()
+            .expect("read back")
+            .overlays()
+            .iter()
+            .find(|overlay| overlay.name() == "prices-dealer")
+            .cloned()
+            .expect("one prices-dealer overlay");
+        assert_eq!(rows.name(), "prices-dealer");
+    }
+
+    #[test]
+    fn read_only_and_no_system_packages_disable_overlay_controls_with_a_reason() {
+        let root = priced_record_folder("catalogue-o51-readonly", "RUB", 100, 123_450, 999_050);
+        let dir = root.join("directory.json");
+        std::fs::write(&dir, json!({ "version": 1, "packages": ["starter"], "read_only": ["starter"] }).to_string())
+            .expect("the read-only list");
+        let mut editor = CatalogueEditor::open(&root);
+        let id = ItemId::new(1, 1).expect("an id");
+        editor.select(id);
+        let context = egui::Context::default();
+        crate::set_language(&context, Lang::En);
+        context.all_styles_mut(|style| style.animation_time = 0.0);
+        let drawn = frame_size(&context, &mut editor, Vec::new(), egui::vec2(1200.0, 1200.0));
+        let texts = words(&drawn);
+        assert!(texts.iter().any(|text| text == "Add quote"), "the disabled control stays in place: {texts:?}");
+        assert!(texts.iter().any(|text| text.contains("read-only")), "the reason is visible: {texts:?}");
+        click(&context, &mut editor, &drawn, "Add quote");
+        assert!(editor.overlay_edit.is_none(), "a disabled add button opens nothing");
+
+        let no_system = priced_record_folder("catalogue-o51-no-systems", "RUB", 100, 123_450, 999_050);
+        let package = no_system.join("packages").join("starter");
+        std::fs::remove_dir_all(package.join("overlays")).expect("drop the overlay");
+        let path = package.join("registry.json");
+        let mut registry: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).expect("registry")).expect("registry json");
+        registry["systems"] = json!([]);
+        std::fs::write(&path, registry.to_string()).expect("the package without systems");
+        let mut editor = CatalogueEditor::open(&no_system);
+        assert!(editor.catalogue().is_some(), "{:?}", editor.refusal());
+        editor.select(id);
+        let drawn = frame_size(&context, &mut editor, Vec::new(), egui::vec2(1200.0, 1200.0));
+        let texts = words(&drawn);
+        assert!(
+            texts.iter().any(|text| text == "This package declares no supplier systems"),
+            "the no-system reason is shown: {texts:?}"
+        );
+        click(&context, &mut editor, &drawn, "Add quote");
+        assert!(editor.overlay_edit.is_none(), "Add quote is disabled without declared systems");
+    }
+
+    #[test]
+    fn the_registry_tabs_speak_human_labels_and_localized_type_names() {
+        let root = folder("catalogue-o50-labels");
+        let mut editor = CatalogueEditor::open(&root);
+        editor.tab = Tab::Registries;
+        let context = egui::Context::default();
+        crate::set_language(&context, Lang::En);
+        let drawn = frame_size(&context, &mut editor, Vec::new(), egui::vec2(1200.0, 900.0));
+        let english = words(&drawn);
+        for expected in ["Main", "Kinds", "Fields", "Technical", "Workshop standards", "Search registries"] {
+            assert!(
+                english.iter().any(|text| text == expected),
+                "the English directory draws `{expected}`: {english:?}"
+            );
+        }
+        assert!(!english.iter().any(|text| text == "Slug" || text == "Traits" || text == "Params"), "{english:?}");
+        assert!(
+            !english.iter().any(|text| text.contains("(thickness)") || text.contains("(sheet-material)")),
+            "directory rows do not print raw slugs in parentheses: {english:?}"
+        );
+
+        editor.open_registry_row(RegistryRow::Property(1));
+        let drawn = frame_size(&context, &mut editor, Vec::new(), egui::vec2(1200.0, 900.0));
+        let opened = words(&drawn);
+        for expected in ["Search name", "Name", "Type", "Length", "Minimum, mm", "Maximum, mm", "List of values"] {
+            assert!(
+                opened.iter().any(|text| text == expected),
+                "the English property editor draws `{expected}`: {opened:?}"
+            );
+        }
+        assert!(!opened.iter().any(|text| text == "Slug" || text == "Params" || text == "length"), "{opened:?}");
+
+        crate::set_language(&context, Lang::Ru);
+        let drawn = frame_size(&context, &mut editor, Vec::new(), egui::vec2(1200.0, 900.0));
+        let russian = words(&drawn);
+        for expected in [
+            "Основное",
+            "Виды",
+            "Поля",
+            "Техническое",
+            "Стандарты мастерской",
+            "Имя для поиска",
+            "Тип",
+            "Длина",
+            "Минимум, мм",
+            "Максимум, мм",
+            "Список значений",
+        ] {
+            assert!(russian.iter().any(|text| text == expected), "the Russian editor draws `{expected}`: {russian:?}");
+        }
+        for code in ["Slug", "Traits", "Params"] {
+            assert!(!russian.iter().any(|text| text == code), "{russian:?}");
+        }
+    }
+
+    #[test]
+    fn a_registry_property_round_trips_rule_family_and_list_mode() {
+        let root = fastener_folder("catalogue-o50-rule-mode");
+        let mut editor = CatalogueEditor::open(&root);
+        assert!(editor.catalogue().is_some(), "{:?}", editor.refusal());
+        let rule_code = editor
+            .catalogue()
+            .and_then(|catalogue| catalogue.properties().by_slug("layout-rule"))
+            .expect("the rule property")
+            .code();
+        editor.open_registry_row(RegistryRow::Property(rule_code.get()));
+        match &mut editor.registry_edit.as_mut().expect("the open row").fields {
+            RegistryFields::Property { ty, list, .. } => {
+                assert!(matches!(ty, FieldTypeDraft::Rule { family: RuleFamily::Fastener }));
+                *ty = FieldTypeDraft::Rule { family: RuleFamily::Hardware };
+                *list = true;
+            }
+            other => panic!("expected a property row, got {other:?}"),
+        }
+        editor.save_registry_edit(Lang::En).expect("the property saves");
+        let property =
+            editor.catalogue().and_then(|catalogue| catalogue.properties().by_slug("layout-rule")).expect("read back");
+        assert_eq!(property.mode(), catalog::PropertyMode::Set, "the list mode is preserved and saved");
+        assert_eq!(property.ty(), &PropertyType::Rule { family: RuleFamily::Hardware }, "the family round-trips");
+
+        // The rule type picker fixes the starter's own Layout rule: it opens as Rule and saves back.
+        let mut editor = CatalogueEditor::open(&root);
+        editor.open_registry_row(RegistryRow::Property(rule_code.get()));
+        match &editor.registry_edit.as_ref().expect("the open row").fields {
+            RegistryFields::Property { ty, .. } => {
+                assert_eq!(FieldTypeChoice::of(ty), FieldTypeChoice::Rule, "the type picker names Rule");
+            }
+            other => panic!("expected a property row, got {other:?}"),
+        }
+        editor.save_registry_edit(Lang::En).expect("a rule property saves without changing its type");
+    }
+
+    #[test]
+    fn a_registry_editor_validates_all_fields_inline_and_keeps_input() {
+        let root = folder("catalogue-o50-validation");
+        let mut editor = CatalogueEditor::open(&root);
+        editor.open_registry_row(RegistryRow::Property(1));
+        match &mut editor.registry_edit.as_mut().expect("the open row").fields {
+            RegistryFields::Property { slug, label, ty, .. } => {
+                slug.clear();
+                label.clear();
+                *ty = FieldTypeDraft::Length { min: "50".to_owned(), max: "10".to_owned() };
+            }
+            other => panic!("expected a property row, got {other:?}"),
+        }
+        let refusal = editor.save_registry_edit(Lang::En).expect_err("all three fields are invalid");
+        assert!(editor.registry_errors.contains_key(&RegistryErrorField::Slug), "{:?}", editor.registry_errors);
+        assert!(editor.registry_errors.contains_key(&RegistryErrorField::Label), "{:?}", editor.registry_errors);
+        assert!(editor.registry_errors.contains_key(&RegistryErrorField::FieldType), "{:?}", editor.registry_errors);
+        assert!(refusal.contains(Message::CatalogueNameRequired.text(Lang::En)), "{refusal}");
+        editor.tab = Tab::Registries;
+        let context = egui::Context::default();
+        crate::set_language(&context, Lang::En);
+        let drawn = frame_size(&context, &mut editor, Vec::new(), egui::vec2(1200.0, 900.0));
+        let texts = words(&drawn);
+        assert!(texts.iter().any(|text| text == Message::CatalogueSearchNameInvalid.text(Lang::En)), "{texts:?}");
+        assert!(texts.iter().any(|text| text == Message::CatalogueErrorRange.text(Lang::En)), "{texts:?}");
+        assert!(texts.iter().any(|text| text == Message::CatalogueNameRequired.text(Lang::En)), "{texts:?}");
+        assert!(context.memory(|memory| memory.focused()).is_some(), "the first invalid control takes focus");
+        match &editor.registry_edit.as_ref().expect("the row stays open").fields {
+            RegistryFields::Property { slug, label, .. } => {
+                assert!(slug.is_empty() && label.is_empty(), "the refused input is kept");
+            }
+            other => panic!("expected a property row, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_registry_set_edits_defaults_and_shows_no_default_for_other_types() {
+        let root = folder("catalogue-o50-set-defaults");
+        let mut editor = CatalogueEditor::open(&root);
+        let package = editor.packages[0].clone();
+        let mut registry = package.registry.clone();
+        registry.properties.push(PropertyWire {
+            code: 3,
+            slug: "price".to_owned(),
+            label: "Price".to_owned(),
+            mode: catalog::PropertyMode::Single,
+            ty: PropertyTypeWire::Money,
+        });
+        editor.save_registry_from_wire("starter", &registry, Lang::En).expect("the money property lands");
+        let mut editor = CatalogueEditor::open(&root);
+        editor.new_registry_row(RegistryFields::set(0));
+        match &mut editor.registry_edit.as_mut().expect("the new set").fields {
+            RegistryFields::Set { code, slug, label, entries } => {
+                *code = 3;
+                *slug = "panel".to_owned();
+                *label = "Panel".to_owned();
+                entries.push(SetEntryDraft {
+                    property: PropertyCode::new(1).expect("a code"),
+                    required: true,
+                    default: DefaultDraft::Length("22".to_owned()),
+                });
+                entries.push(SetEntryDraft {
+                    property: PropertyCode::new(2).expect("a code"),
+                    required: false,
+                    default: DefaultDraft::Text("oak".to_owned()),
+                });
+                entries.push(SetEntryDraft {
+                    property: PropertyCode::new(3).expect("a code"),
+                    required: false,
+                    default: DefaultDraft::None,
+                });
+            }
+            other => panic!("expected a set row, got {other:?}"),
+        }
+        editor.save_registry_edit(Lang::En).expect("the set saves");
+        let set = editor.catalogue().and_then(|catalogue| catalogue.sets().by_slug("panel")).expect("read back");
+        assert_eq!(set.entries().len(), 3);
+        let length = set.entries().first().and_then(|entry| entry.default()).expect("the length default");
+        assert_eq!(length, &PropertyValue::Length(Length::from_micrometres(22_000)));
+        let text = set.entries().get(1).and_then(|entry| entry.default()).expect("the text default");
+        assert_eq!(text, &PropertyValue::Text("oak".to_owned()));
+        assert!(set.entries().get(2).and_then(|entry| entry.default()).is_none(), "price has no default");
+
+        editor.tab = Tab::Registries;
+        editor.open_registry_row(RegistryRow::Set(3));
+        let context = egui::Context::default();
+        crate::set_language(&context, Lang::En);
+        let drawn = frame_size(&context, &mut editor, Vec::new(), egui::vec2(1200.0, 900.0));
+        let texts = words(&drawn);
+        assert!(texts.iter().any(|text| text == Message::CatalogueNoDefaultForType.text(Lang::En)), "{texts:?}");
+    }
+
+    #[test]
+    fn technical_groups_start_collapsed_and_search_expands_matching_rows() {
+        let root = testkit::scratch_dir("catalogue-o50-groups");
+        let mut editor = CatalogueEditor::open(&root);
+        editor.tab = Tab::Registries;
+        let context = egui::Context::default();
+        context.all_styles_mut(|style| style.animation_time = 0.0);
+        crate::set_language(&context, Lang::En);
+        let tall = egui::vec2(1200.0, 4000.0);
+        let collapsed = frame_size(&context, &mut editor, Vec::new(), tall);
+        let texts = words(&collapsed);
+        assert!(texts.iter().any(|text| text == "Technical"), "{texts:?}");
+        assert!(texts.iter().any(|text| text == "Workshop standards"), "{texts:?}");
+        assert!(!texts.iter().any(|text| text == "Millimetre"), "the unit row is hidden while collapsed: {texts:?}");
+        assert!(
+            !texts.iter().any(|text| text == "System 32 row on a side panel"),
+            "the rule row is hidden while collapsed: {texts:?}"
+        );
+
+        editor.registry_filter = "Millimetre".to_owned();
+        let searched = frame_size(&context, &mut editor, Vec::new(), egui::vec2(1200.0, 900.0));
+        let texts = words(&searched);
+        assert!(texts.iter().any(|text| text == "Millimetre"), "search expands Technical: {texts:?}");
+        editor.registry_filter.clear();
+        let again = frame_size(&context, &mut editor, Vec::new(), tall);
+        assert!(!words(&again).iter().any(|text| text == "Millimetre"), "clearing search collapses it again");
+
+        let collapsed = frame_size(&context, &mut editor, Vec::new(), tall);
+        let at = collapsed
+            .iter()
+            .find(|(text, _)| text == "Workshop standards")
+            .map(|(_, rect)| rect.center())
+            .expect("the standards header is drawn");
+        for pressed in [true, false] {
+            let events = vec![
+                egui::Event::PointerMoved(at),
+                egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ];
+            let _ = frame_size(&context, &mut editor, events, tall);
+        }
+        let opened = frame_size(&context, &mut editor, Vec::new(), tall);
+        assert!(
+            words(&opened).iter().any(|text| text == "System 32 row on a side panel"),
+            "the standards group opens on a click: {:?}",
+            words(&opened)
+        );
+    }
+
+    #[test]
+    fn a_read_only_package_disables_registry_creation_and_editing_with_a_badge() {
+        let root = folder("catalogue-o50-read-only");
+        std::fs::write(
+            root.join("directory.json"),
+            json!({ "version": 1, "packages": ["starter"], "read_only": ["starter"] }).to_string(),
+        )
+        .expect("the listing");
+        let mut editor = CatalogueEditor::open(&root);
+        editor.tab = Tab::Registries;
+        editor.open_registry_row(RegistryRow::Property(1));
+        let context = egui::Context::default();
+        crate::set_language(&context, Lang::En);
+        let drawn = frame_size(&context, &mut editor, Vec::new(), egui::vec2(1200.0, 900.0));
+        let texts = words(&drawn);
+        assert!(texts.iter().any(|text| text == "(read-only)"), "the editor shows the read-only badge: {texts:?}");
+        assert!(
+            texts.iter().any(|text| text == Message::CataloguePackageReadOnly.with(Lang::En, ["starter"]).as_str()),
+            "the editor shows why it cannot write: {texts:?}"
+        );
+        click(&context, &mut editor, &drawn, "Save row");
+        assert_eq!(editor.status(), None, "the disabled Save row writes nothing");
+        assert!(!editor.registry_errors.contains_key(&RegistryErrorField::Label));
+
+        // Creation is disabled and opens no draft for a read-only package.
+        editor.registry_edit = None;
+        let drawn = frame_size(&context, &mut editor, Vec::new(), egui::vec2(1200.0, 900.0));
+        click(&context, &mut editor, &drawn, "New property");
+        assert!(editor.registry_edit.is_none(), "the disabled New property opens no draft");
+        assert_eq!(editor.status(), None);
+    }
+
+    #[test]
+    fn a_read_only_package_shows_in_the_package_list_but_not_the_creation_picker() {
+        let root = folder("catalogue-o50-read-only-picker");
+        let supplier = root.join("packages").join("supplier");
+        std::fs::create_dir_all(supplier.join("items")).expect("supplier items");
+        std::fs::write(
+            supplier.join("manifest.json"),
+            serde_json::to_string(&ManifestWire::new(2, "Supplier")).expect("manifest"),
+        )
+        .expect("manifest");
+        std::fs::write(supplier.join("registry.json"), json!({ "version": REGISTRY_VERSION }).to_string())
+            .expect("registry");
+        std::fs::write(
+            root.join("directory.json"),
+            json!({ "version": 1, "packages": ["starter", "supplier"], "read_only": ["starter"] }).to_string(),
+        )
+        .expect("listing");
+        let mut editor = CatalogueEditor::open(&root);
+        assert_eq!(
+            editor.writable_new_package().map(|package| package.folder.as_str()),
+            Some("supplier"),
+            "the creation target skips the read-only package"
+        );
+        editor.new_item(Lang::En);
+        assert_eq!(editor.draft.as_ref().map(|draft| draft.id.package()), Some(2), "the new record goes to Supplier");
+
+        let context = egui::Context::default();
+        crate::set_language(&context, Lang::En);
+        let drawn = frame_size(&context, &mut editor, Vec::new(), egui::vec2(1200.0, 900.0));
+        let texts = words(&drawn);
+        assert!(
+            texts.iter().any(|text| text == "Supplier"),
+            "the creation picker names the writable package: {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|text| text == "Starter"),
+            "the creation picker excludes the read-only package: {texts:?}"
+        );
+        editor.tab = Tab::Packages;
+        let packages = frame_size(&context, &mut editor, Vec::new(), egui::vec2(1200.0, 900.0));
+        let listed = words(&packages);
+        assert!(
+            listed.iter().any(|text| text == "(read-only)"),
+            "the package list still marks it read-only: {listed:?}"
+        );
+    }
+
+    #[test]
+    fn every_field_type_quantity_and_trait_has_words_in_both_languages() {
+        for option in FieldTypeChoice::ALL {
+            let en = option.label().text(Lang::En);
+            let ru = option.label().text(Lang::Ru);
+            assert!(!en.trim().is_empty() && !ru.trim().is_empty(), "{option:?}");
+            assert_ne!(en, ru, "{option:?} has the same word in both languages");
+        }
+        for quantity in catalog::Quantity::ALL {
+            let en = quantity_label(quantity, Lang::En);
+            let ru = quantity_label(quantity, Lang::Ru);
+            assert!(!en.trim().is_empty() && !ru.trim().is_empty(), "{quantity:?}");
+            assert_ne!(en, ru, "{quantity:?} has the same word in both languages");
+        }
+        for trait_name in catalog::Trait::ALL {
+            let en = trait_label(trait_name, Lang::En);
+            let ru = trait_label(trait_name, Lang::Ru);
+            assert!(!en.trim().is_empty() && !ru.trim().is_empty(), "{trait_name:?}");
+            assert_ne!(en, ru, "{trait_name:?} has the same word in both languages");
+        }
+    }
+
+    #[test]
+    fn a_kind_picks_fields_and_groups_as_chips_without_csv_codes() {
+        let root = folder("catalogue-o50-kind-chips");
+        let mut editor = CatalogueEditor::open(&root);
+        let package = editor.packages[0].clone();
+        let mut registry = package.registry.clone();
+        registry.properties.push(PropertyWire {
+            code: 3,
+            slug: "finish".to_owned(),
+            label: "Coating".to_owned(),
+            mode: catalog::PropertyMode::Single,
+            ty: PropertyTypeWire::Text { max_chars: 32 },
+        });
+        registry.sets.push(SetWire {
+            code: 1,
+            slug: "sheet".to_owned(),
+            label: "Sheet".to_owned(),
+            entries: vec![SetEntryWire {
+                property: 1,
+                required: false,
+                default: Some(PropertyValue::Length(Length::from_micrometres(18_000))),
+            }],
+        });
+        editor.save_registry_from_wire("starter", &registry, Lang::En).expect("the fixture lands");
+        let mut editor = CatalogueEditor::open(&root);
+        editor.tab = Tab::Registries;
+        editor.open_registry_row(RegistryRow::Kind(1));
+        let context = egui::Context::default();
+        context.all_styles_mut(|style| style.animation_time = 0.0);
+        crate::set_language(&context, Lang::En);
+        let drawn = frame(&context, &mut editor, Vec::new());
+        let texts = words(&drawn);
+        for expected in ["Fields", "Field groups", "Behaviour", "Add field…", "Add group…", "Required"] {
+            assert!(texts.iter().any(|text| text == expected), "the kind editor draws `{expected}`: {texts:?}");
+        }
+        assert!(!texts.iter().any(|text| text == "Params" || text == "Traits" || text == "Sets"), "{texts:?}");
+        assert!(!texts.iter().any(|text| text == "1, 2" || text == "1,2"), "no CSV codes: {texts:?}");
+
+        click(&context, &mut editor, &drawn, "Add field…");
+        let opened = frame(&context, &mut editor, Vec::new());
+        assert!(
+            words(&opened).iter().any(|text| text == "Coating"),
+            "the picker offers unaccepted fields: {:?}",
+            words(&opened)
+        );
+        let at = opened
+            .iter()
+            .rev()
+            .find(|(text, _)| text == "Coating")
+            .map(|(_, rect)| rect.center())
+            .expect("the popup offers Coating");
+        for pressed in [true, false] {
+            let events = vec![
+                egui::Event::PointerMoved(at),
+                egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ];
+            let _ = frame(&context, &mut editor, events);
+        }
+        let _ = frame(&context, &mut editor, Vec::new());
+        match &editor.registry_edit.as_ref().expect("the kind stays open").fields {
+            RegistryFields::Kind { accepts, .. } => {
+                assert!(
+                    accepts.contains(&PropertyCode::new(3).expect("a code")),
+                    "the picked field is added: {accepts:?}"
+                );
+            }
+            other => panic!("expected a kind row, got {other:?}"),
+        }
+        editor.save_registry_edit(Lang::En).expect("the kind saves");
+        let kind = editor
+            .catalogue()
+            .and_then(|catalogue| catalogue.kinds().by_slug("sheet-material"))
+            .expect("read back")
+            .clone();
+        assert!(kind.accepts().contains(&PropertyCode::new(3).expect("a code")), "the field and its chip round-trip");
     }
 }

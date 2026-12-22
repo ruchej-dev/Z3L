@@ -40,6 +40,7 @@ use geom::DVec3;
 use scene::{Camera, Lighting, SceneFrame};
 
 use crate::image::{Aov, Image};
+use crate::job::Revisions;
 use crate::soup::faces_of;
 use crate::{Bvh, FinalError, Request};
 
@@ -427,7 +428,81 @@ struct Accumulators {
     snapshot: SnapshotShape,
 }
 
-/// The tracer's state on the device: its two pipelines and the frame it last uploaded.
+/// The geometry half of the scene cache: the BVH, its node buffer and the frame's extents.
+///
+/// Keyed by the geometry revision alone (Y67). A material or light edit keeps this value, so the
+/// BVH is neither re-sorted nor re-uploaded; a camera turn changes none of the keys and pays nothing.
+struct GeometryCache {
+    revision: u64,
+    /// The tree over the frame's triangles, kept so a material edit can replace its face records
+    /// in place without re-sorting the triangles.
+    tree: Bvh,
+    /// The nodes as the shader reads them: one buffer, kept alive by the bind groups or by this slot.
+    _nodes: wgpu::Buffer,
+    face_count: u32,
+    node_count: u32,
+    bounds: Option<(DVec3, DVec3)>,
+}
+
+/// The material half of the scene cache: face records, emitters, packed tables and decor texels.
+///
+/// Keyed by the material revision (Y67). It rebuilds its buffers from the geometry cache's tree
+/// when the material changes, without rebuilding the tree; the decor buffer is replaced only when
+/// the packed pictures themselves changed.
+struct MaterialCache {
+    revision: u64,
+    instanced: bool,
+    instance_base: u32,
+    instance_count: u32,
+    _faces: wgpu::Buffer,
+    _emitters: wgpu::Buffer,
+    /// The static tables, shared-geometry instance records and decor texels/entries in one buffer:
+    /// binding 3 carries both because the eight storage bindings per stage leave no ninth slot.
+    _tables: wgpu::Buffer,
+    decor_base: [u32; 4],
+    emissive_flux: [f64; 3],
+}
+
+/// The light half of the scene cache: the environment map, IES tables and portal tables.
+///
+/// Keyed by the light revision and the actual lighting and environment map the run uses, because
+/// the render settings (studio, global light, HDRI) can move without a document revision (Y67).
+struct LightCache {
+    revision: u64,
+    lighting: Lighting,
+    map: Option<scene::EnvironmentMap>,
+    fields: layout::TableFields,
+    _scene_data: wgpu::Buffer,
+}
+
+/// The three scene caches borrowed together by one run (Y67).
+struct FrameResources<'a> {
+    geometry: &'a GeometryCache,
+    material: &'a MaterialCache,
+    light: &'a LightCache,
+}
+
+/// The shape a run's reusable buffers were built for (Y67).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RunKey {
+    width: u32,
+    height: u32,
+    mix_channels: u32,
+    reservoir: bool,
+    photon_bytes: u64,
+}
+
+/// The per-run GPU buffers and bind groups, kept between runs of the same shape (Y67).
+struct RunCache {
+    key: RunKey,
+    /// The scene-cache generation the band scene bind groups were built against.
+    scene_version: u64,
+    accumulators: Accumulators,
+    photon_buffer: wgpu::Buffer,
+}
+
+/// The tracer's state on the device: its pipelines, the selective scene caches and one reusable
+/// run cache.
 pub struct Tracer {
     pipeline: wgpu::ComputePipeline,
     photon_pipeline: wgpu::ComputePipeline,
@@ -436,39 +511,22 @@ pub struct Tracer {
     image_layout: wgpu::BindGroupLayout,
     reduce_source_layout: wgpu::BindGroupLayout,
     reduce_output_layout: wgpu::BindGroupLayout,
-    uploaded: Option<Uploaded>,
+    geometry: Option<GeometryCache>,
+    material: Option<MaterialCache>,
+    light: Option<LightCache>,
+    run: Option<RunCache>,
+    /// The independent revisions the current scene caches were prepared for (Y67).
+    revisions: Option<Revisions>,
+    /// Incremented whenever a scene buffer bound by a run is replaced.
+    scene_version: u64,
     builds: usize,
+    material_builds: usize,
+    light_builds: usize,
+    run_builds: usize,
+    bind_builds: usize,
+    uploaded_bytes: u64,
     /// The batches of the last run, for probes and tests (Y65).
     last_batches: Mutex<BatchReport>,
-}
-
-/// The frame as it lives on the device, with the revision it belongs to.
-struct Uploaded {
-    revision: u64,
-    face_count: u32,
-    node_count: u32,
-    /// The bind groups keep these alive on the device; the handles are held so a reader sees the
-    /// frame the tracer owns instead of inferring it from a reference count.
-    _faces: wgpu::Buffer,
-    _nodes: wgpu::Buffer,
-    /// Whether the frame uses the two-level instance layout (Y48).
-    instanced: bool,
-    /// Where the instance records start in `_tables` and how many there are (Y48).
-    instance_base: u32,
-    instance_count: u32,
-    /// The static energy table and Sobol directions merged into one words buffer (Y27).
-    _tables: wgpu::Buffer,
-    /// The packed decor pictures and their table; the environment and IES tables are appended per
-    /// render into the shared scene-data buffer (`scene_tables`, Y32).
-    decor_table: layout::DecorTable,
-    _emitters: wgpu::Buffer,
-    /// `x` the word the decor entries start at, `y` how many entries there are.
-    decor_base: [u32; 4],
-    /// The frame's world bounds, which the photon grid spans when the map is on.
-    bounds: Option<(DVec3, DVec3)>,
-    /// The emitting faces' total emitted flux per linear channel, for the photon map's class
-    /// shares (Y33).
-    emissive_flux: [f64; 3],
 }
 
 impl Tracer {
@@ -520,10 +578,11 @@ impl Tracer {
                     ty: storage(true),
                     count: None,
                 },
-                // The decors: the pictures' texels and the table that finds each one, in one
-                // buffer so the photon grid can take the freed binding (Y26).
+                // The light tables: environment map, IES profiles and portal meshes, separate from
+                // the material/decor buffer so material and light edits re-upload only their own
+                // buffer (Y67). The eight storage bindings per stage are now all spent.
                 wgpu::BindGroupLayoutEntry {
-                    binding: 5,
+                    binding: 4,
                     visibility: wgpu::ShaderStages::COMPUTE,
                     ty: storage(true),
                     count: None,
@@ -657,20 +716,55 @@ impl Tracer {
             image_layout,
             reduce_source_layout,
             reduce_output_layout,
-            uploaded: None,
+            geometry: None,
+            material: None,
+            light: None,
+            run: None,
+            revisions: None,
+            scene_version: 0,
             builds: 0,
+            material_builds: 0,
+            light_builds: 0,
+            run_builds: 0,
+            bind_builds: 0,
+            uploaded_bytes: 0,
             last_batches: Mutex::new(BatchReport::default()),
         })
     }
 
-    /// How many times a frame was uploaded, which is how a test sees the revision cache.
+    /// How many times a frame's BVH was built, which is how a test sees the geometry cache.
     pub fn build_count(&self) -> usize {
         self.builds
     }
 
-    /// The revision the uploaded frame belongs to, or `None` before the first upload.
+    /// How many times the material buffers were rebuilt (Y67).
+    pub fn material_build_count(&self) -> usize {
+        self.material_builds
+    }
+
+    /// How many times the light tables buffer was rebuilt (Y67).
+    pub fn light_build_count(&self) -> usize {
+        self.light_builds
+    }
+
+    /// How many times the per-run accumulators were allocated (Y67).
+    pub fn run_build_count(&self) -> usize {
+        self.run_builds
+    }
+
+    /// How many bind groups the run path created (Y67).
+    pub fn bind_group_build_count(&self) -> usize {
+        self.bind_builds
+    }
+
+    /// Total bytes copied into storage/upload buffers by preparation and run setup (Y67).
+    pub fn uploaded_bytes(&self) -> u64 {
+        self.uploaded_bytes
+    }
+
+    /// The geometry revision the uploaded frame belongs to, or `None` before the first upload.
     pub fn revision(&self) -> Option<u64> {
-        self.uploaded.as_ref().map(|uploaded| uploaded.revision)
+        self.geometry.as_ref().map(|geometry| geometry.revision)
     }
 
     /// The GPU batch timings of the last run (Y65), empty before the first render.
@@ -678,25 +772,107 @@ impl Tracer {
         self.last_batches.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
     }
 
-    /// Uploads `frame` for `revision`, or keeps the tree when that revision is already there.
-    ///
-    /// Returns whether the frame was rebuilt. The revision is the document's own counter — the number
-    /// a mesh cache would be keyed by — so two renders of an unchanged document share one tree and
-    /// one pair of buffers, and a changed document never reuses a stale one.
+    /// Uploads `frame` for one revision shared by geometry, material and light (the older shape).
     pub fn prepare(&mut self, device: &wgpu::Device, frame: &SceneFrame, revision: u64) -> Result<bool, FinalError> {
-        if self.uploaded.as_ref().is_some_and(|uploaded| uploaded.revision == revision) {
-            return Ok(false);
+        self.prepare_revisions(device, frame, Revisions::at(revision))
+    }
+
+    /// Uploads `frame` for independent geometry, material, light and camera revisions (Y67).
+    ///
+    /// Each cache answers only to its own revision: a material edit replaces the face, emitter,
+    /// table and decor buffers over the same tree and never rebuilds the BVH; a light edit replaces
+    /// only the light tables buffer in [`Self::render`]; a camera revision touches no upload at all.
+    /// Returns whether any GPU scene buffer was written.
+    pub fn prepare_revisions(
+        &mut self,
+        device: &wgpu::Device,
+        frame: &SceneFrame,
+        revisions: Revisions,
+    ) -> Result<bool, FinalError> {
+        let geometry_changed = self.geometry.as_ref().is_none_or(|geometry| geometry.revision != revisions.geometry);
+        if geometry_changed {
+            let soup = faces_of(frame)?;
+            let decors = layout::decors(&soup.decors);
+            let tree = Bvh::from_soup(&soup);
+            let (geometry, geometry_bytes) = Self::build_geometry(device, tree, revisions.geometry)?;
+            let (material, material_bytes) = Self::build_material(device, &geometry.tree, decors, revisions.material)?;
+            self.geometry = Some(geometry);
+            self.material = Some(material);
+            self.builds = self.builds.saturating_add(1);
+            self.material_builds = self.material_builds.saturating_add(1);
+            self.uploaded_bytes = self.uploaded_bytes.saturating_add(geometry_bytes).saturating_add(material_bytes);
+            self.scene_version = self.scene_version.wrapping_add(1);
+            self.revisions = Some(revisions);
+            return Ok(true);
         }
-        let soup = faces_of(frame)?;
-        let decors = layout::decors(&soup.decors);
-        let tree = Bvh::from_soup(&soup);
-        let emitters = layout::emitters(&tree)?;
-        let faces = layout::faces(&tree, &emitters.slots)?;
+        let material_changed = self.material.as_ref().is_none_or(|material| material.revision != revisions.material);
+        if material_changed {
+            let soup = faces_of(frame)?;
+            let decors = layout::decors(&soup.decors);
+            let mut geometry = self.geometry.take().ok_or_else(|| FinalError::Device {
+                reason: "the geometry cache disappeared under a material update".to_owned(),
+            })?;
+            let (geometry, material, bytes) = if geometry.tree.update_materials(&soup) {
+                let (material, bytes) = Self::build_material(device, &geometry.tree, decors, revisions.material)?;
+                (geometry, material, bytes)
+            } else {
+                // A caller declared only the material moved while the triangles changed; correctness
+                // wins over the cache hint and the tree is rebuilt.
+                let tree = Bvh::from_soup(&soup);
+                let (geometry, geometry_bytes) = Self::build_geometry(device, tree, revisions.geometry)?;
+                let (material, material_bytes) =
+                    Self::build_material(device, &geometry.tree, decors, revisions.material)?;
+                self.builds = self.builds.saturating_add(1);
+                (geometry, material, geometry_bytes.saturating_add(material_bytes))
+            };
+            self.geometry = Some(geometry);
+            self.material = Some(material);
+            self.material_builds = self.material_builds.saturating_add(1);
+            self.uploaded_bytes = self.uploaded_bytes.saturating_add(bytes);
+            self.scene_version = self.scene_version.wrapping_add(1);
+            self.revisions = Some(revisions);
+            return Ok(true);
+        }
+        // Camera-only (or light-only) revision movement: no scene buffer changes here; the light
+        // tables are rebuilt in `render` only if the actual lighting or environment map moved.
+        self.revisions = Some(revisions);
+        Ok(false)
+    }
+
+    /// Builds the geometry cache: BVH nodes buffer and extents.
+    fn build_geometry(device: &wgpu::Device, tree: Bvh, revision: u64) -> Result<(GeometryCache, u64), FinalError> {
         let nodes = layout::nodes(&tree)?;
-        let instances = layout::instances(&tree, &emitters);
+        let node_bytes = (nodes.len() as u64).saturating_mul(std::mem::size_of::<layout::GpuNode>() as u64);
+        let node_buffer = storage_buffer(device, "Z3L final render nodes", &nodes);
+        let Ok(face_count) = u32::try_from(tree.face_count()) else {
+            return Err(FinalError::Device { reason: "the frame has more faces than the device can index".to_owned() });
+        };
+        let Ok(node_count) = u32::try_from(tree.node_count()) else {
+            return Err(FinalError::Device { reason: "the tree has more nodes than the device can index".to_owned() });
+        };
+        let bounds = tree.nodes().first().map(|node| {
+            let bounds = node.bounds();
+            (bounds.min(), bounds.max())
+        });
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        if let Some(error) = pollster::block_on(scope.pop()) {
+            return Err(FinalError::Device { reason: format!("the frame does not fit the device: {error}") });
+        }
+        Ok((GeometryCache { revision, tree, _nodes: node_buffer, face_count, node_count, bounds }, node_bytes))
+    }
+
+    /// Builds the material cache over `tree`'s face order (Y67).
+    fn build_material(
+        device: &wgpu::Device,
+        tree: &Bvh,
+        decors: layout::DecorTable,
+        revision: u64,
+    ) -> Result<(MaterialCache, u64), FinalError> {
+        let emitters = layout::emitters(tree)?;
+        let faces = layout::faces(tree, &emitters.slots)?;
+        let instances = layout::instances(tree, &emitters);
         let instanced = tree.is_instanced();
         let face_buffer = storage_buffer(device, "Z3L final render faces", &faces);
-        let node_buffer = storage_buffer(device, "Z3L final render nodes", &nodes);
         let emitter_buffer = storage_buffer(device, "Z3L final render emitters", &emitters.table);
         // The two tables the shader transcribes rather than retypes — the sampler's direction
         // numbers and the conductors' measured energy completion — travel in one buffer (Y27); the
@@ -707,40 +883,70 @@ impl Tracer {
         if instanced {
             tables_data.extend_from_slice(bytemuck::cast_slice(&instances));
         }
-        let tables_buffer = storage_buffer(device, "Z3L final render tables", &tables_data);
-        let bounds = tree.nodes().first().map(|node| {
-            let bounds = node.bounds();
-            (bounds.min(), bounds.max())
-        });
+        // The decor texels ride after the static tables and instance records in the same buffer:
+        // binding 3 serves both arrays, and their offsets in the uniform are shifted by this base.
+        let decor_shift = u32::try_from(tables_data.len()).unwrap_or(u32::MAX);
+        let decor_base = [decor_shift.saturating_add(decors.base), decors.count, 0, 0];
+        let decor_start = usize::try_from(decors.base).unwrap_or(decors.data.len());
+        let texels = decors.data.get(..decor_start).unwrap_or_default();
+        tables_data.extend_from_slice(texels);
+        let entries = decors.data.get(decor_start..).unwrap_or_default();
+        for entry in entries.chunks(4) {
+            let first = entry.first().copied().unwrap_or(0);
+            let mut shifted = [first.saturating_add(decor_shift), 0, 0, 0];
+            if let Some(rest) = entry.get(1..4) {
+                shifted[1..4].copy_from_slice(rest);
+            }
+            tables_data.extend_from_slice(&shifted);
+        }
+        let tables_buffer = storage_buffer(device, "Z3L final render material data", &tables_data);
+        let bytes = (faces.len() as u64)
+            .saturating_mul(std::mem::size_of::<layout::GpuFace>() as u64)
+            .saturating_add((emitters.table.len() as u64).saturating_mul(std::mem::size_of::<[u32; 8]>() as u64))
+            .saturating_add((tables_data.len() as u64).saturating_mul(4));
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         if let Some(error) = pollster::block_on(scope.pop()) {
             return Err(FinalError::Device { reason: format!("the frame does not fit the device: {error}") });
         }
-        let Ok(face_count) = u32::try_from(tree.face_count()) else {
-            return Err(FinalError::Device { reason: "the frame has more faces than the device can index".to_owned() });
-        };
-        let Ok(node_count) = u32::try_from(tree.node_count()) else {
-            return Err(FinalError::Device { reason: "the tree has more nodes than the device can index".to_owned() });
-        };
-        let decor_base = [decors.base, decors.count, 0, 0];
-        self.uploaded = Some(Uploaded {
-            revision,
-            face_count,
-            node_count,
-            _faces: face_buffer,
-            _nodes: node_buffer,
-            instanced,
-            instance_base,
-            instance_count,
-            _tables: tables_buffer,
-            decor_table: decors,
-            _emitters: emitter_buffer,
-            decor_base,
-            bounds,
-            emissive_flux: emitters.flux,
+        Ok((
+            MaterialCache {
+                revision,
+                instanced,
+                instance_base,
+                instance_count,
+                _faces: face_buffer,
+                _emitters: emitter_buffer,
+                _tables: tables_buffer,
+                decor_base,
+                emissive_flux: emitters.flux,
+            },
+            bytes.max(1),
+        ))
+    }
+
+    /// Rebuilds the light tables buffer only when its revision or the actual lighting/map changed.
+    fn ensure_light(
+        &mut self,
+        device: &wgpu::Device,
+        lighting: &Lighting,
+        map: Option<&scene::EnvironmentMap>,
+        revision: u64,
+    ) -> Result<(), FinalError> {
+        let same = self.light.as_ref().is_some_and(|cached| {
+            cached.revision == revision && cached.lighting == *lighting && cached.map.as_ref() == map
         });
-        self.builds = self.builds.saturating_add(1);
-        Ok(true)
+        if same {
+            return Ok(());
+        }
+        let (data, fields) = layout::scene_tables(lighting, map)?;
+        let buffer = storage_buffer(device, "Z3L final render light data", &data);
+        let bytes = (data.len() as u64).saturating_mul(4);
+        self.uploaded_bytes = self.uploaded_bytes.saturating_add(bytes);
+        self.light =
+            Some(LightCache { revision, lighting: lighting.clone(), map: map.cloned(), fields, _scene_data: buffer });
+        self.light_builds = self.light_builds.saturating_add(1);
+        self.scene_version = self.scene_version.wrapping_add(1);
+        Ok(())
     }
 
     /// Traces one image of the uploaded frame, one sample over the whole image at a time.
@@ -753,7 +959,7 @@ impl Tracer {
     /// filtered once at the end — `denoise::LEVELS` à-trous passes over the guide of each band — so
     /// what comes back is the picture and, beside it, the raw sums a reference can be measured from.
     pub fn render(
-        &self,
+        &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         camera: Camera,
@@ -761,11 +967,23 @@ impl Tracer {
         request: Request,
         watch: Watch<'_>,
     ) -> Result<Accumulation, FinalError> {
-        let Some(uploaded) = self.uploaded.as_ref() else {
+        let light_revision = self.revisions.map_or(0, |revisions| revisions.light);
+        if self.geometry.is_none() || self.material.is_none() {
             return Err(FinalError::Device {
                 reason: "no frame was uploaded: a final render prepares the frame before it traces".to_owned(),
             });
+        }
+        self.ensure_light(device, lighting, watch.environment_map, light_revision)?;
+        let Some(geometry) = self.geometry.as_ref() else {
+            return Err(FinalError::Device { reason: "no geometry cache was uploaded".to_owned() });
         };
+        let Some(material) = self.material.as_ref() else {
+            return Err(FinalError::Device { reason: "the frame has no uploaded material".to_owned() });
+        };
+        let Some(light) = self.light.as_ref() else {
+            return Err(FinalError::Device { reason: "the light tables were not uploaded".to_owned() });
+        };
+        let scene = FrameResources { geometry, material, light };
         let Ok(capacity) = usize::try_from(request.pixels()) else {
             return Err(FinalError::ImageSize { width: request.width(), height: request.height() });
         };
@@ -779,48 +997,116 @@ impl Tracer {
         }
         let photons = if watch.photon_map {
             layout::photon_setup(
-                uploaded.bounds,
+                scene.geometry.bounds,
                 lighting,
                 watch.environment_map,
-                uploaded.emissive_flux,
+                scene.material.emissive_flux,
                 watch.photon_count,
                 watch.photon_resolution,
             )?
         } else {
             layout::PhotonSetup::default()
         };
-        // The compact hash table is created per run, so the device's zeroed contents make every
-        // bucket empty without a clear pass. An inactive map still binds a small buffer the shader
-        // never reads.
         let photon_bytes = if photons.cells[3] == 1 { u64::from(photons.total_words.max(1)) * 4 } else { 16 };
-        let photon_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Z3L final render photon grid"),
-            size: photon_bytes,
-            usage: wgpu::BufferUsages::STORAGE,
-            mapped_at_creation: false,
-        });
-        let (tables_data, tables) = layout::scene_tables(&uploaded.decor_table.data, lighting, watch.environment_map)?;
-        let scene_data = storage_buffer(device, "Z3L final render scene data", &tables_data);
-        let accumulators = self.accumulate(
+        let key = RunKey {
+            width: request.width(),
+            height: request.height(),
+            mix_channels: mix_layout.channels,
+            reservoir: reservoir.active,
+            photon_bytes,
+        };
+        let mut run = self.run.take().filter(|run| run.key == key);
+        let mut added_bytes = 0u64;
+        let mut added_binds = 0usize;
+        let mut added_runs = 0usize;
+        if run.is_none() {
+            let photon_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Z3L final render photon grid"),
+                size: photon_bytes,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            });
+            added_bytes = added_bytes.saturating_add(photon_bytes);
+            let (accumulators, bytes, binds) =
+                self.accumulate(device, &scene, request, &photon_buffer, mix_layout.channels, reservoir.active)?;
+            added_bytes = added_bytes.saturating_add(bytes);
+            added_binds = added_binds.saturating_add(binds);
+            added_runs = added_runs.saturating_add(1);
+            run = Some(RunCache { key, scene_version: self.scene_version, accumulators, photon_buffer });
+        } else if let Some(existing) = run.as_mut()
+            && existing.scene_version != self.scene_version
+        {
+            added_binds = added_binds.saturating_add(self.bind_scene_frames(
+                device,
+                &scene,
+                &existing.photon_buffer,
+                &mut existing.accumulators,
+            ));
+            existing.scene_version = self.scene_version;
+        }
+        self.uploaded_bytes = self.uploaded_bytes.saturating_add(added_bytes);
+        self.bind_builds = self.bind_builds.saturating_add(added_binds);
+        self.run_builds = self.run_builds.saturating_add(added_runs);
+        let Some(mut run) = run else {
+            return Err(FinalError::Device { reason: "the run cache was not built".to_owned() });
+        };
+        let tables = scene.light.fields;
+        let result = self.render_prepared(
             device,
-            uploaded,
+            queue,
+            &scene,
+            &run.accumulators,
+            &run.photon_buffer,
+            capacity,
+            camera,
+            lighting,
             request,
-            &photon_buffer,
-            &scene_data,
-            mix_layout.channels,
-            reservoir.active,
-        )?;
+            watch,
+            &photons,
+            tables,
+            mix_layout,
+            reservoir,
+        );
+        if result.is_ok() {
+            // A live photon grid holds atomic counts from the last run; a reused buffer is cleared
+            // before its photon pass in `trace_batches`, so the cache stays sound.
+            run.scene_version = self.scene_version;
+        }
+        self.run = Some(run);
+        result
+    }
+
+    /// Runs one prepared scene and run cache: trace the samples, then filter and read them back.
+    #[allow(clippy::too_many_arguments)]
+    fn render_prepared(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        scene: &FrameResources<'_>,
+        accumulators: &Accumulators,
+        photon_buffer: &wgpu::Buffer,
+        capacity: usize,
+        camera: Camera,
+        lighting: &Lighting,
+        request: Request,
+        watch: Watch<'_>,
+        photons: &layout::PhotonSetup,
+        tables: layout::TableFields,
+        mix_layout: layout::MixLayout,
+        reservoir: layout::ReservoirSetup,
+    ) -> Result<Accumulation, FinalError> {
         self.trace(
             device,
             queue,
-            uploaded,
-            &accumulators,
+            scene,
+            accumulators,
             camera,
             lighting,
             tables,
             request,
             watch,
-            &photons,
+            photons,
+            photon_buffer,
             mix_layout,
             reservoir,
         )?;
@@ -1110,26 +1396,29 @@ impl Tracer {
     fn accumulate(
         &self,
         device: &wgpu::Device,
-        uploaded: &Uploaded,
+        scene: &FrameResources<'_>,
         request: Request,
         photons: &wgpu::Buffer,
-        scene_data: &wgpu::Buffer,
         mix_channels: u32,
         reservoir: bool,
-    ) -> Result<Accumulators, FinalError> {
+    ) -> Result<(Accumulators, u64, usize), FinalError> {
         let snapshot = SnapshotShape::of(request.width(), request.height());
         let width = request.width().max(1);
+        let pixel_size = std::mem::size_of::<layout::GpuPixel>() as u64;
         // A band owns whole snapshot blocks, so the reduce pass can average it into the picture
         // without a block being split across two bands.
         let block_rows = MAX_STRIP_PIXELS / u64::from(width);
         let rows_per_band = block_rows.div_ceil(u64::from(snapshot.stride)) * u64::from(snapshot.stride);
         let rows_per_band = rows_per_band.max(u64::from(snapshot.stride)).min(u64::from(u32::MAX)) as u32;
         let mut bands = Vec::new();
+        let mut bytes = 0u64;
+        let mut binds = 0usize;
         let mut first_row = 0u32;
         while first_row < request.height() {
             let rows = rows_per_band.min(request.height() - first_row);
             let pixels = u64::from(width) * u64::from(rows);
             let accumulator = strip_buffer(device, pixels);
+            bytes = bytes.saturating_add(pixel_size.saturating_mul(pixels).max(16));
             // The extra buffer carries the mix channels first and the reservoir records after them
             // (Y29); an off run binds a dummy and the shader reads neither.
             let mix_vec4 = pixels.saturating_mul(u64::from(mix_channels));
@@ -1143,12 +1432,14 @@ impl Tracer {
                 1
             };
             let mix_bytes = extra_vec4.saturating_mul(16);
+            let mix_size = if mix_bytes > 0 { mix_bytes } else { 16 };
             let mix = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Z3L final render light mix"),
-                size: if mix_bytes > 0 { mix_bytes } else { 16 },
+                size: mix_size,
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
                 mapped_at_creation: false,
             });
+            bytes = bytes.saturating_add(mix_size);
             let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
             let tracing = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("Z3L final render accumulator"),
@@ -1158,25 +1449,16 @@ impl Tracer {
                     wgpu::BindGroupEntry { binding: 1, resource: mix.as_entire_binding() },
                 ],
             });
+            binds = binds.saturating_add(1);
             let band_uniform = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Z3L final render band uniform"),
                 size: std::mem::size_of::<Uniform>() as u64,
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
-            let frame = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Z3L final render band scene"),
-                layout: &self.scene_layout,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: band_uniform.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: uploaded._faces.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 2, resource: uploaded._nodes.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 3, resource: uploaded._tables.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 5, resource: scene_data.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 6, resource: photons.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 7, resource: uploaded._emitters.as_entire_binding() },
-                ],
-            });
+            bytes = bytes.saturating_add(std::mem::size_of::<Uniform>() as u64);
+            let frame = self.scene_frame_bind_group(device, scene, photons, &band_uniform);
+            binds = binds.saturating_add(1);
             let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("Z3L final render reduce uniform"),
                 contents: bytemuck::bytes_of(&layout::ReduceUniform {
@@ -1185,6 +1467,7 @@ impl Tracer {
                 }),
                 usage: wgpu::BufferUsages::UNIFORM,
             });
+            bytes = bytes.saturating_add(std::mem::size_of::<layout::ReduceUniform>() as u64);
             let reading = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("Z3L final render reduce source"),
                 layout: &self.reduce_source_layout,
@@ -1193,24 +1476,68 @@ impl Tracer {
                     wgpu::BindGroupEntry { binding: 1, resource: uniform.as_entire_binding() },
                 ],
             });
+            binds = binds.saturating_add(1);
             if let Some(error) = pollster::block_on(scope.pop()) {
                 return Err(FinalError::Device { reason: format!("the accumulator does not fit the device: {error}") });
             }
             bands.push(Band { first_row, rows, accumulator, mix, uniform: band_uniform, frame, tracing, reading });
             first_row = first_row.saturating_add(rows.max(1));
         }
+        let picture_size = std::mem::size_of::<[f32; 4]>() as u64 * snapshot.pixels().max(1);
         let picture = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Z3L final render snapshot"),
-            size: std::mem::size_of::<[f32; 4]>() as u64 * snapshot.pixels().max(1),
+            size: picture_size,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
+        bytes = bytes.saturating_add(picture_size);
         let picture_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Z3L final render reduce picture"),
             layout: &self.reduce_output_layout,
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: picture.as_entire_binding() }],
         });
-        Ok(Accumulators { bands, picture, picture_bind, snapshot })
+        binds = binds.saturating_add(1);
+        Ok((Accumulators { bands, picture, picture_bind, snapshot }, bytes, binds))
+    }
+
+    /// The scene bind group of one band: the three cached scene buffers, the light tables, the
+    /// decor texels, the live photon grid and the band's uniform.
+    fn scene_frame_bind_group(
+        &self,
+        device: &wgpu::Device,
+        scene: &FrameResources<'_>,
+        photons: &wgpu::Buffer,
+        band_uniform: &wgpu::Buffer,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Z3L final render band scene"),
+            layout: &self.scene_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: band_uniform.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: scene.material._faces.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: scene.geometry._nodes.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 3, resource: scene.material._tables.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 4, resource: scene.light._scene_data.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 6, resource: photons.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 7, resource: scene.material._emitters.as_entire_binding() },
+            ],
+        })
+    }
+
+    /// Recreates only the scene bind groups of a cached run when a scene buffer was replaced.
+    fn bind_scene_frames(
+        &self,
+        device: &wgpu::Device,
+        scene: &FrameResources<'_>,
+        photons: &wgpu::Buffer,
+        accumulators: &mut Accumulators,
+    ) -> usize {
+        let mut binds = 0usize;
+        for band in &mut accumulators.bands {
+            band.frame = self.scene_frame_bind_group(device, scene, photons, &band.uniform);
+            binds = binds.saturating_add(1);
+        }
+        binds
     }
 
     /// One sample over every band, until the request is satisfied or the person cancels.
@@ -1224,7 +1551,7 @@ impl Tracer {
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        uploaded: &Uploaded,
+        scene: &FrameResources<'_>,
         accumulators: &Accumulators,
         camera: Camera,
         lighting: &Lighting,
@@ -1232,6 +1559,7 @@ impl Tracer {
         request: Request,
         watch: Watch<'_>,
         photons: &layout::PhotonSetup,
+        photon_buffer: &wgpu::Buffer,
         mix: layout::MixLayout,
         reservoir: layout::ReservoirSetup,
     ) -> Result<(), FinalError> {
@@ -1239,7 +1567,7 @@ impl Tracer {
         let result = self.trace_batches(
             device,
             queue,
-            uploaded,
+            scene,
             accumulators,
             camera,
             lighting,
@@ -1247,6 +1575,7 @@ impl Tracer {
             request,
             watch,
             photons,
+            photon_buffer,
             mix,
             reservoir,
             &mut report,
@@ -1261,7 +1590,7 @@ impl Tracer {
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        uploaded: &Uploaded,
+        scene: &FrameResources<'_>,
         accumulators: &Accumulators,
         camera: Camera,
         lighting: &Lighting,
@@ -1269,16 +1598,17 @@ impl Tracer {
         request: Request,
         watch: Watch<'_>,
         photons: &layout::PhotonSetup,
+        photon_buffer: &wgpu::Buffer,
         mix: layout::MixLayout,
         reservoir: layout::ReservoirSetup,
         report: &mut BatchReport,
     ) -> Result<(), FinalError> {
-        let counts = (uploaded.face_count, uploaded.node_count);
+        let counts = (scene.geometry.face_count, scene.geometry.node_count);
         let quality = layout::Quality {
             bounces: watch.bounces,
             sample_clamp: watch.sample_clamp,
             photons: *photons,
-            decor_base: uploaded.decor_base,
+            decor_base: scene.material.decor_base,
             tables,
             mix,
             reservoir,
@@ -1286,9 +1616,9 @@ impl Tracer {
             spectral: watch.spectral,
             min_samples: watch.min_samples,
             retire: watch.retire,
-            instanced: uploaded.instanced,
-            instance_base: uploaded.instance_base,
-            instance_count: uploaded.instance_count,
+            instanced: scene.material.instanced,
+            instance_base: scene.material.instance_base,
+            instance_count: scene.material.instance_count,
             tile: [0; 4],
         };
         if photons.cells[3] == 1
@@ -1310,6 +1640,7 @@ impl Tracer {
             queue.write_buffer(&first.uniform, 0, bytemuck::bytes_of(&uniform));
             let mut encoder = device
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("Z3L final render photons") });
+            encoder.clear_buffer(photon_buffer, 0, None);
             {
                 let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                     label: Some("Z3L final render photons"),

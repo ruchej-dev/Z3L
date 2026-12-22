@@ -22,6 +22,20 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- In a nomenclature record's card you can now add, edit and remove supplier quotes and on-hand stock directly, choose the workshop's preferred source, see each row's date and fresh or expired age, and read amounts in the dealer's own currency format; CSV price import still works and replaces that source's list (O51).
+
+- The final render now keeps a GPU scene cache split into geometry, material, light and camera revisions: turning the camera rebuilds no BVH, uploads nothing and reuses the run buffers, a material edit keeps the BVH and updates face/material data, and a light edit rebuilds only light tables while reusing the accumulators and bind groups (Y67).
+
+- Nomenclature Registries now uses human EN/RU labels for fields, types, quantities and behaviour, replaces CSV code lists with pickers and chips plus inline all-field validation, tucks field groups, units, folders and rules into collapsed groups that search opens when needed, and disables creation and editing in a read-only package with a visible reason while keeping it out of the creation package picker (O50).
+
+- Assistant requests no longer stop at a fixed three-minute wall clock: a long streamed answer keeps going while the model is sending, connect/send/header/read-idle phases have their own limits, a silent server and a gateway cut produce distinct Error blocks, backend failures are logged without the key, and Stop closes the socket immediately (J45, ADR 0398).
+
+- GPU tests and `cargo xtask ci` now take inter-process lock files (`z3l-gpu-test.lock` and `z3l-ci.lock`) and share one GPU device per process, so parallel test or ci processes wait instead of loading the GPU together and hanging it (I10, ADR 0397).
+
+- The Reasoning block is now bounded to 200 pt with its own non-auto-scrolling scroll area and a pinned header with Collapse/Expand and Copy working during streaming; the chat follows only when the user is at the bottom, scrolling up pauses follow until the user returns or clicks Jump to latest (U246).
+
+- Chat rule findings moved out of the permanent footer into a hidden-by-default header button with severity counts; the bounded scrollable panel filters and groups by severity and rule code, shows rule context and blamed nodes, selects/reveals nodes on click, aggregates repeated findings (for example N connections), and offers Suggest fix with explicit Plan/Build confirmation (never auto-write) while findings remain derived from session.inspect (U243).
+
 - First-frame latency and render throughput are restored after the Y65 tiling regression: render batch targets now follow the mode (Interactive 8 ms, Progressive/Balanced 16 ms, Final 256 ms), the first 880×600 picture renders in ~55 ms (was 1485.7 ms), final throughput reaches ~1.37 Msample-px/s and heavy cancel stays ~11 ms, while Y64 no-pauses/no-FPS-repaint and Y66 persistent worker/latest-wins are preserved (Y70).
 
 - The camera target marker (aim cube, Focus label, eye ray and ring) is now shown and interactive only while that camera is the selected node, in both the look-through view and free view; with no camera selected or another node selected it disappears and takes no click or drag, while the U213 dashed view frame stays (U242).

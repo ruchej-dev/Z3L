@@ -711,6 +711,33 @@ impl FolderWriter {
         Ok(path)
     }
 
+    /// Removes one overlay file from `package` and moves the revision once.
+    ///
+    /// Removing the last row of an overlay is a removal of the fact, not an empty file: the
+    /// candidate directory without this overlay is validated first, then the file goes, then the
+    /// manifest moves last so a polling window sees one change. A missing file is a no-op.
+    pub fn remove_overlay(&mut self, package: &str, name: &str) -> Result<(), WriteError> {
+        self.refuse_read_only(package)?;
+        if !plain_name(name) {
+            return Err(WriteError::BadName { name: name.to_owned() });
+        }
+        let folder = self.package_folder(package)?;
+        let manifest_path = folder.join(MANIFEST_FILE);
+        let mut manifest: ManifestWire = read_json(&manifest_path)?;
+        let directory = self.snapshot()?;
+        let candidate: Vec<Overlay> = directory.overlays().iter().filter(|held| held.name() != name).cloned().collect();
+        directory.with_overlays(candidate)?;
+        let path = folder.join(OVERLAYS_DIR).join(format!("{name}.json"));
+        if !path.exists() {
+            return Ok(());
+        }
+        fs::remove_file(&path).map_err(|error| refused(&path, &error))?;
+        manifest.version = MANIFEST_VERSION;
+        manifest.package_version = manifest.package_version.saturating_add(1);
+        write_json(&manifest_path, &manifest)?;
+        Ok(())
+    }
+
     /// Writes one rule table into `package` and moves the revision.
     ///
     /// A table is a file of its own (`rules/<id>.json`) and the manifest names it, so the write
@@ -1828,6 +1855,41 @@ mod tests {
             writer.save_overlay("starter", &overlay("erp-again", "erp", 1)).expect_err("one source, one quote");
         let sentence = refusal.to_string();
         assert!(sentence.contains("erp-prices") && sentence.contains("erp-again"), "{sentence}");
+    }
+
+    #[test]
+    fn removing_the_last_overlay_removes_the_file_and_moves_the_revision() {
+        let temp = TempDir::new("overlay-remove");
+        let package = package_folder(temp.path());
+        let mut registry: RegistryWire = read_json(&package.join(REGISTRY_FILE)).expect("the registry");
+        registry.systems = vec![crate::wire::SystemWire { id: "erp".to_owned(), label: "ERP".to_owned() }];
+        let mut writer = FolderWriter::open(temp.path()).expect("the lock");
+        writer.save_registry("starter", &registry).expect("the system lands");
+        let date = crate::property::Date::new(2026, 11, 20).expect("a date");
+        let id = model::ItemId::new(1, 1).expect("an item id");
+        let overlay = crate::overlay::Overlay::Prices(
+            crate::overlay::PriceOverlay::new(
+                "prices-erp",
+                crate::item::ExternalSystemId::new("erp").expect("a system"),
+                date,
+                crate::money::Currency::new("RUB", 100).expect("a currency"),
+                [(id, crate::money::Money::from_minor(320_000))],
+            )
+            .expect("an overlay"),
+        );
+        writer.save_overlay("starter", &overlay).expect("the quote lands");
+        let file = package.join(OVERLAYS_DIR).join("prices-erp.json");
+        assert!(file.is_file());
+        let before = writer.revision().expect("a stamp");
+        writer.remove_overlay("starter", "prices-erp").expect("the overlay goes");
+        assert!(!file.exists(), "the last row removes the file");
+        let after = writer.revision().expect("a stamp");
+        assert_ne!(before, after, "removing an overlay moves the revision");
+        assert!(writer.snapshot().expect("read back").quotes(id).next().is_none());
+        // Removing it again is a no-op, not a failure.
+        let again = writer.revision().expect("a stamp");
+        writer.remove_overlay("starter", "prices-erp").expect("missing is fine");
+        assert_eq!(writer.revision().expect("a stamp"), again, "nothing moved");
     }
 
     #[test]

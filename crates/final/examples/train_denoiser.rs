@@ -301,6 +301,10 @@ struct Shot<'a> {
 }
 
 fn gpu_device() -> Option<(wgpu::Device, wgpu::Queue)> {
+    if let Err(error) = testkit::gpu_lock() {
+        eprintln!("cannot take the shared GPU lock: {error}");
+        return None;
+    }
     let instance = wgpu::Instance::default();
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).ok()?;
     pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()

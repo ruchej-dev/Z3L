@@ -2753,6 +2753,70 @@ fn cutout(x: i64, y: i64, width: i64, height: i64) -> Result<CutoutShape, String
     Ok(CutoutShape::Rectangle(rectangle(x, y, width, height)?))
 }
 
+/// Whether the final render's geometry changed between two frames (Y67).
+///
+/// Only the drawables the tracer traces as lit bodies take part: a source pane is skipped by the
+/// soup, and its light changes are the lighting comparison's own business. Geometry means the mesh
+/// allocation, the rigid transform, the shared-geometry source and the camera-ray visibility — the
+/// inputs the BVH and node buffer are built from. Material fields are excluded so recolouring a
+/// board does not rebuild the tree.
+pub(crate) fn geometry_changed(previous: &SceneFrame, next: &SceneFrame) -> bool {
+    let mut old = previous.drawables().iter().filter(|drawable| drawable.faces == scene::FaceShading::Lit);
+    let mut new = next.drawables().iter().filter(|drawable| drawable.faces == scene::FaceShading::Lit);
+    loop {
+        match (old.next(), new.next()) {
+            (None, None) => return false,
+            (Some(a), Some(b)) => {
+                if a.id != b.id
+                    || a.geometry_source != b.geometry_source
+                    || !Arc::ptr_eq(&a.mesh, &b.mesh)
+                    || a.world_transform.to_cols_array().map(f64::to_bits)
+                        != b.world_transform.to_cols_array().map(f64::to_bits)
+                    || a.hidden_from_camera != b.hidden_from_camera
+                {
+                    return true;
+                }
+            }
+            _ => return true,
+        }
+    }
+}
+
+/// Whether the final render's material inputs changed between two frames (Y67).
+///
+/// The colour, surface finish, decor mapping and pictures, normal map, emission mask and relief
+/// map are everything the face buffer's material channels carry. Changing one rebuilds the face
+/// and emitter buffers over the same BVH.
+pub(crate) fn material_changed(previous: &SceneFrame, next: &SceneFrame) -> bool {
+    let mut old = previous.drawables().iter().filter(|drawable| drawable.faces == scene::FaceShading::Lit);
+    let mut new = next.drawables().iter().filter(|drawable| drawable.faces == scene::FaceShading::Lit);
+    loop {
+        match (old.next(), new.next()) {
+            (None, None) => return false,
+            (Some(a), Some(b)) => {
+                let same_emboss = match (&a.emboss, &b.emboss) {
+                    (None, None) => true,
+                    (Some(x), Some(y)) => x == y && x.length() == y.length() && x.width() == y.width(),
+                    _ => false,
+                };
+                let same_emission = a.faces == b.faces
+                    && a.color.map(f32::to_bits) == b.color.map(f32::to_bits)
+                    && a.surface == b.surface
+                    && a.decor == b.decor
+                    && a.normal_map == b.normal_map
+                    && a.emission_mask == b.emission_mask
+                    && same_emboss
+                    && a.decor_mapping == b.decor_mapping
+                    && a.decor_direction == b.decor_direction;
+                if !same_emission {
+                    return true;
+                }
+            }
+            _ => return true,
+        }
+    }
+}
+
 fn describe(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
@@ -6454,5 +6518,29 @@ mod tests {
         assert_eq!(from_preview.eye(), moved.translation(), "the previewed camera eye is the previewed placement");
         assert_ne!(from_preview.eye(), from_document.eye(), "the previewed placement differs from the document's");
         assert_eq!(from_preview.projection(), from_document.projection(), "the projection is the camera's own");
+    }
+    #[test]
+    fn render_frame_comparisons_split_geometry_material_and_light() {
+        let mesh = Arc::new(box_mesh(DVec3::ZERO, DVec3::new(100.0, 100.0, 100.0)));
+        let frame = |colour: [f32; 4], transform: DMat4| {
+            let mut frame = SceneFrame::default();
+            frame.push(Drawable::new(id(1).expect("an id"), Arc::clone(&mesh), transform, colour));
+            frame
+        };
+        let base = frame([0.2, 0.4, 0.6, 1.0], DMat4::IDENTITY);
+        let recoloured = frame([0.8, 0.4, 0.1, 1.0], DMat4::IDENTITY);
+        let moved = frame([0.2, 0.4, 0.6, 1.0], DMat4::from_translation(DVec3::new(10.0, 0.0, 0.0)));
+        assert!(!geometry_changed(&base, &recoloured), "a colour edit keeps the geometry revision");
+        assert!(material_changed(&base, &recoloured), "a colour edit moves the material revision");
+        assert!(geometry_changed(&base, &moved), "a move moves the geometry revision");
+        assert!(
+            !material_changed(&base, &moved),
+            "a pure move leaves the material fields unchanged; the document bumps material with geometry"
+        );
+        assert!(!geometry_changed(&base, &base) && !material_changed(&base, &base));
+        let mut relit = base.clone();
+        relit.lighting.key_color = [0.1, 0.2, 0.3];
+        assert!(!geometry_changed(&base, &relit) && !material_changed(&base, &relit));
+        assert_ne!(base.lighting, relit.lighting, "a light edit is caught by the lighting comparison");
     }
 }

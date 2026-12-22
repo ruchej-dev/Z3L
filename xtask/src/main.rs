@@ -85,6 +85,12 @@ const CI_STEPS: &[(&str, &[&str])] = &[
     ("doc", &["test", "-p", "state-contract", "--doc"]),
 ];
 
+/// The shared inter-process lock file that serializes whole `cargo xtask ci` runs (I10).
+///
+/// It is separate from the GPU lock `testkit`/the shell use: a `ci` run spawns test processes that
+/// themselves take the GPU lock, and sharing one file would deadlock the gate against its own tests.
+const CI_LOCK_FILE: &str = "z3l-ci.lock";
+
 /// One workspace crate: its layer and the dependencies it must never have.
 ///
 /// A crate may depend only on crates in lower layers; `forbidden` covers edges
@@ -570,8 +576,41 @@ fn run_kb(global: &Global) -> Result<(), String> {
     }
 }
 
+/// Acquires an exclusive process-lifetime lock on `path`, reporting contention before blocking.
+///
+/// The returned [`File`](std::fs::File) owns the lock: dropping it on return or unwind, or the
+/// process exiting, releases the operating-system lock, so a panic cannot strand the gate. The file
+/// is opened read/write because Windows locking requires it.
+fn acquire_lock_file(path: &Path, label: &str) -> Result<std::fs::File, String> {
+    use std::fs::{OpenOptions, TryLockError};
+
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path)
+        .map_err(|error| format!("{label}: cannot open lock file {}: {error}", path.display()))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => {
+            println!("{label}: waiting for another process to release {}", path.display());
+            file.lock().map_err(|error| format!("{label}: cannot lock {}: {error}", path.display()))?;
+            println!("{label}: acquired {}", path.display());
+            Ok(file)
+        }
+        Err(TryLockError::Error(error)) => Err(format!("{label}: cannot lock {}: {error}", path.display())),
+    }
+}
+
+/// Takes the shared `cargo xtask ci` lock for the whole gate run.
+fn acquire_ci_lock() -> Result<std::fs::File, String> {
+    acquire_lock_file(&std::env::temp_dir().join(CI_LOCK_FILE), "ci")
+}
+
 /// `ci`: the cargo steps, then the checks that are not cargo commands.
 fn run_ci(global: &Global, config: &Config) -> Result<(), String> {
+    let _ci_lock = acquire_ci_lock()?;
     for (name, args) in CI_STEPS {
         println!("ci: {name}");
         let status = Command::new(env!("CARGO"))
@@ -830,5 +869,95 @@ mod tests {
         let (checked, violations) = collect_violations(CRATES, &packages).expect("synthetic metadata is valid");
         assert_eq!(checked, 4, "xtask is not part of the crate rules");
         assert!(violations.is_empty(), "{violations:?}");
+    }
+    /// The child branch of the cross-process CI lock test: take the lock, announce it, wait to exit.
+    const CI_LOCK_CHILD: &str = "Z3L_CI_LOCK_TEST_CHILD";
+
+    #[test]
+    fn the_ci_lock_serializes_two_processes_and_is_released_when_the_holder_exits() {
+        use std::io::{BufRead, BufReader, Write};
+
+        let path = std::env::var_os("Z3L_CI_LOCK_TEST_PATH").map(std::path::PathBuf::from);
+        if std::env::var_os(CI_LOCK_CHILD).is_some() {
+            let path = path.expect("the parent names the test lock file");
+            let _lock = acquire_lock_file(&path, "ci-test").expect("the child acquires the CI lock");
+            println!("ci-lock-child: locked");
+            let _ = std::io::stdout().flush();
+            let mut line = String::new();
+            let _ = std::io::stdin().read_line(&mut line);
+            return;
+        }
+
+        let base = std::env::temp_dir().join(format!("z3l-ci-lock-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).expect("the test directory");
+        let lock_path = base.join("ci.lock");
+        let exe = std::env::current_exe().expect("the test binary path");
+        let mut child = std::process::Command::new(exe)
+            .args([
+                "--exact",
+                "tests::the_ci_lock_serializes_two_processes_and_is_released_when_the_holder_exits",
+                "--nocapture",
+            ])
+            .env(CI_LOCK_CHILD, "1")
+            .env("Z3L_CI_LOCK_TEST_PATH", &lock_path)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::inherit())
+            .spawn()
+            .expect("the child test process starts");
+        let stdout = child.stdout.take().expect("the child stdout pipe");
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
+        loop {
+            line.clear();
+            let read = reader.read_line(&mut line).expect("the child writes its lines");
+            assert!(read > 0, "the child exited before acquiring the CI lock");
+            if line.contains("ci-lock-child: locked") {
+                break;
+            }
+        }
+
+        let probe = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&lock_path)
+            .expect("the lock file exists after the child acquired it");
+        assert!(
+            matches!(probe.try_lock(), Err(std::fs::TryLockError::WouldBlock)),
+            "while the child holds the CI lock another process cannot take it"
+        );
+
+        let mut stdin = child.stdin.take().expect("the child stdin pipe");
+        stdin.write_all(b"done\n").expect("the parent releases the child");
+        let status = child.wait().expect("the child exits");
+        assert!(status.success(), "the child test passes: {status:?}");
+
+        probe.try_lock().expect("the CI lock is released when the holding process exits");
+        probe.unlock().expect("the probe releases its own check lock");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn the_ci_run_takes_the_ci_lock_and_every_gpu_device_creator_takes_the_gpu_lock() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("the workspace root above xtask");
+        let source = |relative: &str| std::fs::read_to_string(root.join(relative)).expect("the source file reads");
+        let xtask = source("xtask/src/main.rs");
+        let run_ci = xtask.split_once("fn run_ci(").map(|(_, rest)| rest).expect("the ci command exists");
+        assert!(run_ci.contains("acquire_ci_lock()"), "the whole ci run holds the shared CI lock");
+        assert_eq!(CI_LOCK_FILE, "z3l-ci.lock", "the ci lock has its own file, not the GPU lock");
+
+        for (path, needle) in [
+            ("crates/final/src/device_tests.rs", "testkit::gpu_lock()"),
+            ("crates/final/examples/train_denoiser.rs", "testkit::gpu_lock()"),
+            ("crates/render/src/lib.rs", "testkit::gpu_lock()"),
+            ("app/src/preview.rs", "crate::gpu_lock::gpu_lock()"),
+            ("app/src/ui_shots.rs", "crate::gpu_lock::gpu_lock()"),
+            ("app/src/cli/render.rs", "crate::gpu_lock::gpu_lock()"),
+            ("app/src/main.rs", "acquire_gpu_lock()"),
+            ("app/src/gpu_lock.rs", "z3l-gpu-test.lock"),
+        ] {
+            assert!(source(path).contains(needle), "{path} must call the shared GPU lock (`{needle}`)");
+        }
     }
 }

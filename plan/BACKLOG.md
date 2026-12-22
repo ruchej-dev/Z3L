@@ -87,57 +87,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    xtask ci green.
   `files: app/src/chat.rs,crates/ui/src/theme.rs,crates/text/src/messages.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
 
-- `[ ]` **U246** Reasoning stream must not force-scroll: chat follows only at bottom, bounded inner reasoning ScrollArea with pinned collapse/copy header and Jump to latest
-  Why: Owner complaint: opening the agent reasoning block while it streams makes the text
-   continuously run away — the user cannot collapse it, cannot scroll up, and it keeps
-   auto-scrolling. Cause in app/src/chat.rs: while Speaker::Reasoning streams the text grows
-   every frame, mark changes, follow is always true, and ui.scroll_to_cursor(BOTTOM) is called
-   without checking at_bottom (plus ScrollArea::stick_to_bottom(true)), so auto-scroll drags to
-   the bottom even after the user scrolled up; the reasoning header (collapse/copy button)
-   scrolls off the top; and the expanded reasoning block has no height limit and can be huge
-   (56k tokens), stretching the chat.
-  Shape: Fix the chat Reasoning streaming UX in app/src/chat.rs (and mcp chat/acp/openai only
-   if reasoning deltas need separating): (1) auto-scroll the chat only when the user is really
-   at the bottom (`at_bottom`); when the user scrolls up, pause auto-follow and do not resume
-   it just because new streaming chunks arrive — resume only when the user returns to the
-   bottom or presses Jump to latest; remove unconditional scroll_to_cursor/stick_to_bottom; (2)
-   bound the expanded Reasoning block height (for example 180–240 pt) with its own ScrollArea
-   and no auto-scroll-to-bottom while reading; keep its header with Collapse/Expand and Copy
-   buttons pinned/visible; collapsing/expanding works at any time during streaming; (3) prove
-   new reasoning chunks do not move the inner scroll offset when the user is reading above; (4)
-   add RawInput/egui tests: streaming reasoning with the user scrolled up keeps offset
-   unchanged; collapse/expand during streaming; Jump latest returns to bottom; block height is
-   bounded; update both-theme ui-shots if needed and EN/RU messages; audit and cargo xtask ci
-   green.
-  Done: Streaming reasoning no longer forcibly scrolls the chat or its own block: auto-follow
-   only when the user is at the bottom, scrolling up pauses follow until the user returns to
-   bottom or presses Jump to latest; the expanded Reasoning block has a bounded height with its
-   own non-auto-scrolling ScrollArea and a persistent header with collapse/expand and copy
-   working during streaming; tests cover offset stability while reading above during streaming,
-   collapse/expand mid-stream, Jump latest and bounded height; both-theme ui-shots updated
-   where needed and cargo xtask ci is green.
-  `files: app/src/chat.rs,crates/mcp/src/chat.rs,crates/mcp/src/acp.rs,crates/mcp/src/openai.rs,crates/text/src/messages.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
-
-- `[ ]` **Y67** GPU Scene Cache: profile reloads, cache by geometry/material/light/camera revisions with selective invalidation and zero BVH rebuild on camera rotation
-  Why: Expert analysis docs/research/render-performance-Y64-Y68.md (Y67 P2: GPU Scene Cache):
-   repeated geometry/BVH/pipeline/bind-group/texture uploads may be happening during live
-   rendering and camera movement; the analysis requires measuring what is re-uploaded/rebuilt
-   before assuming a fix, especially ensuring camera rotation does not rebuild the BVH.
-  Shape: Per docs/research/render-performance-Y64-Y68.md Y67: profile and measure repeated
-   uploads of geometry, BVH, pipelines, bind groups and textures across frames/renders before
-   claiming any reload is proven; make camera movement reuse the cached scene/BVH (camera
-   changes must not rebuild the BVH); cache resources keyed by independent revisions for
-   geometry, materials, lighting and camera; invalidate only the affected resources; add
-   measurements and tests proving camera rotation causes 0 BVH rebuilds and that
-   geometry/material/light changes invalidate only what changed; preserve Y54–Y62 fixes and
-   Y64–Y66 behavior; record findings/timings in docs/performance.md and the note.
-  Done: Profiling establishes what was actually re-uploaded/rebuilt; the GPU scene cache is
-   keyed by geometry/material/light/camera revisions with targeted invalidation so
-   rotating/moving the camera rebuilds the BVH 0 times and reuses pipelines/bind
-   groups/textures; unnecessary uploads are removed without changing rendered output; tests and
-   measured numbers (0 BVH rebuilds on camera rotation, throughput loss ≤5–10% where relevant)
-   are recorded in docs/performance.md and the note; cargo xtask ci is green.
-  `files: crates/final/src/gpu/mod.rs,crates/final/src/gpu/layout.rs,crates/final/src/job.rs,crates/final/src/lib.rs,crates/final/src/device_tests.rs,app/src/scene_build.rs,app/src/document.rs,docs/performance.md,docs/research/render-performance-Y64-Y68.md`
 - `[ ]` **Y68** Adaptive Interactive Preview: 320-480 px interactive, 480-960 px progressive and full-quality explicit final, with Interactive/Balanced/Maximum performance modes
   Why: Expert analysis docs/research/render-performance-Y64-Y68.md (Y68 P3: Adaptive
    Interactive Preview): a live pane currently renders one fixed heavy/full quality, so
@@ -164,46 +113,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    ≤16 ms and 0 spontaneous full-render restarts where measurable; docs/performance.md and note
    updated; cargo xtask ci is green.
   `files: crates/final/src/gpu/mod.rs,crates/final/src/job.rs,crates/final/src/lib.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,crates/ui/src/settings.rs,crates/text/src/messages.rs,app/src/main.rs,app/src/ui_shots.rs,app/src/frame_tests.rs,docs/performance.md,docs/research/render-performance-Y64-Y68.md`
-- `[ ]` **O50** Nomenclature Registries P2 simplification: human labels and localized types, pickers/chips instead of CSV codes, technical registries out of the way, read-only creation hidden (spec first)
-  Why: P2 Registries simplification findings from the nomenclature application audit
-   (crates/ui/src/catalogue.rs, app/src/catalogue_app.rs; see .pi/skills/ui-design/SKILL.md
-   with references/controls.md, layout.md, audit.md, checklist.md, furniture-workflows.md and
-   .pi/skills/workshop-output/SKILL.md): the Registries surface exposes developer language
-   (Slug/Code/Properties/Required/Sets/Traits/Params and English type names), asks users to
-   type comma-separated CSV codes instead of pickers/chips, mixes technical registries into the
-   main flow, and read-only packages still show creation affordances.
-  Shape: FIRST present a UI specification to the owner following the UI skills and WAIT for
-   approval before code. Then simplify the Registries surface: replace developer wording
-   (Slug/Code/Properties/Required/Sets/Traits/Params and raw English types) with human
-   localized labels through Message EN/RU; replace comma-separated CSV code fields with
-   pickers/chips and validation plus hints; move/hide technical registries under an
-   Advanced/Standards area or give them a clear order; hide/disable creation affordances for a
-   read-only package; add tests and both-theme screenshots; audit and full ci.
-  Done: Owner-approved UI specification is recorded before code; Registries shows human EN/RU
-   labels and localized type names, code lists use pickers/chips with validation/hints,
-   technical registries are moved to a clear Advanced/Standards place or ordered clearly,
-   read-only hides/disables creation, tests and both-theme screenshots pass, and cargo xtask ci
-   is green.
-  `files: crates/ui/src/catalogue.rs,app/src/catalogue_app.rs,crates/text/src/messages.rs,crates/catalog/src/money.rs,crates/catalog/src/import.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
-- `[ ]` **O51** Nomenclature prices/suppliers P2: manual quote and on-hand editing, expiry/removal, preferred source picker and freshness with consistent currency format (spec first)
-  Why: P2 prices/suppliers findings from the nomenclature application audit
-   (crates/ui/src/catalogue.rs, app/src/catalogue_app.rs; see .pi/skills/ui-design/SKILL.md
-   with references/controls.md, layout.md, audit.md, checklist.md, furniture-workflows.md and
-   .pi/skills/workshop-output/SKILL.md): supplier quotes and on-hand stock can only come from
-   CSV import, cannot be added/edited/removed/aged or chosen as a preferred source from the
-   window, and currency presentation is inconsistent.
-  Shape: FIRST present a UI specification to the owner following the UI skills and WAIT for
-   approval before code. Then add window editing for prices/suppliers: add/edit a supplier
-   quote and on-hand quantity manually, remove or expire a quote, choose the preferred source
-   in the window, show freshness/age, keep CSV import working, use one consistent currency
-   format through Currency::minor_scale, and update EN/RU messages, tests and ui-shots; audit
-   and full ci.
-  Done: Owner-approved UI specification is recorded before code; the window supports
-   adding/editing supplier quotes and on-hand stock, removing/expiring quotes, choosing the
-   preferred source, and showing freshness while CSV import still works; currency uses one
-   consistent minor-scale format, EN/RU messages/tests/ui-shots pass, and cargo xtask ci is
-   green.
-  `files: crates/ui/src/catalogue.rs,app/src/catalogue_app.rs,crates/text/src/messages.rs,crates/catalog/src/money.rs,crates/catalog/src/import.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
 - `[ ]` **U240** Viewport depth-of-field/focus preview for the camera view (spec-first, ADR and frame-cost measurements before code)
   Why: Owner proposal (P2): preview depth of field / focus in the viewport so aperture, sensor
    height, focus distance and focal length show their effect live through a CoC/depth blur.
@@ -312,41 +221,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    docs/performance.md, plan/notes and docs/decisions, with no default change without owner
    approval.
   `files: crates/final/src/gpu/mod.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/job.rs,crates/final/src/lib.rs,crates/final/src/device_tests.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,docs/performance.md,docs/decisions,plan/notes`
-- `[ ]` **U243** Move chat Findings out of the permanent footer into a hidden-by-default header button with severity count, bounded scrollable panel, close/Escape and empty state
-  Why: Owner audit of the agent window/Findings: the old permanent footer was removed by moving
-   Findings to a hidden-by-default header button, but the list itself must be genuinely useful
-   rather than just hidden. Findings are derived from session.inspect() and must not be deleted
-   or mutate the document; the owner wants the header button with severity counts, a
-   height-bounded scrollable list of all findings (or Show all), severity/rule-code grouping
-   and filter, readable per-row context (rule code, short reason, Finding.nodes), clicking a
-   row selects/reveals the node(s) in tree/inspector and highlights them, suggested_commands
-   shown as "Suggest fix" actions (Plan/Build with confirmation, never auto-write) or text, and
-   aggregation of repeated same-code/node findings (for example connection_lost over 100
-   fasteners as one expandable "N connections" row).
-  Shape: Extend the chat Findings panel (hidden by default, header button with severity
-   counts/badge; bounded scrollable panel/popover, close/Escape, empty state, readable with no
-   model, view-state open/filter/expanded only, no document/library change or finding
-   deletion): show the scrollable list of ALL findings (or a Show all control), group/filter by
-   severity and rule code, and give each row a readable context (rule code/short reason and
-   Finding.nodes); clicking a row selects/reveals the node(s) in the scene tree and inspector
-   through the existing select/find-in-tree actions and highlights them; render
-   suggested_commands as a "Suggest fix" button (Plan/Build with explicit confirmation, never
-   auto-write) or as readable text; aggregate repeated findings with the same code/node set
-   (for example connection_lost over 100 fasteners as one expandable row "N connections" with
-   children); keep EN/RU messages, RawInput/egui tests with 30+ rows and repeated findings,
-   both-theme ui-shots proving chat/input readability, and the finding data stays derived from
-   session.inspect() with no mutation. Keep the U243 header button/severity
-   count/close/Escape/default-hidden contract.
-  Done: The chat Findings panel remains hidden by default behind a header button with severity
-   counts, bounded scrollable, close/Escape and empty state; it lists all findings (or Show
-   all), groups/filters by severity/rule code, shows rule code/reason/Finding.nodes per row,
-   clicking a row selects/reveals/highlights the node(s) through existing select/find-in-tree,
-   suggested_commands appear as Suggest fix Plan/Build actions requiring confirmation (never
-   auto-written) or text, and repeated same-code/node findings aggregate into one expandable
-   row (e.g. N connections); findings stay derived from session.inspect with view-state-only
-   hide/filter/expand, readable without a model; EN/RU messages, tests with 30+ and repeated
-   findings, both-theme ui-shots and cargo xtask ci are green.
-  `files: app/src/chat.rs,crates/text/src/messages.rs,app/src/main.rs,crates/ui/src/icons.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
 - `[ ]` **U244** MaterialWindow view-state API for agent: open on tab, reveal/select material by id or name, scroll/highlight via AssistantUi and expose inspect state
   Why: From a real owner/agent dialogue: the agent created render material "Procedural Oak
    Demo" and used ui_action open materials, the window opened, but the agent could not select
@@ -460,35 +334,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    compatibility and the material create → open Materials → switch tab → select/show/highlight
    scenario; EN/RU messages and cargo xtask ci are green.
   `files: crates/mcp/src/tools.rs,crates/mcp/src/openai.rs,crates/mcp/src/server.rs,crates/mcp/src/lib.rs,crates/mcp/src/reads.rs,app/src/main.rs,crates/text/src/messages.rs,app/src/frame_tests.rs`
-- `[ ]` **J45** OpenAI client timeouts: no global 3-min limit on streaming responses, separate connect/idle timeouts, distinct error messages and logged backend failures
-  Why: Agent-stop diagnosis: the error "https://opencode.ai/inference/go/v1 cut the answer
-   short: timeout: global" is not from the gateway but from our client. In
-   crates/mcp/src/openai.rs REQUEST_TIMEOUT = 180s is passed to agent(timeout) as
-   ureq::Agent::config_builder().timeout_global(Some(timeout)); timeout_global limits the
-   entire request including reading the streaming body, and read_stream wraps the read error as
-   "cut the answer short". Any long answer/stream/tool-call sequence over 3 minutes is cut off
-   by our timeout and looks like the agent stopped; the error is also not written to
-   ~/.config/z3l/z3l.log (log has only materials/start).
-  Shape: Fix the OpenAI-compatible client timeout and diagnostics (coordinated with J46): for
-   chat completions/streaming do not apply a global timeout to the whole response — replace
-   timeout_global with separate connect timeout (15–30 s), recv-response/header timeout and
-   send-request timeout, and a configurable per-read idle timeout defaulting to ~180 s
-   (Settings → Assistant, J46) with no overall limit on stream duration
-   (timeout_recv_body(None)/timeout_global(None)); keep /models on a short ~15 s timeout;
-   Stop/user cancel must still abort the connection; distinguish in the error message a local
-   idle timeout from a gateway disconnect/truncation; log backend errors to z3l.log at warn
-   without secrets/keys; add tests: a mock SSE server streaming longer than the old/new
-   threshold (or config assertion), idle timeout fires when the server goes silent, long
-   streaming is not cut by a total timeout, cancel works; update app/chat error surfacing;
-   record an ADR if the timeout policy decision warrants it; full ci green.
-  Done: Streaming chat/OpenAI responses are bounded only by connect/header/idle per-read
-   timeouts, not a global 180 s wall-clock and not as a token budget; the idle timeout is
-   configurable (default ~180 s, shared with J46 settings), a long stream beyond 3 minutes
-   continues, a silent server hits a clear local idle-timeout message distinct from a gateway
-   cut, /models keeps its short timeout, Stop cancels the request, backend errors are logged to
-   z3l.log at warn without secrets, and tests cover long stream, idle silence, config, and
-   cancel; cargo xtask ci is green.
-  `files: crates/mcp/src/openai.rs,crates/mcp/src/lib.rs,crates/mcp/src/acp.rs,crates/mcp/tests,app/src/chat.rs,app/src/main.rs,docs/decisions`
 - `[ ]` **J46** Agent limits and live turn control: remove default MAX_CALLS, add always-visible live turn status and optional Settings → Assistant limits off by default (spec-first)
   Why: Owner decision: improve the agent mechanism — the protection was introduced when tokens
    were expensive and limited; add a sensible control mechanism that is at hand and makes clear
@@ -658,6 +503,196 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/ui/src/render_page.rs,app/src/render_place.rs,app/src/main.rs,crates/text/src/messages.rs,.pi/skills/ui-design/references/surfaces.md,.pi/skills/ui-design/references/render-screen.md,app/src/ui_shots.rs,app/src/frame_tests.rs,docs/decisions`
 
 ## Done
+
+- `[x]` **O51** Nomenclature prices/suppliers P2: manual quote and on-hand editing, expiry/removal, preferred source picker and freshness with consistent currency format (spec first)
+  Why: P2 prices/suppliers findings from the nomenclature application audit
+   (crates/ui/src/catalogue.rs, app/src/catalogue_app.rs; see .pi/skills/ui-design/SKILL.md
+   with references/controls.md, layout.md, audit.md, checklist.md, furniture-workflows.md and
+   .pi/skills/workshop-output/SKILL.md): supplier quotes and on-hand stock can only come from
+   CSV import, cannot be added/edited/removed/aged or chosen as a preferred source from the
+   window, and currency presentation is inconsistent.
+  Shape: FIRST present a UI specification to the owner following the UI skills and WAIT for
+   approval before code. Then add window editing for prices/suppliers: add/edit a supplier
+   quote and on-hand quantity manually, remove or expire a quote, choose the preferred source
+   in the window, show freshness/age, keep CSV import working, use one consistent currency
+   format through Currency::minor_scale, and update EN/RU messages, tests and ui-shots; audit
+   and full ci.
+  Done: Owner-approved UI specification is recorded before code; the window supports
+   adding/editing supplier quotes and on-hand stock, removing/expiring quotes, choosing the
+   preferred source, and showing freshness while CSV import still works; currency uses one
+   consistent minor-scale format, EN/RU messages/tests/ui-shots pass, and cargo xtask ci is
+   green.
+  `files: crates/ui/src/catalogue.rs,app/src/catalogue_app.rs,crates/text/src/messages.rs,crates/catalog/src/money.rs,crates/catalog/src/import.rs,app/src/ui_shots.rs,app/src/frame_tests.rs` — `02652e8`
+
+- `[x]` **Y67** GPU Scene Cache: profile reloads, cache by geometry/material/light/camera revisions with selective invalidation and zero BVH rebuild on camera rotation
+  Why: Expert analysis docs/research/render-performance-Y64-Y68.md (Y67 P2: GPU Scene Cache):
+   repeated geometry/BVH/pipeline/bind-group/texture uploads may be happening during live
+   rendering and camera movement; the analysis requires measuring what is re-uploaded/rebuilt
+   before assuming a fix, especially ensuring camera rotation does not rebuild the BVH.
+  Shape: Per docs/research/render-performance-Y64-Y68.md Y67: profile and measure repeated
+   uploads of geometry, BVH, pipelines, bind groups and textures across frames/renders before
+   claiming any reload is proven; make camera movement reuse the cached scene/BVH (camera
+   changes must not rebuild the BVH); cache resources keyed by independent revisions for
+   geometry, materials, lighting and camera; invalidate only the affected resources; add
+   measurements and tests proving camera rotation causes 0 BVH rebuilds and that
+   geometry/material/light changes invalidate only what changed; preserve Y54–Y62 fixes and
+   Y64–Y66 behavior; record findings/timings in docs/performance.md and the note.
+  Done: Profiling establishes what was actually re-uploaded/rebuilt; the GPU scene cache is
+   keyed by geometry/material/light/camera revisions with targeted invalidation so
+   rotating/moving the camera rebuilds the BVH 0 times and reuses pipelines/bind
+   groups/textures; unnecessary uploads are removed without changing rendered output; tests and
+   measured numbers (0 BVH rebuilds on camera rotation, throughput loss ≤5–10% where relevant)
+   are recorded in docs/performance.md and the note; cargo xtask ci is green.
+  `files: crates/final/src/gpu/mod.rs,crates/final/src/gpu/layout.rs,crates/final/src/job.rs,crates/final/src/lib.rs,crates/final/src/device_tests.rs,app/src/scene_build.rs,app/src/document.rs,docs/performance.md,docs/research/render-performance-Y64-Y68.md` — `5d0b2b1`
+
+- `[x]` **O50** Nomenclature Registries P2 simplification: human labels and localized types, pickers/chips instead of CSV codes, technical registries out of the way, read-only creation hidden (spec first)
+  Why: P2 Registries simplification findings from the nomenclature application audit
+   (crates/ui/src/catalogue.rs, app/src/catalogue_app.rs; see .pi/skills/ui-design/SKILL.md
+   with references/controls.md, layout.md, audit.md, checklist.md, furniture-workflows.md and
+   .pi/skills/workshop-output/SKILL.md): the Registries surface exposes developer language
+   (Slug/Code/Properties/Required/Sets/Traits/Params and English type names), asks users to
+   type comma-separated CSV codes instead of pickers/chips, mixes technical registries into the
+   main flow, and read-only packages still show creation affordances.
+  Shape: FIRST present a UI specification to the owner following the UI skills and WAIT for
+   approval before code. Then simplify the Registries surface: replace developer wording
+   (Slug/Code/Properties/Required/Sets/Traits/Params and raw English types) with human
+   localized labels through Message EN/RU; replace comma-separated CSV code fields with
+   pickers/chips and validation plus hints; move/hide technical registries under an
+   Advanced/Standards area or give them a clear order; hide/disable creation affordances for a
+   read-only package; add tests and both-theme screenshots; audit and full ci.
+  Done: Owner-approved UI specification is recorded before code; Registries shows human EN/RU
+   labels and localized type names, code lists use pickers/chips with validation/hints,
+   technical registries are moved to a clear Advanced/Standards place or ordered clearly,
+   read-only hides/disables creation, tests and both-theme screenshots pass, and cargo xtask ci
+   is green.
+  `files: crates/ui/src/catalogue.rs,app/src/catalogue_app.rs,crates/text/src/messages.rs,crates/catalog/src/money.rs,crates/catalog/src/import.rs,app/src/ui_shots.rs,app/src/frame_tests.rs` — `fdcb385`
+
+- `[x]` **J45** OpenAI client timeouts: no global 3-min limit on streaming responses, separate connect/idle timeouts, distinct error messages and logged backend failures
+  Why: Agent-stop diagnosis: the error "https://opencode.ai/inference/go/v1 cut the answer
+   short: timeout: global" is not from the gateway but from our client. In
+   crates/mcp/src/openai.rs REQUEST_TIMEOUT = 180s is passed to agent(timeout) as
+   ureq::Agent::config_builder().timeout_global(Some(timeout)); timeout_global limits the
+   entire request including reading the streaming body, and read_stream wraps the read error as
+   "cut the answer short". Any long answer/stream/tool-call sequence over 3 minutes is cut off
+   by our timeout and looks like the agent stopped; the error is also not written to
+   ~/.config/z3l/z3l.log (log has only materials/start).
+  Shape: Fix the OpenAI-compatible client timeout and diagnostics (coordinated with J46): for
+   chat completions/streaming do not apply a global timeout to the whole response — replace
+   timeout_global with separate connect timeout (15–30 s), recv-response/header timeout and
+   send-request timeout, and a configurable per-read idle timeout defaulting to ~180 s
+   (Settings → Assistant, J46) with no overall limit on stream duration
+   (timeout_recv_body(None)/timeout_global(None)); keep /models on a short ~15 s timeout;
+   Stop/user cancel must still abort the connection; distinguish in the error message a local
+   idle timeout from a gateway disconnect/truncation; log backend errors to z3l.log at warn
+   without secrets/keys; add tests: a mock SSE server streaming longer than the old/new
+   threshold (or config assertion), idle timeout fires when the server goes silent, long
+   streaming is not cut by a total timeout, cancel works; update app/chat error surfacing;
+   record an ADR if the timeout policy decision warrants it; full ci green.
+  Done: Streaming chat/OpenAI responses are bounded only by connect/header/idle per-read
+   timeouts, not a global 180 s wall-clock and not as a token budget; the idle timeout is
+   configurable (default ~180 s, shared with J46 settings), a long stream beyond 3 minutes
+   continues, a silent server hits a clear local idle-timeout message distinct from a gateway
+   cut, /models keeps its short timeout, Stop cancels the request, backend errors are logged to
+   z3l.log at warn without secrets, and tests cover long stream, idle silence, config, and
+   cancel; cargo xtask ci is green.
+  `files: crates/mcp/src/openai.rs,crates/mcp/src/lib.rs,crates/mcp/src/acp.rs,crates/mcp/tests,app/src/chat.rs,app/src/main.rs,docs/decisions` — `73fa60d`
+
+- `[x]` **I10** Serialize GPU use across test processes and concurrent cargo xtask ci runs with inter-process lock files (P0, no GPU tests on this machine)
+  Why: P0 recurrence after a restart caused by a GPU hang: the previous session hung the
+   computer again at 22:25 during parallel GPU tests/ci with NVRM ... GSP alloc failed,
+   ctxBufPoolReserve, RC watchdog: GPU is probably locked, flip timeout. Y62 serialized GPU
+   tests within one test binary by sharing one device and a process-local mutex, but tests/ci
+   processes from different crates/worktrees and concurrent cargo xtask ci runs can still touch
+   the GPU at the same time. The machine needs protection against another hang.
+  Shape: Serialize GPU use across test processes and concurrent cargo xtask ci runs: add a
+   shared inter-process lock file (for example std::env::temp_dir()/z3l-gpu-test.lock via
+   std::fs::File::lock, MSRV 1.95) held for the life of the process when the first wgpu device
+   is created / GPU tests start, through a testkit helper used by
+   crates/final/src/device_tests.rs gpu_device(), host app frame_tests/ui_shots and any other
+   place creating a wgpu device; additionally add an inter-process lock file for the whole
+   cargo xtask ci run (xtask/src/main.rs) so two streams/processes cannot run ci concurrently;
+   ensure lock acquisition/release is panic-safe, reports contention clearly, and does not
+   deadlock. Add tests/verification that the helper compiles and the lock is actually
+   acquired/released across two processes using a mock/non-GPU lock test — do NOT run heavy GPU
+   probes or wgpu devices on this machine as part of this task; document the mechanism, any
+   timeout/contention behavior and performance/debt notes in docs/performance.md and an ADR if
+   needed. After the fix only one GPU-using process and one cargo xtask ci run exist at a time.
+   Note: during plan filing no cargo xtask ci/GPU tests were run after the crash.
+  Done: A testkit inter-process file lock (std::fs::File::lock, held for process life) guards
+   first wgpu device creation/GPU test entry and is used by final device_tests gpu_device(),
+   host app frame_tests/ui_shots and other wgpu-device creators; cargo xtask ci holds a second
+   inter-process ci lock so concurrent runs serialize; lock compile/acquisition tests pass
+   without launching heavy GPU tests; docs/performance.md and debt/ADR note the mechanism and
+   contention behavior; only one GPU process and one ci run can execute at a time; no GPU/ci
+   process was run during this P0 plan filing.
+  `files: crates/testkit/src/lib.rs,crates/final/src/device_tests.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,app/src/preview.rs,xtask/src/main.rs,docs/performance.md,plan/debt.md,docs/decisions` — `1c0c428`
+
+- `[x]` **U246** Reasoning stream must not force-scroll: chat follows only at bottom, bounded inner reasoning ScrollArea with pinned collapse/copy header and Jump to latest
+  Why: Owner complaint: opening the agent reasoning block while it streams makes the text
+   continuously run away — the user cannot collapse it, cannot scroll up, and it keeps
+   auto-scrolling. Cause in app/src/chat.rs: while Speaker::Reasoning streams the text grows
+   every frame, mark changes, follow is always true, and ui.scroll_to_cursor(BOTTOM) is called
+   without checking at_bottom (plus ScrollArea::stick_to_bottom(true)), so auto-scroll drags to
+   the bottom even after the user scrolled up; the reasoning header (collapse/copy button)
+   scrolls off the top; and the expanded reasoning block has no height limit and can be huge
+   (56k tokens), stretching the chat.
+  Shape: Fix the chat Reasoning streaming UX in app/src/chat.rs (and mcp chat/acp/openai only
+   if reasoning deltas need separating): (1) auto-scroll the chat only when the user is really
+   at the bottom (`at_bottom`); when the user scrolls up, pause auto-follow and do not resume
+   it just because new streaming chunks arrive — resume only when the user returns to the
+   bottom or presses Jump to latest; remove unconditional scroll_to_cursor/stick_to_bottom; (2)
+   bound the expanded Reasoning block height (for example 180–240 pt) with its own ScrollArea
+   and no auto-scroll-to-bottom while reading; keep its header with Collapse/Expand and Copy
+   buttons pinned/visible; collapsing/expanding works at any time during streaming; (3) prove
+   new reasoning chunks do not move the inner scroll offset when the user is reading above; (4)
+   add RawInput/egui tests: streaming reasoning with the user scrolled up keeps offset
+   unchanged; collapse/expand during streaming; Jump latest returns to bottom; block height is
+   bounded; update both-theme ui-shots if needed and EN/RU messages; audit and cargo xtask ci
+   green.
+  Done: Streaming reasoning no longer forcibly scrolls the chat or its own block: auto-follow
+   only when the user is at the bottom, scrolling up pauses follow until the user returns to
+   bottom or presses Jump to latest; the expanded Reasoning block has a bounded height with its
+   own non-auto-scrolling ScrollArea and a persistent header with collapse/expand and copy
+   working during streaming; tests cover offset stability while reading above during streaming,
+   collapse/expand mid-stream, Jump latest and bounded height; both-theme ui-shots updated
+   where needed and cargo xtask ci is green.
+  `files: app/src/chat.rs,crates/mcp/src/chat.rs,crates/mcp/src/acp.rs,crates/mcp/src/openai.rs,crates/text/src/messages.rs,app/src/ui_shots.rs,app/src/frame_tests.rs` — `9ddf3c9`
+
+- `[x]` **U243** Move chat Findings out of the permanent footer into a hidden-by-default header button with severity count, bounded scrollable panel, close/Escape and empty state
+  Why: Owner audit of the agent window/Findings: the old permanent footer was removed by moving
+   Findings to a hidden-by-default header button, but the list itself must be genuinely useful
+   rather than just hidden. Findings are derived from session.inspect() and must not be deleted
+   or mutate the document; the owner wants the header button with severity counts, a
+   height-bounded scrollable list of all findings (or Show all), severity/rule-code grouping
+   and filter, readable per-row context (rule code, short reason, Finding.nodes), clicking a
+   row selects/reveals the node(s) in tree/inspector and highlights them, suggested_commands
+   shown as "Suggest fix" actions (Plan/Build with confirmation, never auto-write) or text, and
+   aggregation of repeated same-code/node findings (for example connection_lost over 100
+   fasteners as one expandable "N connections" row).
+  Shape: Extend the chat Findings panel (hidden by default, header button with severity
+   counts/badge; bounded scrollable panel/popover, close/Escape, empty state, readable with no
+   model, view-state open/filter/expanded only, no document/library change or finding
+   deletion): show the scrollable list of ALL findings (or a Show all control), group/filter by
+   severity and rule code, and give each row a readable context (rule code/short reason and
+   Finding.nodes); clicking a row selects/reveals the node(s) in the scene tree and inspector
+   through the existing select/find-in-tree actions and highlights them; render
+   suggested_commands as a "Suggest fix" button (Plan/Build with explicit confirmation, never
+   auto-write) or as readable text; aggregate repeated findings with the same code/node set
+   (for example connection_lost over 100 fasteners as one expandable row "N connections" with
+   children); keep EN/RU messages, RawInput/egui tests with 30+ rows and repeated findings,
+   both-theme ui-shots proving chat/input readability, and the finding data stays derived from
+   session.inspect() with no mutation. Keep the U243 header button/severity
+   count/close/Escape/default-hidden contract.
+  Done: The chat Findings panel remains hidden by default behind a header button with severity
+   counts, bounded scrollable, close/Escape and empty state; it lists all findings (or Show
+   all), groups/filters by severity/rule code, shows rule code/reason/Finding.nodes per row,
+   clicking a row selects/reveals/highlights the node(s) through existing select/find-in-tree,
+   suggested_commands appear as Suggest fix Plan/Build actions requiring confirmation (never
+   auto-written) or text, and repeated same-code/node findings aggregate into one expandable
+   row (e.g. N connections); findings stay derived from session.inspect with view-state-only
+   hide/filter/expand, readable without a model; EN/RU messages, tests with 30+ and repeated
+   findings, both-theme ui-shots and cargo xtask ci are green.
+  `files: app/src/chat.rs,crates/text/src/messages.rs,app/src/main.rs,crates/ui/src/icons.rs,app/src/ui_shots.rs,app/src/frame_tests.rs` — `132891d`
 
 - `[x]` **Y70** Restore first-frame latency and render throughput after Y65 adaptive tiling (revisit batch target/modes, multi-inflight/larger tiles, keep p95 ≤16 ms and no pauses)
   Why: Urgent performance regression after Y65: the adaptive tiling scheduler default batch

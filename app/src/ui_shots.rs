@@ -170,6 +170,7 @@ impl Picture {
 /// The upload probe in `scene_build` and the agent's preview borrow the same device, so the shell
 /// creates one only once (`crate::preview::render_state`).
 pub(crate) fn render_state() -> Result<egui_wgpu::RenderState, String> {
+    crate::gpu_lock::gpu_lock()?;
     crate::preview::render_state()
 }
 
@@ -2278,6 +2279,458 @@ fn the_catalogue_o49_kind_cards_and_tables_are_painted_in_both_themes() {
                 let picture = Picture { width: size[0], height: size[1], rgba };
                 assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
                 println!("the O49 catalogue shot is in {}", path.display());
+            }
+        }
+    }
+}
+
+/// Draws the O50 Registries tab: human labels, pickers/chips, grouped technical rows, read-only
+/// package and inline validation, at the wide and 720 px windows in both themes and languages.
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/catalogue-o50-*.png"]
+fn the_catalogue_o50_registries_is_painted_in_both_themes() {
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    let root = testkit::scratch_dir("ui-shots/catalogue-o50");
+    let package = root.join("packages").join("starter");
+    std::fs::create_dir_all(package.join("items")).expect("the package folder");
+    std::fs::write(root.join("directory.json"), r#"{"version":1,"packages":["starter"]}"#).expect("the list");
+    std::fs::write(package.join("manifest.json"), r#"{"version":2,"id":1,"name":"Starter"}"#).expect("the manifest");
+    std::fs::write(
+        package.join("registry.json"),
+        serde_json::json!({
+            "version": 2,
+            "kinds": [
+                {
+                    "code": 1, "slug": "sheet-material", "label": "Sheet material",
+                    "accepts": [1, 2, 3, 5], "required": [1],
+                    "sets": ["sheet-material"], "traits": ["sheet", "nestable", "bought", "price-sheet"]
+                },
+                {
+                    "code": 2, "slug": "fastener", "label": "Fastener",
+                    "accepts": [1, 4, 5], "required": [1, 4],
+                    "traits": ["piece", "bought", "price-piece"]
+                }
+            ],
+            "sets": [
+                {
+                    "code": 1, "slug": "sheet-material", "label": "Sheet material",
+                    "entries": [
+                        {"property": 1, "required": true, "default": {"type": "length", "value": 18000}},
+                        {"property": 2, "required": false, "default": {"type": "text", "value": "white"}}
+                    ]
+                },
+                {
+                    "code": 2, "slug": "sheet", "label": "Sheet",
+                    "entries": [
+                        {"property": 6, "required": false, "default": {"type": "length", "value": 2800000}},
+                        {"property": 7, "required": false, "default": {"type": "length", "value": 2070000}}
+                    ]
+                }
+            ],
+            "properties": [
+                {"code": 1, "slug": "thickness", "label": "Thickness", "type": "length", "min_um": 400, "max_um": 1000000},
+                {"code": 2, "slug": "color", "label": "Decor", "type": "text", "max_chars": 48},
+                {"code": 3, "slug": "material", "label": "Made of", "type": "text", "max_chars": 48},
+                {"code": 4, "slug": "layout-rule", "label": "Layout rule", "type": "rule", "family": "fastener"},
+                {"code": 5, "slug": "price", "label": "Price", "type": "money"},
+                {"code": 6, "slug": "sheet-length", "label": "Sheet length", "type": "length", "min_um": 400, "max_um": 6000000},
+                {"code": 7, "slug": "sheet-width", "label": "Sheet width", "type": "length", "min_um": 400, "max_um": 6000000},
+                {"code": 8, "slug": "point-angle", "label": "Point angle", "type": "number", "unit": "degree", "min": 30000, "max": 180000}
+            ],
+            "units": [
+                {"code": 1, "slug": "mm", "label": "Millimetre", "quantity": "length", "scale": 1000, "decimals": 1},
+                {"code": 2, "slug": "degree", "label": "Degree", "quantity": "angle", "scale": 1000, "decimals": 0}
+            ],
+            "folders": [
+                {"code": 1, "slug": "materials", "label": "Materials"},
+                {"code": 2, "slug": "tools", "label": "Tools"}
+            ]
+        })
+        .to_string(),
+    )
+    .expect("the registry");
+    let readonly_root = testkit::scratch_dir("ui-shots/catalogue-o50-readonly");
+    let readonly_package = readonly_root.join("packages").join("starter");
+    std::fs::create_dir_all(readonly_package.join("items")).expect("the package folder");
+    std::fs::write(
+        readonly_root.join("directory.json"),
+        r#"{"version":1,"packages":["starter"],"read_only":["starter"]}"#,
+    )
+    .expect("the list");
+    std::fs::write(readonly_package.join("manifest.json"), r#"{"version":2,"id":1,"name":"Starter"}"#)
+        .expect("the manifest");
+    std::fs::copy(package.join("registry.json"), readonly_package.join("registry.json"))
+        .expect("the read-only registry");
+
+    let frame =
+        |ctx: &egui::Context, screen: egui::Rect, editor: &mut ui::CatalogueEditor, events: Vec<egui::Event>| {
+            let mut output =
+                ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                    ui.painter().rect_filled(ui.max_rect(), 0.0, ui::theme::surface(ui));
+                    editor.show(ui);
+                });
+            let rects = crate::test_support::drawn_text_rects(&output.shapes);
+            let mut delta = std::mem::take(&mut output.textures_delta);
+            {
+                let mut renderer = render_state.renderer.write();
+                for (id, images) in &delta.set {
+                    for image in images {
+                        renderer.update_texture(&render_state.device, &render_state.queue, *id, image);
+                    }
+                }
+                for id in &delta.free {
+                    renderer.free_texture(id);
+                }
+            }
+            delta.clear();
+            let _ = ctx.tessellate(output.shapes, output.pixels_per_point);
+            while let Some(query) = editor.take_query() {
+                let Some(catalogue) = editor.catalogue_shared() else { break };
+                let answer = catalogue.query(&query);
+                editor.set_answer(query, answer);
+            }
+            rects
+        };
+    let click = |ctx: &egui::Context, screen: egui::Rect, editor: &mut ui::CatalogueEditor, word: &str| {
+        let drawn = frame(ctx, screen, editor, Vec::new());
+        let at = drawn
+            .iter()
+            .find(|(_, text)| text == word)
+            .map(|(rect, _)| rect.center())
+            .unwrap_or_else(|| panic!("the catalogue shot frame drew no `{word}`"));
+        let _ = frame(ctx, screen, editor, vec![egui::Event::PointerMoved(at)]);
+        for pressed in [true, false] {
+            let _ = frame(
+                ctx,
+                screen,
+                editor,
+                vec![egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+        }
+        let _ = frame(ctx, screen, editor, Vec::new());
+    };
+    let paint_catalogue = |ctx: &egui::Context, screen: egui::Rect, editor: &mut ui::CatalogueEditor, path: &Path| {
+        let mut jobs = Vec::new();
+        for _ in 0..SETTLE_FRAMES {
+            jobs = paint_frame(ctx, &render_state, screen, Vec::new(), |ui| {
+                ui.painter().rect_filled(ui.max_rect(), 0.0, ui::theme::surface(ui));
+                editor.show(ui);
+            });
+            while let Some(query) = editor.take_query() {
+                let Some(catalogue) = editor.catalogue_shared() else { break };
+                let answer = catalogue.query(&query);
+                editor.set_answer(query, answer);
+            }
+        }
+        let pixels_per_point = ctx.pixels_per_point();
+        let size = [
+            (screen.width() * pixels_per_point).round().max(1.0) as u32,
+            (screen.height() * pixels_per_point).round().max(1.0) as u32,
+        ];
+        let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the catalogue window paints");
+        testkit::write_png(path, size[0], size[1], &rgba).expect("the picture is written");
+        let picture = Picture { width: size[0], height: size[1], rgba };
+        assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+        println!("the O50 catalogue shot is in {}", path.display());
+    };
+
+    for (preference, theme_name) in [(egui::ThemePreference::Dark, "dark"), (egui::ThemePreference::Light, "light")] {
+        for (lang, code) in [(ui::Lang::En, "en"), (ui::Lang::Ru, "ru")] {
+            for (width, width_name) in [(1400.0f32, "wide"), (720.0, "720")] {
+                let ctx = egui::Context::default();
+                ui::theme::install_with(&ctx, preference, ThemePreset::GraphiteCopper, None);
+                ui::set_language(&ctx, lang);
+                ctx.all_styles_mut(|style| style.animation_time = 0.0);
+                let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, WINDOW.y));
+                let mut editor = ui::CatalogueEditor::open(&root);
+                click(&ctx, screen, &mut editor, if lang == ui::Lang::En { "Registries" } else { "Реестры" });
+                let kind_word =
+                    if lang == ui::Lang::En { "Sheet material" } else { "Листовой материал" };
+                click(&ctx, screen, &mut editor, kind_word);
+                paint_catalogue(
+                    &ctx,
+                    screen,
+                    &mut editor,
+                    &directory.join(format!("catalogue-o50-kind-{code}-{width_name}-{theme_name}.png")),
+                );
+            }
+        }
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, WINDOW.y));
+        let ctx = egui::Context::default();
+        ui::theme::install_with(&ctx, preference, ThemePreset::GraphiteCopper, None);
+        ui::set_language(&ctx, ui::Lang::En);
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+
+        let mut technical = ui::CatalogueEditor::open(&root);
+        let tall = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 1200.0));
+        click(&ctx, tall, &mut technical, "Registries");
+        click(&ctx, tall, &mut technical, "Technical");
+        paint_catalogue(
+            &ctx,
+            tall,
+            &mut technical,
+            &directory.join(format!("catalogue-o50-technical-{theme_name}.png")),
+        );
+
+        let mut error = ui::CatalogueEditor::open(&root);
+        click(&ctx, screen, &mut error, "Registries");
+        click(&ctx, screen, &mut error, "New property");
+        click(&ctx, screen, &mut error, "Save row");
+        paint_catalogue(&ctx, screen, &mut error, &directory.join(format!("catalogue-o50-error-{theme_name}.png")));
+
+        let mut readonly = ui::CatalogueEditor::open(&readonly_root);
+        click(&ctx, screen, &mut readonly, "Registries");
+        click(&ctx, screen, &mut readonly, "Thickness");
+        paint_catalogue(
+            &ctx,
+            screen,
+            &mut readonly,
+            &directory.join(format!("catalogue-o50-readonly-{theme_name}.png")),
+        );
+    }
+}
+
+/// Draws the O51 supplier quote and on-hand editor: preferred/stale rows, the add form, the remove
+/// confirmation and a read-only package, at 1400 and 720 px in both themes and languages.
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/catalogue-o51-*.png"]
+fn the_catalogue_o51_prices_are_painted_in_both_themes() {
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    fn write_fixture(root: &Path, read_only: bool) {
+        let package = root.join("packages").join("starter");
+        std::fs::create_dir_all(package.join("items")).expect("the package folder");
+        std::fs::create_dir_all(package.join("overlays")).expect("the overlays folder");
+        let directory = if read_only {
+            r#"{"version":1,"packages":["starter"],"read_only":["starter"]}"#
+        } else {
+            r#"{"version":1,"packages":["starter"]}"#
+        };
+        std::fs::write(root.join("directory.json"), directory).expect("the list");
+        std::fs::write(package.join("manifest.json"), r#"{"version":2,"id":1,"name":"Starter"}"#)
+            .expect("the manifest");
+        std::fs::write(
+            package.join("registry.json"),
+            serde_json::json!({
+                "version": 2,
+                "kinds": [{
+                    "code": 1, "slug": "sheet-material", "label": "Sheet material",
+                    "accepts": [1, 2], "required": [1], "traits": ["sheet", "price-sheet"]
+                }],
+                "properties": [
+                    {"code": 1, "slug": "thickness", "label": "Thickness", "type": "length", "min_um": 1000, "max_um": 40000},
+                    {"code": 2, "slug": "price", "label": "Price", "type": "money"}
+                ],
+                "systems": [{"id": "erp", "label": "ERP"}, {"id": "dealer", "label": "Dealer"}]
+            })
+            .to_string(),
+        )
+        .expect("the registry");
+        let price = catalog::Price::typed(
+            catalog::Money::from_minor(123_450),
+            catalog::Currency::new("RUB", 100).expect("a currency"),
+        );
+        std::fs::write(
+            package.join("items").join("sheet-material-1.json"),
+            serde_json::json!({
+                "id": "1-1", "kind": "sheet-material", "name": "Oak board", "slug": "oak-board",
+                "props": {
+                    "thickness": {"type": "length", "value": 18000},
+                    "price": serde_json::to_value(catalog::PropertyValue::Money(price)).expect("a price")
+                }
+            })
+            .to_string(),
+        )
+        .expect("the record");
+        let overlays = package.join("overlays");
+        std::fs::write(
+            overlays.join("prices-erp.json"),
+            serde_json::json!({
+                "version": 1, "kind": "price", "source": "erp", "currency": "RUB",
+                "date": { "year": 2025, "month": 1, "day": 10 },
+                "rows": [{ "id": "1-1", "price_minor": 320_000 }]
+            })
+            .to_string(),
+        )
+        .expect("the erp quote");
+        std::fs::write(
+            overlays.join("prices-dealer.json"),
+            serde_json::json!({
+                "version": 1, "kind": "price", "source": "dealer", "currency": "RUB",
+                "date": { "year": 2026, "month": 11, "day": 20 },
+                "rows": [{ "id": "1-1", "price_minor": 350_000 }]
+            })
+            .to_string(),
+        )
+        .expect("the dealer quote");
+        std::fs::write(
+            overlays.join("erp-stock.json"),
+            serde_json::json!({
+                "version": 1, "kind": "stock", "source": "erp",
+                "date": { "year": 2026, "month": 11, "day": 20 },
+                "rows": [{ "id": "1-1", "on_hand": 24 }]
+            })
+            .to_string(),
+        )
+        .expect("the stock count");
+    }
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    let root = testkit::scratch_dir("ui-shots/catalogue-o51");
+    write_fixture(&root, false);
+    let readonly_root = testkit::scratch_dir("ui-shots/catalogue-o51-readonly");
+    write_fixture(&readonly_root, true);
+    let today = catalog::Date::new(2026, 11, 20).expect("a date");
+    for (preference, theme_name) in [(egui::ThemePreference::Dark, "dark"), (egui::ThemePreference::Light, "light")] {
+        for (lang, code) in [(ui::Lang::En, "en"), (ui::Lang::Ru, "ru")] {
+            for (width, width_name) in [(1400.0f32, "wide"), (720.0, "720")] {
+                let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, WINDOW.y));
+                let paint = |ctx: &egui::Context, editor: &mut ui::CatalogueEditor, state: &str, suffix: &str| {
+                    let mut jobs = Vec::new();
+                    for _ in 0..SETTLE_FRAMES {
+                        jobs = paint_frame(ctx, &render_state, screen, Vec::new(), |ui| {
+                            ui.painter().rect_filled(ui.max_rect(), 0.0, ui::theme::surface(ui));
+                            editor.show(ui);
+                        });
+                        while let Some(query) = editor.take_query() {
+                            let Some(catalogue) = editor.catalogue_shared() else { break };
+                            let answer = catalogue.query(&query);
+                            editor.set_answer(query, answer);
+                        }
+                    }
+                    let pixels_per_point = ctx.pixels_per_point();
+                    let size = [
+                        (screen.width() * pixels_per_point).round().max(1.0) as u32,
+                        (screen.height() * pixels_per_point).round().max(1.0) as u32,
+                    ];
+                    let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the catalogue paints");
+                    let path =
+                        directory.join(format!("catalogue-o51-{state}-{code}-{width_name}-{theme_name}{suffix}.png"));
+                    testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+                    let picture = Picture { width: size[0], height: size[1], rgba };
+                    assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+                    println!("the O51 catalogue shot is in {}", path.display());
+                };
+                let click_editor = |ctx: &egui::Context, editor: &mut ui::CatalogueEditor, word: &str| {
+                    let apply_textures = |output: &mut egui::FullOutput| {
+                        let mut delta = std::mem::take(&mut output.textures_delta);
+                        {
+                            let mut renderer = render_state.renderer.write();
+                            for (id, images) in &delta.set {
+                                for image in images {
+                                    renderer.update_texture(&render_state.device, &render_state.queue, *id, image);
+                                }
+                            }
+                            for id in &delta.free {
+                                renderer.free_texture(id);
+                            }
+                        }
+                        delta.clear();
+                    };
+                    let mut drawn = Vec::new();
+                    for _ in 0..SETTLE_FRAMES {
+                        let mut output = ctx.run_ui(
+                            egui::RawInput { screen_rect: Some(screen), events: Vec::new(), ..Default::default() },
+                            |ui| {
+                                ui.painter().rect_filled(ui.max_rect(), 0.0, ui::theme::surface(ui));
+                                editor.show(ui);
+                            },
+                        );
+                        drawn = crate::test_support::drawn_text_rects(&output.shapes);
+                        while let Some(query) = editor.take_query() {
+                            let Some(catalogue) = editor.catalogue_shared() else { break };
+                            let answer = catalogue.query(&query);
+                            editor.set_answer(query, answer);
+                        }
+                        apply_textures(&mut output);
+                        output.drop_without_applying_deltas();
+                    }
+                    let at = drawn
+                        .iter()
+                        .find(|(_, text)| text == word)
+                        .map(|(rect, _)| rect.center())
+                        .unwrap_or_else(|| panic!("the O51 frame drew no `{word}`"));
+                    let mut moved = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(screen),
+                            events: vec![egui::Event::PointerMoved(at)],
+                            ..Default::default()
+                        },
+                        |ui| editor.show(ui),
+                    );
+                    apply_textures(&mut moved);
+                    moved.drop_without_applying_deltas();
+                    for pressed in [true, false] {
+                        let mut output = ctx.run_ui(
+                            egui::RawInput {
+                                screen_rect: Some(screen),
+                                events: vec![egui::Event::PointerButton {
+                                    pos: at,
+                                    button: egui::PointerButton::Primary,
+                                    pressed,
+                                    modifiers: egui::Modifiers::NONE,
+                                }],
+                                ..Default::default()
+                            },
+                            |ui| editor.show(ui),
+                        );
+                        while let Some(query) = editor.take_query() {
+                            let Some(catalogue) = editor.catalogue_shared() else { break };
+                            let answer = catalogue.query(&query);
+                            editor.set_answer(query, answer);
+                        }
+                        apply_textures(&mut output);
+                        output.drop_without_applying_deltas();
+                    }
+                };
+                let ctx = egui::Context::default();
+                ui::theme::install_with(&ctx, preference, ThemePreset::GraphiteCopper, None);
+                ui::set_language(&ctx, lang);
+                ctx.all_styles_mut(|style| style.animation_time = 0.0);
+
+                let mut list = ui::CatalogueEditor::open(&root);
+                list.set_price_aging(Some(today), Some(365));
+                list.set_preferred_source(Some("dealer".to_owned()));
+                list.select(model::ItemId::new(1, 1).expect("an id"));
+                paint(&ctx, &mut list, "list", "");
+
+                let mut form = ui::CatalogueEditor::open(&root);
+                form.set_price_aging(Some(today), Some(365));
+                form.select(model::ItemId::new(1, 1).expect("an id"));
+                click_editor(&ctx, &mut form, ui::Message::CatalogueAddQuote.text(lang));
+                paint(&ctx, &mut form, "form", "");
+
+                let mut confirm = ui::CatalogueEditor::open(&root);
+                confirm.set_price_aging(Some(today), Some(365));
+                confirm.select(model::ItemId::new(1, 1).expect("an id"));
+                click_editor(&ctx, &mut confirm, ui::Message::CatalogueRemove.text(lang));
+                paint(&ctx, &mut confirm, "confirm", "");
+
+                let mut stale = ui::CatalogueEditor::open(&root);
+                stale.set_price_aging(Some(today), Some(365));
+                stale.select(model::ItemId::new(1, 1).expect("an id"));
+                paint(&ctx, &mut stale, "stale", "");
+
+                let mut readonly = ui::CatalogueEditor::open(&readonly_root);
+                readonly.set_price_aging(Some(today), Some(365));
+                readonly.select(model::ItemId::new(1, 1).expect("an id"));
+                paint(&ctx, &mut readonly, "readonly", "");
             }
         }
     }
@@ -6069,6 +6522,10 @@ fn the_chat_dialogue_blocks_are_painted_offscreen_in_both_themes() {
             chat.conversation.push(mcp::Speaker::Agent, "Готово: корпус собран, полка по центру.");
             chat.conversation.push(mcp::Speaker::Tool, "· command_batch · panel.create");
             chat.conversation.push(mcp::Speaker::Note, "одна запись истории");
+            chat.conversation.push(
+                mcp::Speaker::Error,
+                "`https://api.example.com/v1` sent nothing for 180 s; the local idle timeout stopped the answer",
+            );
             chat.input = "Добавь ещё одну полку\nна высоте 900".to_owned();
         }
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);

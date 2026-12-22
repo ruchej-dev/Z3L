@@ -2431,6 +2431,10 @@ mod tests {
     /// A shared device and queue with no surface behind them plus the serial test guard, or the
     /// sentence that says why there is none; the ignored pixel tests below use it.
     fn gpu_device() -> Option<(wgpu::Device, wgpu::Queue, MutexGuard<'static, ()>)> {
+        if let Err(error) = testkit::gpu_lock() {
+            println!("this machine cannot take the shared GPU lock: {error}");
+            return None;
+        }
         let guard = GPU_SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let cached = GPU_DEVICE.get_or_init(|| {
             let instance = wgpu::Instance::default();
@@ -2447,6 +2451,8 @@ mod tests {
     /// a plain `cargo test` run: what the test compares is the buffer objects themselves, not a
     /// counter this crate keeps about them.
     fn noop_device() -> Option<(wgpu::Device, wgpu::Queue)> {
+        // The noop backend never touches a real GPU, so it does not take the inter-process GPU
+        // lock; only the real-adapter `gpu_device` above does (I10).
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::NOOP,
             ..wgpu::InstanceDescriptor::new_without_display_handle()

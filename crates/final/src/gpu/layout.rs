@@ -906,20 +906,20 @@ pub(crate) struct TableFields {
     pub(crate) portal_mask: u32,
 }
 
-/// Packs the render's environment map and IES tables after the decor data into one shared buffer
-/// (Y32).
+/// Packs the render's environment map, photometry and portal tables into their own shared buffer
+/// (Y32, Y67).
 ///
-/// The frame's eight storage bindings are spent, so the new tables ride in the buffer the decor
-/// pictures already use. The base `decor` words are kept as they are first, then the map's texels
-/// and its alias table, then each light's photometric table. A malformed table or a hostile map is
-/// a refusal naming the field, never an allocation or a silent zero.
+/// The light tables no longer ride after the decor pictures: a material edit rebuilds the decor
+/// buffer and a light edit rebuilds this one, so neither re-uploads the other. A malformed table or
+/// a hostile map is a refusal naming the field, never an allocation or a silent zero.
 pub(crate) fn scene_tables(
-    decor_words: &[u32],
     lighting: &Lighting,
     map: Option<&scene::EnvironmentMap>,
 ) -> Result<(Vec<u32>, TableFields), FinalError> {
-    let mut data = Vec::with_capacity(decor_words.len().saturating_add(1024));
-    data.extend_from_slice(decor_words);
+    let mut data = Vec::with_capacity(1025);
+    // Word zero is a reserved sentinel: the shader reads a zero table offset as "no table", so no
+    // packed IES, environment or portal table may begin at word zero (Y67).
+    data.push(0);
     let mut fields = TableFields::default();
     if let Some(map) = map {
         let image = map.image();
@@ -1528,7 +1528,7 @@ pub(crate) fn uniform(
     strip: (u32, u32),
     sample: u32,
 ) -> Result<Uniform, FinalError> {
-    let (_, tables) = scene_tables(&[0], lighting, None)?;
+    let (_, tables) = scene_tables(lighting, None)?;
     let quality = Quality { tables, ..Quality::default() };
     uniform_quality(camera, lighting, request, counts, strip, sample, quality)
 }
@@ -2233,13 +2233,13 @@ mod tests {
         assert_eq!(without.portal_table, [[0; 4]; 4], "and no portal table");
 
         // A zero-area portal is not a portal: the uniform and the shared data are the same as with none.
-        let (without_data, without_fields) = scene_tables(&[0], &frame.lighting, None).expect("the tables pack");
+        let (without_data, without_fields) = scene_tables(&frame.lighting, None).expect("the tables pack");
         assert_eq!(without_fields.portal_mask, 0, "a scene with no portal packs no portal mesh");
         let mut degenerate = frame.clone();
         degenerate.lighting.areas[0].portal = Some(scene::Portal::rectangle(DVec3::ZERO, DVec3::ZERO, DVec3::ZERO));
         let dropped = uniform(camera, &degenerate.lighting, request(), (0, 0), (0, 100), 0).expect("a uniform");
         assert_eq!(dropped, without, "an empty portal leaves the uniform byte for byte unchanged");
-        let (dropped_data, dropped_fields) = scene_tables(&[0], &degenerate.lighting, None).expect("the tables pack");
+        let (dropped_data, dropped_fields) = scene_tables(&degenerate.lighting, None).expect("the tables pack");
         assert_eq!(dropped_data, without_data, "an empty portal appends no triangle words");
         assert_eq!(dropped_fields.portal_mask, 0);
 
@@ -2255,7 +2255,7 @@ mod tests {
             (f32::from_bits(packed.portal_table[0][2]) - 200_000.0).abs() < 1.0,
             "the portal area is the rectangle's"
         );
-        let (data, fields) = scene_tables(&[0], &frame.lighting, None).expect("the tables pack");
+        let (data, fields) = scene_tables(&frame.lighting, None).expect("the tables pack");
         let base = fields.portal_table[0][0] as usize;
         assert_eq!(fields.portal_mask, 1);
         assert_eq!(data.len(), base + 2 * 10, "two triangles of ten words each");
@@ -2283,7 +2283,7 @@ mod tests {
             scene::Portal::with_triangles(DVec3::new(50.0, 25.0, 0.0), DVec3::X, DVec3::Y, &triangles)
                 .expect("two triangles"),
         );
-        let (mesh_data, mesh_fields) = scene_tables(&[0], &frame.lighting, None).expect("the tables pack");
+        let (mesh_data, mesh_fields) = scene_tables(&frame.lighting, None).expect("the tables pack");
         let mesh_base = mesh_fields.portal_table[0][0] as usize;
         assert_eq!(mesh_fields.portal_table[0][1], 2);
         assert_eq!(mesh_data.len(), mesh_base + 20);

@@ -937,6 +937,11 @@ pub(crate) struct Document {
     /// built from (Y43): camera moves, drags and draft passes reuse the tracer's input instead of
     /// evaluating the scene on every pointer frame.
     render_cache: Option<(RenderFrameKey, Arc<SceneFrame>)>,
+    /// Independent cache revisions for the final render's geometry, material, light and camera
+    /// (Y67): a frame comparison moves only the categories that actually changed.
+    render_revisions: r#final::Revisions,
+    /// The camera the last render requested, so a turn advances only the camera revision.
+    render_camera: Option<Camera>,
     /// This tab's final render: its numbers, its run, its picture and the image a save writes.
     ///
     /// It lives in the tab and not in the window: a render is a mode of one scene, so switching
@@ -1253,6 +1258,8 @@ impl Document {
                 .collect(),
             chat: Chat::new(),
             render_cache: None,
+            render_revisions: r#final::Revisions::default(),
+            render_camera: None,
             render_place: {
                 let mut place = crate::render_place::RenderPlace::new();
                 place.set_gpu_load_limit(settings.render_gpu_load);
@@ -2855,6 +2862,7 @@ impl Document {
         {
             return Ok(Arc::clone(frame));
         }
+        let previous = self.render_cache.take();
         self.session.resolve_instances();
         let source: &dyn materials::PictureSource = self.session.materials();
         let materials =
@@ -2873,6 +2881,23 @@ impl Document {
         self.display.apply(&mut scene);
         scene.camera = self.active_view_camera();
         let frame = Arc::new(scene);
+        let (geometry_moved, material_moved, light_moved) = match &previous {
+            Some((_, old)) => (
+                crate::scene_build::geometry_changed(old, &frame),
+                crate::scene_build::material_changed(old, &frame),
+                old.lighting != frame.lighting,
+            ),
+            None => (true, true, true),
+        };
+        if geometry_moved {
+            self.render_revisions.geometry = self.render_revisions.geometry.wrapping_add(1);
+        }
+        if geometry_moved || material_moved {
+            self.render_revisions.material = self.render_revisions.material.wrapping_add(1);
+        }
+        if light_moved {
+            self.render_revisions.light = self.render_revisions.light.wrapping_add(1);
+        }
         self.render_cache = Some((key, Arc::clone(&frame)));
         Ok(frame)
     }
@@ -2881,6 +2906,19 @@ impl Document {
     /// does not keep a second copy of its geometry until the next render is asked for.
     pub(crate) fn forget_render_frame(&mut self) {
         self.render_cache = None;
+    }
+
+    /// The cache revisions for a render ask from `camera` (Y67).
+    ///
+    /// The frame's own comparison already advanced geometry, material and light; a different
+    /// camera advances only the camera revision, which the tracer never uses to invalidate a GPU
+    /// resource — it exists so tests can prove a camera turn rebuilds no BVH and uploads nothing.
+    pub(crate) fn render_revisions_for(&mut self, camera: Camera) -> r#final::Revisions {
+        if self.render_camera != Some(camera) {
+            self.render_revisions.camera = self.render_revisions.camera.wrapping_add(1);
+            self.render_camera = Some(camera);
+        }
+        self.render_revisions
     }
 
     /// Applies the viewport section of the workspace settings to this scene.
@@ -8498,6 +8536,8 @@ impl Document {
             }
             (camera, project.revision().get(), light_ids, light_bases, camera_frame)
         };
+        let revisions = self.render_revisions_for(camera);
+        self.render_slot_mut(slot).set_revisions(revisions);
         self.render_slot_mut(slot).set_camera_frame(camera_frame);
         let plan = {
             let project = self.session.project();
@@ -8563,10 +8603,12 @@ impl Document {
                 .unwrap_or_else(|| self.camera());
             (camera, project.revision().get(), camera_frame)
         };
+        let revisions = self.render_revisions_for(camera);
         let scene_path = self.path().map(std::path::Path::to_path_buf);
         let environment = self.session.project().environment().clone();
         {
             let place = self.render_slot_mut(slot);
+            place.set_revisions(revisions);
             place.set_camera_frame(camera_frame);
             place.prepare_environment(scene_path.as_deref(), &environment)?;
         }
