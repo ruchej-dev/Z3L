@@ -72,8 +72,13 @@ placement card follows the hand); a cone pull shows one lettered plate per step 
 `CatalogueWindow` , `Queries` : the worker that answers a query off the frame path)
 
 **Decisions:** ADR 0257 (tabs name surfaces, never kinds; the navigator is the folder tree with a count on every branch, *Unfiled* and the by-folder/by-kind switch; the
-table is virtualized and its header orders by one column; the filter bar carries the text, the kind, the retired switch and the count; the tab, the open
-branches, the sort, the filter and the selection are the window's view state), 0158 (its own screen, no document, one record per save), 0255 (a kind
+table is virtualized and its header orders by one column with a visible ▲/▼ arrow; the filter bar carries the text, the retired switch and the "N of M matched" count, while
+the by-folder/by-kind switch is the only view selector and the kind tree keeps *All kinds*; O48 splits the toolbar into a document row (title, truncated folder path with
+tooltip, Reload, dirty badge) and an action row (labelled package picker, New item, Save, overflow "…" with Import prices/Import hardware set behind an inline
+confirmation), makes Packages manage connected and available folders through `FolderWriter::connect`/`disconnect` with inline disconnect confirmation, open folder via a
+shell request, and no delete, shows package id/version/rules/records/read-only and a dash for the absent date, adds Registries search with Escape and the directory-wide
+revision in the status line, and binds window-local Ctrl+N (no text focus), Ctrl+F and three-level Escape; the tab, the open branches, the sort, the filter and the
+selection are the window's view state), 0158 (its own screen, no document, one record per save), 0255 (a kind
 composes sets, a record is filed in a folder), 0117 (a capability is a row, never a second list); the query is a value the shell runs on a worker, so a
 keystroke costs the worker and a frame costs its rows
 
