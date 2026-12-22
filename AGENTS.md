@@ -178,8 +178,12 @@ their tests is not started until the first link compiles. This is what prevents 
 - **Narrow gate before propagation.** After a structural decision, run
   `cargo clippy -p <crate> --all-targets` and that crate's tests, then update the callers. The same
   gate at the end is a confirmation, not the first look.
-- **`ci` once.** The full `cargo xtask ci` runs when the task is finished. After a green run, a
-  commit that touches only `plan/` needs `cargo xtask plan`, not a second full pass.
+- **Task-scoped gate; full `ci` rarely.** In a stream and on a merge to `dev`, finish with the
+  task-scoped `cargo xtask ci --changed` (affected packages and tests from the changed paths, plus
+  the GPU step only when render/graphics paths changed), not the full workspace run. The full
+  `cargo xtask ci` runs only before a merge to `main` or before a push, and manually or when
+  root/global/foundation files change as needed — never on every merge to `dev` or every commit.
+  After a green gate, a commit that touches only `plan/` needs `cargo xtask plan`, not another pass.
 
 ## 2. Non-negotiable constraints
 
@@ -360,8 +364,16 @@ runtime.
 ## 6. Before you finish a task
 
 ```sh
+cargo xtask ci --changed
+# Full gate only before merging to main or before pushing, or manually/foundation changes:
 cargo xtask ci
 ```
+
+In a stream or on a merge to `dev` the task-scoped `cargo xtask ci --changed` is the gate: it maps
+the changed files to affected packages/tests, runs the affected clippy and tests (with the GPU
+step only when render/graphics paths changed) and prints what ran and what was skipped. The full
+`cargo xtask ci` is for a merge to `main`, a push, or a manual/foundation/root/global check — not
+for every merge to `dev` or every commit.
 
 `cargo xtask ci` runs `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
 `cargo test --workspace --lib --tests`, `cargo test -p state-contract --doc`, `cargo xtask layers`,
@@ -504,7 +516,7 @@ the streams deliver (ADR 0359).
 | importing another program's formats: the Basis-Mebelshchik hardware sets, its scenes and the mounting information a fragment carries | stream/import | z3l-wt/import | I |
 
 - `main` holds only verified, merge-ready work and moves forward only through a `--no-ff` merge of `dev`, so the merge point is explicit. Nothing is committed directly to `main`.
-- A stream branches from `dev` and merges back into `dev` when its task is finished and `cargo xtask ci` is green there. It merges `dev` in often and never merges into another stream. A hot-fix follows the same path: fix, gate, merge.
+- A stream branches from `dev` and merges back into `dev` when its task is finished and the task-scoped `cargo xtask ci --changed` is green there; the full `cargo xtask ci` belongs to a merge into `main` or a push (or a manual/foundation check), not to every `dev` merge. It merges `dev` in often and never merges into another stream. A hot-fix follows the same path: fix, gate, merge.
 - **The primary checkout collects.** The merge center on `dev` works no task: its letters belong to the `core` stream, its `STATE:` stays `state=idle task=-` and its `## Next` opens with `Nothing is scheduled`. It takes a task from `## Next` into `## Now` for the streams (`task take <ID>`), folds their close markers into the backlog after the merge, and indexes their ADR rows. A stream pulls `dev` in from its own worktree; the primary pulls a stream back, because git will not move a branch another worktree has checked out and only this checkout writes `plan/`. The integration session merges every finished stream before it takes the next task, and closes the entry with the merged hash. The `base` freshness rule is therefore judged here alone: a stream worktree's own commits leave its copy of `plan/` stale by design, so `cargo xtask status` and `cargo xtask plan` say which checkout the rule belongs to instead of refusing to print the state.
 - The stream's letter is the phase of its tasks: `J`, `O`, `Q` and `Y` are declared by `cargo xtask task phase`, and the application stream keeps the area letters because the order may not be renumbered. A stream is declared in one place, the `STREAMS:` line of `plan/STATUS.md`, with the line's only writer: `cargo xtask state streams agent=J catalog=O prototypes=Q render=Y,L import=I core=A,B,C,D,E,F,G,H,K,M,N,P,R,S,T,U,V,W,X` (an undeclared checkout cannot mark its own task, because its letters still belong to `app`). A task runs in the checkout of its letter's stream.
 - **`plan/` has one writer for its shared files: the primary checkout on `dev`.** Filing, `take`, `defer`, `state`, `phase` and the reference files (`map`, `debt`, `questions`, `CHANGELOG`) happen there and nowhere else, so six branches do not fight over one order. A stream commits code and never those files.
