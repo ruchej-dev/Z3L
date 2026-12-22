@@ -105,6 +105,32 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    clear of the picture and live render controls, works for all layouts and leaf states, is
    view state only, and has tests and both-theme visual checks; cargo xtask ci is green.
   `files: app/src/view_cluster.rs,app/src/document.rs,app/src/view_layout.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,crates/text/src/messages.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
+- `[ ]` **Y54** The live render updates continuously during camera orbit, pan and zoom with no blank gaps or break-up artifacts
+  Why: Owner report on the live render: while orbiting the scene in the live camera the picture
+   breaks up into video-camera-like artifacts (owner screenshots
+   /home/alx/Pictures/Screenshots/Screenshot from 2026-12-22 11-37-21.png and Screenshot from
+   2026-12-22 11-37-31.png); when orbiting stops the picture disappears until the render
+   completes; the owner wants the live render to update the image continuously while the camera
+   moves, like Maxwell Render interactive preview, with no blank gaps and no garbage frames
+   during orbit, pan or zoom.
+  Shape: Reproduce the break-up and blank-gap defects in the live render pane and camera draft
+   path (orbit, pan, zoom in a live camera and in a render-window leaf), then make the
+   interactive picture continuous and Maxwell-like: keep showing the last good or cheap draft
+   frame while a camera gesture is in flight instead of clearing to empty, remove the
+   tearing/mosaic/video-artifact frames produced while the camera moves (check draft snapshot
+   publication, size/aspect/tile/row update ordering, partial-row uploads and texture writes,
+   and shader draft accumulation reset), throttle/schedule draft updates so gestures repaint
+   responsively without stalling, and let the full-quality render settle quickly once the hand
+   stops. Keep the final denoised picture replacing the draft cleanly; add deterministic
+   headless tests for continuous frame availability and no blank/partial frame during simulated
+   camera motion plus a visual/offscreen check of a live-camera orbit sequence, and verify on
+   the owner still-life/kitchen scene.
+  Done: While orbiting, panning or zooming the live camera the picture updates continuously
+   with no blank/empty frame and no break-up/video-artifact garbage, the previous or draft
+   image remains visible until a clean frame replaces it, stopping the hand settles quickly to
+   the full denoised render, interaction feels like Maxwell/interactive preview, and tests plus
+   visual checks cover motion, stop/settle and clean replacement; cargo xtask ci is green.
+  `files: app/src/render_place.rs,app/src/document.rs,crates/final/src/job.rs,crates/final/src/lib.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/mod.rs,crates/ui/src/render_page.rs,app/src/ui_shots.rs,app/src/preview.rs,app/src/view_layout.rs,crates/final/src/denoise.rs`
 
 ## Bugs
 
