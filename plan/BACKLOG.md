@@ -47,34 +47,6 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[ ]` **Y59** Fix urgent render-window defects: clipped status/Cancel, duplicate free-camera text, Frame region without a picture, and stale-picture detection
-  Why: Urgent render-window interface defects from the audit (render-place-rendering.png and
-   controls review): (a) while rendering, the progress bar, status row and Cancel button drift
-   or get clipped at the bottom edge of the window — the status and Cancel are cut off; (b)
-   camera_section prints RenderCameraFree twice during free orbit; (c) area_control enables the
-   Frame region button with no picture, entering Region mode with no target; (d)
-   Run::is_current checks only width/height/samples, so after a finished render a
-   camera/light/environment/quality change does not mark the picture out of date.
-  Shape: Fix the four urgent render-window defects: (a) anchor a fixed bottom
-   status/progress/Cancel strip inside the window area and reserve its height so the status row
-   and Cancel are never clipped; verify at 1280x840 and 640x480 in both themes. (b) remove the
-   duplicated RenderCameraFree line in camera_section during free orbit. (c) disable the Frame
-   region button in area_control when there is no picture yet, with the readable reason "Render
-   first" (localized Message), and prevent entering Region mode without a target. (d) widen
-   Run::is_current to cover all pre-render parameters (camera, lens/projection, lights,
-   environment, quality, size, samples, pre-render switches such as light_mix, etc.) so any
-   change after a finished render marks the picture out of date — if this conflicts with the
-   planned Adjust split, keep it in this task for setup parameters or coordinate with the next
-   rework task; add RawInput/egui tests for clicks and states (disabled Frame region with
-   reason, stale after camera/light/environment/quality change, duplicate line gone, bottom
-   strip visible/unclipped) and update ui-shots for rendering/empty/done in both themes and
-   both window sizes.
-  Done: All four urgent defects are fixed: bottom status/progress/Cancel strip stays visible
-   and unclipped at 1280x840 and 640x480 in both themes; RenderCameraFree appears once; Frame
-   region is disabled with a localized "Render first" reason without a picture; any pre-render
-   setting change marks a finished picture out of date; RawInput/egui tests and updated
-   both-theme ui-shots cover every case; cargo xtask ci is green.
-  `files: crates/ui/src/render_page.rs,crates/text/src/messages.rs,app/src/render_place.rs,app/src/main.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
 - `[ ]` **Y61** Camera-mode rendering uses the camera field/aspect (passepartout frame), not the window aspect, in full window and live pane
   Why: Owner bug from /home/alx/Pictures/Screenshots/Screenshot from 2026-12-22 14-23-42.png:
    rendering in camera mode renders the view window instead of the camera field (the inner
@@ -194,6 +166,35 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/ui/src/render_page.rs,app/src/render_place.rs,app/src/main.rs,crates/text/src/messages.rs,.pi/skills/ui-design/references/surfaces.md,.pi/skills/ui-design/references/render-screen.md,app/src/ui_shots.rs,app/src/frame_tests.rs,docs/decisions`
 
 ## Done
+
+- `[x]` **Y59** Fix urgent render-window defects: clipped status/Cancel, duplicate free-camera text, Frame region without a picture, and stale-picture detection
+  Why: Urgent render-window interface defects from the audit (render-place-rendering.png and
+   controls review): (a) while rendering, the progress bar, status row and Cancel button drift
+   or get clipped at the bottom edge of the window — the status and Cancel are cut off; (b)
+   camera_section prints RenderCameraFree twice during free orbit; (c) area_control enables the
+   Frame region button with no picture, entering Region mode with no target; (d)
+   Run::is_current checks only width/height/samples, so after a finished render a
+   camera/light/environment/quality change does not mark the picture out of date.
+  Shape: Fix the four urgent render-window defects: (a) anchor a fixed bottom
+   status/progress/Cancel strip inside the window area and reserve its height so the status row
+   and Cancel are never clipped; verify at 1280x840 and 640x480 in both themes. (b) remove the
+   duplicated RenderCameraFree line in camera_section during free orbit. (c) disable the Frame
+   region button in area_control when there is no picture yet, with the readable reason "Render
+   first" (localized Message), and prevent entering Region mode without a target. (d) widen
+   Run::is_current to cover all pre-render parameters (camera, lens/projection, lights,
+   environment, quality, size, samples, pre-render switches such as light_mix, etc.) so any
+   change after a finished render marks the picture out of date — if this conflicts with the
+   planned Adjust split, keep it in this task for setup parameters or coordinate with the next
+   rework task; add RawInput/egui tests for clicks and states (disabled Frame region with
+   reason, stale after camera/light/environment/quality change, duplicate line gone, bottom
+   strip visible/unclipped) and update ui-shots for rendering/empty/done in both themes and
+   both window sizes.
+  Done: All four urgent defects are fixed: bottom status/progress/Cancel strip stays visible
+   and unclipped at 1280x840 and 640x480 in both themes; RenderCameraFree appears once; Frame
+   region is disabled with a localized "Render first" reason without a picture; any pre-render
+   setting change marks a finished picture out of date; RawInput/egui tests and updated
+   both-theme ui-shots cover every case; cargo xtask ci is green.
+  `files: crates/ui/src/render_page.rs,crates/text/src/messages.rs,app/src/render_place.rs,app/src/main.rs,app/src/ui_shots.rs,app/src/frame_tests.rs` — `bb2b338`
 
 - `[x]` **Y62** Make parallel cargo xtask ci stable: stop the SIGSEGV in final::device_tests GPU tests without requiring RUST_TEST_THREADS=1
   Why: Recurring CI failure: a normal parallel cargo xtask ci (without RUST_TEST_THREADS=1)
