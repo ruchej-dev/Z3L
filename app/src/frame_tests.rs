@@ -186,6 +186,8 @@ fn the_loft_tool_collects_sections_shows_order_and_caps_and_commits_one_undo_ent
 struct Harness {
     ctx: egui::Context,
     app: App,
+    /// The window rectangle the headless frame draws into, normally the launch size (M2).
+    screen: egui::Rect,
     /// Where the workspace would be written; the tests never write it, but a headless run must not
     /// be able to reach the file in the OS config directory.
     path: std::path::PathBuf,
@@ -243,6 +245,7 @@ impl Harness {
         Self {
             ctx,
             app,
+            screen: screen(),
             path,
             drawn: Vec::new(),
             drawn_rects: Vec::new(),
@@ -269,7 +272,7 @@ impl Harness {
         events.insert(0, egui::Event::ModifiersChanged(modifiers));
         let mut chrome = None;
         let mut output =
-            self.ctx.run_ui(egui::RawInput { screen_rect: Some(screen()), events, ..Default::default() }, |ui| {
+            self.ctx.run_ui(egui::RawInput { screen_rect: Some(self.screen), events, ..Default::default() }, |ui| {
                 chrome = Some(self.app.frame(ui));
             });
         self.drawn = crate::test_support::drawn_text(&output.shapes);
@@ -1122,6 +1125,43 @@ fn the_render_button_turns_the_workspace_into_this_scene_s_render_place_and_back
     let chrome = harness.settle();
     assert!(chrome.ribbon.is_positive() && chrome.panels.left.is_some(), "the viewport and its chrome are back");
     assert_eq!(harness.revision(), revision, "and still no document was written");
+}
+
+#[test]
+fn the_render_place_status_strip_ends_above_the_window_status_bar_at_both_sizes() {
+    // Y59: the window status bar is reserved before the render page, so the page's own bottom strip
+    // (progress, readings, Cancel/stale note) stays inside the area above it at 1280 x 840 and 640 x 480.
+    for size in [egui::vec2(1280.0, 840.0), egui::vec2(640.0, 480.0)] {
+        let mut harness = Harness::new("frame-render-strip");
+        harness.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+        harness.settle();
+        harness.app.handle_header_action(crate::header::HeaderAction::Render, &harness.ctx);
+        harness.settle();
+        let hint = Message::RenderViewHint.text(Lang::En);
+        let ready = Message::StatusReady.text(Lang::En);
+        let render = Message::RenderStart.text(Lang::En);
+        let rect_of = |words: &str| {
+            harness
+                .drawn_rects
+                .iter()
+                .find(|(_, text)| text == words)
+                .map(|(rect, _)| *rect)
+                .unwrap_or_else(|| panic!("`{words}` is not drawn at {size:?}: {:?}", harness.drawn))
+        };
+        let hint_rect = rect_of(hint);
+        let ready_rect = rect_of(ready);
+        let render_rect = rect_of(render);
+        assert!(harness.screen.contains_rect(hint_rect), "the render status hint is on screen: {hint_rect:?}");
+        assert!(harness.screen.contains_rect(ready_rect), "the window status bar is on screen: {ready_rect:?}");
+        assert!(
+            hint_rect.bottom() < ready_rect.top(),
+            "the render status strip at {hint_rect:?} stays above the window status bar at {ready_rect:?} for {size:?}"
+        );
+        assert!(
+            render_rect.bottom() < ready_rect.top(),
+            "the fixed Render row at {render_rect:?} stays above the status bar at {ready_rect:?} for {size:?}"
+        );
+    }
 }
 
 #[test]
