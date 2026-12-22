@@ -878,6 +878,16 @@ impl RenderPlace {
         }
     }
 
+    /// Sets the workspace's average GPU load limit on this place and its runs (Y63).
+    pub(crate) fn set_gpu_load_limit(&mut self, percent: u32) {
+        self.settings.gpu_load_limit = percent.clamp(r#final::MIN_GPU_LOAD_PERCENT, r#final::MAX_GPU_LOAD_PERCENT);
+    }
+
+    /// The average GPU load limit this place's page currently shows, in percent (Y63).
+    pub(crate) fn gpu_load_limit(&self) -> u32 {
+        self.settings.gpu_load_limit
+    }
+
     /// The limits the page keeps its numbers inside, read from the tracer's own constants.
     pub(crate) fn bounds() -> Bounds {
         Bounds {
@@ -889,6 +899,8 @@ impl RenderPlace {
             min_bounces: r#final::MIN_BOUNCES,
             max_bounces: r#final::MAX_BOUNCES,
             max_clamp: r#final::MAX_SAMPLE_CLAMP,
+            min_gpu_load: r#final::MIN_GPU_LOAD_PERCENT,
+            max_gpu_load: r#final::MAX_GPU_LOAD_PERCENT,
         }
     }
 
@@ -937,6 +949,7 @@ impl RenderPlace {
             .and_then(|settings| settings.with_denoise_strength(self.noise_look().strength))
             .and_then(|settings| settings.with_bounces(self.settings.bounces))
             .and_then(|settings| settings.with_sample_clamp(self.settings.sample_clamp))
+            .and_then(|settings| settings.with_gpu_load_limit(self.settings.gpu_load_limit))
             .map(|settings| if self.settings.denoise { settings } else { settings.without_denoise() })
             .map_err(|error| error.to_string())
     }
@@ -2446,6 +2459,26 @@ mod tests {
         place.settings.budget_seconds = 99_999;
         place.settings.clamp(RenderPlace::bounds());
         assert_eq!(place.settings.budget_seconds, ui::render_page::MAX_TIME_BUDGET_SECONDS);
+    }
+
+    #[test]
+    fn the_gpu_load_limit_reaches_the_full_render_and_a_camera_draft() {
+        // Y63: the page's GPU load limit is carried into both the full render and the live draft,
+        // defaults to 75%, accepts 100% (no pause) and can be lowered to 10%.
+        let mut place = RenderPlace::new();
+        let request = r#final::Request::new(64, 48, 4).expect("a request");
+        assert_eq!(place.settings.gpu_load_limit, 75);
+        assert_eq!(place.render_settings(request).expect("full settings").gpu_load_limit(), 75);
+        assert_eq!(place.draft_settings(request).expect("draft settings").gpu_load_limit(), 75);
+        place.settings.gpu_load_limit = 40;
+        assert_eq!(place.render_settings(request).expect("full settings").gpu_load_limit(), 40);
+        assert_eq!(place.draft_settings(request).expect("draft settings").gpu_load_limit(), 40);
+        place.set_gpu_load_limit(100);
+        assert_eq!(place.gpu_load_limit(), 100);
+        assert_eq!(place.render_settings(request).expect("full settings").gpu_load_limit(), 100);
+        assert_eq!(place.draft_settings(request).expect("draft settings").gpu_load_limit(), 100);
+        place.set_gpu_load_limit(5);
+        assert_eq!(place.gpu_load_limit(), 10, "a hostile limit clamps to the floor");
     }
 
     #[test]

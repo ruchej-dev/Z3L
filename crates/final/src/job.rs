@@ -87,6 +87,8 @@ pub struct Settings {
     time_budget: f32,
     bounces: u32,
     sample_clamp: f32,
+    /// The average GPU load a render is paced to, in percent (Y63); 100 leaves no pause.
+    gpu_load_limit: u32,
     photon_map: bool,
     photon_count: u32,
     photon_resolution: u32,
@@ -130,6 +132,7 @@ impl Settings {
             time_budget: 0.0,
             bounces: crate::DEFAULT_BOUNCES,
             sample_clamp: 0.0,
+            gpu_load_limit: crate::DEFAULT_GPU_LOAD_PERCENT,
             photon_map: false,
             photon_count: crate::DEFAULT_PHOTON_COUNT,
             photon_resolution: crate::DEFAULT_PHOTON_RESOLUTION,
@@ -233,6 +236,30 @@ impl Settings {
     /// The clamp the shader receives: the requested ceiling, or the tracer's own when zero.
     pub fn effective_sample_clamp(&self) -> f32 {
         if self.sample_clamp > 0.0 { self.sample_clamp } else { crate::MAX_SAMPLE_CLAMP }
+    }
+
+    /// The same render paced to an average GPU load, in percent (Y63).
+    ///
+    /// The run sleeps between samples by a duty cycle so its average GPU load does not exceed this
+    /// percentage: 100 is full speed and byte-identical to a run with no limit, and a lower value
+    /// lengthens each sample's period without changing any sample, the accumulation or the image. A
+    /// value outside [`crate::MIN_GPU_LOAD_PERCENT`] to [`crate::MAX_GPU_LOAD_PERCENT`] is refused
+    /// by name.
+    pub fn with_gpu_load_limit(mut self, percent: u32) -> Result<Self, FinalError> {
+        if !(crate::MIN_GPU_LOAD_PERCENT..=crate::MAX_GPU_LOAD_PERCENT).contains(&percent) {
+            return Err(FinalError::GpuLoadLimit {
+                percent,
+                min: crate::MIN_GPU_LOAD_PERCENT,
+                max: crate::MAX_GPU_LOAD_PERCENT,
+            });
+        }
+        self.gpu_load_limit = percent;
+        Ok(self)
+    }
+
+    /// The average GPU load limit in percent; 100 is no pause (Y63).
+    pub fn gpu_load_limit(&self) -> u32 {
+        self.gpu_load_limit
     }
 
     /// The same render with the photon map switched on or off (Y26).
@@ -605,6 +632,7 @@ pub fn run(
             min_samples: crate::denoise::MIN_SAMPLES,
             bounces: settings.bounces,
             sample_clamp: settings.effective_sample_clamp(),
+            gpu_load_limit: settings.gpu_load_limit,
             photon_map: settings.photon_map,
             photon_count: settings.photon_count,
             photon_resolution: settings.photon_resolution,
@@ -1076,6 +1104,23 @@ mod tests {
         assert!(refusal(4).to_string().contains('4'), "the sentence names the counter");
         assert!(refusal(4).to_string().contains('8'), "and the request");
         assert!(!refusal(4).is_cancelled());
+    }
+
+    #[test]
+    fn a_gpu_load_limit_is_bounded_and_defaults_to_75_percent() {
+        // Y63: 10..=100 percent, default 75; 100 is full speed and out-of-range values are refused.
+        let request = Request::new(64, 48, 4).expect("a request");
+        let defaults = Settings::default_for(request).expect("a setting");
+        assert_eq!(defaults.gpu_load_limit(), crate::DEFAULT_GPU_LOAD_PERCENT);
+        assert_eq!(defaults.gpu_load_limit(), 75);
+        let full = defaults.clone().with_gpu_load_limit(100).expect("100% is full speed");
+        assert_eq!(full.gpu_load_limit(), 100);
+        let low = defaults.clone().with_gpu_load_limit(crate::MIN_GPU_LOAD_PERCENT).expect("the floor");
+        assert_eq!(low.gpu_load_limit(), 10);
+        for hostile in [0, 9, 101, u32::MAX] {
+            let error = defaults.clone().with_gpu_load_limit(hostile).expect_err("a hostile limit is refused");
+            assert!(matches!(error, FinalError::GpuLoadLimit { percent, min: 10, max: 100 } if percent == hostile));
+        }
     }
 
     #[test]

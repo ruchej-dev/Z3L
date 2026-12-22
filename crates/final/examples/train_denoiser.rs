@@ -337,6 +337,7 @@ fn trace(
                 budget: None,
                 bounces: 24,
                 sample_clamp: 1.0e6,
+                gpu_load_limit: 100,
                 photon_map: false,
                 photon_count: r#final::DEFAULT_PHOTON_COUNT,
                 photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,

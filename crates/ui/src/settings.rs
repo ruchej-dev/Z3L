@@ -1154,6 +1154,9 @@ pub struct Settings {
     pub assistant: AssistantSettings,
     /// The catalogue window's preferences.
     pub catalogue: CatalogueSettings,
+    /// The average GPU load limit the Render place starts with, in percent (Y63); view state, never
+    /// document data.
+    pub render_gpu_load: u32,
 }
 
 impl Default for Settings {
@@ -1172,6 +1175,7 @@ impl Default for Settings {
             files: FilesSettings::default(),
             assistant: AssistantSettings::default(),
             catalogue: CatalogueSettings::default(),
+            render_gpu_load: crate::render_page::DEFAULT_GPU_LOAD_PERCENT,
         }
     }
 }
@@ -1267,6 +1271,9 @@ impl Settings {
         self.snaps.turn_step_degrees = self.snaps.turn_step_degrees.clamp(MIN_TURN_STEP_DEGREES, MAX_TURN_STEP_DEGREES);
         self.pointer.cursor_size = self.pointer.cursor_size.clamp(MIN_CURSOR_POINTS, MAX_CURSOR_POINTS);
         self.files.weld_um = self.files.weld_um.min(MAX_WELD_UM);
+        self.render_gpu_load = self
+            .render_gpu_load
+            .clamp(crate::render_page::MIN_GPU_LOAD_PERCENT, crate::render_page::MAX_GPU_LOAD_PERCENT);
         let mut seen = Vec::new();
         self.recent.retain(|path| {
             let fresh = !seen.contains(path);
@@ -2497,6 +2504,7 @@ mod tests {
                 consent: vec!["https://api.example.com/v1".to_owned()],
             },
             catalogue: CatalogueSettings { preferred_source: Some("erp".to_owned()) },
+            render_gpu_load: 60,
         }
     }
 
@@ -2590,6 +2598,25 @@ mod tests {
         let old = Settings::from_json(r#"{"version":1,"snaps":{"planes":true}}"#).expect("parse");
         assert_eq!(old.snaps.mode, model::SnapMode::Foot, "2.5D is the reading a fresh workspace starts in");
         assert_eq!(old.snaps.mode.target(), model::SnapTarget::Foot);
+    }
+
+    #[test]
+    fn the_render_gpu_load_limit_is_workspace_state_bounded_to_10_100() {
+        // Y63: the render load limit lives in the workspace file (never the document), defaults to
+        // 75% and is clamped when a hand-edited file carries a hostile value.
+        let fresh = Settings::default();
+        assert_eq!(fresh.render_gpu_load, 75);
+        let mut edited = fresh.clone();
+        edited.render_gpu_load = 0;
+        edited.sanitize();
+        assert_eq!(edited.render_gpu_load, 10, "below the floor clamps to 10%");
+        edited.render_gpu_load = 999;
+        edited.sanitize();
+        assert_eq!(edited.render_gpu_load, 100, "past full speed clamps to 100%");
+        edited.render_gpu_load = 40;
+        let json = edited.to_json().expect("serialise");
+        assert!(json.contains("\"render_gpu_load\": 40"), "the workspace file carries the limit: {json}");
+        assert_eq!(Settings::from_json(&json).expect("parse").render_gpu_load, 40);
     }
 
     #[test]

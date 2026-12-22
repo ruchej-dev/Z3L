@@ -75,6 +75,18 @@ pub use metadata::{
 /// The longest render time budget, in seconds: an hour of tracing is a print, and past it a request
 /// is a mistake rather than a slow plate.
 pub const MAX_TIME_BUDGET_SECONDS: f32 = 3600.0;
+
+/// The lowest average GPU load a render may be paced to, in percent (Y63).
+///
+/// Below ten percent a render spends most of its time asleep and a draft stops feeling live; ten is
+/// low enough to leave a desktop usable during a print plate.
+pub const MIN_GPU_LOAD_PERCENT: u32 = 10;
+
+/// The highest average GPU load a render may be paced to, in percent: full speed, no pause (Y63).
+pub const MAX_GPU_LOAD_PERCENT: u32 = 100;
+
+/// The average GPU load a render starts with, in percent (Y63).
+pub const DEFAULT_GPU_LOAD_PERCENT: u32 = 75;
 pub use look::{Curve, Look};
 pub use neural::{NeuralPass, Weights};
 pub use ray::{Hit, Ray, Triangle};
@@ -663,6 +675,16 @@ pub enum FinalError {
     /// A recombination asked of pictures that kept no per-light channels.
     #[error("this render kept no light mix; render with the light mix switched on to recombine it")]
     LightMixMissing,
+    /// An average GPU load limit outside the configurable range (Y63).
+    #[error("a render's GPU load limit is {min} to {max} percent, and {percent} was asked for")]
+    GpuLoadLimit {
+        /// The percentage the request carried.
+        percent: u32,
+        /// The lowest percentage accepted.
+        min: u32,
+        /// The highest percentage accepted.
+        max: u32,
+    },
     /// A fresh light-candidate count outside its range (Y29).
     #[error("a reservoir draws {min} to {max} light samples per vertex, and {count} were asked for")]
     ReservoirLights {

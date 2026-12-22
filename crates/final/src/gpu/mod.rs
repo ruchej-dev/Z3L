@@ -1003,6 +1003,7 @@ impl Tracer {
             if watch.progress.cancelled() {
                 return Err(watch.progress.refusal());
             }
+            let active = Instant::now();
             // Every band owns its uniform, so one dispatch pass covers the whole image and one submit
             // and one fence carry a sample: the driver no longer drains the pipe between bands, which
             // on an A4 plate was nine sync waits per sample (U165).
@@ -1054,6 +1055,13 @@ impl Tracer {
                 && started.elapsed() >= budget
             {
                 break;
+            }
+            // Y63: pace the GPU by a duty cycle after each sample except the last, so the average
+            // load stays under the chosen percentage. The pause is interruptible at a cancel, and
+            // at 100% it is zero: the run keeps the samples, the image and the algorithm of before.
+            if sample + 1 < request.samples() {
+                let pause = duty_pause(active.elapsed(), watch.gpu_load_limit);
+                sleep_unless_cancelled(watch.progress, pause)?;
             }
         }
         Ok(())
@@ -1146,6 +1154,41 @@ impl Checkpoints {
     }
 }
 
+/// How long the loop should sleep after an active sample, for an average load of `limit_percent`.
+///
+/// The active sample takes `active`; sleeping `pause` makes the period `active + pause`, so the
+/// active share of the period is `active / (active + pause) = limit_percent / 100`. At 100% the
+/// pause is exactly zero (no sleep call at all); a lower value sleeps proportionally longer.
+fn duty_pause(active: Duration, limit_percent: u32) -> Duration {
+    let percent = limit_percent.clamp(crate::MIN_GPU_LOAD_PERCENT, crate::MAX_GPU_LOAD_PERCENT);
+    if percent >= crate::MAX_GPU_LOAD_PERCENT || active.is_zero() {
+        return Duration::ZERO;
+    }
+    let active_ns = active.as_nanos();
+    let pause_ns = active_ns * u128::from(crate::MAX_GPU_LOAD_PERCENT - percent) / u128::from(percent);
+    let clamped = pause_ns.min(u128::from(u64::MAX)) as u64;
+    Duration::from_nanos(clamped)
+}
+
+/// Sleeps for `pause`, checking the cancel flag every few milliseconds so a Cancel responds before
+/// the pause ends; a cancel during the pause returns the same refusal as one at a sample boundary.
+fn sleep_unless_cancelled(progress: &Progress, pause: Duration) -> Result<(), FinalError> {
+    if pause.is_zero() {
+        return Ok(());
+    }
+    let deadline = Instant::now() + pause;
+    loop {
+        if progress.cancelled() {
+            return Err(progress.refusal());
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return Ok(());
+        }
+        std::thread::sleep((deadline - now).min(Duration::from_millis(5)));
+    }
+}
+
 /// The empty light-id mapping the ordinary watch borrows (Y27).
 static NO_LIGHT_IDS: crate::job::LightIds = crate::job::LightIds { key: None, points: Vec::new(), areas: Vec::new() };
 
@@ -1178,6 +1221,8 @@ pub struct Watch<'a> {
     pub bounces: u32,
     /// The radiance ceiling of one sample, in linear units (`crate::MAX_SAMPLE_CLAMP` is off).
     pub sample_clamp: f32,
+    /// The average GPU load limit in percent (Y63); 100 is full speed with no pause.
+    pub gpu_load_limit: u32,
     /// Whether the photon pass runs and the diffuse gather replaces the diffuse continuation (Y26).
     pub photon_map: bool,
     /// How many photons the pass emits when the map is on.
@@ -1216,6 +1261,7 @@ impl<'a> Watch<'a> {
             retire: true,
             bounces: crate::DEFAULT_BOUNCES,
             sample_clamp: crate::MAX_SAMPLE_CLAMP,
+            gpu_load_limit: crate::MAX_GPU_LOAD_PERCENT,
             photon_map: false,
             photon_count: crate::DEFAULT_PHOTON_COUNT,
             photon_resolution: crate::DEFAULT_PHOTON_RESOLUTION,
@@ -1839,6 +1885,40 @@ mod tests {
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
             .validate(&module)
             .expect("the checkpoint shader validates");
+    }
+
+    #[test]
+    fn the_duty_cycle_pauses_proportionally_and_is_exactly_zero_at_full_load() {
+        // Y63: at 100% there is no pause at all, and a lower limit sleeps the remainder of the
+        // sample period: active = limit/100 * (active + pause).
+        let active = Duration::from_millis(300);
+        assert_eq!(duty_pause(active, 100), Duration::ZERO, "100% keeps the old no-pause loop");
+        assert_eq!(duty_pause(active, 75), Duration::from_millis(100), "75% sleeps a third of the active time");
+        assert_eq!(duty_pause(active, 50), Duration::from_millis(300), "50% doubles the period");
+        assert_eq!(duty_pause(active, 25), Duration::from_millis(900), "25% quadruples the period");
+        assert_eq!(duty_pause(active, 10), Duration::from_millis(2700), "10% is the longest pause");
+        assert_eq!(duty_pause(Duration::ZERO, 50), Duration::ZERO, "a zero-length sample has no remainder");
+    }
+
+    #[test]
+    fn a_cancel_interrupts_the_duty_pause_without_waiting_it_out() {
+        // Y63: the pause checks the cancel flag in small slices, so Cancel during a long pause ends
+        // the run promptly with the cancelled refusal instead of after the whole pause.
+        let progress = std::sync::Arc::new(Progress::new(4));
+        let worker = std::sync::Arc::clone(&progress);
+        let started = Instant::now();
+        let handle = std::thread::spawn(move || sleep_unless_cancelled(&worker, Duration::from_secs(2)));
+        std::thread::sleep(Duration::from_millis(20));
+        let cancel_at = Instant::now();
+        progress.cancel();
+        let outcome = handle.join().expect("the sleeper thread ends");
+        assert!(matches!(outcome, Err(FinalError::Cancelled { .. })), "the pause reports the cancel: {outcome:?}");
+        assert!(
+            cancel_at.elapsed() < Duration::from_millis(100),
+            "the pause ended promptly: {:?}",
+            cancel_at.elapsed()
+        );
+        assert!(started.elapsed() < Duration::from_secs(1), "it did not wait out the two-second pause");
     }
 
     #[test]

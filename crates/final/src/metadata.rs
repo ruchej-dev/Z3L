@@ -25,7 +25,7 @@ use crate::{FinalError, Look, Settings};
 pub const METADATA_KEY: &str = "z3l:render";
 
 /// The version of the line format [`RenderMetadata::encode`] writes.
-pub const METADATA_VERSION: u32 = 1;
+pub const METADATA_VERSION: u32 = 2;
 
 /// The largest metadata block the reader accepts from a file, in bytes.
 ///
@@ -193,6 +193,8 @@ pub struct RenderMetadata {
     pub light_mix: bool,
     /// The run's time budget in seconds; zero is no limit.
     pub time_budget: f32,
+    /// The average GPU load limit in percent (Y63); 100 is full speed.
+    pub gpu_load_limit: u32,
     /// The look's filmic curve name (`filmic` or `agx`).
     pub look_curve: String,
     /// White balance in kelvin.
@@ -262,6 +264,7 @@ impl RenderMetadata {
             reservoir_lights: settings.reservoir_lights(),
             light_mix: settings.light_mix(),
             time_budget: settings.time_budget(),
+            gpu_load_limit: settings.gpu_load_limit(),
             look_curve: look.curve().name().to_owned(),
             temperature: look.temperature(),
             tint: look.tint(),
@@ -386,6 +389,7 @@ impl RenderMetadata {
         line("reservoir_lights", self.reservoir_lights.to_string());
         line("light_mix", self.light_mix.to_string());
         line("time_budget", self.time_budget.to_string());
+        line("gpu_load_limit", self.gpu_load_limit.to_string());
         line("look_curve", escape(&self.look_curve));
         line("temperature", self.temperature.to_string());
         line("tint", self.tint.to_string());
@@ -492,6 +496,7 @@ impl RenderMetadata {
         let reservoir_lights = parse_u32(next("reservoir_lights")?, "reservoir_lights")?;
         let light_mix = parse_bool(next("light_mix")?, "light_mix")?;
         let time_budget = parse_f32(next("time_budget")?, "time_budget")?;
+        let gpu_load_limit = parse_u32(next("gpu_load_limit")?, "gpu_load_limit")?;
         let look_curve = unescape(next("look_curve")?, "look_curve")?;
         let temperature = parse_f32(next("temperature")?, "temperature")?;
         let tint = parse_f32(next("tint")?, "tint")?;
@@ -563,6 +568,7 @@ impl RenderMetadata {
             reservoir_lights,
             light_mix,
             time_budget,
+            gpu_load_limit,
             look_curve,
             temperature,
             tint,
@@ -589,7 +595,7 @@ impl RenderMetadata {
         };
         format!(
             "Z3L {}: {}x{} ({}x{} frame), {} of {} samples, exposure {}, studio {}, {}, bounces {}, \
-             denoise {} ({} levels, strength {}), {}, look {}, area {}",
+             denoise {} ({} levels, strength {}), {}, GPU load {}%, look {}, area {}",
             self.app_version,
             self.width,
             self.height,
@@ -605,6 +611,7 @@ impl RenderMetadata {
             self.denoise_levels,
             self.denoise_strength,
             if self.spectral { "spectral" } else { "RGB" },
+            self.gpu_load_limit,
             self.look_curve,
             self.area,
         )
@@ -821,6 +828,8 @@ mod tests {
             .expect("bounces")
             .with_denoise_levels(1)
             .expect("levels")
+            .with_gpu_load_limit(60)
+            .expect("GPU load")
             .with_retire(false)
             .with_spectral(false);
         let camera = scene::Camera::new(geom::DVec3::new(1000.0, -2000.0, 800.0), 4000.0)
@@ -851,8 +860,9 @@ mod tests {
         assert_eq!(parsed, metadata);
         let second = parsed.encode();
         assert_eq!(encoded, second, "encoding the parsed record is byte-identical");
-        assert!(encoded.contains("z3l_render=1\n"));
+        assert!(encoded.contains("z3l_render=2\n"));
         assert!(encoded.contains("denoise=true\n"));
+        assert!(encoded.contains("gpu_load_limit=60\n"));
         assert!(encoded.contains("camera_kind=scene\n"));
         assert!(encoded.contains("environment_path=studio%20room%2050%25.hdr\n"));
     }
@@ -877,9 +887,9 @@ mod tests {
         let error = RenderMetadata::parse(&bad_number).expect_err("a bad number is refused");
         assert!(error.to_string().contains("bounces"), "{error}");
 
-        let bad_version = encoded.replacen("z3l_render=1", "z3l_render=2", 1);
+        let bad_version = encoded.replacen("z3l_render=2", "z3l_render=3", 1);
         let error = RenderMetadata::parse(&bad_version).expect_err("another version is refused");
-        assert!(error.to_string().contains("version 2") && error.to_string().contains("version 1"), "{error}");
+        assert!(error.to_string().contains("version 3") && error.to_string().contains("version 2"), "{error}");
 
         let extra = format!("{encoded}extra=1\n");
         let error = RenderMetadata::parse(&extra).expect_err("an extra line is refused");

@@ -946,6 +946,8 @@ pub(crate) struct Document {
     pub(crate) render_open: bool,
     /// Whether the status bar should report the render save path was copied (Y50).
     pub(crate) render_copied: bool,
+    /// The workspace's average GPU load limit for this tab's render places, in percent (Y63).
+    render_gpu_load: u32,
     /// How many times this tab has evaluated a new scene, for the X158 kitchen probes: a gesture
     /// that previews in view state moves no revision and evaluates nothing.
     #[cfg(test)]
@@ -1244,11 +1246,16 @@ impl Document {
                 .collect(),
             chat: Chat::new(),
             render_cache: None,
-            render_place: crate::render_place::RenderPlace::new(),
+            render_place: {
+                let mut place = crate::render_place::RenderPlace::new();
+                place.set_gpu_load_limit(settings.render_gpu_load);
+                place
+            },
             render_panes: std::collections::HashMap::new(),
             render_pane_actions: Vec::new(),
             render_open: false,
             render_copied: false,
+            render_gpu_load: settings.render_gpu_load,
             #[cfg(test)]
             refreshes: 0,
         };
@@ -2426,6 +2433,16 @@ impl Document {
     /// The factory numbers the scene was built with (ADR 0240, ADR 0391).
     pub(crate) fn scene_settings(&self) -> project::SceneSettings {
         self.settings
+    }
+
+    /// Applies the workspace's average GPU load limit to every render place and live pane in this
+    /// tab without touching the document, its revision or undo history (Y63).
+    pub(crate) fn set_render_gpu_load(&mut self, percent: u32) {
+        self.render_gpu_load = percent;
+        self.render_place.set_gpu_load_limit(percent);
+        for place in self.render_panes.values_mut() {
+            place.set_gpu_load_limit(percent);
+        }
     }
 
     /// Replaces the scene's factory numbers, marking the tab dirty and seeding the next panel's
@@ -8315,11 +8332,15 @@ impl Document {
     ) -> &mut crate::render_place::RenderPlace {
         match slot {
             crate::render_place::RenderSlot::Place => &mut self.render_place,
-            crate::render_place::RenderSlot::Pane(key) => self.render_panes.entry(key).or_insert_with(|| {
-                let mut place = crate::render_place::RenderPlace::new();
-                place.set_mode(ui::render_page::PictureMode::Camera);
-                place
-            }),
+            crate::render_place::RenderSlot::Pane(key) => {
+                let load = self.render_gpu_load;
+                self.render_panes.entry(key).or_insert_with(|| {
+                    let mut place = crate::render_place::RenderPlace::new();
+                    place.set_mode(ui::render_page::PictureMode::Camera);
+                    place.set_gpu_load_limit(load);
+                    place
+                })
+            }
         }
     }
 
@@ -8501,9 +8522,11 @@ impl Document {
         let mut actions = Vec::new();
         let mut view_actions = Vec::new();
         for (leaf_id, rect, key, preset, content) in panes {
+            let load = self.render_gpu_load;
             let place = places.entry(key).or_insert_with(|| {
                 let mut place = crate::render_place::RenderPlace::new();
                 place.set_mode(ui::render_page::PictureMode::Camera);
+                place.set_gpu_load_limit(load);
                 place
             });
             place.warm(self.target.as_ref().map(|target| &target.render_state));

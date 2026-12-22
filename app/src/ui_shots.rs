@@ -480,6 +480,50 @@ fn the_render_place_is_painted_offscreen() {
     println!("the render place is in {}", path.display());
 }
 
+/// Draws the Render place's Advanced card with the GPU load row at a tall window: both themes and
+/// both interface languages (Y63), so the new row is read on pixels with its label, value and unit.
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/render-gpu-load-{dark-en,light-ru}.png"]
+fn the_render_gpu_load_row_is_painted_in_both_themes_and_languages() {
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    for (theme_choice, lang, suffix) in
+        [(ThemeChoice::Dark, text::Lang::En, "dark-en"), (ThemeChoice::Light, text::Lang::Ru, "light-ru")]
+    {
+        let render_state = match render_state() {
+            Ok(render_state) => render_state,
+            Err(reason) => {
+                println!("{reason}");
+                return;
+            }
+        };
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let workspace = testkit::scratch_dir("ui-shots").join(format!("render-gpu-load-{suffix}.json"));
+        let mut settings = Settings::default();
+        settings.appearance.theme = theme_choice;
+        settings.appearance.language = ui::settings::Language::from_lang(lang);
+        settings.appearance.panel_opacity = 100;
+        let session = crate::scene_build::demo_session().expect("the demo session builds");
+        let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, settings, session)
+            .expect("the application builds");
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 1400.0));
+        app.tabs.active_mut().render_open = true;
+        let jobs = settle(&mut app, &ctx, &render_state, screen);
+        let pixels_per_point = ctx.pixels_per_point();
+        let size = [
+            (screen.width() * pixels_per_point).round().max(1.0) as u32,
+            (screen.height() * pixels_per_point).round().max(1.0) as u32,
+        ];
+        let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the render place paints");
+        let path = directory.join(format!("render-gpu-load-{suffix}.png"));
+        testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+        app.tabs.active_mut().release_target();
+        let picture = Picture { width: size[0], height: size[1], rgba };
+        assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+        println!("the Render advanced card is in {}", path.display());
+    }
+}
+
 /// Draws the Render place's empty, rendering and done states at 1280 x 840 and 640 x 480 in both
 /// themes, then a viewport leaf as a live render pane (U219, Y59).
 #[test]
