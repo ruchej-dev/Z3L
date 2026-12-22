@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- In a nomenclature record's card you can now add, edit and remove supplier quotes and on-hand stock directly, choose the workshop's preferred source, see each row's date and fresh or expired age, and read amounts in the dealer's own currency format; CSV price import still works and replaces that source's list (O51).
+
 - The final render now keeps a GPU scene cache split into geometry, material, light and camera revisions: turning the camera rebuilds no BVH, uploads nothing and reuses the run buffers, a material edit keeps the BVH and updates face/material data, and a light edit rebuilds only light tables while reusing the accumulators and bind groups (Y67).
 
 - Nomenclature Registries now uses human EN/RU labels for fields, types, quantities and behaviour, replaces CSV code lists with pickers and chips plus inline all-field validation, tucks field groups, units, folders and rules into collapsed groups that search opens when needed, and disables creation and editing in a read-only package with a visible reason while keeping it out of the creation package picker (O50).

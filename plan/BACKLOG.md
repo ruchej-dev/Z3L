@@ -113,25 +113,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    ≤16 ms and 0 spontaneous full-render restarts where measurable; docs/performance.md and note
    updated; cargo xtask ci is green.
   `files: crates/final/src/gpu/mod.rs,crates/final/src/job.rs,crates/final/src/lib.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,crates/ui/src/settings.rs,crates/text/src/messages.rs,app/src/main.rs,app/src/ui_shots.rs,app/src/frame_tests.rs,docs/performance.md,docs/research/render-performance-Y64-Y68.md`
-- `[ ]` **O51** Nomenclature prices/suppliers P2: manual quote and on-hand editing, expiry/removal, preferred source picker and freshness with consistent currency format (spec first)
-  Why: P2 prices/suppliers findings from the nomenclature application audit
-   (crates/ui/src/catalogue.rs, app/src/catalogue_app.rs; see .pi/skills/ui-design/SKILL.md
-   with references/controls.md, layout.md, audit.md, checklist.md, furniture-workflows.md and
-   .pi/skills/workshop-output/SKILL.md): supplier quotes and on-hand stock can only come from
-   CSV import, cannot be added/edited/removed/aged or chosen as a preferred source from the
-   window, and currency presentation is inconsistent.
-  Shape: FIRST present a UI specification to the owner following the UI skills and WAIT for
-   approval before code. Then add window editing for prices/suppliers: add/edit a supplier
-   quote and on-hand quantity manually, remove or expire a quote, choose the preferred source
-   in the window, show freshness/age, keep CSV import working, use one consistent currency
-   format through Currency::minor_scale, and update EN/RU messages, tests and ui-shots; audit
-   and full ci.
-  Done: Owner-approved UI specification is recorded before code; the window supports
-   adding/editing supplier quotes and on-hand stock, removing/expiring quotes, choosing the
-   preferred source, and showing freshness while CSV import still works; currency uses one
-   consistent minor-scale format, EN/RU messages/tests/ui-shots pass, and cargo xtask ci is
-   green.
-  `files: crates/ui/src/catalogue.rs,app/src/catalogue_app.rs,crates/text/src/messages.rs,crates/catalog/src/money.rs,crates/catalog/src/import.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
 - `[ ]` **U240** Viewport depth-of-field/focus preview for the camera view (spec-first, ADR and frame-cost measurements before code)
   Why: Owner proposal (P2): preview depth of field / focus in the viewport so aperture, sensor
    height, focus distance and focal length show their effect live through a CoC/depth blur.
@@ -522,6 +503,26 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/ui/src/render_page.rs,app/src/render_place.rs,app/src/main.rs,crates/text/src/messages.rs,.pi/skills/ui-design/references/surfaces.md,.pi/skills/ui-design/references/render-screen.md,app/src/ui_shots.rs,app/src/frame_tests.rs,docs/decisions`
 
 ## Done
+
+- `[x]` **O51** Nomenclature prices/suppliers P2: manual quote and on-hand editing, expiry/removal, preferred source picker and freshness with consistent currency format (spec first)
+  Why: P2 prices/suppliers findings from the nomenclature application audit
+   (crates/ui/src/catalogue.rs, app/src/catalogue_app.rs; see .pi/skills/ui-design/SKILL.md
+   with references/controls.md, layout.md, audit.md, checklist.md, furniture-workflows.md and
+   .pi/skills/workshop-output/SKILL.md): supplier quotes and on-hand stock can only come from
+   CSV import, cannot be added/edited/removed/aged or chosen as a preferred source from the
+   window, and currency presentation is inconsistent.
+  Shape: FIRST present a UI specification to the owner following the UI skills and WAIT for
+   approval before code. Then add window editing for prices/suppliers: add/edit a supplier
+   quote and on-hand quantity manually, remove or expire a quote, choose the preferred source
+   in the window, show freshness/age, keep CSV import working, use one consistent currency
+   format through Currency::minor_scale, and update EN/RU messages, tests and ui-shots; audit
+   and full ci.
+  Done: Owner-approved UI specification is recorded before code; the window supports
+   adding/editing supplier quotes and on-hand stock, removing/expiring quotes, choosing the
+   preferred source, and showing freshness while CSV import still works; currency uses one
+   consistent minor-scale format, EN/RU messages/tests/ui-shots pass, and cargo xtask ci is
+   green.
+  `files: crates/ui/src/catalogue.rs,app/src/catalogue_app.rs,crates/text/src/messages.rs,crates/catalog/src/money.rs,crates/catalog/src/import.rs,app/src/ui_shots.rs,app/src/frame_tests.rs` — `02652e8`
 
 - `[x]` **Y67** GPU Scene Cache: profile reloads, cache by geometry/material/light/camera revisions with selective invalidation and zero BVH rebuild on camera rotation
   Why: Expert analysis docs/research/render-performance-Y64-Y68.md (Y67 P2: GPU Scene Cache):
