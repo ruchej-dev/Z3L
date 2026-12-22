@@ -135,46 +135,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    regression test with a held lock pass cargo xtask ci.
   `files: app/src/gpu_lock.rs,app/src/main.rs,app/src/preview.rs,app/src/ui_shots.rs,app/src/cli/render.rs,app/src/frame_tests.rs,crates/testkit/src/lib.rs,crates/final/src/device_tests.rs,crates/render/src/lib.rs,xtask/src/main.rs,docs/decisions/0397-gpu-use-and-ci-runs-are-serialized-across-processes-by-lock-files.md,docs/performance.md,plan/notes`
 
-- `[ ]` **U247** Chat layout: fixed visible input zone and clearly separated Person/Agent/Tool/Note/Reasoning blocks, respecting U243/U246
-  Why: Owner complaint: the chat window is inconvenient — blocks merge together and the input
-   field is hard to see. Audit: app/src/chat.rs draws all dialogue_block styles almost
-   identically (theme::chat_* fills/edges close, gap only ui.add_space(theme::STEP) = 4pt), so
-   Assistant/Reasoning/Tool/Note merge; the bottom footer Panel::bottom("assistant_footer")
-   holds Findings (up to 6 lines + more, scheduled to move to header by U243), checklist,
-   working/activity, consent, attachments and the input field, and long content stretches it,
-   pushing/squeezing the input; the TextEdit has weak contrast and small height and gets lost.
-   Must respect U243 (Findings in header) and U246 (bounded reasoning scroll/autoscroll).
-  Shape: Fix the chat layout/visual hierarchy: (1) make the input a permanently visible pinned
-   bottom zone with a clear border/background, padding, min-height 1–6 lines, clear
-   placeholder/contrast and Send/Stop/Attach/Copy in one understandable row; it must never move
-   or be squeezed by Findings/checklist/status/consent/attachments (bound the footer or make
-   the middle content scroll, keep input fixed); add a manual vertical resize handle/draggable
-   top edge (or an egui resizable area) on the input with clamped bounds (for example 1–12
-   lines / 60–320 pt) so the user can enlarge it for long text; the chosen height is stored as
-   session/window view state (never document data), coexists with line auto-growth without
-   fighting it, respects the U246/U243 layout limits and keeps the input pinned and visible;
-   give the handle a resize cursor, tooltip and accessible label; (2) clearly separate
-   conversation blocks: distinct fill/edge and 8–12pt gaps for Person vs Agent vs Tool/Note vs
-   Reasoning, a visible role caption/stamp, compact secondary tool-call cards, Reasoning as its
-   own collapsible block (U246), never merging adjacent blocks; (3) preserve/coordinate U243
-   (Findings in header) and U246 (bounded reasoning scroll/autoscroll) rather than duplicating
-   them; (4) verify at 420×520 and smaller, EN/RU, both themes; before/after ui-shots and
-   RawInput/egui tests proving the input stays visible with long
-   checklist/findings/consent/attachments, blocks have distinct gap/styles, the field can be
-   focused, and the input height handle drags within min/max and persists across frames; audit
-   and cargo xtask ci green.
-  Done: The chat input is a fixed visible bottom zone with distinct border/background/padding,
-   1–6 line min-height, clear placeholder and Send/Stop/Attach/Copy row that never moves or
-   shrinks under long checklist/findings/status/consent/attachments; its top edge has a resize
-   handle clamped (1–12 lines / 60–320 pt) with cursor/tooltip/accessibility, storing height as
-   session/window view state across frames and coexisting with line auto-growth;
-   Person/Agent/Tool/Note/Reasoning blocks are visibly distinct with role captions and 8–12pt
-   separation, tool calls compact, Reasoning collapsible/bounded per U246 and Findings in
-   header per U243; verified at 420×520 and smaller in EN/RU both themes with before/after
-   ui-shots, RawInput/egui/frame tests (including drag resize and height persistence) and cargo
-   xtask ci green.
-  `files: app/src/chat.rs,crates/ui/src/theme.rs,crates/text/src/messages.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
-
 - `[ ]` **Y68** Adaptive Interactive Preview: 320-480 px interactive, 480-960 px progressive and full-quality explicit final, with Interactive/Balanced/Maximum performance modes
   Why: Expert analysis docs/research/render-performance-Y64-Y68.md (Y68 P3: Adaptive
    Interactive Preview): a live pane currently renders one fixed heavy/full quality, so
@@ -742,6 +702,46 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/ui/src/render_page.rs,app/src/render_place.rs,app/src/main.rs,crates/text/src/messages.rs,.pi/skills/ui-design/references/surfaces.md,.pi/skills/ui-design/references/render-screen.md,app/src/ui_shots.rs,app/src/frame_tests.rs,docs/decisions`
 
 ## Done
+
+- `[x]` **U247** Chat layout: fixed visible input zone and clearly separated Person/Agent/Tool/Note/Reasoning blocks, respecting U243/U246
+  Why: Owner complaint: the chat window is inconvenient — blocks merge together and the input
+   field is hard to see. Audit: app/src/chat.rs draws all dialogue_block styles almost
+   identically (theme::chat_* fills/edges close, gap only ui.add_space(theme::STEP) = 4pt), so
+   Assistant/Reasoning/Tool/Note merge; the bottom footer Panel::bottom("assistant_footer")
+   holds Findings (up to 6 lines + more, scheduled to move to header by U243), checklist,
+   working/activity, consent, attachments and the input field, and long content stretches it,
+   pushing/squeezing the input; the TextEdit has weak contrast and small height and gets lost.
+   Must respect U243 (Findings in header) and U246 (bounded reasoning scroll/autoscroll).
+  Shape: Fix the chat layout/visual hierarchy: (1) make the input a permanently visible pinned
+   bottom zone with a clear border/background, padding, min-height 1–6 lines, clear
+   placeholder/contrast and Send/Stop/Attach/Copy in one understandable row; it must never move
+   or be squeezed by Findings/checklist/status/consent/attachments (bound the footer or make
+   the middle content scroll, keep input fixed); add a manual vertical resize handle/draggable
+   top edge (or an egui resizable area) on the input with clamped bounds (for example 1–12
+   lines / 60–320 pt) so the user can enlarge it for long text; the chosen height is stored as
+   session/window view state (never document data), coexists with line auto-growth without
+   fighting it, respects the U246/U243 layout limits and keeps the input pinned and visible;
+   give the handle a resize cursor, tooltip and accessible label; (2) clearly separate
+   conversation blocks: distinct fill/edge and 8–12pt gaps for Person vs Agent vs Tool/Note vs
+   Reasoning, a visible role caption/stamp, compact secondary tool-call cards, Reasoning as its
+   own collapsible block (U246), never merging adjacent blocks; (3) preserve/coordinate U243
+   (Findings in header) and U246 (bounded reasoning scroll/autoscroll) rather than duplicating
+   them; (4) verify at 420×520 and smaller, EN/RU, both themes; before/after ui-shots and
+   RawInput/egui tests proving the input stays visible with long
+   checklist/findings/consent/attachments, blocks have distinct gap/styles, the field can be
+   focused, and the input height handle drags within min/max and persists across frames; audit
+   and cargo xtask ci green.
+  Done: The chat input is a fixed visible bottom zone with distinct border/background/padding,
+   1–6 line min-height, clear placeholder and Send/Stop/Attach/Copy row that never moves or
+   shrinks under long checklist/findings/status/consent/attachments; its top edge has a resize
+   handle clamped (1–12 lines / 60–320 pt) with cursor/tooltip/accessibility, storing height as
+   session/window view state across frames and coexisting with line auto-growth;
+   Person/Agent/Tool/Note/Reasoning blocks are visibly distinct with role captions and 8–12pt
+   separation, tool calls compact, Reasoning collapsible/bounded per U246 and Findings in
+   header per U243; verified at 420×520 and smaller in EN/RU both themes with before/after
+   ui-shots, RawInput/egui/frame tests (including drag resize and height persistence) and cargo
+   xtask ci green.
+  `files: app/src/chat.rs,crates/ui/src/theme.rs,crates/text/src/messages.rs,app/src/ui_shots.rs,app/src/frame_tests.rs` — `c7874ba`
 
 - `[x]` **O51** Nomenclature prices/suppliers P2: manual quote and on-hand editing, expiry/removal, preferred source picker and freshness with consistent currency format (spec first)
   Why: P2 prices/suppliers findings from the nomenclature application audit

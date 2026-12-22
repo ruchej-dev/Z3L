@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- The assistant chat now keeps its input zone pinned at the bottom with a vertical resize handle (60–320 pt, height remembered), separates Person/Agent/Tool/Note/Reasoning blocks with distinct fills, captions and gaps, and scrolls the auxiliary footer so long checklists or attachments never push the field out (U247).
+
 - In a nomenclature record's card you can now add, edit and remove supplier quotes and on-hand stock directly, choose the workshop's preferred source, see each row's date and fresh or expired age, and read amounts in the dealer's own currency format; CSV price import still works and replaces that source's list (O51).
 
 - The final render now keeps a GPU scene cache split into geometry, material, light and camera revisions: turning the camera rebuilds no BVH, uploads nothing and reuses the run buffers, a material edit keeps the BVH and updates face/material data, and a light edit rebuilds only light tables while reusing the accumulators and bind groups (Y67).
