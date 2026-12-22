@@ -152,43 +152,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    ≤16 ms and 0 spontaneous full-render restarts where measurable; docs/performance.md and note
    updated; cargo xtask ci is green.
   `files: crates/final/src/gpu/mod.rs,crates/final/src/job.rs,crates/final/src/lib.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,crates/ui/src/settings.rs,crates/text/src/messages.rs,app/src/main.rs,app/src/ui_shots.rs,app/src/frame_tests.rs,docs/performance.md,docs/research/render-performance-Y64-Y68.md`
-- `[ ]` **O49** Nomenclature table/card P1 domain rework: kind-specific columns and swatches, clear board vs render material, grouped card with inline errors and ellipsis (spec first)
-  Why: P1 nomenclature table/card domain rework from the application audit
-   (crates/ui/src/catalogue.rs, app/src/catalogue_app.rs; UI skills
-   .pi/skills/ui-design/SKILL.md with references/controls.md, layout.md, audit.md,
-   checklist.md, furniture-workflows.md, .pi/skills/workshop-output/SKILL.md; domain prior art
-   docs/research/k3/NOMENCLATURE_DB.md and the K3-Mebel wiki: nomenclature is separate from
-   material types/properties, the type defines which properties are required, and fields differ
-   by kind). Today the table shows empty Decor/Thickness for hardware, lacks swatches/pictures
-   for sheet goods/edge bands/materials, confuses cutting board with render material, and the
-   card mixes fields without semantic groups, required markers or kind-specific fields (sheet
-   goods vs hardware vs tools).
-  Shape: FIRST present a UI specification to the owner following the UI skills and domain prior
-   art (docs/research/k3/NOMENCLATURE_DB.md and K3/wiki: nomenclature separate from material
-   types/properties, type drives required properties, fields differ by kind) and WAIT for
-   approval before code. Then redesign the table and card by kind/traits: sheet goods
-   (LDSP/MDF/HDF/plywood/glass) card has Name, Kind, Decor/material with swatch and picker (one
-   visual entity instead of a text Decor field plus a separate Render appearance), Thickness,
-   Sheet size, Price with unit (RUB/sheet), Supplier/availability/freshness, Folder;
-   collapse/hide Slug, ID, Archived and irrelevant Made of/Model (a sheet has no model), empty
-   properties shown as "—"; hardware has article, dimensions, price/piece,
-   supplier/availability, model only for a part, no decor/thickness/render; tools have
-   kerf/diameter/length/angle/price with no model/decor; card sections are
-   Basic/Dimensions/Price and purchase/Render appearance/Advanced, required fields marked,
-   controls chosen as picker/combo/scrub/swatch, price is not duplicated with "Where to buy".
-   The table uses columns per kind/navigator: sheet goods show
-   swatch+name/decor/thickness/sheet size/price/unit/supplier/availability and hardware has no
-   empty columns. Keep O48/O50/O51 spec-first with owner approval, add tests and both-theme
-   ui-shots; audit and full ci.
-  Done: Owner-approved UI specification (with K3/domain references) is recorded before code;
-   by-kind table columns show no empty decor/thickness for hardware and sheet goods carry
-   swatch+key fields; card is split into Basic/Dimensions/Price and purchase/Render
-   appearance/Advanced with kind-appropriate fields, required markers, swatch+picker for
-   decor/material, human price units, empty properties "—", technical fields hidden/Advanced,
-   and price/Where-to-buy not duplicated; hardware and tool cards show only their fields (model
-   only where relevant); RawInput/egui tests and both-theme ui-shots pass; cargo xtask ci is
-   green.
-  `files: crates/ui/src/catalogue.rs,app/src/catalogue_app.rs,crates/text/src/messages.rs,crates/catalog/src/money.rs,crates/catalog/src/import.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
 - `[ ]` **O50** Nomenclature Registries P2 simplification: human labels and localized types, pickers/chips instead of CSV codes, technical registries out of the way, read-only creation hidden (spec first)
   Why: P2 Registries simplification findings from the nomenclature application audit
    (crates/ui/src/catalogue.rs, app/src/catalogue_app.rs; see .pi/skills/ui-design/SKILL.md
@@ -652,6 +615,44 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/ui/src/render_page.rs,app/src/render_place.rs,app/src/main.rs,crates/text/src/messages.rs,.pi/skills/ui-design/references/surfaces.md,.pi/skills/ui-design/references/render-screen.md,app/src/ui_shots.rs,app/src/frame_tests.rs,docs/decisions`
 
 ## Done
+
+- `[x]` **O49** Nomenclature table/card P1 domain rework: kind-specific columns and swatches, clear board vs render material, grouped card with inline errors and ellipsis (spec first)
+  Why: P1 nomenclature table/card domain rework from the application audit
+   (crates/ui/src/catalogue.rs, app/src/catalogue_app.rs; UI skills
+   .pi/skills/ui-design/SKILL.md with references/controls.md, layout.md, audit.md,
+   checklist.md, furniture-workflows.md, .pi/skills/workshop-output/SKILL.md; domain prior art
+   docs/research/k3/NOMENCLATURE_DB.md and the K3-Mebel wiki: nomenclature is separate from
+   material types/properties, the type defines which properties are required, and fields differ
+   by kind). Today the table shows empty Decor/Thickness for hardware, lacks swatches/pictures
+   for sheet goods/edge bands/materials, confuses cutting board with render material, and the
+   card mixes fields without semantic groups, required markers or kind-specific fields (sheet
+   goods vs hardware vs tools).
+  Shape: FIRST present a UI specification to the owner following the UI skills and domain prior
+   art (docs/research/k3/NOMENCLATURE_DB.md and K3/wiki: nomenclature separate from material
+   types/properties, type drives required properties, fields differ by kind) and WAIT for
+   approval before code. Then redesign the table and card by kind/traits: sheet goods
+   (LDSP/MDF/HDF/plywood/glass) card has Name, Kind, Decor/material with swatch and picker (one
+   visual entity instead of a text Decor field plus a separate Render appearance), Thickness,
+   Sheet size, Price with unit (RUB/sheet), Supplier/availability/freshness, Folder;
+   collapse/hide Slug, ID, Archived and irrelevant Made of/Model (a sheet has no model), empty
+   properties shown as "—"; hardware has article, dimensions, price/piece,
+   supplier/availability, model only for a part, no decor/thickness/render; tools have
+   kerf/diameter/length/angle/price with no model/decor; card sections are
+   Basic/Dimensions/Price and purchase/Render appearance/Advanced, required fields marked,
+   controls chosen as picker/combo/scrub/swatch, price is not duplicated with "Where to buy".
+   The table uses columns per kind/navigator: sheet goods show
+   swatch+name/decor/thickness/sheet size/price/unit/supplier/availability and hardware has no
+   empty columns. Keep O48/O50/O51 spec-first with owner approval, add tests and both-theme
+   ui-shots; audit and full ci.
+  Done: Owner-approved UI specification (with K3/domain references) is recorded before code;
+   by-kind table columns show no empty decor/thickness for hardware and sheet goods carry
+   swatch+key fields; card is split into Basic/Dimensions/Price and purchase/Render
+   appearance/Advanced with kind-appropriate fields, required markers, swatch+picker for
+   decor/material, human price units, empty properties "—", technical fields hidden/Advanced,
+   and price/Where-to-buy not duplicated; hardware and tool cards show only their fields (model
+   only where relevant); RawInput/egui tests and both-theme ui-shots pass; cargo xtask ci is
+   green.
+  `files: crates/ui/src/catalogue.rs,app/src/catalogue_app.rs,crates/text/src/messages.rs,crates/catalog/src/money.rs,crates/catalog/src/import.rs,app/src/ui_shots.rs,app/src/frame_tests.rs` — `477433b`
 
 - `[x]` **U238** Camera-view aim/focus UX: damp cube drag, remove upward dashed guide, keep ring at picked point, add quick focus-under-cursor action
   Why: Owner feedback on the camera-view aim/focus UX (camera view in
