@@ -482,33 +482,42 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    RawInput/ui-shots, CLI/export and cargo xtask ci is green.
   `files: crates/mcp/src/chat.rs,crates/mcp/src/openai.rs,crates/mcp/src/tools.rs,crates/mcp/src/lib.rs,crates/mcp/src/server.rs,app/src/chat.rs,app/src/main.rs,crates/ui/src/settings.rs,app/src/settings_store.rs,crates/text/src/messages.rs,app/src/ui_shots.rs,app/src/frame_tests.rs,app/src/cli,plan/notes`
 - `[ ]` **J48** Calculator tool for the assistant: real arithmetic/unit math instead of guessing
-  Why: Owner: the assistant must have calculator tools for real mathematical computation
-   instead of inventing results and wasting tokens; the agent should calculate dimensions and
-   arithmetic with a tool, not in its head.
-  Shape: Add a built-in MCP/assistant tool (for example calculate/calculator) with a safe
-   expression parser in pure Rust and no new C dependencies: a small Pratt/recursive-descent
-   parser or an existing permitted pure-Rust library with justification. Support arithmetic + -
-   * / ^, parentheses, unary minus, percentages/fractions, functions sqrt, abs, min, max,
-   floor, ceil, round, pow, sin/cos/tan with degrees and/or radians stated explicitly, constant
-   pi, a list of expressions/variables in one call, units through units where appropriate
-   (mm/cm/m, deg/rad, explicit conversions), and a precise or formatted result with
-   intermediate steps. Errors must be clear (division by zero, non-numeric result, unknown
-   function or variable). Bound input length, nesting depth and exponent magnitude against DoS,
-   with no panics or unwrap on input. Describe in the assistant system prompt when the
-   calculator is mandatory (any dimension arithmetic, cutting layouts, areas, angles,
-   percentages). Add the schema to the OpenAI wire and to
-   crates/mcp/src/tools.rs/server/reads.rs/channel/ACP as needed. Tests cover parser,
-   precision, errors, DoS limits and integration in a turn/batch; the tool is available both in
-   the in-app assistant and through MCP; EN/RU messages where UI text exists; cargo xtask ci
-   green.
-  Done: The assistant and MCP expose a documented calculator tool with a safe pure-Rust parser
-   covering arithmetic, parentheses, unary minus, percentages,
-   sqrt/abs/min/max/floor/ceil/round/pow and trigonometry with explicit angle units, pi,
-   lists/variables, unit-aware conversions and clear errors with no panics on hostile input;
-   input/depth/exponent limits are tested; the OpenAI schema, system prompt and turn/batch
-   integration call it for dimension arithmetic; tests and EN/RU UI messages where needed pass
-   cargo xtask ci.
-  `files: crates/mcp/src/tools.rs,crates/mcp/src/openai.rs,crates/mcp/src/server.rs,crates/mcp/src/reads.rs,crates/mcp/src/chat.rs,crates/mcp/src/acp.rs,crates/mcp/src/lib.rs,app/src/main.rs,crates/units,crates/text/src/messages.rs,docs/decisions,plan/notes`
+  Why: Owner: the assistant must have calculator tools for real computation instead of
+   inventing results and wasting tokens; the agent should calculate dimensions and arithmetic
+   with a tool, not in its head. Owner clarification: the current calculator for numeric fields
+   and the planned assistant calculator are ONE AND THE SAME TOOL — do not write a second
+   parser.
+  Shape: Reuse and extract, do not duplicate: move the existing calculator/expression evaluator
+   from `crates/ui/src/scrub.rs` (`parse_number`/`expression`, U138/U206) into a shared
+   lower-layer module, for example `crates/units/src/expression.rs` (L0 crate with no
+   dependency on ui; justify the chosen crate by the layer map), with one API for values,
+   units, typed errors and formatting. `Scrub::parse` and all its wrappers (every numeric
+   card/inspector/tool-card/tool field) and the new MCP/assistant `calculate` tool must call
+   the same evaluator. Extend the grammar once so both fields and the agent get `%`/fractions,
+   sqrt/abs/min/max/floor/ceil/round/pow, sin/cos/tan with explicit degrees/radians, pi,
+   variables/lists in one call, and units through `units` where appropriate (mm/cm/m, deg/rad,
+   explicit conversions), with formatted results and intermediate steps in the tool result.
+   Keep all existing U138/U206 capabilities (`+ - * /`, parentheses, unary minus, decimal
+   comma, exponent notation, refusal of division by zero/overflow, no panics, bounded input
+   length/depth/exponent magnitude against DoS) and widen the field text filter so new
+   functions/operators/units can be typed. Errors must be readable and identical in EN/RU
+   between field and tool (division by zero, non-numeric result, unknown function/variable, bad
+   unit), with no panics or unwrap on input. Add a built-in MCP/assistant tool
+   (`calculate`/`calculator`) and OpenAI schema, wire it through
+   `crates/mcp/src/tools.rs`/server/reads/channel/ACP as needed, and state in the assistant
+   system prompt when the calculator is mandatory (any dimension arithmetic, cutting layouts,
+   areas, angles, percentages). Tests: the same expressions give the same result in the field
+   and in the tool; errors read the same in EN/RU; fields accept the new functions and units;
+   all old U138 tests pass unchanged; parser precision, errors, DoS limits and turn/batch
+   integration; tool available in the in-app assistant and through MCP; cargo xtask ci green.
+  Done: The owner-approved shared calculator exists: the expression evaluator is extracted from
+   crates/ui/src/scrub.rs into a lower-layer units module without a ui dependency, Scrub::parse
+   and the MCP/assistant calculate tool call the same evaluator and produce identical results
+   and errors, the extended grammar and units work in both numeric fields and the agent tool,
+   all U138/U206 behaviours remain, hostile input is bounded without panics, the OpenAI schema
+   and system prompt integrate it, field/tool parity and EN/RU error tests pass, and cargo
+   xtask ci is green.
+  `files: crates/units/src,crates/ui/src/scrub.rs,crates/ui/src,crates/mcp/src/tools.rs,crates/mcp/src/openai.rs,crates/mcp/src/server.rs,crates/mcp/src/reads.rs,crates/mcp/src/chat.rs,crates/mcp/src/acp.rs,crates/mcp/src/lib.rs,app/src/main.rs,crates/text/src/messages.rs,docs/decisions,plan/notes`
 - `[ ]` **U248** Research: furniture interference/buildability checks on the contact/shape port (how it should work and how to implement)
   Why: Owner: when building furniture it is critical to detect intersections between furniture
    elements at all: panels, panel vs hardware (for example a handle entering the panel body
