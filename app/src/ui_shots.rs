@@ -220,9 +220,35 @@ fn run_frame(
     screen: egui::Rect,
     events: Vec<egui::Event>,
 ) -> Vec<egui::ClippedPrimitive> {
-    paint_frame(ctx, render_state, screen, events, |ui| {
+    let output = run_frame_output(app, ctx, render_state, screen, events);
+    ctx.tessellate(output.shapes, output.pixels_per_point)
+}
+
+/// One frame of `app` whose un-tessellated shapes stay readable, for a shot that opens a section.
+fn run_frame_output(
+    app: &mut App,
+    ctx: &egui::Context,
+    render_state: &egui_wgpu::RenderState,
+    screen: egui::Rect,
+    events: Vec<egui::Event>,
+) -> egui::FullOutput {
+    let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
         app.frame(ui);
-    })
+    });
+    let mut delta = std::mem::take(&mut output.textures_delta);
+    {
+        let mut renderer = render_state.renderer.write();
+        for (id, images) in &delta.set {
+            for image in images {
+                renderer.update_texture(&render_state.device, &render_state.queue, *id, image);
+            }
+        }
+        for id in &delta.free {
+            renderer.free_texture(id);
+        }
+    }
+    delta.clear();
+    output
 }
 
 /// Draws one frame of `draw` with `events`, uploads what it new-textured and returns the jobs.
@@ -4763,8 +4789,9 @@ fn the_camera_view_draws_the_render_field_as_a_dashed_frame() {
 }
 
 /// Draws the camera focus overlay — the aim reticle, draggable cube and readable distance — in
-/// camera view in both themes (U227). The card beside it stays on the same camera so the picture
-/// shows the control the overlay answers.
+/// camera view in both themes (U227), with the U238 focus-under-cursor button/hint in the card and
+/// no vertical dashed guide above the cube. The card beside it stays on the same camera so the
+/// picture shows the control the overlay answers.
 #[test]
 #[ignore = "needs a GPU adapter; writes target/ui-shots/camera-focus-{dark,light}.png"]
 fn the_camera_focus_overlay_is_painted_offscreen_in_both_themes() {
@@ -4826,6 +4853,33 @@ fn the_camera_focus_overlay_is_painted_offscreen_in_both_themes() {
             .expect("the active leaf exists")
             .set_camera_mode(crate::view_layout::CameraMode::Authored(camera));
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+        // Open the Lens section so the U238 focus-under-cursor button and hint are in the shot.
+        let mut output = run_frame_output(&mut app, &ctx, &render_state, screen, Vec::new());
+        if let Some((rect, _)) =
+            crate::test_support::drawn_text_rects(&output.shapes).into_iter().find(|(_, text)| text == "Lens")
+        {
+            let at = rect.center();
+            let press = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let _ = run_frame_output(&mut app, &ctx, &render_state, screen, vec![egui::Event::PointerMoved(at)]);
+            let _ = run_frame_output(&mut app, &ctx, &render_state, screen, vec![press(true)]);
+            let _ = run_frame_output(&mut app, &ctx, &render_state, screen, vec![press(false)]);
+            output = run_frame_output(&mut app, &ctx, &render_state, screen, Vec::new());
+        }
+        let words = crate::test_support::drawn_text(&output.shapes);
+        assert!(
+            words.iter().any(|text| text == ui::Message::FocusCursor.text(text::Lang::En)),
+            "the camera card draws the focus-under-cursor button: {words:?}"
+        );
+        assert!(
+            words.iter().any(|text| text == ui::Message::FocusCursorHint.text(text::Lang::En)),
+            "the camera card draws the focus-under-cursor hint: {words:?}"
+        );
         let jobs = settle(&mut app, &ctx, &render_state, screen);
         let pixels_per_point = ctx.pixels_per_point();
         let size = [
@@ -4850,8 +4904,9 @@ fn the_camera_focus_overlay_is_painted_offscreen_in_both_themes() {
     }
 }
 
-/// Draws the camera aim cube and focus ring after live drags in both themes, then leaves the
-/// camera view for the free view to show the selected camera figure and halo remain (U235).
+/// Draws the camera aim cube and focus ring after live drags in both themes (the U238 ring stays
+/// at the picked point after release), then leaves the camera view for the free view to show the
+/// selected camera figure and halo remain (U235).
 #[test]
 #[ignore = "needs a GPU adapter; writes target/ui-shots/camera-aim-{drag,ring,free}-{dark,light}.png"]
 fn the_camera_aim_drag_and_post_release_camera_are_painted_in_both_themes() {
@@ -4979,6 +5034,11 @@ fn the_camera_aim_drag_and_post_release_camera_are_painted_in_both_themes() {
             app.tabs.active().session.project().camera(camera).expect("camera").lens().focus(),
             focus_before,
             "the ring picked the panel's focus"
+        );
+        assert_eq!(
+            app.tabs.active().focus_gizmo.target_pointer(),
+            Some(panel_at),
+            "the ring stays at the picked screen point after release (U238)"
         );
         shot(&jobs, "ring");
         // Leave for the free view: the selected camera figure and halo remain after the drags.

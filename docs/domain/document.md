@@ -203,19 +203,23 @@ Choosing or leaving a view camera writes no field and moves no revision; the sce
 The viewport's cutaway rule reads the active leaf's effective eye, while the final render and
 headless renders cut from the document active camera ([ADR 0049](../decisions/0049-the-viewport-toggles-its-own-projection.md)).
 While a view looks through an authored camera, the viewport draws that camera's aim target on its
-aim axis — the reticle, the cube and a visual ray from the eye — with the readable distance. A
-free/ordinary view draws the same aim-target cube, eye ray and live focus label for the selected
-(else active) visible camera; the look-through view keeps its single overlay. Dragging the cube
-keeps its target under the cursor 1:1 — the view cursor ray meets the solid under the pointer, else
-the screen-parallel plane through the current target — and turns the camera about its eye to look
-from that eye through the cursor target through `camera.aim.set`, while the focus distance follows
-the target along the new aim ray through `camera.lens.set`, one edit scope and one undo entry per
-drag; an extreme or behind-view target is ignored, Escape rolls the drag back, and the view and
-selection stay. When that camera is selected a separate aim-target ring appears around the centre
-and focuses on the solid under the pointer without rotating the camera. *Auto-focus* writes the nearest solid hit along the aim ray and *Pick
-focus* writes the depth of the solid under the next viewport click. All write the same stored
+aim axis — the reticle and the cube — with the readable distance and no guide above it. A
+free/ordinary view draws the same aim-target cube, a visible eye ray and live focus label for the
+selected (else active) visible camera; the look-through view keeps its single overlay. Dragging the
+cube keeps its target under the cursor 1:1 in the free view; in the look-through view the pointer
+travel is damped so a close surface turns gently. The view cursor ray meets the solid under the
+pointer, else the screen-parallel plane through the current target, and turns the camera about its
+eye through `camera.aim.set`, while the focus distance follows the target along the new aim ray
+through `camera.lens.set`, one edit scope and one undo entry per drag; an extreme or behind-view
+target is ignored, Escape rolls the drag back, and the view and selection stay. When that camera is
+selected a separate aim-target ring appears around the centre and focuses on the solid under the
+pointer without rotating the camera; after release the ring stays at the chosen screen point as
+view state until the camera or view changes or a reset runs. *Auto-focus* writes the nearest solid
+hit along the aim ray, *Pick focus* writes the depth of the solid under the next viewport click, and
+*Focus under cursor* (also the `F` key in the camera view, which keeps Frame all elsewhere) writes
+the depth of the solid under the pointer already over the view. All write the same stored
 `CameraLens::focus` through `camera.lens.set` in one edit scope, so no focus target is stored
-(U227, U232, U235, U236, U237). The viewport omits an authored camera's own figure
+(U227, U232, U235, U236, U237, U238). The viewport omits an authored camera's own figure
 only when that view actually looks through it, by id, never by a coincident eye; changing the
 look-through camera rebuilds the frame so the figure appears or hides at once, a selected camera
 joins the same selection halo as other selected objects, and a free render orbit follows the

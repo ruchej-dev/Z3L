@@ -64,8 +64,8 @@ and a link to Settings › View — the ground shadow's switch and intensity liv
 **Owner:** `app/src/view_layout.rs` , `strip.rs` , `app/src/gizmo.rs` , `app/src/view_cluster.rs` (`camera_picker`)
 
 **Decisions:** ADR 0079, 0080, 0313; each leaf carries a `CameraMode` (Free, Authored or Pinned), and a view looking through an authored camera draws a small camera chip
-with a lock when pinned (U184) and the focus target overlay for that camera (U227, U232, U235, `app/src/focus_gizmo.rs` : aim-target cube with eye ray and
-pointer focus ring); a free/ordinary view draws the aim-target cube, eye ray and focus label for the selected/active camera (U236); the compact camera
+with a lock when pinned (U184) and the focus target overlay for that camera (U227, U232, U235, U238, `app/src/focus_gizmo.rs` : aim-target cube and
+pointer focus ring, no vertical guide in the look-through view; the ring stays at the picked screen point until the camera/view changes; the look-through cube drag is damped while the free view keeps 1:1); a free/ordinary view draws the aim-target cube, eye ray and focus label for the selected/active camera (U236); the compact camera
 picker beside the orientation widget lists *Free view*, authored scene cameras and the five standard orthographic views, marks the active leaf's current
 choice, fits inside the corner at 640 pt and opens from the keyboard, switching only the active leaf as view state (U188)
 
