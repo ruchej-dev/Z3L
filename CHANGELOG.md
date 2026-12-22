@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- Rendering runs continuously at full speed again: the GPU load pauses and the Advanced GPU load control are removed (the legacy setting defaults to 100 and no longer delays a run); a live render pane opens with a light draft and runs a full render only on Render, camera moves no longer restart a heavy render, background renders no longer repaint the window and panels at 60 fps, and a live pane marks its frozen picture Out of date when the scene changes (Y64).
+
 - The Render window's Advanced section gains a GPU load limit (10–100%, default 75%) that pauses between samples by duty cycle so a full render or live draft leaves the desktop responsive; 100% keeps the previous full-speed behaviour, and the limit is workspace/render state recorded in render metadata (Y63).
 
 - **File format:** Saved render pictures (PNG, PNG16 and TIFF16) whose embedded `z3l:render` metadata block is version 1 no longer report their render metadata to `z3l render-info` — this build reads and writes version 2, which adds the GPU load limit (Y63).

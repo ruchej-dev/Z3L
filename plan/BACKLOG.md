@@ -47,54 +47,6 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[ ]` **Y64** Fine-grained GPU duty-cycle pacing and no full-FPS idle repaint during a background render
-  Why: Owner decision and the expert analysis in docs/research/render-performance-Y64-Y68.md
-   (Y64 P1: Stabilize Live Render): remove the pauses between samples/renders completely —
-   "убирай паузы между рендерами". Y63 duty-cycle pacing (duty_pause/sleep_unless_cancelled,
-   default 75% GPU load, Advanced GPU load row) only slows every render; the renderer must run
-   continuous full speed. The measured live-render stall also includes: app/src/main.rs
-   poll_render_panes/animating returns is_running() so ctx.request_repaint() runs every frame,
-   keeping the window and both side panels at full frame rate during a background render; the
-   live pane restarts a heavy full render after every camera movement/settle instead of showing
-   a light draft and running the full render only on demand; and opening a Render Pane
-   auto-starts a heavy full render instead of showing a saved preview or light draft. See
-   docs/research/render-performance-Y64-Y68.md for the expert diagnosis and acceptance
-   criteria.
-  Shape: Implement the Y64 P1 recommendations from docs/research/render-performance-Y64-Y68.md
-   together with the owner decision to remove pauses. (a) Remove the Y63 pause completely:
-   duty_pause/sleep_unless_cancelled must not sleep or delay any render; restore the continuous
-   full-speed sample loop; set render_gpu_load default to 100 and remove the Advanced "GPU
-   load" control (update messages/ui-shots); keep metadata/workspace compatibility without
-   breaking already-recorded files (the field may stay in structures, no slowdown). (b) Remove
-   the constant full-FPS repaint during a background render: poll_render_panes/animating must
-   not report is_running() as changed for immediate request_repaint(); update progress at 5–10
-   Hz, live draft at 10–15 Hz, final preview at 2–5 Hz, preferring notifications on a new
-   snapshot/checkpoint or request_repaint_after(100 ms); UI never waits on the GPU. (c) On
-   opening a Render Pane show the saved preview or a light draft, never auto-start a heavy full
-   render; full render runs by default only on the Render button. Freeze a snapshot of the
-   scene and camera for a result; when the document changes mark it Out of date. (d) Coalesce
-   camera movement requests, keep only the latest active request, and do not restart a heavy
-   full render after each settle (light draft while moving, full render only on stop/button per
-   owner decision); no restart storm. (e) Add tests/perf probes and measurements for continuous
-   full-speed rendering with no artificial delay, absent idle full-FPS repaint, no heavy
-   auto-start on pane open, Out of date on document change and coalesced movement, coverage of
-   viewport ≥30/60 FPS, UI frame p95 ≤33 ms, cancel ≤50 ms and GPU batch p95 Balanced ≤16 ms
-   where measurable; preserve Y54–Y62 fixes; update docs/performance.md and the task note.
-  Done: Per docs/research/render-performance-Y64-Y68.md Y64 P1 and owner decision: rendering
-   runs continuously at full speed with no Y63 duty-cycle pauses/throttling (render_gpu_load
-   defaults to 100, Advanced GPU load control removed with messages/ui-shots updated;
-   metadata/workspace remain compatible and recorded files still load); opening a Render Pane
-   shows a saved preview or light draft and never auto-starts a heavy full render (full render
-   by Render button, result tied to a frozen scene/camera snapshot and marked Out of date on
-   document change); camera movement is coalesced with no heavy full-render restart storm after
-   settle; progress refreshes 5–10 Hz, draft 10–15 Hz, final preview 2–5 Hz via new-snapshot
-   notifications or request_repaint_after(100 ms), and the UI never waits on the GPU (no
-   full-FPS repaint from is_running()); tests/probes and measured numbers cover continuous
-   full-speed rendering, absent idle repaint, no auto full-render and Out of date/coalescing,
-   with the acceptance targets viewport ≥30/60 FPS, UI frame p95 ≤33 ms, cancel ≤50 ms, GPU
-   batch p95 Balanced ≤16 ms; Y54–Y62 fixes preserved, docs/performance.md and note updated;
-   cargo xtask ci is green.
-  `files: crates/final/src/gpu/mod.rs,crates/final/src/job.rs,crates/final/src/lib.rs,app/src/render_place.rs,app/src/main.rs,app/src/document.rs,crates/ui/src/render_page.rs,docs/performance.md,app/src/frame_tests.rs,app/src/ui_shots.rs`
 - `[ ]` **Y65** Adaptive GPU Batch Scheduler: bounded strips/tiles per sample with in-flight 1, adaptive batch sizing and cancellation per batch
   Why: Expert analysis docs/research/render-performance-Y64-Y68.md (Y65 P1: Adaptive GPU Batch
    Scheduler): one sample on a heavy scene is a single 2–4 s GPU dispatch/one queue.submit, so
@@ -420,6 +372,55 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/ui/src/render_page.rs,app/src/render_place.rs,app/src/main.rs,crates/text/src/messages.rs,.pi/skills/ui-design/references/surfaces.md,.pi/skills/ui-design/references/render-screen.md,app/src/ui_shots.rs,app/src/frame_tests.rs,docs/decisions`
 
 ## Done
+
+- `[x]` **Y64** Fine-grained GPU duty-cycle pacing and no full-FPS idle repaint during a background render
+  Why: Owner decision and the expert analysis in docs/research/render-performance-Y64-Y68.md
+   (Y64 P1: Stabilize Live Render): remove the pauses between samples/renders completely —
+   "убирай паузы между рендерами". Y63 duty-cycle pacing (duty_pause/sleep_unless_cancelled,
+   default 75% GPU load, Advanced GPU load row) only slows every render; the renderer must run
+   continuous full speed. The measured live-render stall also includes: app/src/main.rs
+   poll_render_panes/animating returns is_running() so ctx.request_repaint() runs every frame,
+   keeping the window and both side panels at full frame rate during a background render; the
+   live pane restarts a heavy full render after every camera movement/settle instead of showing
+   a light draft and running the full render only on demand; and opening a Render Pane
+   auto-starts a heavy full render instead of showing a saved preview or light draft. See
+   docs/research/render-performance-Y64-Y68.md for the expert diagnosis and acceptance
+   criteria.
+  Shape: Implement the Y64 P1 recommendations from docs/research/render-performance-Y64-Y68.md
+   together with the owner decision to remove pauses. (a) Remove the Y63 pause completely:
+   duty_pause/sleep_unless_cancelled must not sleep or delay any render; restore the continuous
+   full-speed sample loop; set render_gpu_load default to 100 and remove the Advanced "GPU
+   load" control (update messages/ui-shots); keep metadata/workspace compatibility without
+   breaking already-recorded files (the field may stay in structures, no slowdown). (b) Remove
+   the constant full-FPS repaint during a background render: poll_render_panes/animating must
+   not report is_running() as changed for immediate request_repaint(); update progress at 5–10
+   Hz, live draft at 10–15 Hz, final preview at 2–5 Hz, preferring notifications on a new
+   snapshot/checkpoint or request_repaint_after(100 ms); UI never waits on the GPU. (c) On
+   opening a Render Pane show the saved preview or a light draft, never auto-start a heavy full
+   render; full render runs by default only on the Render button. Freeze a snapshot of the
+   scene and camera for a result; when the document changes mark it Out of date. (d) Coalesce
+   camera movement requests, keep only the latest active request, and do not restart a heavy
+   full render after each settle (light draft while moving, full render only on stop/button per
+   owner decision); no restart storm. (e) Add tests/perf probes and measurements for continuous
+   full-speed rendering with no artificial delay, absent idle full-FPS repaint, no heavy
+   auto-start on pane open, Out of date on document change and coalesced movement, coverage of
+   viewport ≥30/60 FPS, UI frame p95 ≤33 ms, cancel ≤50 ms and GPU batch p95 Balanced ≤16 ms
+   where measurable; preserve Y54–Y62 fixes; update docs/performance.md and the task note.
+  Done: Per docs/research/render-performance-Y64-Y68.md Y64 P1 and owner decision: rendering
+   runs continuously at full speed with no Y63 duty-cycle pauses/throttling (render_gpu_load
+   defaults to 100, Advanced GPU load control removed with messages/ui-shots updated;
+   metadata/workspace remain compatible and recorded files still load); opening a Render Pane
+   shows a saved preview or light draft and never auto-starts a heavy full render (full render
+   by Render button, result tied to a frozen scene/camera snapshot and marked Out of date on
+   document change); camera movement is coalesced with no heavy full-render restart storm after
+   settle; progress refreshes 5–10 Hz, draft 10–15 Hz, final preview 2–5 Hz via new-snapshot
+   notifications or request_repaint_after(100 ms), and the UI never waits on the GPU (no
+   full-FPS repaint from is_running()); tests/probes and measured numbers cover continuous
+   full-speed rendering, absent idle repaint, no auto full-render and Out of date/coalescing,
+   with the acceptance targets viewport ≥30/60 FPS, UI frame p95 ≤33 ms, cancel ≤50 ms, GPU
+   batch p95 Balanced ≤16 ms; Y54–Y62 fixes preserved, docs/performance.md and note updated;
+   cargo xtask ci is green.
+  `files: crates/final/src/gpu/mod.rs,crates/final/src/job.rs,crates/final/src/lib.rs,app/src/render_place.rs,app/src/main.rs,app/src/document.rs,crates/ui/src/render_page.rs,docs/performance.md,app/src/frame_tests.rs,app/src/ui_shots.rs` — `4298108`
 
 - `[x]` **Y63** Limit GPU load during rendering with an Advanced duty-cycle setting (full render and live draft)
   Why: Owner request: limit GPU load while rendering so the system does not hang or lag. Today
