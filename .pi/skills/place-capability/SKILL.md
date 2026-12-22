@@ -15,6 +15,40 @@ apart the moment either moves. This is the procedure for the one table that prev
 inventory in `crates/ui/src/inventory.rs` (ADR 0117). Run it whenever an id or a place changes —
 before the button, not after it. The shape of the surface itself is the design skill's job.
 
+## Where does it go?
+
+Do this **before** adding anything to a card. "The user asked for a button on the card" is not yet
+a reason to put it there.
+
+First question: **what does the action act on?** Take the first row that matches.
+
+| It acts on… | Primary place |
+|---|---|
+| nothing yet: creates something or starts a tool | ribbon |
+| the running tool (its numbers and options) | tool card + inspector mirror |
+| how I see (view, visibility, display), not the document | view cluster or tree |
+| the whole document or project (export, check all, settings) | header/File menu, Render menu or Settings; palette |
+| several objects together (align, equalise, match) | ribbon/selection action, enabled by the selection |
+| one object's own stored property | inspector card of that kind |
+| one object, as an action (duplicate, delete, enter) | context menu + key |
+
+Second question: **would the same control appear on three or more kinds of cards?**
+Then it is a shared thing: one shared section or one tool, not three copies.
+
+Third question: **how often?**
+
+| Use | Visibility |
+|---|---|
+| hourly | visible without unfolding; has a key |
+| per project | in its group, may be folded |
+| rare | palette or "Advanced" |
+
+One capability may have extra entry points (menu, key, palette) through this inventory, but only
+one place where it is **explained and edited**.
+
+If the right place differs from the one requested, say so, give the reason in one sentence and
+propose the alternative. Then wait.
+
 ## The words, before the row (ADR 0118)
 
 | Word | What it is |

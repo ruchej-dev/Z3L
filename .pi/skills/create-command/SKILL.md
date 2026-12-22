@@ -76,7 +76,7 @@ Write down:
 - Toolbar buttons, menu items and shortcuts dispatch the command by its exact id. Handlers contain no business logic and never write to the document themselves (AGENTS.md §3, §7).
 - Enabled/disabled state comes from `enabled`; the visible label comes from the spec. No duplicated strings.
 - If the command needs a dialog, the dialog collects params and dispatches once on confirm — it does not mutate while the user types.
-- Any new panel, card, form, button, field or context-menu row is a UI change: read `.pi/skills/ui-design/SKILL.md` and run its pre-flight audit before the edit and its post-flight audit before done (`.pi/skills/ui-design/references/audit.md`, `place-capability` for the row and places).
+- Any new panel, card, form, button, field or context-menu row is a UI change: read `.pi/skills/ui-design/SKILL.md`, follow its route and fill its UI spec, then run the audit before the edit and before done (`.pi/skills/ui-design/references/audit.md`, `place-capability` for the row and places).
 
 ### 7. Add tests
 
