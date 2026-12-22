@@ -60,22 +60,31 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    bottom zone with a clear border/background, padding, min-height 1–6 lines, clear
    placeholder/contrast and Send/Stop/Attach/Copy in one understandable row; it must never move
    or be squeezed by Findings/checklist/status/consent/attachments (bound the footer or make
-   the middle content scroll, keep input fixed); (2) clearly separate conversation blocks:
-   distinct fill/edge and 8–12pt gaps for Person vs Agent vs Tool/Note vs Reasoning, a visible
-   role caption/stamp, compact secondary tool-call cards, Reasoning as its own collapsible
-   block (U246), never merging adjacent blocks; (3) preserve/coordinate U243 (Findings in
-   header) and U246 (bounded reasoning scroll/autoscroll) rather than duplicating them; (4)
-   verify at 420×520 and smaller, EN/RU, both themes; before/after ui-shots and RawInput/egui
-   tests proving the input stays visible with long checklist/findings/consent/attachments,
-   blocks have distinct gap/styles and the field can be focused; audit and cargo xtask ci
-   green.
+   the middle content scroll, keep input fixed); add a manual vertical resize handle/draggable
+   top edge (or an egui resizable area) on the input with clamped bounds (for example 1–12
+   lines / 60–320 pt) so the user can enlarge it for long text; the chosen height is stored as
+   session/window view state (never document data), coexists with line auto-growth without
+   fighting it, respects the U246/U243 layout limits and keeps the input pinned and visible;
+   give the handle a resize cursor, tooltip and accessible label; (2) clearly separate
+   conversation blocks: distinct fill/edge and 8–12pt gaps for Person vs Agent vs Tool/Note vs
+   Reasoning, a visible role caption/stamp, compact secondary tool-call cards, Reasoning as its
+   own collapsible block (U246), never merging adjacent blocks; (3) preserve/coordinate U243
+   (Findings in header) and U246 (bounded reasoning scroll/autoscroll) rather than duplicating
+   them; (4) verify at 420×520 and smaller, EN/RU, both themes; before/after ui-shots and
+   RawInput/egui tests proving the input stays visible with long
+   checklist/findings/consent/attachments, blocks have distinct gap/styles, the field can be
+   focused, and the input height handle drags within min/max and persists across frames; audit
+   and cargo xtask ci green.
   Done: The chat input is a fixed visible bottom zone with distinct border/background/padding,
    1–6 line min-height, clear placeholder and Send/Stop/Attach/Copy row that never moves or
-   shrinks under long checklist/findings/status/consent/attachments;
+   shrinks under long checklist/findings/status/consent/attachments; its top edge has a resize
+   handle clamped (1–12 lines / 60–320 pt) with cursor/tooltip/accessibility, storing height as
+   session/window view state across frames and coexisting with line auto-growth;
    Person/Agent/Tool/Note/Reasoning blocks are visibly distinct with role captions and 8–12pt
    separation, tool calls compact, Reasoning collapsible/bounded per U246 and Findings in
    header per U243; verified at 420×520 and smaller in EN/RU both themes with before/after
-   ui-shots, RawInput/egui/frame tests and cargo xtask ci green.
+   ui-shots, RawInput/egui/frame tests (including drag resize and height persistence) and cargo
+   xtask ci green.
   `files: app/src/chat.rs,crates/ui/src/theme.rs,crates/text/src/messages.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
 
 - `[ ]` **U246** Reasoning stream must not force-scroll: chat follows only at bottom, bounded inner reasoning ScrollArea with pinned collapse/copy header and Jump to latest
