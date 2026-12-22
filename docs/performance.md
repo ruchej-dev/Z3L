@@ -783,3 +783,58 @@ batches, ≤ 50 ms, snapshots never name more than completed samples),
 sleep, no readback in the loop, cancellation between batches). Y64's continuous full-speed path,
 idle-repaint timers and live-pane draft tests remain (the old one-submit-per-sample source test was
 updated to the Y65 tiled shape).
+
+
+### 1.14 Persistent render worker, latest-wins preview states (Y66)
+
+Before Y66 each request spawned a fresh thread (`z3l-final-render`, `z3l-render-draft`), moved the
+`Tracer` through the join, and a camera movement or settle could cancel and recreate the heavy full
+worker. Y66 keeps **one persistent worker per render place** (`app/src/render_place.rs::RenderWorker`,
+thread `z3l-final-worker`): it owns the cached `Tracer` (compiled pipeline and per-revision BVH) and
+serves every Interactive draft, Progressive preview and Final run until the place is dropped. The
+background warm-up tracer is handed to the worker once; later requests never rebuild it. The queue
+is latest-wins with one pending slot and one running request (`LatestWins`): a newer generation
+replaces the pending request and cancels the running one at the next batch boundary; replaced or
+refused requests complete as superseded instead of piling up. Each request gets a `generation` from
+`Freshness::advance(revision)` and is tagged in `Progress::tagged` and `Snapshots::tagged`; the Y65
+tile loop checks `progress.outdated()` (cancelled or stale generation/revision) after every batch,
+and `Snapshots::publish` refuses a stale tag before a picture can enter the mailbox (with a
+`rejected` counter). Priority rule: an automatic Progressive preview is refused while an explicit
+Final render is running or pending, so stillness never starves Final; a new Interactive request from
+movement supersedes Final, so an explicit render never starves motion; repeated movement coalesces
+to one pending draft as in Y57.
+
+Live-pane states: opening shows the saved picture or starts the cheap Interactive Preview (480 px,
+4 raw samples, no host filter); after **800 ms** of stillness (inside the requested 600–1000 ms band,
+`PROGRESSIVE_DELAY`) a live pane promotes to Progressive Preview (640 px, 8 raw samples); any camera
+movement returns to Interactive Preview and cancels a running Progressive preview at the next batch
+boundary; Final Render is the explicit Render action, cancellable at the next batch; changing the
+scene revision makes the frozen preview `Run::is_current` false, drawing the Out of date badge even
+while the Draft preview badge is shown. Y64's idle repaint timers (100 ms progress/final, 80 ms
+draft) and no-auto-heavy-settle stay unchanged; the still-pane timer uses the 100 ms progress
+cadence to wake for the 800 ms promotion.
+
+Measurements (dev profile, RTX 5060 Ti, 2026-12-22):
+- `render_place::tests::the_persistent_worker_outlives_draft_progressive_and_final_without_a_restart_storm`
+  — same `ThreadId` and same tracer build count across Interactive draft, Progressive preview and
+  Final run; no extra worker thread is spawned.
+- `render_place::tests::the_latest_wins_queue_never_accumulates_and_never_starves_final_or_draft` —
+  replacing pending drops the old request, running cancellation is immediate (checked at batch
+  boundary), Progressive is refused during Final, movement cancels Final.
+- `render_place::tests::a_still_live_pane_promotes_to_progressive_and_new_movement_returns_interactive`
+  — 600/799 ms stay Interactive, 800 ms promotes to Progressive, movement returns Interactive.
+- `final::gpu::tests::a_stale_generation_or_revision_stops_progress_and_refuses_snapshots` — stale
+  generation or scene revision makes Progress outdated and rejects the snapshot before publication.
+- Existing Y65 cancel test still measures **18.46 ms** fixture cancel (≤ 50 ms); Y65 heavy-scene
+  cancel was **11.98 ms** after one completed sample; Y64/Y65 tile loop is unchanged apart from the
+  stale-generation check (`progress.outdated()`).
+- Existing ignored Y64 budget test `interactive_and_first_render_timings_meet_the_budget` in this
+  dev build measured warm 1666.4 ms, first 880 × 600 picture **1485.7 ms**, completion 8249.3 ms
+  under Y65's default 8 ms tiled scheduler; its old 150 ms first-picture budget predates Y65's
+  documented tiled throughput tradeoff (Y65 note: 8 ms target loses ~54 % on the reference scene and
+  small demo tiles hit the ~6–8 ms per-tile latency floor). It is kept as the historical Y64 probe,
+  not tightened or loosened by Y66; real owner-scene measurements should be repeated after Y67/Y68.
+
+Remaining risk: the per-place persistent worker still serialises one request per place and the
+Progressive preview is a medium raw trace (not a full denoised accumulation); multi-place GPU
+contention and FPS under an owner kitchen scene need live measurement on the target hardware.
