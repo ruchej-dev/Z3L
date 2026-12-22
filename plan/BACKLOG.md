@@ -47,6 +47,36 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
+- `[ ]` **I10** Serialize GPU use across test processes and concurrent cargo xtask ci runs with inter-process lock files (P0, no GPU tests on this machine)
+  Why: P0 recurrence after a restart caused by a GPU hang: the previous session hung the
+   computer again at 22:25 during parallel GPU tests/ci with NVRM ... GSP alloc failed,
+   ctxBufPoolReserve, RC watchdog: GPU is probably locked, flip timeout. Y62 serialized GPU
+   tests within one test binary by sharing one device and a process-local mutex, but tests/ci
+   processes from different crates/worktrees and concurrent cargo xtask ci runs can still touch
+   the GPU at the same time. The machine needs protection against another hang.
+  Shape: Serialize GPU use across test processes and concurrent cargo xtask ci runs: add a
+   shared inter-process lock file (for example std::env::temp_dir()/z3l-gpu-test.lock via
+   std::fs::File::lock, MSRV 1.95) held for the life of the process when the first wgpu device
+   is created / GPU tests start, through a testkit helper used by
+   crates/final/src/device_tests.rs gpu_device(), host app frame_tests/ui_shots and any other
+   place creating a wgpu device; additionally add an inter-process lock file for the whole
+   cargo xtask ci run (xtask/src/main.rs) so two streams/processes cannot run ci concurrently;
+   ensure lock acquisition/release is panic-safe, reports contention clearly, and does not
+   deadlock. Add tests/verification that the helper compiles and the lock is actually
+   acquired/released across two processes using a mock/non-GPU lock test — do NOT run heavy GPU
+   probes or wgpu devices on this machine as part of this task; document the mechanism, any
+   timeout/contention behavior and performance/debt notes in docs/performance.md and an ADR if
+   needed. After the fix only one GPU-using process and one cargo xtask ci run exist at a time.
+   Note: during plan filing no cargo xtask ci/GPU tests were run after the crash.
+  Done: A testkit inter-process file lock (std::fs::File::lock, held for process life) guards
+   first wgpu device creation/GPU test entry and is used by final device_tests gpu_device(),
+   host app frame_tests/ui_shots and other wgpu-device creators; cargo xtask ci holds a second
+   inter-process ci lock so concurrent runs serialize; lock compile/acquisition tests pass
+   without launching heavy GPU tests; docs/performance.md and debt/ADR note the mechanism and
+   contention behavior; only one GPU process and one ci run can execute at a time; no GPU/ci
+   process was run during this P0 plan filing.
+  `files: crates/testkit/src/lib.rs,crates/final/src/device_tests.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,app/src/preview.rs,xtask/src/main.rs,docs/performance.md,plan/debt.md,docs/decisions`
+
 - `[ ]` **U247** Chat layout: fixed visible input zone and clearly separated Person/Agent/Tool/Note/Reasoning blocks, respecting U243/U246
   Why: Owner complaint: the chat window is inconvenient — blocks merge together and the input
    field is hard to see. Audit: app/src/chat.rs draws all dialogue_block styles almost
