@@ -528,7 +528,13 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    already has the object contact/overlap tool — a second collision engine is not the answer.
    Owner clarified this first must be a research task: determine how interference/buildability
    checking should work and how to implement it on the existing contact/shape port, before any
-   implementation task.
+   implementation task. Owner feedback requirement: when a person manually sets panel
+   placements and dimensions and a second panel intersects the first (or a panel/hardware or
+   other pair intersects), the program must emit a WARNING, not refuse or block the command;
+   this is critical for feedback to the assistant through MCP, so command/batch/panel-creation
+   results must carry structured non-blocking warnings or an immediately available
+   inspect/finding the agent sees in the MCP result without rolling back or rejecting the
+   creation.
   Shape: RESEARCH ONLY (spec/research first): write the research report in plan/notes/U248.md
    and WAIT for the report and owner decision; NO code in U248, no task start while paused. (1)
    Inventory what exists: the contact port `geom::Contact`/`overlap`, `contact_shape.rs`
@@ -540,18 +546,30 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    primitives/meshes, hardware/instances/fasteners (joints, machining, hardware
    records/instances) and what is missing for the installation geometry of handles and
    hardware. (3) Semantics of correct construction: what is allowed contact/seating
-   (panel-panel joint, fastener in a hole/bore, handle in a cutout/groove), what is an error
-   (penetration without subtracting the operation, handle body inside the panel body,
-   hardware-hardware, fastener-fastener), tolerances and units. (4) Implementation options on
-   the existing port: extending ShapeProvider/Contact with operation-subtracted shapes and
-   hardware shapes, accuracy (mesh/convex/CSG/analytical), performance/BVH, which layer owns
-   the computation (model/engine/param/kernel), new Finding codes/severity/data. (5) Classify
-   defects as real manufacturing defects or impossible assembly, and what belongs to the MVP
-   versus later. (6) Integration with inspect/query/Findings UI/MCP/assistant/CLI. (7) Test
-   fixtures and verification plan, questions for the owner with defaults, and proposed ADRs.
-   (8) Separately state what implementation task should be filed after the research is
+   (panel-panel joint, fastener in a hole/bore, handle in a cutout/groove), what is an
+   error/defect (penetration without subtracting the operation, handle body inside the panel
+   body, hardware-hardware, fastener-fastener), tolerances and units. (4) Implementation
+   options on the existing port: extending ShapeProvider/Contact with operation-subtracted
+   shapes and hardware shapes, accuracy (mesh/convex/CSG/analytical), performance/BVH, which
+   layer owns the computation (model/engine/param/kernel), new Finding codes/severity/data. (5)
+   Classify defects as real manufacturing defects or impossible assembly, and what belongs to
+   the MVP versus later. (6) Integration with inspect/query/Findings UI/MCP/assistant/CLI. (7)
+   Test fixtures and verification plan, questions for the owner with defaults, and proposed
+   ADRs. (8) Separately state what implementation task should be filed after the research is
    approved. The research must build on the existing contact/shape port, not a second collision
-   engine.
+   engine. MUST RESEARCH WARNING vs REFUSAL FEEDBACK: when a person manually sets positions or
+   dimensions of panels and a panel intersects another panel or hardware (and similar pairs),
+   the program must issue a structured non-blocking WARNING rather than refuse/block/roll back
+   the command; the warning must name the objects (id, name, class) and where the intersection
+   is (coordinates/region/depth/points or intersection bounding box). This is critical for the
+   assistant over MCP: command, batch and panel creation responses must return structured
+   warnings (code, severity Warning, objects, location/intersection) or an inspect/finding
+   available immediately in the MCP call result that the agent sees, without reversing or
+   rejecting creation. Research how to fit this into the existing command/batch/MCP response
+   (`BatchReport`, `Answer`, `Finding`, `inspect`) without breaking the contract and without
+   document mutation; in the UI it must appear as a status-bar/Findings warning, never a modal
+   refusal. Cover the data format for MCP, when warnings are emitted (on creation, move,
+   dimension change and/or inspect) and the performance cost.
   Done: The research report is written in plan/notes/U248.md covering the eight required
    sections: existing contact/shape port, inspect Findings and U243 UI inventory; real model
    entities and missing installation geometry; allowed contact versus error semantics with
@@ -559,8 +577,14 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    including accuracy, performance, ownership and Finding codes; defect classification and MVP
    scope; inspect/query/UI/MCP/assistant/CLI integration; fixtures, verification plan, owner
    questions with defaults and proposed ADRs; and the recommended follow-up implementation
-   task. No code is written in U248, the owner decides next, and the report proposes the
-   implementation task to file after approval.
+   task. It also specifies warning-versus-refusal semantics for manual placement/dimension
+   edits: structured non-blocking warning data (code, severity Warning, objects by
+   id/name/class, intersection coordinates/region/depth/points or bounding box), how
+   command/batch/panel-create results expose it to MCP agents through
+   BatchReport/Answer/Finding/inspect without rejecting or rolling back or mutating the
+   document, emission timing (create/move/resize and/or inspect) and performance, and
+   status-bar/Findings presentation instead of a modal refusal. No code is written in U248, the
+   owner decides next, and the report proposes the implementation task to file after approval.
   `files: crates/geom/src,crates/model/src,crates/engine/src/inspect.rs,crates/engine/src/diagnostics.rs,crates/engine/src/session.rs,crates/mesh/src,crates/kernel/src,app/src/chat.rs,crates/mcp/src/reads.rs,crates/text/src/messages.rs,docs/domain,plan/notes`
 
 ## Bugs
