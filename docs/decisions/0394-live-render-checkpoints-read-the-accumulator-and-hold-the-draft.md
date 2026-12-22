@@ -1,6 +1,6 @@
 # 0394. Live render checkpoints read the accumulator pitch and the draft holds until a clean frame
 
-- Status: Accepted
+- Status: Accepted; camera-move draft cancellation superseded by 0395
 - Date: 2026-12-22
 - Supersedes: 0380 in part
 

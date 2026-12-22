@@ -357,8 +357,17 @@ setting moves.
 Y54 fixed the intermediate checkpoint path (the device reduce read `GpuPixel` at a four-`vec4` pitch
 instead of eleven, which produced the repeated dot/stripe garbage during camera moves) and shortened
 the settle debounce from 1000 ms to `FULL_REDRAW_DELAY = 300 ms`; the draft now stays visible until
-the full run's first clean checkpoint replaces it, and a new camera move cancels the stale draft at
-its next sample. The Y43 budgets above still hold; the ignored probe prints the per-step numbers.
+the full run's first clean checkpoint replaces it. Y57 removed Y54's per-event draft cancellation,
+which starved continuous gestures: a camera move now coalesces into one `draft_pending` flag while
+the running draft publishes its checkpoints, the next draft starts from the latest camera when the
+worker returns the tracer, `poll` repaints immediately when a draft is due and at 16 ms while
+drafting, and the wheel uses the same zoom plus 300 ms settle path. Measured in Y57 on the fixture,
+a continuous orbit-and-wheel burst started 3 drafts and painted 7 preview updates in 15.8 ms while
+the camera kept moving, with no cancelled draft and no queued job. The Y43 probe re-run after Y57
+(dev profile, 880 × 600 demo scene) measured warm 1701 ms, first full-render picture 61 ms, full
+render done 600 ms, interactive draft 40 ms, preview after moving during a 64-sample full render
+15 ms, and worst headless UI frame 0.4 ms during a draft / 4.1 ms during a full render; all Y43
+budgets hold and the ignored probe prints the per-step numbers.
 
 
 ### 1.10 The final render's GPU tests (Y56)

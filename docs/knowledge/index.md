@@ -831,6 +831,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `adr:0392` | adr | 0392. Linked array members are geometry instances of the source | `docs/decisions/0392-linked-array-members-are-geometry-instances-of-the-source.md` |
 | `adr:0393` | adr | 0393. Bundled standard HDRI maps use a `builtin:` path | `docs/decisions/0393-bundled-standard-hdri-maps-use-a-builtin-path.md` |
 | `adr:0394` | adr | 0394. Live render checkpoints read the accumulator pitch and the draft holds until a clean frame | `docs/decisions/0394-live-render-checkpoints-read-the-accumulator-and-hold-the-draft.md` |
+| `adr:0395` | adr | 0395. Camera moves coalesce into one pending draft instead of cancelling the running draft | `docs/decisions/0395-camera-moves-coalesce-into-one-pending-draft.md` |
 | `domain:basis-file` | domain | The Basis-Mebelshchik files: container, documents and the objects they carry | `docs/domain/basis-file.md` |
 | `domain:basis-file#contours-and-trajectories` | domain | Contours and trajectories | `docs/domain/basis-file.md` |
 | `domain:basis-file#materials-the-catalogue-and-the-library-set` | domain | Materials, the catalogue and the library set | `docs/domain/basis-file.md` |
