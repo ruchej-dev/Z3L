@@ -787,11 +787,12 @@ impl RenderPlace {
         if let Some(job) = &self.job {
             job.progress.cancel();
         }
-        if let Some(draft) = &self.draft {
-            // The camera moved again while a draft traced the old one: stop it at its next sample
-            // so the GPU spends its time on the camera the person is looking at now, and schedule
-            // the new draft as soon as the worker hands the tracer back (Y54).
-            draft.progress.cancel();
+        if self.draft.is_some() {
+            // The camera moved again while a draft traced the old one: let it finish and publish
+            // its checkpoints instead of cancelling it on every event, and coalesce all moves into
+            // one pending flag. The next draft starts with the latest camera when the worker hands
+            // the tracer back, so a continuous gesture never starves the picture or queues jobs
+            // (Y54, Y57).
             self.draft_pending = true;
         } else {
             self.draft_due = Some(Instant::now());
@@ -1059,8 +1060,17 @@ impl RenderPlace {
             changed |= self.take_finished_draft(None);
             changed |= self.take_finished(None);
         }
-        if self.draft.is_some() || self.job.is_some() || self.has_pending_draft() || self.pending.is_some() {
-            ctx.request_repaint_after(Duration::from_millis(30));
+        if self.draft_due.is_some_and(|at| at <= Instant::now()) {
+            // The next draft is due now: start it on the next frame instead of waiting out the
+            // progress poll interval, so a continuous gesture keeps refreshing the picture (Y57).
+            ctx.request_repaint();
+        } else if self.draft.is_some() || self.job.is_some() || self.has_pending_draft() || self.pending.is_some() {
+            let interval = if self.draft.is_some() || self.has_pending_draft() {
+                Duration::from_millis(16)
+            } else {
+                Duration::from_millis(30)
+            };
+            ctx.request_repaint_after(interval);
         }
         changed
     }
@@ -2580,9 +2590,10 @@ mod tests {
         assert!(place.render_settings(request).expect("the settings").environment_map().is_none());
     }
     #[test]
-    fn a_camera_move_cancels_the_stale_draft_and_asks_for_a_fresh_one() {
-        // Y54: a drag during a draft stops the old camera's trace at its next sample and leaves the
-        // next draft due, instead of finishing a picture nobody will see before starting again.
+    fn a_camera_burst_coalesces_into_one_pending_draft_without_cancelling_the_running_one() {
+        // Y57: a stream of orbit and wheel events must not cancel the draft in flight on every
+        // event (Y54's starvation); it coalesces into one pending flag and the next draft starts
+        // with the latest camera only after the worker returns the tracer.
         let mut place = RenderPlace::new();
         place.mode = PictureMode::Camera;
         let progress = Arc::new(Progress::new(4));
@@ -2601,13 +2612,28 @@ mod tests {
             metadata: test_metadata(),
         });
         let pinned = scene::Camera::new(geom::DVec3::ZERO, 2_000.0).expect("a camera");
-        place.orbit(pinned, 10.0, 4.0);
-        assert!(progress.cancelled(), "the draft tracing the old camera is cancelled");
-        assert!(place.has_pending_draft(), "and a fresh draft is owed once the worker returns");
-        assert!(!place.take_due_draft(Instant::now()), "it waits for the worker to hand back the tracer");
-        if let Some(job) = place.draft.take() {
-            let _ = job.thread.join();
+        for step in 0..200 {
+            if step % 2 == 0 {
+                place.orbit(pinned, 1.0, 0.5);
+            } else {
+                place.zoom(pinned, 0.25);
+                place.settle_zoom();
+            }
+            assert!(!progress.cancelled(), "the running draft keeps its samples through the burst");
+            assert!(place.has_pending_draft(), "the latest camera is owed as one pending draft");
+            assert!(!place.take_due_draft(Instant::now()), "no second draft starts while one holds the tracer");
         }
+        assert_eq!(place.draft.as_ref().map(|job| Arc::as_ptr(&job.progress)), Some(Arc::as_ptr(&progress)));
+        // Once the worker finishes, exactly one fresh draft is due with the latest camera.
+        while place.draft.as_ref().is_some_and(|job| !job.thread.is_finished()) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let ctx = eframe::egui::Context::default();
+        place.poll(&ctx, None);
+        assert!(place.draft.is_none());
+        assert!(place.has_pending_draft(), "the coalesced draft is due after the worker returns");
+        assert!(place.take_due_draft(Instant::now()), "and starts once");
+        assert!(!place.has_pending_draft(), "with no queued second job");
     }
 
     #[test]
@@ -2689,6 +2715,90 @@ mod tests {
         assert!(!place.is_running(), "the full run settled");
         assert!(place.picture().is_some(), "the settled render is shown");
         assert!(!place.preview_active, "the full render replaced the draft preview");
+        place.release(&state);
+    }
+
+    #[test]
+    fn a_continuous_orbit_and_wheel_burst_publishes_drafts_during_motion() {
+        // Y57: issue a continuous stream of orbit and wheel moves without waiting for any draft to
+        // finish. The running draft must not be cancelled, its snapshots must reach the preview
+        // during motion, and successive drafts must start with the latest camera with no queue.
+        let Ok(state) = crate::ui_shots::render_state() else {
+            println!("this machine has no GPU adapter to keep a live render moving on");
+            return;
+        };
+        let ctx = eframe::egui::Context::default();
+        let (frame, camera) = fixture();
+        let mut place = RenderPlace::new();
+        place.mode = PictureMode::Camera;
+        place.settings.width = 160;
+        place.settings.height = 120;
+        place.settings.samples = 16;
+        place.settings.auto_size = false;
+        let deadline = Duration::from_secs(10);
+        // Get a first preview so the picture is present before the burst starts.
+        place.start_draft(&ctx, Some(&state), frame.clone(), camera, 1).expect("the first draft starts");
+        let start = Instant::now();
+        while !place.is_draft_shown() && start.elapsed() < deadline {
+            place.poll(&ctx, Some(&state));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(place.is_draft_shown(), "the first draft shows a preview");
+
+        let mut drafts_started = 0usize;
+        let mut last_preview = place.preview.as_ref().map(|shown| shown.image.clone());
+        let mut preview_changes_during_motion = 0usize;
+        let mut cancelled_during_motion = false;
+        let burst = Instant::now();
+        while burst.elapsed() < Duration::from_secs(5) && (drafts_started < 3 || preview_changes_during_motion < 2) {
+            // Every iteration is a camera move event, never a wait for a draft to finish.
+            let camera_now = place.camera_for(camera);
+            place.orbit(camera_now, 2.0, 0.75);
+            let camera_now = place.camera_for(camera);
+            place.zoom(camera_now, 0.25);
+            place.settle_zoom();
+            if place.take_due_draft(Instant::now()) {
+                let camera_now = place.camera_for(camera);
+                place.start_draft(&ctx, Some(&state), frame.clone(), camera_now, 1).expect("the next draft starts");
+                drafts_started += 1;
+            }
+            if let Some(draft) = &place.draft {
+                cancelled_during_motion |= draft.progress.cancelled();
+            }
+            place.poll(&ctx, Some(&state));
+            assert!(place.picture().is_some(), "the picture stays visible through the continuous burst");
+            if let Some(shown) = &place.preview
+                && last_preview.as_ref() != Some(&shown.image)
+            {
+                preview_changes_during_motion += 1;
+                last_preview = Some(shown.image.clone());
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        println!(
+            "continuous burst: {} drafts started, {} preview updates in {:.1} ms",
+            drafts_started,
+            preview_changes_during_motion,
+            burst.elapsed().as_secs_f64() * 1000.0
+        );
+        assert!(!cancelled_during_motion, "no draft in the burst was cancelled or starved");
+        assert!(drafts_started >= 2, "successive drafts ran while the camera kept moving");
+        assert!(preview_changes_during_motion >= 1, "an intermediate draft reached the preview during motion");
+        // Let go: the settled full redraw becomes due and replaces the draft cleanly.
+        place.settle_camera();
+        let start = Instant::now();
+        while !place.take_due_re_render(Instant::now()) && start.elapsed() < deadline {
+            place.poll(&ctx, Some(&state));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(place.picture().is_some(), "the settled redraw starts without blanking the picture");
+        if let Some(job) = place.draft.take() {
+            let _ = job.thread.join();
+        }
+        if let Some(job) = place.job.take() {
+            job.progress.cancel();
+            let _ = job.thread.join();
+        }
         place.release(&state);
     }
 
