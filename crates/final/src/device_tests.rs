@@ -146,7 +146,7 @@ fn watch_checkpoints(
             &mut tracer,
             device,
             queue,
-            Input { frame, camera, revision: 54, light_ids: &crate::LightIds::default() },
+            Input { frame, camera, revisions: crate::Revisions::at(54), light_ids: &crate::LightIds::default() },
             &settings,
             &progress,
             &snapshots,
@@ -233,7 +233,7 @@ fn a_checkpoint_shows_the_whole_frame_and_the_last_picture_is_the_written_file()
             &mut tracer,
             &device,
             &queue,
-            Input { frame: &frame, camera, revision: 9, light_ids: &crate::LightIds::default() },
+            Input { frame: &frame, camera, revisions: crate::Revisions::at(9), light_ids: &crate::LightIds::default() },
             &settings,
             &progress,
             &snapshots,
@@ -326,7 +326,7 @@ fn a_hidden_shell_passes_camera_rays_and_still_casts_its_shadow() {
             &mut tracer,
             &device,
             &queue,
-            Input { frame, camera, revision, light_ids: &crate::LightIds::default() },
+            Input { frame, camera, revisions: crate::Revisions::at(revision), light_ids: &crate::LightIds::default() },
             &settings,
             &progress,
             &Snapshots::new(),
@@ -381,6 +381,252 @@ fn a_render_twice_at_one_revision_builds_one_tree() {
     assert_eq!(tracer.build_count(), 2, "one tree per revision, not one per render");
     assert_eq!(tracer.revision(), Some(8));
     assert_eq!(faces_of(&frame).expect("the fixture flattens").faces.len(), 4, "two quads are four faces");
+}
+
+#[test]
+fn a_camera_revision_turn_rebuilds_no_bvh_and_reuses_the_run_cache() {
+    let (frame, camera) = fixture();
+    let Some((device, queue, _guard)) = gpu_device() else {
+        println!("this machine has no GPU adapter to check the scene cache");
+        return;
+    };
+    let mut tracer = Tracer::new(&device).expect("the integrator compiles");
+    let revisions = crate::Revisions { geometry: 1, material: 1, light: 1, camera: 1 };
+    assert!(tracer.prepare_revisions(&device, &frame, revisions).expect("the frame uploads"));
+    let request = Request::new(32, 24, 1).expect("a small render");
+    let progress = Progress::new(1);
+    let snapshots = Snapshots::new();
+    let first = tracer
+        .render(&device, &queue, camera, &frame.lighting, request, Watch::new(&progress, &snapshots))
+        .expect("the first render traces")
+        .raw_image()
+        .expect("the first raw picture")
+        .linear()
+        .to_vec();
+    let builds = tracer.build_count();
+    let materials = tracer.material_build_count();
+    let lights = tracer.light_build_count();
+    let runs = tracer.run_build_count();
+    let binds = tracer.bind_group_build_count();
+    let bytes = tracer.uploaded_bytes();
+    assert_eq!((builds, materials, lights, runs), (1, 1, 1, 1));
+    assert!(binds > 0 && bytes > 0);
+
+    // A camera turn is its own revision and touches no scene cache or per-run resource.
+    let turned = Camera::new(DVec3::new(120.0, -40.0, 900.0), 3200.0).expect("a turned camera");
+    let turned_revisions = crate::Revisions { camera: 2, ..revisions };
+    assert!(!tracer.prepare_revisions(&device, &frame, turned_revisions).expect("the frame prepares"));
+    let progress = Progress::new(1);
+    let snapshots = Snapshots::new();
+    tracer
+        .render(&device, &queue, turned, &frame.lighting, request, Watch::new(&progress, &snapshots))
+        .expect("the turned render traces");
+    assert_eq!(tracer.build_count(), builds, "a camera turn rebuilds no BVH");
+    assert_eq!(tracer.material_build_count(), materials, "and uploads no material buffer");
+    assert_eq!(tracer.light_build_count(), lights, "and rebuilds no light table");
+    assert_eq!(tracer.run_build_count(), runs, "the accumulator run cache is reused");
+    assert_eq!(tracer.bind_group_build_count(), binds, "and no bind group is recreated");
+    assert_eq!(tracer.uploaded_bytes(), bytes, "no upload happens on a camera turn");
+
+    // Returning to the first camera reuses the same accumulators; sample zero overwrites every sum
+    // so the reused picture is the first picture and not the turned one plus it.
+    let progress = Progress::new(1);
+    let snapshots = Snapshots::new();
+    let again = tracer
+        .render(&device, &queue, camera, &frame.lighting, request, Watch::new(&progress, &snapshots))
+        .expect("the repeated render traces")
+        .raw_image()
+        .expect("the repeated raw picture")
+        .linear()
+        .to_vec();
+    assert_eq!(again, first, "reusing the run cache reproduces the picture exactly");
+    assert_eq!(tracer.run_build_count(), runs, "the repeated render built no new run buffers");
+}
+
+#[test]
+fn a_material_edit_keeps_the_bvh_and_a_light_edit_rebuilds_only_light_tables() {
+    let (frame, camera) = fixture();
+    let Some((device, queue, _guard)) = gpu_device() else {
+        println!("this machine has no GPU adapter to check selective invalidation");
+        return;
+    };
+    let mut tracer = Tracer::new(&device).expect("the integrator compiles");
+    let base = crate::Revisions { geometry: 1, material: 1, light: 1, camera: 1 };
+    tracer.prepare_revisions(&device, &frame, base).expect("the frame uploads");
+    let request = Request::new(24, 18, 1).expect("a small render");
+    let progress = Progress::new(1);
+    let snapshots = Snapshots::new();
+    tracer
+        .render(&device, &queue, camera, &frame.lighting, request, Watch::new(&progress, &snapshots))
+        .expect("the first render traces");
+    assert_eq!((tracer.build_count(), tracer.material_build_count(), tracer.light_build_count()), (1, 1, 1));
+
+    // A material edit replaces only the material buffers over the same tree.
+    let mut recoloured = SceneFrame { lighting: frame.lighting.clone(), ..SceneFrame::default() };
+    for drawable in frame.drawables() {
+        let mut drawable = drawable.clone();
+        drawable.color = [0.15, 0.55, 0.85, 1.0];
+        recoloured.push(drawable);
+    }
+    let material_rev = crate::Revisions { material: 2, ..base };
+    assert!(tracer.prepare_revisions(&device, &recoloured, material_rev).expect("the material uploads"));
+    assert_eq!(tracer.build_count(), 1, "a material edit keeps the BVH");
+    assert_eq!(tracer.material_build_count(), 2, "and rebuilds only the material buffers");
+    assert_eq!(tracer.light_build_count(), 1, "leaving the light tables alone");
+
+    // A light edit rebuilds only the light tables buffer.
+    let mut relit = frame.clone();
+    relit.lighting.key_color = [0.35, 0.35, 0.4];
+    let light_rev = crate::Revisions { light: 2, ..material_rev };
+    let before_light_bytes = tracer.uploaded_bytes();
+    let before_binds = tracer.bind_group_build_count();
+    let before_runs = tracer.run_build_count();
+    assert!(!tracer.prepare_revisions(&device, &relit, light_rev).expect("the light change prepares"));
+    assert_eq!(tracer.build_count(), 1, "a light edit keeps the BVH and material");
+    assert_eq!(tracer.material_build_count(), 2, "and leaves the material cache intact");
+    let progress = Progress::new(1);
+    let snapshots = Snapshots::new();
+    tracer
+        .render(&device, &queue, camera, &relit.lighting, request, Watch::new(&progress, &snapshots))
+        .expect("the relit render traces");
+    assert_eq!(tracer.light_build_count(), 2, "the light tables are rebuilt once");
+    assert_eq!(tracer.run_build_count(), before_runs, "the run buffers are reused");
+    assert!(tracer.bind_group_build_count() > before_binds, "only the scene bind groups are recreated");
+    let light_upload = tracer.uploaded_bytes() - before_light_bytes;
+    assert!(light_upload < 64 * 1024, "only the small light tables upload: {light_upload} bytes");
+
+    // A geometry edit is the only thing that rebuilds the tree.
+    let mut moved = SceneFrame { lighting: frame.lighting.clone(), ..SceneFrame::default() };
+    for drawable in frame.drawables() {
+        let mut drawable = drawable.clone();
+        drawable.world_transform = DMat4::from_translation(DVec3::new(25.0, 0.0, 0.0)) * drawable.world_transform;
+        moved.push(drawable);
+    }
+    let geometry_rev = crate::Revisions { geometry: 2, ..light_rev };
+    assert!(tracer.prepare_revisions(&device, &moved, geometry_rev).expect("the geometry uploads"));
+    assert_eq!(tracer.build_count(), 2, "a geometry edit rebuilds the BVH");
+    assert_eq!(tracer.material_build_count(), 3, "and the material buffers over it");
+    assert_eq!(tracer.light_build_count(), 2, "while the light cache stays");
+}
+
+#[test]
+#[ignore = "scene cache probe; run with `cargo test -p final --lib scene_cache_probe -- --ignored --nocapture`"]
+fn scene_cache_probe_reports_uploads_and_selective_rebuilds() {
+    use std::time::Instant;
+    let (frame, camera) = fixture();
+    let Some((device, queue, _guard)) = gpu_device() else {
+        println!("no GPU adapter for the scene cache probe");
+        return;
+    };
+    let width = 128u32;
+    let height = 96u32;
+    let texels = vec![[0.5f32, 0.5, 0.5]; (width * height) as usize];
+    let image = scene::HdriImage::new(width, height, texels).expect("an HDRI image");
+    let map = scene::EnvironmentMap::new(image, 0.0, 1.0).expect("an environment map");
+    let mut tracer = Tracer::new(&device).expect("the integrator compiles");
+    let request = Request::new(480, 270, 1).expect("a draft-sized request");
+    let base = crate::Revisions { geometry: 1, material: 1, light: 1, camera: 1 };
+    tracer.prepare_revisions(&device, &frame, base).expect("the frame prepares");
+    let progress = Progress::new(1);
+    let snapshots = Snapshots::new();
+    let start = Instant::now();
+    tracer
+        .render(
+            &device,
+            &queue,
+            camera,
+            &frame.lighting,
+            request,
+            Watch::new(&progress, &snapshots).with_environment_map(Some(&map)),
+        )
+        .expect("the first render traces");
+    let first = start.elapsed();
+    let uploaded = tracer.uploaded_bytes();
+    println!(
+        "first render 480x270 1spp: {:?}, uploaded {} bytes, run_builds {} binds {}",
+        first,
+        uploaded,
+        tracer.run_build_count(),
+        tracer.bind_group_build_count()
+    );
+    let builds = tracer.build_count();
+    let materials = tracer.material_build_count();
+    let lights = tracer.light_build_count();
+    let runs = tracer.run_build_count();
+    let binds = tracer.bind_group_build_count();
+    let turned = Camera::new(DVec3::new(120.0, -40.0, 900.0), 3200.0).expect("a turned camera");
+    let revs = crate::Revisions { camera: 2, ..base };
+    let start = Instant::now();
+    tracer.prepare_revisions(&device, &frame, revs).expect("camera prepare");
+    let progress = Progress::new(1);
+    let snapshots = Snapshots::new();
+    tracer
+        .render(
+            &device,
+            &queue,
+            turned,
+            &frame.lighting,
+            request,
+            Watch::new(&progress, &snapshots).with_environment_map(Some(&map)),
+        )
+        .expect("the turned render traces");
+    println!(
+        "camera turn: {:?}, builds {}->{} materials {}->{} lights {}->{} runs {}->{} binds {}->{} bytes {}->{}",
+        start.elapsed(),
+        builds,
+        tracer.build_count(),
+        materials,
+        tracer.material_build_count(),
+        lights,
+        tracer.light_build_count(),
+        runs,
+        tracer.run_build_count(),
+        binds,
+        tracer.bind_group_build_count(),
+        uploaded,
+        tracer.uploaded_bytes()
+    );
+    let mut recoloured = SceneFrame { lighting: frame.lighting.clone(), ..SceneFrame::default() };
+    for drawable in frame.drawables() {
+        let mut drawable = drawable.clone();
+        drawable.color = [0.15, 0.55, 0.85, 1.0];
+        recoloured.push(drawable);
+    }
+    let before = tracer.uploaded_bytes();
+    let start = Instant::now();
+    tracer.prepare_revisions(&device, &recoloured, crate::Revisions { material: 2, ..revs }).expect("material prepare");
+    println!(
+        "material edit prepare: {:?}, {} bytes, builds {} materials {}",
+        start.elapsed(),
+        tracer.uploaded_bytes() - before,
+        tracer.build_count(),
+        tracer.material_build_count()
+    );
+    let mut relit = frame.clone();
+    relit.lighting.key_color = [0.35, 0.35, 0.4];
+    let before = tracer.uploaded_bytes();
+    let start = Instant::now();
+    tracer
+        .prepare_revisions(&device, &relit, crate::Revisions { light: 2, material: 2, ..revs })
+        .expect("light prepare");
+    let progress = Progress::new(1);
+    let snapshots = Snapshots::new();
+    tracer
+        .render(
+            &device,
+            &queue,
+            turned,
+            &relit.lighting,
+            request,
+            Watch::new(&progress, &snapshots).with_environment_map(Some(&map)),
+        )
+        .expect("the relit render traces");
+    println!(
+        "light edit render: {:?}, {} bytes, lights {}",
+        start.elapsed(),
+        tracer.uploaded_bytes() - before,
+        tracer.light_build_count()
+    );
 }
 
 #[test]
@@ -453,7 +699,7 @@ fn a_pixel_is_lit_where_the_viewport_projects_the_panel_it_sees() {
         &mut tracer,
         &device,
         &queue,
-        Input { frame: &frame, camera, revision: 3, light_ids: &crate::LightIds::default() },
+        Input { frame: &frame, camera, revisions: crate::Revisions::at(3), light_ids: &crate::LightIds::default() },
         &settings,
         &progress,
         &Snapshots::new(),
@@ -502,7 +748,7 @@ fn the_entry_point_hands_back_the_image_and_the_save_writes_it() {
         &mut tracer,
         &device,
         &queue,
-        Input { frame: &frame, camera, revision: 1, light_ids: &crate::LightIds::default() },
+        Input { frame: &frame, camera, revisions: crate::Revisions::at(1), light_ids: &crate::LightIds::default() },
         &settings,
         &progress,
         &Snapshots::new(),
@@ -525,7 +771,7 @@ fn the_entry_point_hands_back_the_image_and_the_save_writes_it() {
         &mut tracer,
         &device,
         &queue,
-        Input { frame: &frame, camera, revision: 1, light_ids: &crate::LightIds::default() },
+        Input { frame: &frame, camera, revisions: crate::Revisions::at(1), light_ids: &crate::LightIds::default() },
         &settings,
         &second,
         &Snapshots::new(),
@@ -555,7 +801,7 @@ fn a_cancelled_render_writes_nothing_and_leaves_the_old_file() {
         &mut tracer,
         &device,
         &queue,
-        Input { frame: &frame, camera, revision: 2, light_ids: &crate::LightIds::default() },
+        Input { frame: &frame, camera, revisions: crate::Revisions::at(2), light_ids: &crate::LightIds::default() },
         &settings,
         &progress,
         &Snapshots::new(),
@@ -572,7 +818,7 @@ fn a_cancelled_render_writes_nothing_and_leaves_the_old_file() {
         &mut tracer,
         &device,
         &queue,
-        Input { frame: &frame, camera, revision: 2, light_ids: &crate::LightIds::default() },
+        Input { frame: &frame, camera, revisions: crate::Revisions::at(2), light_ids: &crate::LightIds::default() },
         &settings,
         &fresh,
         &Snapshots::new(),
@@ -1547,7 +1793,7 @@ fn the_studio_is_the_render_settings_and_not_the_frames() {
             &mut tracer,
             &device,
             &queue,
-            Input { frame: &frame, camera, revision: 5, light_ids: &crate::LightIds::default() },
+            Input { frame: &frame, camera, revisions: crate::Revisions::at(5), light_ids: &crate::LightIds::default() },
             &settings,
             &progress,
             &Snapshots::new(),
@@ -1589,7 +1835,7 @@ fn global_light_is_the_builtin_key_and_the_studio_and_never_an_authored_sun() {
             &mut tracer,
             &device,
             &queue,
-            Input { frame, camera, revision: 7, light_ids: &crate::LightIds::default() },
+            Input { frame, camera, revisions: crate::Revisions::at(7), light_ids: &crate::LightIds::default() },
             &settings,
             &progress,
             &Snapshots::new(),
@@ -3321,7 +3567,7 @@ fn a_time_budget_stops_the_run_on_the_samples_it_has() {
         &mut tracer,
         &device,
         &queue,
-        Input { frame: &frame, camera, revision: 12, light_ids: &crate::LightIds::default() },
+        Input { frame: &frame, camera, revisions: crate::Revisions::at(12), light_ids: &crate::LightIds::default() },
         &settings,
         &progress,
         &snapshots,
@@ -3353,7 +3599,7 @@ fn a_legacy_gpu_load_value_never_pauses_and_keeps_the_picture_identical() {
         &mut tracer,
         &device,
         &queue,
-        Input { frame: &frame, camera, revision: 631, light_ids: &crate::LightIds::default() },
+        Input { frame: &frame, camera, revisions: crate::Revisions::at(631), light_ids: &crate::LightIds::default() },
         &low,
         &Progress::new(request.samples()),
         &Snapshots::new(),
@@ -3364,7 +3610,7 @@ fn a_legacy_gpu_load_value_never_pauses_and_keeps_the_picture_identical() {
         &mut tracer,
         &device,
         &queue,
-        Input { frame: &frame, camera, revision: 631, light_ids: &crate::LightIds::default() },
+        Input { frame: &frame, camera, revisions: crate::Revisions::at(631), light_ids: &crate::LightIds::default() },
         &full,
         &Progress::new(request.samples()),
         &Snapshots::new(),
@@ -3376,7 +3622,7 @@ fn a_legacy_gpu_load_value_never_pauses_and_keeps_the_picture_identical() {
         &mut tracer,
         &device,
         &queue,
-        Input { frame: &frame, camera, revision: 631, light_ids: &crate::LightIds::default() },
+        Input { frame: &frame, camera, revisions: crate::Revisions::at(631), light_ids: &crate::LightIds::default() },
         &low,
         &Progress::new(request.samples()),
         &Snapshots::new(),
@@ -3409,7 +3655,12 @@ fn a_legacy_gpu_load_value_never_pauses_and_keeps_the_picture_identical() {
             &mut tracer,
             &device_worker,
             &queue_worker,
-            Input { frame: &frame_worker, camera, revision: 632, light_ids: &crate::LightIds::default() },
+            Input {
+                frame: &frame_worker,
+                camera,
+                revisions: crate::Revisions::at(632),
+                light_ids: &crate::LightIds::default(),
+            },
             &low_worker,
             &progress_worker,
             &snapshots_worker,
@@ -3504,7 +3755,12 @@ fn a_cancel_between_batches_stops_promptly_and_never_publishes_a_partial_sample(
             &mut tracer,
             &device_worker,
             &queue_worker,
-            Input { frame: &frame_worker, camera, revision: 652, light_ids: &crate::LightIds::default() },
+            Input {
+                frame: &frame_worker,
+                camera,
+                revisions: crate::Revisions::at(652),
+                light_ids: &crate::LightIds::default(),
+            },
             &settings,
             &progress_worker,
             &snapshots_worker,
@@ -4381,10 +4637,9 @@ fn a_render_without_an_environment_map_or_sky_is_the_old_picture_byte_for_byte()
         assert!((mean[channel] - 0.8 * 0.3).abs() < 1.0e-4, "the uniform picture changed: {mean:?}");
     }
 
-    // The shared data buffer is untouched when no map and no photometry are present.
-    let base = vec![11u32, 22, 33];
-    let (data, fields) = crate::gpu::layout::scene_tables(&base, &frame.lighting, None).expect("plain tables");
-    assert_eq!(data, base, "an absent map appends nothing");
+    // The light tables buffer is empty when no map and no photometry are present (Y67).
+    let (data, fields) = crate::gpu::layout::scene_tables(&frame.lighting, None).expect("plain tables");
+    assert!(data.is_empty(), "an absent map appends nothing");
     assert_eq!(fields, crate::gpu::layout::TableFields::default(), "and names no table");
 
     // Two full renders through the entry point, one naming no map explicitly, write the same bytes.
@@ -4402,7 +4657,12 @@ fn a_render_without_an_environment_map_or_sky_is_the_old_picture_byte_for_byte()
             &mut tracer,
             &device,
             &queue,
-            Input { frame: &frame, camera, revision: 77, light_ids: &crate::LightIds::default() },
+            Input {
+                frame: &frame,
+                camera,
+                revisions: crate::Revisions::at(77),
+                light_ids: &crate::LightIds::default(),
+            },
             &settings,
             &progress,
             &Snapshots::new(),
@@ -4430,7 +4690,7 @@ fn a_render_without_an_environment_map_or_sky_is_the_old_picture_byte_for_byte()
         candela: vec![10.0],
     })];
     broken.lighting.point_ies_frames = vec![Some(DQuat::IDENTITY)];
-    let error = crate::gpu::layout::scene_tables(&base, &broken.lighting, None).expect_err("a broken table is refused");
+    let error = crate::gpu::layout::scene_tables(&broken.lighting, None).expect_err("a broken table is refused");
     assert!(error.to_string().contains("IES"), "{error}");
 }
 
@@ -4514,8 +4774,16 @@ fn kitchen_pictures(
     let mut tracer = Tracer::new(device).expect("the integrator compiles");
     let progress = Progress::new(request.samples());
     let snapshots = Snapshots::new();
-    run(&mut tracer, device, queue, Input { frame, camera, revision: 201, light_ids }, settings, &progress, &snapshots)
-        .expect("the kitchen renders")
+    run(
+        &mut tracer,
+        device,
+        queue,
+        Input { frame, camera, revisions: crate::Revisions::at(201), light_ids },
+        settings,
+        &progress,
+        &snapshots,
+    )
+    .expect("the kitchen renders")
 }
 
 #[test]
@@ -4650,7 +4918,7 @@ fn a_light_mix_refuses_its_caps_and_incompatible_settings_by_name() {
             &mut tracer,
             &device,
             &queue,
-            Input { frame: &frame, camera: _camera, revision: 5, light_ids: &_ids },
+            Input { frame: &frame, camera: _camera, revisions: crate::Revisions::at(5), light_ids: &_ids },
             &settings,
             &progress,
             &Snapshots::new(),
@@ -4867,7 +5135,7 @@ fn a_reservoir_that_is_off_is_the_same_picture_and_its_light_count_is_refused_by
         &mut tracer,
         &device,
         &queue,
-        Input { frame: &frame, camera, revision: 7, light_ids: &crate::LightIds::default() },
+        Input { frame: &frame, camera, revisions: crate::Revisions::at(7), light_ids: &crate::LightIds::default() },
         &mixed,
         &progress,
         &Snapshots::new(),
@@ -5890,7 +6158,7 @@ fn the_aov_channels_read_back_within_rounding_and_zero_levels_is_the_raw_samples
         &mut tracer,
         &device,
         &queue,
-        Input { frame: &frame, camera, revision: 401, light_ids: &crate::LightIds::default() },
+        Input { frame: &frame, camera, revisions: crate::Revisions::at(401), light_ids: &crate::LightIds::default() },
         &settings,
         &progress,
         &Snapshots::new(),

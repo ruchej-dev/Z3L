@@ -368,7 +368,12 @@ fn render_one(
             tracer,
             device,
             queue,
-            Input { frame: &prepared.evaluated.frame, camera, revision: prepared.revision, light_ids: &light_ids },
+            Input {
+                frame: &prepared.evaluated.frame,
+                camera,
+                revisions: r#final::Revisions::at(prepared.revision),
+                light_ids: &light_ids,
+            },
             &settings,
             &progress,
             &snapshots,
@@ -1760,7 +1765,7 @@ mod tests {
             Input {
                 frame: &evaluated.frame,
                 camera,
-                revision: session.project().revision().get(),
+                revisions: r#final::Revisions::at(session.project().revision().get()),
                 light_ids: &r#final::LightIds::default(),
             },
             &settings,
@@ -1818,7 +1823,7 @@ mod tests {
                 Input {
                     frame: &evaluated.frame,
                     camera,
-                    revision: session.project().revision().get(),
+                    revisions: r#final::Revisions::at(session.project().revision().get()),
                     light_ids: &r#final::LightIds::default(),
                 },
                 &settings,
@@ -2637,7 +2642,7 @@ mod tests {
         let (device, queue) = device().expect("a GPU adapter");
         let mut tracer = Tracer::new(&device).expect("the tracer compiles");
         tracer.prepare(&device, &prepared.evaluated.frame, prepared.revision).expect("the frame uploads");
-        let render = |samples: u32, keep: bool| {
+        let mut render = |samples: u32, keep: bool| {
             let progress = Progress::new(samples);
             let snapshots = Snapshots::new();
             let request = Request::new(width, height, samples).expect("a small request");
@@ -3085,7 +3090,7 @@ mod tests {
         lighting.environment = [0.3; 3];
         let mut tracer = Tracer::new(&device).expect("the tracer compiles");
         tracer.prepare(&device, &prepared.evaluated.frame, prepared.revision).expect("the frame uploads");
-        let render = |samples: u32, keep: bool, neural: bool| {
+        let render = |tracer: &mut r#final::Tracer, samples: u32, keep: bool, neural: bool| {
             let progress = Progress::new(samples);
             let snapshots = Snapshots::new();
             let request = Request::new(width, height, samples).expect("a small request");
@@ -3124,7 +3129,8 @@ mod tests {
                 )
                 .expect("the scene renders")
         };
-        let reference = render(512, false, false).raw_image().expect("the reference averages").linear().to_vec();
+        let reference =
+            render(&mut tracer, 512, false, false).raw_image().expect("the reference averages").linear().to_vec();
         let psnr_ssim = |picture: &[[f32; 3]], reference: &[[f32; 3]]| -> (f64, f64) {
             let mut squared = 0.0f64;
             for (pixel, reference) in picture.iter().zip(reference) {
@@ -3170,9 +3176,9 @@ mod tests {
             (psnr, total / blocks.max(1.0))
         };
         for samples in [32u32, 64] {
-            let rough = render(samples, false, false);
+            let rough = render(&mut tracer, samples, false, false);
             let wavelet = rough.denoised().to_vec();
-            let learned_run = render(samples, false, true);
+            let learned_run = render(&mut tracer, samples, false, true);
             let refined = learned_run.denoised().to_vec();
             let prior = learned_run.wavelet().expect("the learned run keeps its prior").to_vec();
             for (prior_pixel, wavelet_pixel) in prior.iter().zip(&wavelet) {
@@ -3422,7 +3428,7 @@ mod tests {
         }
         let mut tracer = Tracer::new(&device).expect("the tracer compiles");
         tracer.prepare(&device, &prepared.evaluated.frame, prepared.revision).expect("the frame uploads");
-        let render = |lighting: &scene::Lighting, samples: u32, bounces: u32| -> Vec<[f32; 3]> {
+        let mut render = |lighting: &scene::Lighting, samples: u32, bounces: u32| -> Vec<[f32; 3]> {
             let progress = Progress::new(samples);
             let snapshots = Snapshots::new();
             let request = Request::new(width, height, samples).expect("a small request");

@@ -127,6 +127,12 @@ pub struct BvhInstance {
 pub struct Bvh {
     /// The faces: world-space for an ordinary tree, template-space unique faces for an instanced one.
     faces: Vec<Face>,
+    /// For each face in tree order, the index of the source face in the flattened [`Soup`] (Y67).
+    ///
+    /// The mapping lets a material-only edit replace the material fields of the faces without
+    /// rebuilding the tree: the triangles and their order did not change, so the nodes stay valid
+    /// and only the face buffer and its dependents are written again.
+    sources: Vec<usize>,
     /// The nodes: ordinary tree, or instance tree then template trees in an instanced tree.
     nodes: Vec<Node>,
     /// The instances, in the order the top-level tree's leaves name them.
@@ -146,13 +152,19 @@ impl Bvh {
         // children and by the traversal, and computing them once here is the difference between a
         // kitchen's tree in tens of milliseconds and in hundreds: one triangle's box used to be
         // rebuilt three times per tree level.
-        let mut items: Vec<Item<Face>> = Vec::with_capacity(faces.len());
-        for face in faces {
+        let mut items: Vec<Item<(usize, Face)>> = Vec::with_capacity(faces.len());
+        for (source, face) in faces.into_iter().enumerate() {
             let Some(bounds) = face.triangle.bounds() else { continue };
-            items.push(Item { payload: face, bounds, centroid: face.triangle.centroid() });
+            items.push(Item { payload: (source, face), bounds, centroid: face.triangle.centroid() });
         }
-        let (faces, nodes) = build_layout(items);
-        Self { faces, nodes, ..Self::default() }
+        let (ordered, nodes) = build_layout(items);
+        let mut sources = Vec::with_capacity(ordered.len());
+        let mut faces = Vec::with_capacity(ordered.len());
+        for (source, face) in ordered {
+            sources.push(source);
+            faces.push(face);
+        }
+        Self { faces, sources, nodes, ..Self::default() }
     }
 
     /// Builds the tree over a flattened soup, keeping shared-geometry templates unique when the
@@ -162,19 +174,27 @@ impl Bvh {
             return Self::build(soup.faces.clone());
         }
         let mut all_faces: Vec<Face> = Vec::new();
+        let mut all_sources: Vec<usize> = Vec::new();
         let mut template_parts: Vec<(BvhTemplate, Vec<Node>)> = Vec::with_capacity(soup.templates.len());
         for template in &soup.templates {
             let slice = soup.faces.get(template.faces.clone()).unwrap_or_default();
-            let mut items: Vec<Item<Face>> = Vec::with_capacity(slice.len());
-            for face in slice.iter().copied() {
+            let mut items: Vec<Item<(usize, Face)>> = Vec::with_capacity(slice.len());
+            for (local, face) in slice.iter().copied().enumerate() {
                 let Some(bounds) = face.triangle.bounds() else { continue };
-                items.push(Item { payload: face, bounds, centroid: face.triangle.centroid() });
+                items.push(Item {
+                    payload: (template.faces.start.saturating_add(local), face),
+                    bounds,
+                    centroid: face.triangle.centroid(),
+                });
             }
-            let (faces, nodes) = build_layout(items);
+            let (ordered, nodes) = build_layout(items);
             // The template's faces are appended in their tree order; its leaf face indices start
             // at zero and are shifted to the concatenated list once every template is placed.
-            let part = BvhTemplate { face_start: all_faces.len(), face_count: faces.len(), node_root: 0 };
-            all_faces.extend(faces);
+            let part = BvhTemplate { face_start: all_faces.len(), face_count: ordered.len(), node_root: 0 };
+            for (source, face) in ordered {
+                all_sources.push(source);
+                all_faces.push(face);
+            }
             template_parts.push((part, nodes));
         }
         // The instance boxes in world space, in soup instance order.
@@ -212,7 +232,38 @@ impl Bvh {
             templates.push(part);
             nodes.extend(template_nodes);
         }
-        Self { faces: all_faces, nodes, instances, templates, instance_nodes: instance_nodes_len, instanced: true }
+        Self {
+            faces: all_faces,
+            sources: all_sources,
+            nodes,
+            instances,
+            templates,
+            instance_nodes: instance_nodes_len,
+            instanced: true,
+        }
+    }
+
+    /// Replaces every face's record from the new soup when the triangles still stand in the same
+    /// place and order, without rebuilding the tree (Y67).
+    ///
+    /// A material edit leaves every triangle where it was: the nodes are still the answer for the
+    /// ray, and only the face buffer the shader reads needs the new colour, finish and decor
+    /// coordinates. Returns `false` when the source faces no longer match this tree — a changed
+    /// triangle, count or order — so the caller rebuilds the tree instead of trusting a stale one.
+    pub fn update_materials(&mut self, soup: &Soup) -> bool {
+        if soup.faces.len() < self.sources.len() || self.faces.len() != self.sources.len() {
+            return false;
+        }
+        let mut updated: Vec<Face> = Vec::with_capacity(self.faces.len());
+        for (face, source) in self.faces.iter().zip(&self.sources) {
+            let Some(next) = soup.faces.get(*source) else { return false };
+            if face.triangle != next.triangle {
+                return false;
+            }
+            updated.push(*next);
+        }
+        self.faces = updated;
+        true
     }
 
     /// Whether the tree uses the shared-geometry instance layout.
