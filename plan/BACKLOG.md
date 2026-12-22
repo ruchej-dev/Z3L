@@ -454,6 +454,34 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    lessons/errors; tests cover restoration, naming, retention/pinning, secret absence,
    RawInput/ui-shots, CLI/export and cargo xtask ci is green.
   `files: crates/mcp/src/chat.rs,crates/mcp/src/openai.rs,crates/mcp/src/tools.rs,crates/mcp/src/lib.rs,crates/mcp/src/server.rs,app/src/chat.rs,app/src/main.rs,crates/ui/src/settings.rs,app/src/settings_store.rs,crates/text/src/messages.rs,app/src/ui_shots.rs,app/src/frame_tests.rs,app/src/cli,plan/notes`
+- `[ ]` **J48** Calculator tool for the assistant: real arithmetic/unit math instead of guessing
+  Why: Owner: the assistant must have calculator tools for real mathematical computation
+   instead of inventing results and wasting tokens; the agent should calculate dimensions and
+   arithmetic with a tool, not in its head.
+  Shape: Add a built-in MCP/assistant tool (for example calculate/calculator) with a safe
+   expression parser in pure Rust and no new C dependencies: a small Pratt/recursive-descent
+   parser or an existing permitted pure-Rust library with justification. Support arithmetic + -
+   * / ^, parentheses, unary minus, percentages/fractions, functions sqrt, abs, min, max,
+   floor, ceil, round, pow, sin/cos/tan with degrees and/or radians stated explicitly, constant
+   pi, a list of expressions/variables in one call, units through units where appropriate
+   (mm/cm/m, deg/rad, explicit conversions), and a precise or formatted result with
+   intermediate steps. Errors must be clear (division by zero, non-numeric result, unknown
+   function or variable). Bound input length, nesting depth and exponent magnitude against DoS,
+   with no panics or unwrap on input. Describe in the assistant system prompt when the
+   calculator is mandatory (any dimension arithmetic, cutting layouts, areas, angles,
+   percentages). Add the schema to the OpenAI wire and to
+   crates/mcp/src/tools.rs/server/reads.rs/channel/ACP as needed. Tests cover parser,
+   precision, errors, DoS limits and integration in a turn/batch; the tool is available both in
+   the in-app assistant and through MCP; EN/RU messages where UI text exists; cargo xtask ci
+   green.
+  Done: The assistant and MCP expose a documented calculator tool with a safe pure-Rust parser
+   covering arithmetic, parentheses, unary minus, percentages,
+   sqrt/abs/min/max/floor/ceil/round/pow and trigonometry with explicit angle units, pi,
+   lists/variables, unit-aware conversions and clear errors with no panics on hostile input;
+   input/depth/exponent limits are tested; the OpenAI schema, system prompt and turn/batch
+   integration call it for dimension arithmetic; tests and EN/RU UI messages where needed pass
+   cargo xtask ci.
+  `files: crates/mcp/src/tools.rs,crates/mcp/src/openai.rs,crates/mcp/src/server.rs,crates/mcp/src/reads.rs,crates/mcp/src/chat.rs,crates/mcp/src/acp.rs,crates/mcp/src/lib.rs,app/src/main.rs,crates/units,crates/text/src/messages.rs,docs/decisions,plan/notes`
 
 ## Bugs
 
