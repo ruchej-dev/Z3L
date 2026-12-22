@@ -66,6 +66,16 @@ pub enum Column {
     Decor,
     /// The board's or band's thickness, from its `thickness` property.
     Thickness,
+    /// The maker's article code, from the record's `article` property.
+    Article,
+    /// The sheet size a board is bought in, from its `sheet-length` property.
+    SheetSize,
+    /// The record's main dimensions: length when it has one, else thickness or diameter.
+    Dimensions,
+    /// A compact key size chosen for a mixed table row.
+    Size,
+    /// The preferred supplier or stock source, when an overlay names one.
+    SupplierStock,
     /// The price of one purchase unit.
     Price,
     /// The folder the record is filed in, with the unfiled records after the filed ones.
@@ -585,12 +595,36 @@ impl Catalogue {
     }
 
     /// The value one record carries in `column`.
-    fn key_of<'a>(&self, item: &'a NomenclatureItem, column: Column) -> Key<'a> {
+    fn key_of<'a>(&'a self, item: &'a NomenclatureItem, column: Column) -> Key<'a> {
         match column {
             Column::Name => Key::Text(Some(item.name())),
             Column::Kind => Key::Kind(item.kind()),
             Column::Decor => Key::Text(self.text_property(item, crate::view::COLOR_SLUG)),
             Column::Thickness => Key::Length(self.length_property(item, crate::view::THICKNESS_SLUG)),
+            Column::Article => Key::Text(self.text_property(item, crate::view::ARTICLE_SLUG)),
+            Column::SheetSize => Key::Length(self.length_property(item, crate::view::SHEET_LENGTH_SLUG)),
+            Column::Dimensions => {
+                let length = self
+                    .length_property(item, crate::view::LENGTH_SLUG)
+                    .or_else(|| self.length_property(item, crate::view::DIAMETER_SLUG))
+                    .or_else(|| self.length_property(item, crate::view::THICKNESS_SLUG));
+                Key::Length(length)
+            }
+            Column::Size => {
+                let size = self
+                    .length_property(item, crate::view::THICKNESS_SLUG)
+                    .or_else(|| self.length_property(item, crate::view::SHEET_LENGTH_SLUG))
+                    .or_else(|| self.length_property(item, crate::view::LENGTH_SLUG))
+                    .or_else(|| self.length_property(item, crate::view::DIAMETER_SLUG))
+                    .or_else(|| self.length_property(item, crate::view::KERF_SLUG));
+                Key::Length(size)
+            }
+            Column::SupplierStock => Key::Text(
+                self.stocks(item.id())
+                    .next()
+                    .map(|row| row.source().as_str())
+                    .or_else(|| self.quotes(item.id()).next().map(|row| row.source().as_str())),
+            ),
             Column::Price => Key::Money(self.price_property(item, crate::view::PRICE_SLUG)),
             Column::Folder => Key::Folder(item.folder()),
             Column::Archived => Key::Flag(item.is_archived()),

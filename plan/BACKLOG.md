@@ -47,6 +47,37 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
+- `[ ]` **U246** Reasoning stream must not force-scroll: chat follows only at bottom, bounded inner reasoning ScrollArea with pinned collapse/copy header and Jump to latest
+  Why: Owner complaint: opening the agent reasoning block while it streams makes the text
+   continuously run away — the user cannot collapse it, cannot scroll up, and it keeps
+   auto-scrolling. Cause in app/src/chat.rs: while Speaker::Reasoning streams the text grows
+   every frame, mark changes, follow is always true, and ui.scroll_to_cursor(BOTTOM) is called
+   without checking at_bottom (plus ScrollArea::stick_to_bottom(true)), so auto-scroll drags to
+   the bottom even after the user scrolled up; the reasoning header (collapse/copy button)
+   scrolls off the top; and the expanded reasoning block has no height limit and can be huge
+   (56k tokens), stretching the chat.
+  Shape: Fix the chat Reasoning streaming UX in app/src/chat.rs (and mcp chat/acp/openai only
+   if reasoning deltas need separating): (1) auto-scroll the chat only when the user is really
+   at the bottom (`at_bottom`); when the user scrolls up, pause auto-follow and do not resume
+   it just because new streaming chunks arrive — resume only when the user returns to the
+   bottom or presses Jump to latest; remove unconditional scroll_to_cursor/stick_to_bottom; (2)
+   bound the expanded Reasoning block height (for example 180–240 pt) with its own ScrollArea
+   and no auto-scroll-to-bottom while reading; keep its header with Collapse/Expand and Copy
+   buttons pinned/visible; collapsing/expanding works at any time during streaming; (3) prove
+   new reasoning chunks do not move the inner scroll offset when the user is reading above; (4)
+   add RawInput/egui tests: streaming reasoning with the user scrolled up keeps offset
+   unchanged; collapse/expand during streaming; Jump latest returns to bottom; block height is
+   bounded; update both-theme ui-shots if needed and EN/RU messages; audit and cargo xtask ci
+   green.
+  Done: Streaming reasoning no longer forcibly scrolls the chat or its own block: auto-follow
+   only when the user is at the bottom, scrolling up pauses follow until the user returns to
+   bottom or presses Jump to latest; the expanded Reasoning block has a bounded height with its
+   own non-auto-scrolling ScrollArea and a persistent header with collapse/expand and copy
+   working during streaming; tests cover offset stability while reading above during streaming,
+   collapse/expand mid-stream, Jump latest and bounded height; both-theme ui-shots updated
+   where needed and cargo xtask ci is green.
+  `files: app/src/chat.rs,crates/mcp/src/chat.rs,crates/mcp/src/acp.rs,crates/mcp/src/openai.rs,crates/text/src/messages.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
+
 - `[ ]` **Y70** Restore first-frame latency and render throughput after Y65 adaptive tiling (revisit batch target/modes, multi-inflight/larger tiles, keep p95 ≤16 ms and no pauses)
   Why: Urgent performance regression after Y65: the adaptive tiling scheduler default batch
    target of 8 ms dropped throughput by ~54% (balanced tile occupancy floor) and the old
@@ -351,6 +382,181 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    undo) and U235/U237 remain intact; tests and both-theme ui-shots cover selected/unselected
    cases, and cargo xtask ci is green.
   `files: app/src/document.rs,app/src/focus_gizmo.rs,app/src/scene_gizmo.rs,app/src/frame_tests.rs,app/src/ui_shots.rs`
+- `[ ]` **U243** Move chat Findings out of the permanent footer into a hidden-by-default header button with severity count, bounded scrollable panel, close/Escape and empty state
+  Why: Owner audit of the agent window/Findings: the old permanent footer was removed by moving
+   Findings to a hidden-by-default header button, but the list itself must be genuinely useful
+   rather than just hidden. Findings are derived from session.inspect() and must not be deleted
+   or mutate the document; the owner wants the header button with severity counts, a
+   height-bounded scrollable list of all findings (or Show all), severity/rule-code grouping
+   and filter, readable per-row context (rule code, short reason, Finding.nodes), clicking a
+   row selects/reveals the node(s) in tree/inspector and highlights them, suggested_commands
+   shown as "Suggest fix" actions (Plan/Build with confirmation, never auto-write) or text, and
+   aggregation of repeated same-code/node findings (for example connection_lost over 100
+   fasteners as one expandable "N connections" row).
+  Shape: Extend the chat Findings panel (hidden by default, header button with severity
+   counts/badge; bounded scrollable panel/popover, close/Escape, empty state, readable with no
+   model, view-state open/filter/expanded only, no document/library change or finding
+   deletion): show the scrollable list of ALL findings (or a Show all control), group/filter by
+   severity and rule code, and give each row a readable context (rule code/short reason and
+   Finding.nodes); clicking a row selects/reveals the node(s) in the scene tree and inspector
+   through the existing select/find-in-tree actions and highlights them; render
+   suggested_commands as a "Suggest fix" button (Plan/Build with explicit confirmation, never
+   auto-write) or as readable text; aggregate repeated findings with the same code/node set
+   (for example connection_lost over 100 fasteners as one expandable row "N connections" with
+   children); keep EN/RU messages, RawInput/egui tests with 30+ rows and repeated findings,
+   both-theme ui-shots proving chat/input readability, and the finding data stays derived from
+   session.inspect() with no mutation. Keep the U243 header button/severity
+   count/close/Escape/default-hidden contract.
+  Done: The chat Findings panel remains hidden by default behind a header button with severity
+   counts, bounded scrollable, close/Escape and empty state; it lists all findings (or Show
+   all), groups/filters by severity/rule code, shows rule code/reason/Finding.nodes per row,
+   clicking a row selects/reveals/highlights the node(s) through existing select/find-in-tree,
+   suggested_commands appear as Suggest fix Plan/Build actions requiring confirmation (never
+   auto-written) or text, and repeated same-code/node findings aggregate into one expandable
+   row (e.g. N connections); findings stay derived from session.inspect with view-state-only
+   hide/filter/expand, readable without a model; EN/RU messages, tests with 30+ and repeated
+   findings, both-theme ui-shots and cargo xtask ci are green.
+  `files: app/src/chat.rs,crates/text/src/messages.rs,app/src/main.rs,crates/ui/src/icons.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
+- `[ ]` **U244** MaterialWindow view-state API for agent: open on tab, reveal/select material by id or name, scroll/highlight via AssistantUi and expose inspect state
+  Why: From a real owner/agent dialogue: the agent created render material "Procedural Oak
+   Demo" and used ui_action open materials, the window opened, but the agent could not select
+   the Wood folder or row #17 and answered that it has no action on the material list and asked
+   the owner to open Wood and click #17 manually. Today MaterialWindow has no external
+   view-state API to choose a tab/folder/material, scroll and highlight a row, and ui_inspect
+   does not report the Materials window tab/selection/visible rows. Contract to coordinate with
+   J43: UiRequest action `show_material` (flat JSON with optional stable id or exact name and
+   optional materials_tab materials/textures/procedural), MaterialWindow view-state methods
+   `show_tab`, `reveal_material`/`selected_material`/`visible_rows`, UiInspect state
+   `materials` with open/tab/selected/visible list.
+  Shape: Implement the shell/UI side of U244 (view state only, no document or library edit):
+   add MaterialWindow external view-state API to open the window on a chosen Tab
+   (Materials/Textures/Procedural), reveal/expand the folder containing a material and select
+   it by stable MaterialId or exact name (works for read-only standard and workspace records;
+   missing material returns a readable refusal), scroll the selected row into view, and
+   highlight its row/card/preview through the existing AssistantUi target rect mechanism like
+   other ui_action feedback; expose `selected_material`/visible rows and active tab state for
+   ui_inspect. Coordinate exact action/field names with J43: `UiRequest::ShowMaterial`
+   (`show_material` with optional id/name and `materials_tab`), inspect state `materials`
+   (open, tab, selected, visible rows). Add EN/RU messages, RawInput/egui tests for selecting
+   by id/name, standard/workspace, missing-material refusal, tab switching, scrolling/highlight
+   rect and no document/library mutation; both-theme ui-shot with selected material
+   highlighted; audit and full ci. Never change the document or material library on these
+   actions.
+  Done: U244 provides the view-state MaterialWindow API (show_tab, reveal/select by MaterialId
+   or exact name, scroll into view, highlight via AssistantUi, selected/visible state for
+   ui_inspect) for standard/workspace records with readable missing-material refusal; actions
+   only change view state and never edit the document/library; EN/RU messages,
+   RawInput/egui/frame tests and both-theme ui-shots with selected material and highlight pass;
+   coordinate names with J43 (`show_material`, optional id/name, materials_tab, inspect
+   materials state); cargo xtask ci is green.
+  `files: crates/ui/src/material_window.rs,app/src/main.rs,app/src/assistant_ui.rs,crates/text/src/messages.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
+- `[ ]` **J43** Agent contract: ui_action show_material (id/name, materials tab) and ui_inspect Materials window state; system prompt makes the agent select/highlight materials itself
+  Why: From a real owner/agent dialogue: after creating the "Procedural Oak Demo" material and
+   calling ui_action open materials, the agent said it cannot select a material list row and
+   asked the owner to open Wood and click #17 manually. The MCP ui_action contract and system
+   prompt only know open/close for Surface::Materials; they lack a material selection/tab
+   action and ui_inspect does not report the Materials window selection/visible state.
+   Coordinated with U244 (`show_material` optional id/name, materials_tab, inspect materials
+   state).
+  Shape: Extend the MCP/agent contract (coordinated with U244): add `UiRequest::ShowMaterial` /
+   action `show_material` with optional stable `id` or exact `name` and optional
+   `materials_tab` (materials/textures/procedural), added carefully under deny_unknown_fields
+   so old clients keep working (optional fields, backward-compatible old actions); extend
+   `ui_inspect` to return the Materials window state (open, active tab, selected material
+   id/name and visible rows) from the app; describe the new action and inspect fields in the
+   tool schema and system message so that after `materials` create/edit the agent itself opens
+   the window, switches the tab, selects/highlights the material and does not ask the owner to
+   click manually; update parsing/description/response tests and compatibility tests; messages
+   EN/RU; full ci green. Must be coordinated with U244 and work together with its
+   MaterialWindow view-state API.
+  Done: J43 extends ui_action with show_material (optional id/name, optional materials_tab
+   materials/textures/procedural), ui_inspect reports the Materials window
+   open/tab/selected/visible state, schemas/system prompt teach the agent to
+   open/select/highlight without asking the owner, old clients and existing action parsing
+   remain compatible (deny_unknown_fields handled carefully), EN/RU messages and tests for
+   parsing/description/response pass with U244, and cargo xtask ci is green.
+  `files: crates/mcp/src/tools.rs,crates/mcp/src/openai.rs,crates/mcp/src/server.rs,crates/mcp/src/lib.rs,app/src/main.rs,crates/text/src/messages.rs`
+- `[ ]` **U245** UI target registry foundation for full agent control: stable control ids/state, ui_inspect snapshot, generalized open/press/focus/type/select/reveal/highlight actions and migration of existing UiRequest
+  Why: Owner direction after the material/UI audit: build the foundation for the agent to own
+   the whole interface — a runtime registry of UI targets/controls with stable ids and state,
+   so an agent can open any surface/tab/section, click any registered control by id, focus/fill
+   any field, select a list row/item, reveal/scroll, and highlight via AssistantUi without
+   asking the owner to click. Today UiRequest/Surface/UiControl/UiField are ad-hoc per-surface
+   lists and ui_inspect exposes only a partial snapshot; new surfaces are not discoverable.
+  Shape: Build U245 UI target registry foundation: a runtime registry of UI targets/controls
+   for all editor surfaces (header, ribbon, scene tree, inspector cards, side panels, tool
+   cards, render page, camera card, material window, settings, assistant, dialogs, popovers)
+   with stable ids and fields label/kind/value/enabled/visible/tooltip/rect; ui_inspect returns
+   a snapshot of visible surfaces/tabs/controls/fields/rows; ui_action can open any
+   surface/tab/section, press any registered control by id, focus/fill any field, select a
+   row/item, reveal/scroll/hide/show and highlight the target via AssistantUi; everything is
+   view state and any document-changing action goes only through an existing command id and
+   explicit confirmation; migrate existing ad-hoc UiRequest/Surface/UiControl/UiField onto the
+   registry without breaking old actions or clients; start with editor, material window,
+   settings, render page and camera card; document the limitation/decision for the separate
+   nomenclature window process if not in this process. Add EN/RU messages, headless/egui tests
+   and both-theme ui-shots, audit and full ci.
+  Done: U245 provides a runtime UI target/control registry with stable ids and
+   label/kind/value/enabled/visible/tooltip/rect for editor surfaces, material window,
+   settings, render page, camera card, assistant and dialogs; ui_inspect returns the visible
+   snapshot; ui_action can open surfaces/tabs/sections, press controls by id, focus/fill
+   fields, select rows/items, reveal/scroll/hide/show and highlight via AssistantUi; all
+   actions are view state with document changes only through existing command ids/confirmation;
+   existing UiRequest/Surface/UiControl/UiField actions migrate without regression;
+   nomenclature-window limitation is documented/decided; tests/ui-shots/audit and cargo xtask
+   ci are green.
+  `files: crates/ui/src/inventory.rs,crates/ui/src/lib.rs,crates/ui/src/material_window.rs,crates/ui/src/settings.rs,crates/ui/src/render_page.rs,crates/ui/src/camera_card.rs,crates/ui/src/editor,crates/ui/src/toolbars.rs,crates/ui/src/scene_tree.rs,app/src/main.rs,app/src/document.rs,app/src/assistant_ui.rs,app/src/chat.rs,crates/mcp/src/tools.rs,crates/mcp/src/openai.rs,crates/mcp/src/server.rs,crates/mcp/src/lib.rs,app/src/ui_shots.rs,app/src/frame_tests.rs,crates/text/src/messages.rs`
+- `[ ]` **J44** MCP contract on U245 registry: inspect all controls/rows, generalized open/press/focus/type/select/reveal/highlight actions and system prompt for full interface assistance
+  Why: Owner direction after the agent/material dialogue audit: the assistant should be a full
+   interface helper, not one that answers “I cannot select rows, click yourself”. Building on
+   U245 UI target registry, the MCP ui_inspect/ui_action/ui_open contract and system prompt
+   must expose the registry and generalized actions so the agent opens any window/tab, presses
+   buttons, shows/fills fields, selects rows, highlights and explains itself without asking the
+   owner.
+  Shape: Extend J44 MCP/agent contract on U245: ui_inspect returns the registry snapshot of all
+   visible surfaces/tabs/controls/fields/rows with stable ids (including MaterialWindow state);
+   ui_action exposes generalized open/press/focus/type/select/reveal/scroll/show/hide/switch
+   tab/switch section actions using stable ids; ui_open covers surfaces; keep old action shapes
+   compatible/serialized safely; update tool schema and system prompt so the assistant is a
+   full helper that opens windows/tabs, presses buttons, shows/fills fields, selects rows,
+   highlights and explains—without asking the owner to click, with explicit
+   confirmation/command id when a document edit is involved; tests for serialization/backward
+   compatibility and the scenario "create material → open Materials window → switch tab →
+   select/show material → highlight"; full ci green.
+  Done: J44 maps MCP ui_inspect/ui_action/ui_open onto U245 registry with stable ids and
+   generalized open/press/focus/type/select/reveal/highlight actions plus MaterialWindow state;
+   old clients/actions remain compatible; tool schemas and system prompt teach the agent to act
+   across the whole interface without asking the owner; tests cover serialization/backward
+   compatibility and the material create → open Materials → switch tab → select/show/highlight
+   scenario; EN/RU messages and cargo xtask ci are green.
+  `files: crates/mcp/src/tools.rs,crates/mcp/src/openai.rs,crates/mcp/src/server.rs,crates/mcp/src/lib.rs,crates/mcp/src/reads.rs,app/src/main.rs,crates/text/src/messages.rs,app/src/frame_tests.rs`
+- `[ ]` **J45** OpenAI client timeouts: no global 3-min limit on streaming responses, separate connect/idle timeouts, distinct error messages and logged backend failures
+  Why: Agent-stop diagnosis: the error "https://opencode.ai/inference/go/v1 cut the answer
+   short: timeout: global" is not from the gateway but from our client. In
+   crates/mcp/src/openai.rs REQUEST_TIMEOUT = 180s is passed to agent(timeout) as
+   ureq::Agent::config_builder().timeout_global(Some(timeout)); timeout_global limits the
+   entire request including reading the streaming body, and read_stream wraps the read error as
+   "cut the answer short". Any long answer/stream/tool-call sequence over 3 minutes is cut off
+   by our timeout and looks like the agent stopped; the error is also not written to
+   ~/.config/z3l/z3l.log (log has only materials/start).
+  Shape: Fix the OpenAI-compatible client timeout and diagnostics: for chat
+   completions/streaming do not apply a global timeout to the whole response — replace
+   timeout_global with separate connect timeout (15–30 s), recv-response/header timeout and
+   send-request timeout, and a per-read idle timeout (120–180 s) with no overall limit on
+   stream duration (timeout_recv_body(None)/timeout_global(None)); keep /models on a short ~15
+   s timeout; Stop/user cancel must still abort the connection; distinguish in the error
+   message a local idle timeout from a gateway disconnect/truncation; log backend errors to
+   z3l.log at warn without secrets/keys; add tests: a mock SSE server streaming longer than the
+   old/new threshold (or config assertion), idle timeout fires when the server goes silent,
+   long streaming is not cut by a total timeout, cancel works; update app/chat error surfacing;
+   record an ADR if the timeout policy decision warrants it; full ci green.
+  Done: Streaming chat/OpenAI responses are bounded only by connect/header/idle per-read
+   timeouts, not a global 180 s wall-clock; a long stream beyond 3 minutes continues, a silent
+   server hits a clear local idle-timeout message distinct from a gateway cut, /models keeps
+   its short timeout, Stop cancels the request, backend errors are logged to z3l.log at warn
+   without secrets, and tests cover long stream, idle silence, config, and cancel; cargo xtask
+   ci is green.
+  `files: crates/mcp/src/openai.rs,crates/mcp/src/lib.rs,crates/mcp/src/acp.rs,crates/mcp/tests,app/src/chat.rs,app/src/main.rs,docs/decisions`
 
 ## Bugs
 
