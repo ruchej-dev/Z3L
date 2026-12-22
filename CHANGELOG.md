@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- Chat rule findings moved out of the permanent footer into a hidden-by-default header button with severity counts; the bounded scrollable panel filters and groups by severity and rule code, shows rule context and blamed nodes, selects/reveals nodes on click, aggregates repeated findings (for example N connections), and offers Suggest fix with explicit Plan/Build confirmation (never auto-write) while findings remain derived from session.inspect (U243).
+
 - First-frame latency and render throughput are restored after the Y65 tiling regression: render batch targets now follow the mode (Interactive 8 ms, Progressive/Balanced 16 ms, Final 256 ms), the first 880×600 picture renders in ~55 ms (was 1485.7 ms), final throughput reaches ~1.37 Msample-px/s and heavy cancel stays ~11 ms, while Y64 no-pauses/no-FPS-repaint and Y66 persistent worker/latest-wins are preserved (Y70).
 
 - The camera target marker (aim cube, Focus label, eye ray and ring) is now shown and interactive only while that camera is the selected node, in both the look-through view and free view; with no camera selected or another node selected it disappears and takes no click or drag, while the U213 dashed view frame stays (U242).

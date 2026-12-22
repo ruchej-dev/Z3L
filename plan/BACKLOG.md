@@ -312,41 +312,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    docs/performance.md, plan/notes and docs/decisions, with no default change without owner
    approval.
   `files: crates/final/src/gpu/mod.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/job.rs,crates/final/src/lib.rs,crates/final/src/device_tests.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,docs/performance.md,docs/decisions,plan/notes`
-- `[ ]` **U243** Move chat Findings out of the permanent footer into a hidden-by-default header button with severity count, bounded scrollable panel, close/Escape and empty state
-  Why: Owner audit of the agent window/Findings: the old permanent footer was removed by moving
-   Findings to a hidden-by-default header button, but the list itself must be genuinely useful
-   rather than just hidden. Findings are derived from session.inspect() and must not be deleted
-   or mutate the document; the owner wants the header button with severity counts, a
-   height-bounded scrollable list of all findings (or Show all), severity/rule-code grouping
-   and filter, readable per-row context (rule code, short reason, Finding.nodes), clicking a
-   row selects/reveals the node(s) in tree/inspector and highlights them, suggested_commands
-   shown as "Suggest fix" actions (Plan/Build with confirmation, never auto-write) or text, and
-   aggregation of repeated same-code/node findings (for example connection_lost over 100
-   fasteners as one expandable "N connections" row).
-  Shape: Extend the chat Findings panel (hidden by default, header button with severity
-   counts/badge; bounded scrollable panel/popover, close/Escape, empty state, readable with no
-   model, view-state open/filter/expanded only, no document/library change or finding
-   deletion): show the scrollable list of ALL findings (or a Show all control), group/filter by
-   severity and rule code, and give each row a readable context (rule code/short reason and
-   Finding.nodes); clicking a row selects/reveals the node(s) in the scene tree and inspector
-   through the existing select/find-in-tree actions and highlights them; render
-   suggested_commands as a "Suggest fix" button (Plan/Build with explicit confirmation, never
-   auto-write) or as readable text; aggregate repeated findings with the same code/node set
-   (for example connection_lost over 100 fasteners as one expandable row "N connections" with
-   children); keep EN/RU messages, RawInput/egui tests with 30+ rows and repeated findings,
-   both-theme ui-shots proving chat/input readability, and the finding data stays derived from
-   session.inspect() with no mutation. Keep the U243 header button/severity
-   count/close/Escape/default-hidden contract.
-  Done: The chat Findings panel remains hidden by default behind a header button with severity
-   counts, bounded scrollable, close/Escape and empty state; it lists all findings (or Show
-   all), groups/filters by severity/rule code, shows rule code/reason/Finding.nodes per row,
-   clicking a row selects/reveals/highlights the node(s) through existing select/find-in-tree,
-   suggested_commands appear as Suggest fix Plan/Build actions requiring confirmation (never
-   auto-written) or text, and repeated same-code/node findings aggregate into one expandable
-   row (e.g. N connections); findings stay derived from session.inspect with view-state-only
-   hide/filter/expand, readable without a model; EN/RU messages, tests with 30+ and repeated
-   findings, both-theme ui-shots and cargo xtask ci are green.
-  `files: app/src/chat.rs,crates/text/src/messages.rs,app/src/main.rs,crates/ui/src/icons.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
 - `[ ]` **U244** MaterialWindow view-state API for agent: open on tab, reveal/select material by id or name, scroll/highlight via AssistantUi and expose inspect state
   Why: From a real owner/agent dialogue: the agent created render material "Procedural Oak
    Demo" and used ui_action open materials, the window opened, but the agent could not select
@@ -658,6 +623,42 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/ui/src/render_page.rs,app/src/render_place.rs,app/src/main.rs,crates/text/src/messages.rs,.pi/skills/ui-design/references/surfaces.md,.pi/skills/ui-design/references/render-screen.md,app/src/ui_shots.rs,app/src/frame_tests.rs,docs/decisions`
 
 ## Done
+
+- `[x]` **U243** Move chat Findings out of the permanent footer into a hidden-by-default header button with severity count, bounded scrollable panel, close/Escape and empty state
+  Why: Owner audit of the agent window/Findings: the old permanent footer was removed by moving
+   Findings to a hidden-by-default header button, but the list itself must be genuinely useful
+   rather than just hidden. Findings are derived from session.inspect() and must not be deleted
+   or mutate the document; the owner wants the header button with severity counts, a
+   height-bounded scrollable list of all findings (or Show all), severity/rule-code grouping
+   and filter, readable per-row context (rule code, short reason, Finding.nodes), clicking a
+   row selects/reveals the node(s) in tree/inspector and highlights them, suggested_commands
+   shown as "Suggest fix" actions (Plan/Build with confirmation, never auto-write) or text, and
+   aggregation of repeated same-code/node findings (for example connection_lost over 100
+   fasteners as one expandable "N connections" row).
+  Shape: Extend the chat Findings panel (hidden by default, header button with severity
+   counts/badge; bounded scrollable panel/popover, close/Escape, empty state, readable with no
+   model, view-state open/filter/expanded only, no document/library change or finding
+   deletion): show the scrollable list of ALL findings (or a Show all control), group/filter by
+   severity and rule code, and give each row a readable context (rule code/short reason and
+   Finding.nodes); clicking a row selects/reveals the node(s) in the scene tree and inspector
+   through the existing select/find-in-tree actions and highlights them; render
+   suggested_commands as a "Suggest fix" button (Plan/Build with explicit confirmation, never
+   auto-write) or as readable text; aggregate repeated findings with the same code/node set
+   (for example connection_lost over 100 fasteners as one expandable row "N connections" with
+   children); keep EN/RU messages, RawInput/egui tests with 30+ rows and repeated findings,
+   both-theme ui-shots proving chat/input readability, and the finding data stays derived from
+   session.inspect() with no mutation. Keep the U243 header button/severity
+   count/close/Escape/default-hidden contract.
+  Done: The chat Findings panel remains hidden by default behind a header button with severity
+   counts, bounded scrollable, close/Escape and empty state; it lists all findings (or Show
+   all), groups/filters by severity/rule code, shows rule code/reason/Finding.nodes per row,
+   clicking a row selects/reveals/highlights the node(s) through existing select/find-in-tree,
+   suggested_commands appear as Suggest fix Plan/Build actions requiring confirmation (never
+   auto-written) or text, and repeated same-code/node findings aggregate into one expandable
+   row (e.g. N connections); findings stay derived from session.inspect with view-state-only
+   hide/filter/expand, readable without a model; EN/RU messages, tests with 30+ and repeated
+   findings, both-theme ui-shots and cargo xtask ci are green.
+  `files: app/src/chat.rs,crates/text/src/messages.rs,app/src/main.rs,crates/ui/src/icons.rs,app/src/ui_shots.rs,app/src/frame_tests.rs` — `132891d`
 
 - `[x]` **Y70** Restore first-frame latency and render throughput after Y65 adaptive tiling (revisit batch target/modes, multi-inflight/larger tiles, keep p95 ≤16 ms and no pauses)
   Why: Urgent performance regression after Y65: the adaptive tiling scheduler default batch
