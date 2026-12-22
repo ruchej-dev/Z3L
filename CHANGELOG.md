@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- The camera target marker (aim cube, Focus label, eye ray and ring) is now shown and interactive only while that camera is the selected node, in both the look-through view and free view; with no camera selected or another node selected it disappears and takes no click or drag, while the U213 dashed view frame stays (U242).
+
 - In the camera card the Focal length, F-stop, Sensor height and Focus fields now preview the viewport live while scrubbing/dragging and commit the whole gesture as one undo entry (Escape rolls back with no undo); orthographic height, frame size and Aim stay on release (U239).
 
 - The nomenclature table and record card now adapt to the kind: sheet goods get a swatch and columns for decor, thickness, sheet size, price with unit and supplier/stock, while hardware and tools show only their fields (no empty Decor/Thickness); cutting decor and render look are separate labelled facts with swatches, price is edited once in a Price and purchase block while Where-to-buy becomes a read-only supplier/stock/freshness summary, all invalid required fields are marked inline on save, and technical fields move to collapsible More (O49).
