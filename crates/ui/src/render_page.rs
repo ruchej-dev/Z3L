@@ -4232,6 +4232,24 @@ mod tests {
         }
         let (released, _) = page.frame(vec![press(false, end)]);
         assert_eq!(released, Some(Action::Camera(CameraMove::Settled)), "letting go settles the camera");
+
+        // Camera mode also gives the wheel to the render camera, not to the picture viewer (Y58).
+        page.view = PictureView::default();
+        let _ = page.frame(vec![egui::Event::PointerMoved(start)]);
+        let (wheeled, _) = page.frame(vec![egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, 40.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
+        }]);
+        match wheeled {
+            Some(Action::Camera(CameraMove::Zoom { points })) => {
+                assert!(points > 0.0, "the wheel asks the shell to zoom the render camera: {points}");
+            }
+            other => panic!("a camera-mode wheel asked for {other:?}"),
+        }
+        assert_eq!(page.view, PictureView::default(), "and the picture itself did not move");
     }
 
     #[test]

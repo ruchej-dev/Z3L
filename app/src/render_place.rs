@@ -263,6 +263,9 @@ pub(crate) struct RenderPlace {
     /// It is view state of this place and never document data: the scene's camera stays what the
     /// document says, and a reset returns to it (U163).
     free_camera: Option<scene::Camera>,
+    /// The document projection the free camera last copied, so a later document projection change
+    /// reaches it without overwriting the wheel zoom the person added on top of it (Y58).
+    synced_projection: Option<scene::Projection>,
     /// The scene camera the render is from, when the person chose one in the place; `None` follows
     /// the document's active camera and falls back to the viewport's own view (U167).
     camera_choice: Option<CameraChoice>,
@@ -327,6 +330,7 @@ impl RenderPlace {
             kept: None,
             saved: None,
             free_camera: None,
+            synced_projection: None,
             camera_choice: None,
             mode: PictureMode::View,
             view: PictureView::default(),
@@ -560,6 +564,9 @@ impl RenderPlace {
         let changed = self.camera_choice != Some(choice);
         self.camera_choice = Some(choice);
         let was_free = self.free_camera.take().is_some();
+        if was_free {
+            self.synced_projection = None;
+        }
         if !changed && !was_free {
             return;
         }
@@ -629,18 +636,33 @@ impl RenderPlace {
 
     /// The camera a run would use: the place's free one when it has one, the scene's own otherwise.
     ///
-    /// A free orbit keeps the turn, pan and zoom the person gave it, but its projection and lens
-    /// stay the document camera's: lowering the focus distance or changing the f-stop in the camera
-    /// card must reach the next render even after the picture was orbited (U232).
+    /// A free orbit keeps the turn, pan and zoom the person gave it, while its lens stays the
+    /// document camera's and a document projection change is carried onto it without discarding the
+    /// wheel zoom: lowering the focus distance, changing the f-stop or switching projection in the
+    /// camera card reaches the next render even after the picture was orbited or zoomed (U232, Y58).
     pub(crate) fn camera_for(&self, document: scene::Camera) -> scene::Camera {
         let Some(mut camera) = self.free_camera else {
             return document;
         };
-        camera = camera.with_projection(document.projection());
+        let synced = self.synced_projection.unwrap_or_else(|| document.projection());
+        camera = camera.with_document_projection(document.projection(), synced);
         if let Ok(lensed) = camera.with_lens(document.aperture(), document.focus()) {
             camera = lensed;
         }
         camera
+    }
+
+    /// Brings the free camera up to the document's projection and lens before a gesture changes it,
+    /// preserving the wheel zoom relative to the projection it was synced from.
+    fn sync_free_camera(&mut self, document: scene::Camera) {
+        let Some(camera) = self.free_camera.as_mut() else {
+            return;
+        };
+        let synced = self.synced_projection.replace(document.projection()).unwrap_or(document.projection());
+        *camera = camera.with_document_projection(document.projection(), synced);
+        if let Ok(lensed) = camera.with_lens(document.aperture(), document.focus()) {
+            *camera = lensed;
+        }
     }
 
     /// Detaches the place's camera from the scene's, starting from the camera the scene shows.
@@ -667,11 +689,13 @@ impl RenderPlace {
             camera = lensed;
         }
         self.free_camera = Some(camera);
+        self.synced_projection = Some(document.projection());
     }
 
     /// Turns the free camera: `dx` and `dy` are the drag in screen points.
     pub(crate) fn orbit(&mut self, document: scene::Camera, dx: f32, dy: f32) {
         self.ensure_free(document);
+        self.sync_free_camera(document);
         if let Some(camera) = self.free_camera.as_mut() {
             camera.orbit(-f64::from(dx) * ORBIT_RADIANS_PER_POINT, -f64::from(dy) * ORBIT_RADIANS_PER_POINT);
         }
@@ -681,6 +705,7 @@ impl RenderPlace {
     /// Slides the free camera across the picture.
     pub(crate) fn pan(&mut self, document: scene::Camera, dx: f32, dy: f32, height: f32) {
         self.ensure_free(document);
+        self.sync_free_camera(document);
         if let Some(camera) = self.free_camera.as_mut() {
             camera.pan_pixels(f64::from(dx), f64::from(dy), f64::from(height));
         }
@@ -690,6 +715,7 @@ impl RenderPlace {
     /// Scales the free camera by the wheel: positive points bring the scene closer.
     pub(crate) fn zoom(&mut self, document: scene::Camera, points: f32) {
         self.ensure_free(document);
+        self.sync_free_camera(document);
         if let Some(camera) = self.free_camera.as_mut() {
             camera.zoom_render((-f64::from(points) * ZOOM_PER_SCROLL_POINT).exp());
         }
@@ -699,6 +725,7 @@ impl RenderPlace {
     /// Drops the free camera and returns to the scene's own, redrawing if a picture is held.
     pub(crate) fn reset_camera(&mut self) {
         if self.free_camera.take().is_some() {
+            self.synced_projection = None;
             self.draft_due = None;
             self.draft_pending = false;
             if let Some(draft) = &self.draft {
@@ -2574,6 +2601,134 @@ mod tests {
         place.reset_camera();
         assert!(!place.is_free_camera());
         assert_eq!(place.camera_for(pinned), pinned);
+    }
+
+    #[test]
+    fn the_wheel_zoom_changes_the_render_camera_and_survives_document_projection_and_lens_sync() {
+        // Y58: a wheel zoom on the free render camera changes fov/ortho height, camera_for keeps it
+        // across repeated calls, document lens and projection edits still arrive, and settle asks
+        // for the debounced redraw of the held picture.
+        use scene::Projection;
+
+        let base_fov = 45_f64.to_radians();
+        let base_doc = scene::Camera::new(geom::DVec3::ZERO, 2_000.0)
+            .expect("a camera")
+            .with_projection(Projection::Perspective { fov_y: base_fov })
+            .with_lens(20.0, 1_200.0)
+            .expect("a lens");
+        let mut place = RenderPlace::new();
+        place.mode = PictureMode::Camera;
+
+        // A positive wheel notch brings the scene closer: the free fov narrows and camera_for
+        // reports that fov instead of restoring the document projection (the Y58 regression).
+        place.zoom(base_doc, 30.0);
+        let zoomed = place.camera_for(base_doc);
+        let zoomed_fov = match zoomed.projection() {
+            Projection::Perspective { fov_y } => fov_y,
+            other => panic!("expected perspective, got {other:?}"),
+        };
+        let expected_factor = (-(30.0 * ZOOM_PER_SCROLL_POINT)).exp();
+        let expected_fov = 2.0 * ((base_fov * 0.5).tan() * expected_factor).atan();
+        assert!((zoomed_fov - expected_fov).abs() < 1.0e-9, "{zoomed_fov} vs {expected_fov}");
+        assert!(zoomed_fov < base_fov, "the wheel narrowed the fov");
+        assert_eq!(place.camera_for(base_doc).projection(), zoomed.projection(), "a second camera_for keeps it");
+
+        // The document lens still reaches the free camera, without touching the manual zoom.
+        let lensed_doc = base_doc.with_lens(35.0, 700.0).expect("a new lens");
+        let lensed = place.camera_for(lensed_doc);
+        assert_eq!((lensed.aperture(), lensed.focus()), (35.0, 700.0), "the document lens follows");
+        assert_eq!(lensed.projection(), zoomed.projection(), "and does not overwrite the wheel zoom");
+
+        // A document projection change is applied while preserving the manual zoom ratio.
+        let new_doc_fov = 60_f64.to_radians();
+        let widened_doc = lensed_doc.with_projection(Projection::Perspective { fov_y: new_doc_fov });
+        let followed = place.camera_for(widened_doc);
+        let followed_fov = match followed.projection() {
+            Projection::Perspective { fov_y } => fov_y,
+            other => panic!("expected perspective, got {other:?}"),
+        };
+        let ratio_before = (zoomed_fov * 0.5).tan() / (base_fov * 0.5).tan();
+        let ratio_after = (followed_fov * 0.5).tan() / (new_doc_fov * 0.5).tan();
+        assert!((ratio_before - ratio_after).abs() < 1.0e-9, "{ratio_before} vs {ratio_after}");
+        assert!(followed_fov > zoomed_fov && followed_fov < new_doc_fov, "it followed the wider document fov");
+
+        // A later wheel notch still works after the document projection change.
+        place.zoom(widened_doc, 10.0);
+        let further_fov = match place.camera_for(widened_doc).projection() {
+            Projection::Perspective { fov_y } => fov_y,
+            other => panic!("expected perspective, got {other:?}"),
+        };
+        assert!(further_fov < followed_fov, "the wheel still zooms after the document sync: {further_fov}");
+
+        // The orthographic height follows the same rules.
+        let ortho_doc = base_doc.with_projection(Projection::Orthographic { height: 1_200.0 });
+        let mut ortho_place = RenderPlace::new();
+        ortho_place.mode = PictureMode::Camera;
+        ortho_place.zoom(ortho_doc, 30.0);
+        let ortho_height = match ortho_place.camera_for(ortho_doc).projection() {
+            Projection::Orthographic { height } => height,
+            other => panic!("expected orthographic, got {other:?}"),
+        };
+        assert!((ortho_height - 1_200.0 * expected_factor).abs() < 1.0e-9);
+        assert!(ortho_height < 1_200.0, "the wheel lowered the ortho height");
+        let taller_doc = ortho_doc.with_projection(Projection::Orthographic { height: 2_400.0 });
+        let followed_height = match ortho_place.camera_for(taller_doc).projection() {
+            Projection::Orthographic { height } => height,
+            other => panic!("expected orthographic, got {other:?}"),
+        };
+        assert!((followed_height - 2_400.0 * expected_factor).abs() < 1.0e-9);
+
+        // Settling the wheel on a held picture asks for one debounced full redraw.
+        hold(&mut ortho_place);
+        ortho_place.zoom(taller_doc, 5.0);
+        let settled = Instant::now();
+        ortho_place.settle_zoom();
+        assert!(ortho_place.has_pending_re_render(), "the wheel asks for a redraw once it pauses");
+        assert!(!ortho_place.take_due_re_render(settled), "the debounce holds it");
+        assert!(
+            ortho_place.take_due_re_render(settled + FULL_REDRAW_DELAY + Duration::from_millis(1)),
+            "the settled wheel redraw is due after the debounce"
+        );
+    }
+
+    #[test]
+    fn a_wheel_zoom_reaches_the_camera_recorded_for_the_render() {
+        // Y58: the camera_for result is the one the shell plans and records for the render, so a
+        // wheel zoom changes the camera the worker traces from, not only the free camera state.
+        use scene::Projection;
+
+        let base_fov = 45_f64.to_radians();
+        let doc = scene::Camera::new(geom::DVec3::ZERO, 2_000.0)
+            .expect("a camera")
+            .with_projection(Projection::Perspective { fov_y: base_fov });
+        let mut place = RenderPlace::new();
+        place.mode = PictureMode::Camera;
+        place.zoom(doc, 35.0);
+        let zoomed = place.camera_for(doc);
+        let expected_fov = match zoomed.projection() {
+            Projection::Perspective { fov_y } => fov_y.to_degrees(),
+            other => panic!("expected perspective, got {other:?}"),
+        };
+        assert!(expected_fov < base_fov.to_degrees() - 0.1, "the wheel changed the camera fov");
+        let plan = place.plan(zoomed, None).expect("the render plan");
+        let request = r#final::Request::new(32, 24, 1).expect("a request");
+        let settings = RenderSettings::new(request, 1.0).expect("settings");
+        let metadata = crate::cli::render::metadata_of(
+            &settings,
+            1,
+            r#final::Format::Png8,
+            &Grade::new(),
+            zoomed,
+            "free",
+            &model::Environment::None,
+            &plan,
+            "full",
+            None,
+            1,
+        );
+        let recorded = metadata.camera.fov_y_deg.expect("a perspective fov was recorded");
+        assert!((recorded - expected_fov).abs() < 1.0e-9, "{recorded} vs {expected_fov}");
+        assert!(recorded < base_fov.to_degrees(), "the render record carries the wheel zoom");
     }
 
     #[test]

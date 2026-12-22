@@ -3457,18 +3457,7 @@ impl App {
                             .unwrap_or(ui::render_page::CameraChoice::View);
                         render_camera_base(project, document.camera(), choice)
                     };
-                    let place = self.tabs.active_mut().render_slot_mut(slot);
-                    match movement {
-                        ui::render_page::CameraMove::Orbit { dx, dy } => place.orbit(camera_base, dx, dy),
-                        ui::render_page::CameraMove::Pan { dx, dy, height } => {
-                            place.pan(camera_base, dx, dy, height);
-                        }
-                        ui::render_page::CameraMove::Zoom { points } => {
-                            place.zoom(camera_base, points);
-                            place.settle_zoom();
-                        }
-                        ui::render_page::CameraMove::Settled => place.settle_camera(),
-                    }
+                    self.apply_render_camera_move(slot, camera_base, movement);
                 }
                 ui::render_page::Action::ChooseCamera(choice) => {
                     self.tabs.active_mut().render_slot_mut(slot).set_camera_choice(choice);
@@ -3538,6 +3527,25 @@ impl App {
                     }
                 }
             }
+        }
+    }
+
+    /// Applies one camera gesture to a render place slot, full place or live pane alike (Y58).
+    fn apply_render_camera_move(
+        &mut self,
+        slot: render_place::RenderSlot,
+        camera_base: scene::Camera,
+        movement: ui::render_page::CameraMove,
+    ) {
+        let place = self.tabs.active_mut().render_slot_mut(slot);
+        match movement {
+            ui::render_page::CameraMove::Orbit { dx, dy } => place.orbit(camera_base, dx, dy),
+            ui::render_page::CameraMove::Pan { dx, dy, height } => place.pan(camera_base, dx, dy, height),
+            ui::render_page::CameraMove::Zoom { points } => {
+                place.zoom(camera_base, points);
+                place.settle_zoom();
+            }
+            ui::render_page::CameraMove::Settled => place.settle_camera(),
         }
     }
 
@@ -3698,18 +3706,7 @@ impl App {
             Some(ui::render_page::Action::OpenSettings) => {}
             Some(ui::render_page::Action::Materials) => self.material_window.open(),
             Some(ui::render_page::Action::Camera(movement)) => {
-                let place = &mut self.tabs.active_mut().render_place;
-                match movement {
-                    ui::render_page::CameraMove::Orbit { dx, dy } => place.orbit(camera_base, dx, dy),
-                    ui::render_page::CameraMove::Pan { dx, dy, height } => {
-                        place.pan(camera_base, dx, dy, height);
-                    }
-                    ui::render_page::CameraMove::Zoom { points } => {
-                        place.zoom(camera_base, points);
-                        place.settle_zoom();
-                    }
-                    ui::render_page::CameraMove::Settled => place.settle_camera(),
-                }
+                self.apply_render_camera_move(render_place::RenderSlot::Place, camera_base, movement);
             }
             Some(ui::render_page::Action::ChooseCamera(choice)) => {
                 self.tabs.active_mut().render_place.set_camera_choice(choice);
