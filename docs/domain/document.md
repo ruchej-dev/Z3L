@@ -203,15 +203,18 @@ Choosing or leaving a view camera writes no field and moves no revision; the sce
 The viewport's cutaway rule reads the active leaf's effective eye, while the final render and
 headless renders cut from the document active camera ([ADR 0049](../decisions/0049-the-viewport-toggles-its-own-projection.md)).
 While a view looks through an authored camera, the viewport draws that camera's aim target on its
-aim axis — the reticle, the cube and a visual ray from the eye — with the readable distance.
+aim axis — the reticle, the cube and a visual ray from the eye — with the readable distance. A
+free/ordinary view draws the same aim-target cube, eye ray and live focus label for the selected
+(else active) visible camera, and dragging that cube turns the camera around its eye and catches
+focus on the aimed surface in one undo scope; the look-through view keeps its single overlay.
 Dragging the cube turns the camera about its eye (pan around world up, tilt about the camera right)
 through `camera.aim.set` and catches focus on the nearest solid surface along the new aim ray
 through `camera.lens.set`, one edit scope and one undo entry per drag; when that camera is selected
 a separate aim-target ring appears around the centre and focuses on the solid under the pointer
 without rotating the camera. *Auto-focus* writes the nearest solid hit along the aim ray and *Pick
 focus* writes the depth of the solid under the next viewport click. All write the same stored
-`CameraLens::focus` through `camera.lens.set` in one edit scope, so no focus target is stored and
-free view draws no overlay (U227, U232, U235). The viewport omits an authored camera's own figure
+`CameraLens::focus` through `camera.lens.set` in one edit scope, so no focus target is stored
+(U227, U232, U235, U236). The viewport omits an authored camera's own figure
 only when that view actually looks through it, by id, never by a coincident eye; changing the
 look-through camera rebuilds the frame so the figure appears or hides at once, a selected camera
 joins the same selection halo as other selected objects, and a free render orbit follows the
