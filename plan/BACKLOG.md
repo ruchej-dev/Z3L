@@ -103,25 +103,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    end numbers with no refusal counted; an unrepresentable bend is still refused naming its
    object; cargo xtask ci is green.
   `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
-- `[ ]` **J38** Chat image attachments and multimodal sending
-  Why: The owner asks for a button to attach an image to a chat message and whether images can
-   be sent to the agent; the chat currently sends text only and the OpenAI wire builds string
-   content, so there is no attachment path.
-  Shape: Add image attachment to the chat input: a paperclip/image icon button (plus
-   drag-drop/paste if the window supports it) opening the existing file picker for
-   PNG/JPEG/WebP, with a thumbnail/chip and remove action before sending; carry attachments
-   through Conversation/Reply into the OpenAI-compatible request as multimodal content parts
-   (image_url data URL) alongside text, and through the ACP/other backend where supported with
-   a clear refusal when the backend/model cannot accept images; enforce file
-   size/count/type/dimension limits with readable errors, read images outside the document
-   (never stored in scene/repo/log), and allow optional 'attach viewport/render snapshot' if
-   cheap; tests for encoding/limits/errors and a scripted backend receiving an image; document
-   vision support/limitations.
-  Done: A user can attach one or more images to a chat message, see them as removable previews,
-   and send them; the model receives them as multimodal content on supported backends and
-   unsupported backends say so plainly; no image bytes leak into the document/logs; tests cover
-   the transport and limits; cargo xtask ci is green.
-  `files: app/src/chat.rs,app/src/file_picker.rs,crates/mcp/src/chat.rs,crates/mcp/src/openai.rs,crates/mcp/src/acp.rs,crates/text/src/messages.rs`
 - `[ ]` **J39** Chat clear-session control and token/usage info panel
   Why: The assistant panel has no visible way to clear the conversation/session and no
    information about tokens, context, model or usage; the owner cannot find a clear-session
@@ -191,6 +172,26 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: app/src/chat.rs,crates/mcp/src/chat.rs,crates/mcp/src/openai.rs,app/src/file_picker.rs,crates/text/src/messages.rs`
 
 ## Done
+
+- `[x]` **J38** Chat image attachments and multimodal sending
+  Why: The owner asks for a button to attach an image to a chat message and whether images can
+   be sent to the agent; the chat currently sends text only and the OpenAI wire builds string
+   content, so there is no attachment path.
+  Shape: Add image attachment to the chat input: a paperclip/image icon button (plus
+   drag-drop/paste if the window supports it) opening the existing file picker for
+   PNG/JPEG/WebP, with a thumbnail/chip and remove action before sending; carry attachments
+   through Conversation/Reply into the OpenAI-compatible request as multimodal content parts
+   (image_url data URL) alongside text, and through the ACP/other backend where supported with
+   a clear refusal when the backend/model cannot accept images; enforce file
+   size/count/type/dimension limits with readable errors, read images outside the document
+   (never stored in scene/repo/log), and allow optional 'attach viewport/render snapshot' if
+   cheap; tests for encoding/limits/errors and a scripted backend receiving an image; document
+   vision support/limitations.
+  Done: A user can attach one or more images to a chat message, see them as removable previews,
+   and send them; the model receives them as multimodal content on supported backends and
+   unsupported backends say so plainly; no image bytes leak into the document/logs; tests cover
+   the transport and limits; cargo xtask ci is green.
+  `files: app/src/chat.rs,app/src/file_picker.rs,crates/mcp/src/chat.rs,crates/mcp/src/openai.rs,crates/mcp/src/acp.rs,crates/text/src/messages.rs` — `2582e2f`
 
 - `[x]` **Y53** Standard built-in HDRI map set in the environment picker
   Why: The owner moved the eight standard equirectangular HDRI maps into assets/hdr and wants
