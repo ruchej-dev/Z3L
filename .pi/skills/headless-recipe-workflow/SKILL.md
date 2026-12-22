@@ -13,14 +13,14 @@ metadata:
 ## Execution contract — read before running a recipe
 
 1. Protect the source: copy it, record the input path, and never use the owner's file as `--out`.
-2. Discover the live command schema with `z3l commands --json`, `z3l command <id> --example` and `z3l guide`. This skill's examples are starting points, not a substitute for the current schema.
+2. Discover the live schema with `z3l commands --json`, `z3l command <id>` and `z3l guide`. Use `--example` only if a curated example exists; no example is not a missing command.
 3. For every physical field, verify its unit from the live schema. Do not infer units from a neighbouring field or convert all values uniformly.
 4. Make one small, coherent JSONL batch. Dry-run it; if any step refuses, change nothing and fix the named step on the copy.
 5. Apply to a new output, capture stdout, stderr and exit code, then validate, diff and inspect a render. Never claim success from file existence alone.
 6. Preserve intermediate files and exact recipe/settings. Ask before destructive cleanup, overwriting, or changing uncertain domain semantics.
 
-`z3l run` reads a scene, dispatches every line as one batch and one undo entry, and writes the
-result once. A failed line writes nothing. Work on a copy, prove every recipe with a dry run and
+`z3l run` reads a scene, dispatches command lines as one batch/undo entry, folds scene-local
+material records into the scene section and writes once. A failed line writes nothing. Work on a copy, prove every recipe with a dry run and
 the geometry check, and never leave the owner's original changed.
 
 ## 1. Copy and inspect before editing
@@ -35,7 +35,7 @@ target/debug/z3l query work/copy-01.z3l parts
 target/debug/z3l scene info work/copy-01.z3l --compact
 ```
 
-Build the binary only if it is missing: `cargo build -p app --bin z3l`.
+Check `target/debug/z3l --version`; build with `cargo build -p app --bin z3l` if missing or stale.
 A scene with **no product opened** accepts commands that name their own targets; a part creation
 needs an open product (`--product <node>`, or a scene with exactly one product opens by itself).
 
@@ -46,12 +46,13 @@ lists panels and objects without a render material; `query render_materials` lis
 ## 2. One recipe per coherent change
 
 A recipe is JSON Lines: `{"command": <id>, "params": {...}}`, one object per line, blank lines
-skipped. Each line is a step; the whole file is one batch, one undo entry and one write.
+skipped. Command steps run as one batch; the resulting scene is written once.
 
 - Name what a line creates with `"as": "<name>"`, and point at it later with `{"$ref": "<name>"}`
   wherever a command wants an id. A reference resolves as the batch runs; the saved scene holds
   ids, never `$ref`.
-- The step keys are `command`, `params` and `as`; any other key is refused.
+- Command steps allow only `command`, optional `params` and `as`. A separate material step has
+  only `material` with a full scene-local library record (U194; `app/src/cli/recipe.rs`), not a workshop write.
 - Keep each recipe small and coherent (materials, geometry, lights, camera) so one recipe can be
   re-used and diffed. Chain stages by writing each recipe's output to a new file:
 
@@ -64,7 +65,7 @@ target/debug/z3l run work/copy-02.z3l --commands work/02-lights.jsonl \
   --out work/copy-03.z3l
 ```
 
-The original `owner.z3l` is never the `--out`; the last recipe's output is the finished copy.
+The original `owner.z3l` is never the `--out`; the last recipe's output is the finished copy. Confirm each output path is new before applying.
 
 ## 3. Check units per command
 
@@ -91,8 +92,8 @@ nominal size, a contour point, an aim target and a lens length are **micrometres
 placed with micrometres lands kilometres away and renders black. `references/command-units.md`
 has the fuller table and a recipe skeleton.
 
-For a concrete shape, `target/debug/z3l command <id> --example` prints a minimal parameter object
-with its unit names and a sentence (`z3l commands --examples` prints every example). `z3l run
+For a concrete shape, `target/debug/z3l command <id>` prints its schema. Use `--example` for a
+curated example when available; `z3l commands --examples` lists the worked examples, not all commands. `z3l run
 --dry-run` echoes each parsed parameter with its unit before each step and refuses a value past the
 scene's 1 km physical bound with a sentence naming both millimetres and micrometres.
 
@@ -178,7 +179,7 @@ note; never rely on a temporary script whose numbering exists only in the shell 
 ## 7. Plan and owner rules
 
 - The plan is written with `cargo xtask task` verbs only (`cargo xtask task step`, `cargo xtask task
-  note`, `cargo xtask task close`); never edit `plan/` by hand. In a declared stream checkout the
+  note`, `cargo xtask task close`); never edit the task/state files by hand (map and other reference files follow AGENTS.md). In a declared stream checkout the
   task id comes before the flags on `task step`/`task note` (the ownership check reads the first
   argument): `cargo xtask task step J31 --now "..." --resume "..."`.
 - Keep `plan/SESSION.<key>.md` true after every meaningful step; a session that dies must not lose

@@ -42,7 +42,7 @@ Reference files live under `.pi/skills/ui-design/references/`. Other skills are 
 
 Special cases:
 
-- Render screen or anything about rendering controls: also read `references/render-screen.md`.
+- Render controls: read the live ownership in `references/surfaces-render.md`; `references/render-screen.md` is the unapproved Y60 proposal, not instructions for current work.
 - Questions of size, distance, attention, memory or colour: `references/human-factors.md`.
 - A drag, mode or armed tool: also `design-operation`.
 - A command that changes the document: also `create-command`.
@@ -56,11 +56,13 @@ lines before using it: intent / input / feedback / recovery / edge case.
 Never design from memory of "how CAD programs look". Find the real code first:
 
 ```sh
-grep -n "<feature word>" .pi/skills/ui-design/references/surfaces.md plan/map.md
+grep -n -i "<feature word>" .pi/skills/ui-design/references/surfaces*.md plan/map.md
 grep -rn "<feature word>" crates/ui/src app/src | head -30
 ```
 
-`surfaces.md` has very long lines. Search it; do not read it whole.
+Start with `references/surfaces.md` (shell and area index). Open only the matching entry in
+`references/surfaces-cards.md`, `references/surfaces-render.md`, `references/surfaces-materials.md`
+or `references/surfaces-tools.md`. The current code wins over an old decision note.
 
 Write down, with file paths: what already does this job, which shared widget you will reuse, and
 the nearest sibling screen whose look you will copy. A type or function you did not find with
@@ -168,6 +170,6 @@ Ask these for each line of CONTROLS. A "no" means change or remove the control.
 
 ## Keep the knowledge current
 
-A change that adds a surface, gesture or shortcut updates `references/surfaces.md` in the same
+A change that adds a surface, gesture or shortcut updates its entry in the appropriate surfaces reference in the same
 change. When a document and the code disagree, the code is right; fix the document.
 Reasons for past decisions are in `docs/decisions/`; record a new one for anything hard to reverse.

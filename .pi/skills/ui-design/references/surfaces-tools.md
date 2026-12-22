@@ -1,0 +1,85 @@
+# Surfaces — gestures, viewport and assistant
+
+Current ownership, not a proposal. Search headings and read only the matching entry.
+Capability placement is owned by `crates/ui/src/inventory.rs` (ADR 0117).
+
+## The ruler (a transient measurement)
+
+**Owner:** `crates/ui/src/measure.rs` (`Measure`, `MeasureStage` ), `crates/ui/src/editor/measure.rs` , `app/src/measure_gizmo.rs`
+
+**Decisions:** ADR 0118 (an atom: no command, no document field, no undo entry), 0051 (the one snap resolver), 0103 (the one probe), 0029 (view state never enters the
+document)
+
+## The niche (the empty space under the pointer)
+
+**Owner:** `crates/ui/src/void.rs` (`Void`, `VoidRefusal` , `pointer_point` ), `crates/ui/src/editor/void.rs` (`Editor::arm_void`, `toggle_void` , `void_measure` ),
+`app/src/void_gizmo.rs` (`VoidGizmo`, `point_at` ), `app/src/status_bar.rs` (`status_void_ui`), `crates/ui/src/editor/fill.rs` (its first consumer)
+
+**Decisions:** ADR 0118 (an atom: no command, no document field, no undo entry), 0103 (the one probe), 0106/0109 (what a niche is), 0029 (view state never enters the
+document); the `V` key and the `furniture.panels.void` cell toggle it, the status bar names the cell, and the fill plans its part from the same value
+
+## Drawing draft and its preview
+
+**Owner:** `crates/ui/src/draw.rs` , `app/src/draw_gizmo.rs` (`paint_phantom`, `phantom_rings` , `paint_cone_phantom` , `cone_phantom_segments` )
+
+**Decisions:** ADR 0048, 0052, 0076, 0077; a sphere draft stands two great-circle meridian rings on the plane while a cone draft stands straight generator lines to an apex
+at the ribbon height (ADR 0139, 0141 amended V7)
+
+## Grips on a contour
+
+**Owner:** `crates/ui/src/contour_grips.rs` , `app/src/contour_gizmo.rs`
+
+**Decisions:** ADR 0075
+
+## Gizmos: move, rotate, extrude arrow, vertex
+
+**Owner:** `app/src/{translate,rotate,extrude,vertex}_gizmo.rs` , `gizmo.rs` , `gizmo_math.rs` (`MoveKind`, `Target::move_kind` , `Target::contact_move` ,
+`Target::contact_rotate` ), `app/src/contact_mate.rs` (`MateCandidate`, `collect_candidates` , `select_candidate` , `cycle_candidate` , `magnetic_snap` ),
+`app/src/contact_gizmo.rs` (`PlaneOverlayStyle`, `styled_plane_overlay` , `ContactGizmo::overlay_specs` )
+
+**Decisions:** ADR 0024, 0026, 0027, 0088, 0385; the translate arrows serve both moves — the free one keeps the pointer's distance, the furniture one offers only the axes
+the document allows (ADR 0147); a single contact-bound item slides in its host face plane, previews another opposing host face under the pointer and drops
+there as one `node.contact.place` , while a free-move lift is refused with the `OffPlane` sentence (H5, ADR 0369); Move/Rotate's `Consider contact planes`
+switch gates scored candidate pairs with 28 % hysteresis, Tab/Shift+Tab and marker cycling, depth-tested active/source/other-candidate outlines and a status
+sentence naming the chosen body and plane; a free body magnetically snaps to a nearby opposing target plane within the 15° cone, highlights both planes and
+names the target (U217, ADR 0385)
+
+## Scene icons (camera, light) and picking
+
+**Owner:** `app/src/scene_gizmo.rs` , `mesh_pick.rs`
+
+**Decisions:** ADR 0036 (cameras and lights are scene objects), 0018 (picking ray-casts)
+
+## Rubber-band selection
+
+**Owner:** `crates/scene/src/band.rs` (`NdcRect`, `BandCoverage` , `SceneFrame::band_hits` ), `crates/ui/src/editor/selection.rs` (`SelectionBand`, `BandRule` ,
+`BandView` , `Editor::select_band` ), `app/src/document.rs` (`update_band`), `app/src/mesh_pick.rs` (`pick_surface`), `crates/ui/src/theme.rs`
+(`selection_band`)
+
+**Decisions:** ADR 0137 (a drag right or down encloses and draws solid, left or up touches and draws dashed; an object is taken whole; the band starts only where no shape
+is, a product envelope aside), 0022 (a closed container is one object), 0123 (work-area paint under the chrome)
+
+## Viewport display styles, shadows, edges, strengths
+
+**Owner:** `crates/ui/src/display.rs` (`shading_*`, `display_strength` , `contact_shadows` , `floor_opacity` ), `crates/scene/src/lib.rs` (`ShadingStyle`,
+`ContactShadows` , `Grid::ink_strength` , `SceneFrame::edge_strength` , `SceneFrame::floor_opacity` ), `crates/render/src/lib.rs` (`ViewSpec::shadows`,
+`shadow_uniform` , `sanitize_opacity` ), `crates/render/src/geometry.rs` (`grid_vertices`, `edge_ink` ), `crates/render/src/pipelines.rs`
+(`create_line_pipeline`, `floor_depth_state` , `floor_target` ), `app/src/view_layout.rs` (`Leaf::style`, `Leaf::shadows` ), `app/src/document.rs`
+(`Display`)
+
+**Decisions:** ADR 0059, 0070, 0071, 0087, 0142, 0144; the style and the shadow switch are the view's, the three display strengths (grid, outlines, shadow) and the floor's
+opacity are workspace values read at draw time and edited in Settings › View under one *Reset display*, while the shadow's per-view switch is the ribbon's
+cell (U63, U64, U107, U108, U109, U110, X64); the outline ink is black on both variants, and the plate is blended after the opaque bodies with no depth
+write, so it tints a part under the floor and keeps its shadow
+
+## Assistant panel (`Ctrl+J`)
+
+**Owner:** `app/src/chat.rs` (`Chat`, `ChatAction` , the progress line: elapsed, requests, `Turn::current` ), `crates/mcp/src/chat.rs` (`Turn`, `ChatBackend` ,
+`Scripted` , `Reply::saying_so_far` ), `crates/mcp/src/openai.rs` (`read_stream`), `app/src/main.rs` (`serve_chat`, `assistant` , `plan_mode` )
+
+**Decisions:** ADR 0186 (the panel is the shell's, the port is `mcp` 's), 0187 (one message is one undo entry, the turn runs at a frame boundary, the stop is between
+calls), 0189 (the model is an OpenAI-compatible endpoint and the key is never in the settings file), 0235 (the endpoint names its own models and the Go
+tier's session header stays the program's), 0190 (plan and build are the person's switch, held by the session), 0230 (an answer may arrive in pieces and the
+stop is the protocol's cancel); a `Window` like Settings and Home, one mode switch beside the sentence it stands for, one field with Send or Stop, a
+progress line carrying the seconds, the request count and the step the turn last dispatched while it works, and the turn's note line saying *plan* or *one
+undo entry*

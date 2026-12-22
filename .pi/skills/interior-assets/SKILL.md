@@ -71,8 +71,8 @@ z3l assets list --folder seating
 ## 2. Instantiate the asset
 
 Inserting an interior asset is the same `catalogue.insert` command as a catalogue record: the
-asset's id goes in `item`, its class and contact plane are written to the instance when the caller
-does not pass them, and the part's recorded bounds become the placeholder box. The insertion arm
+asset's id goes in `item`, its class is taken from the record and its contact plane set is used
+when the caller does not pass `contact_planes`, and the part's recorded bounds become the placeholder box. The insertion arm
 and the tool card offer both catalogue records and interior assets; the asset section in the scene
 tree has an **Insert** button that arms the tool with one asset.
 
@@ -80,10 +80,12 @@ The resolver reads the asset's `PartRef` from the library snapshot and opens the
 `PartSource` port. A scene with four instances of one asset resolves one part document shared by
 all four; editing the asset's part file changes all four at the next library reload.
 
-```sh
-# in a recipe line
-{"command":"catalogue.insert","params":{"parent":1,"item":"4043309056-1","placement":{...}}}
+```jsonl
+{"command":"catalogue.insert","params":{"parent":1,"item":"4043309056-1","placement":{"translation":[0,0,0],"rotation":[0,0,0,1]}}}
 ```
+
+Illustration only: discover the actual asset id, parent and placement. If contact placement is
+intended, read `.pi/skills/interior-placement/SKILL.md` before using free placement.
 
 ## 3. Promote or link the asset to a nomenclature item
 

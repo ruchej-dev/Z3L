@@ -54,13 +54,13 @@ each shape.
    the layout and deletes the old loader (ADR 0096); never keep a migration before `1.0`.
 2. **Project mutation.** Add the mutation in `crates/model/src/project/` (for example
    `panel_cmds.rs` or `plinth_cmds.rs`): validate the whole candidate record against the document,
-   then write once and return the new revision. One command is one undo entry and one revision.
+   then write once and return the new revision. Session dispatch owns the one undo entry.
 3. **Param and kernel.** `crates/param/src/` compiles the record into a mesh or a kernel plan; keep
    one definition for viewport, mesh cache and export. Reuse the shared primitives — an extrusion,
    the sweep `kernel::sweep_mesh`, a boolean — rather than writing a second guide or tessellator
    (`crates/kernel/src/lib.rs` is the port; only `crates/kernel-truck/src/lib.rs` sees `truck`). Prove
-   the shape with a real `TruckKernel` and a measured volume/box in a narrow `param` test before
-   wiring callers; kernel refusals are typed, never a panic or silent empty body. For a deformed body
+   the actual evaluator in a narrow `param` test before wiring callers: measured box/volume with a
+   real `TruckKernel` for kernel-backed bodies; analytic sweep/deform tests for those paths; kernel refusals are typed, never a panic or silent empty body. For a deformed body
    (bent panel), clip stations before mapping and cap station counts (`crates/param/src/bend.rs`).
 4. **Mesh cache.** Add the payload and every shape-changing field to the cache key in
    `crates/mesh/src/lib.rs`: `PanelInputs::capture` for panel records (bend is already there),
@@ -86,7 +86,7 @@ each shape.
    `crates/engine/src/inspect.rs` for query/diagnostic coverage, `crates/export/src/rows.rs` for the
    order-package row, and `crates/import/src/` when a K3 or Basis file carries the shape. Write the
    domain section (e.g. `docs/domain/panels.md` §6.2), the ADR in `docs/decisions/README.md` when the
-   decision is not reversible, the `plan/map.md` row, and a `CHANGELOG.md` line if a person sees it.
+   decision is not reversible, the `plan/map.md` row, and a CHANGELOG line if a person sees it. Run `cargo xtask kb --write` after registry/map/ADR additions.
 
 ## 3. K3-Mebel prior art (behaviour only)
 
@@ -106,7 +106,7 @@ cite the page in the task note; never copy wording, artwork or data:
 ## 4. Tests and gate
 
 - **Model**: serde round-trip and wire refusal for every invalid field, unit limits, class row.
-- **Param/kernel**: a real kernel build with measured box/volume, a changed field changing the
+- **Param/kernel**: the actual evaluator (real kernel when used) with measured box/volume, a changed field changing the
   measure, an end cut/deform touching every vertex, and an invalid shape refused before allocation.
 - **Mesh cache**: changing the new field rebuilds that node only; unchanged inputs reuse it.
 - **Engine**: success changes only intended data; one revision and one undo entry; undo/redo

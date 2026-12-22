@@ -36,22 +36,25 @@ class prefixes. Existing rules that matter:
 - a pendant `85.01` hangs from the ceiling or a permitted `10.11`/`10.01` underside;
 - a sink `60.01` accepts only a worktop `20.01` host;
 - a handle `50.04` clings to a facade face under `10.2`;
-- a free or unclassified node has no contact rule and stays free.
+- an unclassified node has no class restriction; a node without a plane stays free, but an explicit mate can attach an unclassified plane pair.
 
-A class refusal is named: the wrong surface, the wrong host class or a non-opposing normal is a
-refusal before any document write.
+A classified insertion uses its allowed surfaces and hosts; explicit mate uses the registered class-pair check below.
 
 ## 2. The ContactPlane record
 
-A node (or a part document's root) carries the optional `contact.plane` system property, validated as
-a `ContactPlane`:
+A node (or a part document's root) carries optional `contact.planes` (a validated
+`ContactPlanes` set). Each `ContactPlane` has:
 
 | Field | Meaning |
 |---|---|
+| `id` | stable plane id on this node |
 | `origin` | local contact point in the node frame, whole micrometres (`Length`) |
 | `normal` | local outward unit normal pointing from the asset into the host |
+| `u` | local unit tangent; v = normal × u |
+| `primary` | optional primary flag |
 | `support` | optional 2D support outline in the local contact plane (`Length` pairs) |
 | `cutline` | optional closed `Path` cutline contour in the local contact plane |
+
 Write one plane with `node.contact_plane.add` (`{"node": id, "plane": { "id", "origin", "normal", "u", ... }}`),
 replace it with `node.contact_plane.set`, remove it with `node.contact_plane.remove`, flag it with
 `node.contact_plane.primary`, and clear the whole set with `node.contact_plane.clear`; removing or
@@ -68,34 +71,28 @@ the plane so a catalogue asset brings its contact geometry with it.
 
 ## 3. Pick the host and attach
 
-A host face is valid only when its outward normal opposes the asset's contact normal within 15°
-(`MAX_CONTACT_TILT_MILLIDEGREES`), the host class passes the class `host` rule, and the host is not
-the asset or inside it. The placement is then derived:
-- the asset's contact normal is aligned to the opposite of the host face normal by the shortest turn,
-  so its yaw around the normal is kept;
-- the contact point lands at the host face point, with the asset origin offset by its local plane
-  origin;
-- the host binding stores the host node id, the host-local face normal, the signed face offset from
-  the host origin, the 2D local coordinates `u`/`v` on the face and the item rotation in the host's
-  frame.
-The one attach command is `node.contact.place`:
+For explicit mating, both bodies must hold the named planes. Read the properties in `z3l query <scene.z3l> node --id <node> --full` or the inspector; never infer a plane id from a face index. `Project::contact_attachment` in
+`crates/model/src/project/contact_cmds.rs` rejects missing planes, self/subtree hosts and forbidden
+registered class pairs (unclassified items/hosts bypass that class-pair check). An explicit mate
+aligns the normals anti-parallel even when originally not opposing; `mate_planes` applies shortest
+rotation (same-direction normals use the source tangent) then the requested spin. The 15° tolerance
+belongs to candidate snapping and the bound-move guard, not a universal explicit-mate refusal.
+Use the stored source/target tangent frames, not a manually chosen world point.
 
 ```json
 {"command":"node.contact.place","params":{
-  "node": 12, "host": 7,
-  "point": [100000, 200000, 2400000],
-  "normal": [0, 0, -1]
+  "node":12,"plane":1,"host":7,"target_plane":2,"slide":[0,0],"spin":0
 }}
 ```
 
-`point` is a world point in micrometres and `normal` is the host face's outward unit direction.
-The command computes the same attachment a preview reads (`contact_place_attachment`), then writes
-the placement and the `contact.host` property in one revision and one undo entry. A non-opposing
-face or a forbidden host is refused by name and writes nothing. The ribbon's *Move to…* cell and the
-panel's *Move to…* button arm the target-face pick: an opposing allowed face under the pointer
-previews the face and the item's ghost, the status bar names the step (`Click to mate, Tab changes
-plane, Esc cancels`), Tab cycles planes on the same host face, and the click writes the same command
-in one undo entry.
+Example ids are illustrative. In `NodeContactPlace` (`crates/engine/src/node_cmds.rs`), all four
+ids are required; slide (micrometres along target u/v) and spin (millidegrees) default to zero.
+Old `point` and `normal` fields are not accepted. The placement and `contact.host`
+(`ContactHost`: host, source_plane, target_plane, face, offset, u, v, rotation) are persisted in
+one revision and one undo entry. The preview uses `contact_place_attachment`; dispatch through
+the command and validate any derived cutout too. A missing plane, wrong class or invalid cutout
+refuses without writing. *Move to…* picks a target; *Mate by contact* explicitly picks both planes.
+Tab cycles valid candidates and Escape cancels the draft.
 
 ## 4. Move and insertion gestures
 
@@ -140,8 +137,8 @@ in one undo entry.
 ## 4.1 A cutline derives a cutout on the host panel
 
 A `ContactPlane` may carry a closed `cutline` `Path` in its 2D contact-plane coordinates: `origin` is
-the plane's origin, the axes come from `face_basis(normal)` (the same deterministic tangent basis the
-host binding uses). While the item is mounted on a panel's large face (a worktop for a sink), the
+the plane's origin, use the stored plane tangent frame for the cutline; the host binding stores its face-local
+coordinates using `face_basis(normal)`. Verify the conversion in contact_cutline. While the item is mounted on a panel's large face (a worktop for a sink), the
 cutline becomes an ordinary through cutout on that panel and the item stores a `contact.cutout`
 (`DerivedCutout { host, machining }`) link. The cutout recomputes when the item slides or turns on the
 face, moves to the new host on `node.contact.place`, and disappears on `node.contact.detach` or when
@@ -165,9 +162,9 @@ placement changes, so undo restores both the host and the carried item in one st
 
 ## 6. Refusal and edge cases
 
-- A face whose normal points across or along the item normal (outside the 15° opposing cone) is
-  refused; do not rotate the asset to fit an arbitrary face.
-- A host class outside the item's `host` list is refused even when the normal opposes.
+- Automatic candidates/bound moves use the opposition tolerance; explicit plane-to-plane mate may
+  rotate to exact opposition. Do not substitute free translation or relax the guard.
+- A forbidden registered host class is refused even when the normal opposes; see §3 for unclassified cases.
 - A host that is the item itself or inside the item's subtree is refused.
 - A bound item cannot be lifted through free space, moved through the host plane, or left off its
   face; detach first with `node.contact.detach` if free placement is intended.

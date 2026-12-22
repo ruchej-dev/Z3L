@@ -39,7 +39,7 @@ untouched until the answer arrives (AGENTS.md §8).
 ## 2. The pipeline, in layer order
 
 1. **Model record and validation** — `crates/model/src/panel_features.rs` (types such as
-   `EdgeProfile`, `ProfileTarget`, `EdgeRef`, radii/shift/offset/length/finish) and
+   `EdgeProfile`, `ProfileTarget`, radii/shift/offset/length/finish; `EdgeRef` in `crates/model/src/panel/machining.rs`) and
    `crates/model/src/panel/mod.rs` (`validate_profiles` / `validate_bevels`, conflicts with banding
    or bevels, target existence, spans, counts). Read the current constants (`MAX_PANEL_PROFILES`,
    radius limits) instead of trusting a remembered number; add typed errors per refusal.
@@ -47,7 +47,7 @@ untouched until the answer arrives (AGENTS.md §8).
 2. **Project mutation** — `crates/model/src/project/panel_cmds.rs` holds the document mutation
    that returns the new revision; the record-level rules stay in the model.
 3. **Param cutter plan** — `crates/param/src/machining.rs` compiles each operation into
-   `OpEffect`s; `crates/param/src/solid.rs` builds `PlanStep::Difference`/`Add`; `crates/param/src/lib.rs`
+   `OpEffect`s; `crates/param/src/solid.rs` builds `PlanStep::new(BooleanOp, tool)` (Difference/Union); `crates/param/src/lib.rs`
    owns the panel body (profile mesh builders, booleans, cutout tools). The panel cache's hole
    inputs and profile inputs must include every new field.
 4. **Mesh cache inputs** — `crates/mesh/src/lib.rs`: the panel cache key must compare the new
@@ -63,15 +63,15 @@ untouched until the answer arrives (AGENTS.md §8).
    before editing, and run the pre-flight and post-flight audit in
    `.pi/skills/ui-design/references/audit.md` around the card change.
 7. **Wire, export, import, docs, tests** — scene wire and validation in model/project, the order
-   package table when the field is a cut-list fact, the K3 operation parser when an import carries
+   package table when the field is a cut-list fact (see `.pi/skills/workshop-output/SKILL.md`), the K3 operation parser when an import carries
    it, `docs/domain/panels.md`, an ADR in `docs/decisions/README.md` when the decision is not
    reversible, `plan/map.md`, `CHANGELOG.md`.
 
 ## 3. The kernel envelope: measure before promising
 
 The geometry kernel is `truck` behind `crates/kernel/src/lib.rs` and `crates/kernel-truck/src/lib.rs`.
-A shape the kernel refuses can pass model validation and `run --dry-run`, then disappear at render
-time or fail the frame; every new cutter must be proved with a **real** `TruckKernel` body and a
+A shape the kernel refuses can pass model validation but must fail the geometry check in the default
+`run --dry-run` (do not use `--no-check` to force it); every new cutter must be proved with a **real** `TruckKernel` body and a
 measured volume (`kernel.measure(...).volume`) in a narrow test before the pipeline is wired.
 
 Measured in N38 (`plan/notes/N38.md`; re-measure on the current build because later tasks changed

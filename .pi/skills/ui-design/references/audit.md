@@ -73,7 +73,7 @@ moving pointer.
 
 ### E. Checklist and record
 Answer `checklist.md`. If a defect slipped past an earlier audit, add the missing check to this
-skill in the same change. Update `surfaces.md` if a surface, gesture or key changed. An accepted
+skill in the same change. Update the matching entry in the surfaces reference group if a surface, gesture or key changed. An accepted
 failure goes to `plan/debt.md`.
 
 ## Verdict

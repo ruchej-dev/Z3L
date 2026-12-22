@@ -34,7 +34,7 @@ screenshot name). One FAIL blocks the change unless accepted in `plan/debt.md`.
 
 ## F. Scope
 20. New default, mode, gesture or duplicate path is approved and recorded (ADR).
-21. `surfaces.md` updated.
+21. Matching entry in the surfaces reference group updated.
 
 ## G. Placement
 22. One row in `inventory.rs`; places are true; context, key and icon bound once.

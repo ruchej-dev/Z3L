@@ -15,7 +15,7 @@ Every user-visible change to the document is a command (AGENTS.md §4.1). This s
 ## What counts as a command
 
 - A command changes the **document**: panels, assemblies, machining, hardware, materials, dimensions.
-- Camera, selection highlight, open panels, tool mode and other view state are **not** commands. They live in the session or the shell.
+- Selection, viewport cameras, open panels and tool mode are view state. Authored document cameras and lights **are** document entities and have commands.
 - If the command needs a document field that does not exist yet, stop: the schema is designed in M1 (`PROJECT.md` › Open model questions). Propose the field and get approval before writing code (AGENTS.md §4.9).
 - Pure helper functions (mesh building, dimension resolution) are not commands either; commands call them.
 
@@ -32,8 +32,8 @@ Every user-visible change to the document is a command (AGENTS.md §4.1). This s
 
 Write down:
 
-- **id** — `<area>.<verb>`, lowercase, stable forever: `panel.create`, `panel.resize`, `dimension.set`, `hardware.place`. Never reuse an id for a different meaning; rename by adding a new id and retiring the old one.
-- **label** — one user-facing sentence in English, shown in menus and undo history.
+- **id** — `<area>.<verb>`, lowercase, stable: `panel.create`, `panel.resize`, `camera.aim.set`, `catalogue.insert`. Never reuse an id for a different meaning; rename by adding a new id and retiring the old one.
+- **label** — a typed `text::Message` with English/Russian entries in the text crate, reused in UI and undo history.
 - **params** — a typed struct, serializable, with every field documented.
 - **result** — what the caller gets back (created id, affected panels, nothing).
 - **undo semantics** — what the inverse operation is.
@@ -43,7 +43,7 @@ Write down:
 - One area per file: `crates/engine/src/<area>_cmds.rs`, next to the existing `node_cmds.rs` and
   `panel_cmds.rs`.
 - In that module, export the id and label as `pub const <AREA>_<VERB>_ID` / `_LABEL`, the typed
-  params struct, and a `pub(crate) const <AREA>_<VERB>: CommandSpec`. Re-export the params from
+  params struct (derive `Serialize`, `Deserialize`, `JsonSchema`), and a `pub(crate) const <AREA>_<VERB>: CommandSpec`. Re-export the params from
   `crates/engine/src/lib.rs` when the shell needs to build them.
 - Register the spec in `static COMMANDS` in `crates/engine/src/commands.rs`; that registration is a
   small, surgical edit — re-read the shared file before touching it, and bump the registry count in
@@ -52,7 +52,7 @@ Write down:
 
 ### 3. Define the parameters
 
-- Physical sizes are `units::Length` (integer micrometres). Never `f32`/`f64` millimetres, never unit-less numbers (AGENTS.md §4.3).
+- Physical sizes use `units::Length` (integer micrometres); angles use `Degrees` (millidegrees). Preserve the existing `Placement` boundary: translation is float millimetres, rotation a unit quaternion. Read each schema field; never convert all numbers uniformly.
 - Use enums and newtypes instead of string magic and booleans with unclear meaning.
 - Optional fields get `#[serde(default)]` so saved macros, tests and older callers keep working.
 - Validate ranges (positive thickness, non-empty name, panel within sane limits) and cap anything that sizes an allocation. A 10 km panel or 4 billion facets is an `Err`, not an OOM (AGENTS.md §4.4).
@@ -66,8 +66,7 @@ Write down:
 
 ### 5. Mutate through the session, once
 
-- The command performs one logical change: mutate the document, bump `Revision` exactly once, mark the session dirty.
-- Capture the data needed for the inverse **before** mutating and push exactly one undo entry per command. Undo must restore the previous state bit-for-bit, including ids.
+- The model/project mutation validates and bumps `Revision` once. Dispatch through `Session` (see `crates/engine/src/session.rs`), which owns dirty state and history; do not make a second undo stack or manual revision bump. Test one undo entry and exact restoration including ids.
 - Do not touch derived caches (meshes, parts lists, picking structures) by hand: they are keyed by `Revision` (AGENTS.md §4.2).
 - No command mutates the document from a background thread; all edits go through the session.
 
@@ -93,7 +92,7 @@ Tests must not need a GPU or a window. Use `testkit` fixtures rather than hand-b
 ### 8. Update the documentation
 
 - `PROJECT.md` — if the command changes the product surface or the crate map.
-- Command reference — when a command reference document exists, add a row: id, label, params, since-version.
+- Update the relevant map/domain/guide entries and run `cargo xtask kb --write` for the registry change. Check `cargo xtask kb --check`. Add CHANGELOG only for user-visible changes.
 - `AGENTS.md` — only if the command introduces a new rule, not for every command.
 
 ### 9. Run the final gate
@@ -102,9 +101,7 @@ Tests must not need a GPU or a window. Use `testkit` fixtures rather than hand-b
 cargo xtask ci
 ```
 
-It runs `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
-`cargo test --workspace` and `cargo xtask layers` in that order. Use `cargo fmt --all` to fix
-formatting; the gate only checks it. `cargo xtask layers` must stay green: the engine may not gain
+The current sequence lives in `xtask/src/main.rs` (`CI_STEPS`, `run_ci`); see `.pi/skills/test-strategy/SKILL.md`. Run the narrow crate gate before propagating a signature, then the full gate once at the end. Use `cargo fmt --all` to fix formatting. `cargo xtask layers` must stay green: the engine may not gain
 `wgpu`/`egui` dependencies.
 
 ## Checklist
@@ -128,9 +125,9 @@ formatting; the gate only checks it. `cargo xtask layers` must stay green: the e
 - Reusing an id for new behaviour, or silently changing an existing command's params.
 - Adding a dependency to the engine to do something the standard library or `param`/`mesh` already do.
 
-## Project status
+## Registry, not milestone
 
-The workspace is at M5: the command registry exists with 23 commands, `Session` owns undo/redo and
-the UI dispatches by id. `crates/engine/src/commands.rs` and `node_cmds.rs` are the reference
-implementations. If the real API ends up different from this description, update this skill and
-`AGENTS.md` in the same change — the skill must describe the code that exists, not an aspiration.
+Use `z3l commands --json`, `crates/engine/src/commands.rs` (`COMMANDS`, `CommandRegistry::specs`)
+and the relevant row of `plan/map.md` to discover current commands. The registry length changes;
+do not infer the available operations from a milestone or a hard-coded count in prose.
+Use `crates/engine/src/node_cmds.rs` and `crates/engine/src/panel_cmds/panel.rs` as neighbouring implementations.

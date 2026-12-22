@@ -109,13 +109,14 @@ target/debug/z3l render work/kitchen-02.z3l --out work/v1.png \
 ```
 
 Change one variable per variant (camera eye, sun or fill power, studio, exposure) and keep the
-settings in the file name or a sibling note. Tile the variants into a contact sheet offline; see
+settings in the file name or a sibling note. Use the native contact sheet from render-batch; see
 `references/contact-sheets.md`. Once the composition and balance are right, re-render the chosen
 look at high samples (256–1024) to judge denoise, true grain and specular noise; use
 `--no-denoise` to inspect the raw samples when a board's texture looks smeared.
 
-The render flags are the iteration surface until a batch/crop command exists (`U192`): `--size`,
-`--samples`, `--exposure`, `--studio`, `--camera scene|fit`, `--no-denoise`, `--only`, `--hide`.
+The current CLI supports `render-batch` with `--sweep` or `--manifest`, and `render` supports
+`--crop x,y,w,h` or `--region <node>` (not both). See `references/contact-sheets.md`. Use a full
+frame for the final verdict.
 `--only` frames one node's own bounds and is a diagnostic view, not a verification of the whole
 scene.
 

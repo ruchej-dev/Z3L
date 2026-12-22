@@ -1,0 +1,145 @@
+# Surfaces — tree, cards and catalogue
+
+Current ownership, not a proposal. Search headings and read only the matching entry.
+Capability placement is owned by `crates/ui/src/inventory.rs` (ADR 0117).
+
+## Scene tree and its cards
+
+**Owner:** `crates/ui/src/scene_tree.rs` , `inspector_header.rs` , `name_field.rs` , `panel_card.rs` , `object_card.rs` (`AliasKind`, `figure_fields` , `height_field`
+), `container_card.rs` , `contact_card.rs` (`ContactCard`, `ContactAction` , shared `Contact planes` panel on every body and container), `placement_card.rs`
+, `pivot_card.rs` , `properties_card.rs` , `camera_card.rs` , `light_card.rs` , `machining/` , `section.rs` , `form.rs` ; the camera card also edits the
+camera's pixel frame size through `camera.size.set` (U167, ADR 0304), keeps the render-camera toggle and offers *Look from this camera* / *Free view* and
+*Pin view* for the active leaf without a document revision (U184, ADR 0313); U232 makes the *Camera presets* an ordinary dropdown row (closed face reads the
+matching preset or *Custom*, popup holds the search field, bounded rows from `model::CAMERA_PRESETS` and a no-match sentence; a click applies projection,
+lens and frame in one undo entry), adds the selected-camera aim-target ring beside the centre focus cube (`app/src/focus_gizmo.rs`: drag catches a surface
+under the pointer, live `Focus <mm>` label, one edit scope) and gives the selected camera its selection halo while its wireframe stays drawn in every view
+except looking through itself; U227 adds the Lens focus row's *Auto-focus* and *Pick focus* buttons (pick shows its armed hint and a viewport crosshair) and
+the camera-view focus overlay (reticle, aim-target cube, visual eye ray and readable `Focus <mm>` label, absent in free view); U235 makes the cube the aim
+target — dragging it pans/tilts the look-through camera around its eye through `camera.aim.set` and catches focus on the nearest surface along the new aim
+ray through `camera.lens.set` in one edit scope — while the selected-camera ring keeps the U232 pointer focus pick without rotating, and a focus handle
+press wins over an armed navigation gesture so the authored camera view and selected figure/halo stay after release; U236 draws the same aim-target cube,
+eye ray and live focus label for the selected (else active) camera in a free/ordinary view, dragging that cube turns the camera and catches focus in one
+undo scope with Escape rollback, while the camera look-through view keeps its single U235 overlay/ring (no free-view duplicate) (`FocusTarget` in
+`app/src/focus_gizmo.rs` , `Document::focus_target` )
+
+**Decisions:** ADR 0034, 0035 (typed properties, furniture types), 0092 (a field is a number with its unit outside), 0115 (the row's menu is the shared list), 0116 (the
+object card is one reading order: head, the kind's fields, one action row, the live mode's detail); a product row opens the working product by a click, and
+the open one reads strong; the tree's search field and filters narrow the rows by a name substring, structural kind, geometry kind, missing render material
+and hidden state, with the count of matches out of all nodes and no revision (U182); Find in tree — in the node menu, the tree search header and on Ctrl+F —
+clears the filter, opens the ancestors and scrolls the selected row into the tree, and shows the panel if it was hidden or folded (U187); the inspector's
+shared first row names the selected node's kind glyph and kind word, its imported source name and its readable identity (a panel's thickness and material, a
+group's children), and a group's Enter group action opens its contents as view state (U186); the panel card groups its work into categories switched by the
+inspector's vertical icon strip (dimensions, placement, material, shape, banding, machining, fasteners, properties, diagnostics only when the board reports
+an issue); a bent panel carries the Bend operation section in Dimensions (Flat / Bent wall / Wall arc and that form's K3 fields — L1, L2, A, R, W,
+Symmetric, Concave, bend axis X/Y, or Chord C, Sagitta H, Width W, Shift T, Concave, axis — through shared live `Scrub` fields dispatching `panel.bend.set`
+/`panel.bend.clear` in one edit scope, with the developed size read-only while bent) and keeps every panel family (U220, U223, ADR 0390); a flat panel card
+has no make-bent conversion (the standalone `furniture.panels.bent` tool creates bent panels with furnType `10.16` ), Shape secondary sections (end trims,
+profiles, bevels, bows), Material's Picture placement and Machining's Cut-by-contour tool sit folded closed at the bottom of their families, and a contour
+panel omits end trims and bows; the Furniture Panels `furniture.panels.bent` cell (icon `scene/bent` ) arms the by-points *By ends* method — four snapped
+points (start, height, opposite end, bulge) dispatch one `panel.create` with a fitted chord-arc bend in one undo entry (U220, ADR 0390), a parametric
+treatment is a button that opens the shared operation card (U146, ADR 0292), a fastener line is one row whose name or the section header's `+` opens the
+fastener parameter card, and the selected material row opens the catalogue browser (U141, U147); the placement card is the transform form alone; Array is a
+standalone Model-tab tool (`model.arrays.array`, `crates/ui/src/editor/array.rs` , `app/src/document.rs` `array_view` ) whose tool card and inspector mirror
+carry Counts X/Y/Z, Spacing X/Y/Z, Copies/Linked and *Create array*/*Bake array* with one undo entry per edit (N48, U222, ADR 0381); the shared Contact
+planes section is drawn through the common card shell for every body and container, lists the planes with `Plane N` labels, offers *Add from face*, *Set
+primary*, *Remove plane*, *Move to…*, the bound *Target plane* with *Detach* and the view-state `Highlight contact plane` switch, while the ribbon's
+`furniture.contact` group drives the same commands and selected plane (U214, U216, ADR 0378, ADR 0384)
+
+## Product-frame card (three sides + type)
+
+**Owner:** `crates/ui/src/product_card.rs` , `class_picker.rs` (`product_rows`, `ProductFamily` , `ProductType` ), `app/src/main.rs` (`product_frame_card`),
+`app/src/ui_shots.rs` (`the_product_card_is_painted_offscreen`)
+
+**Decisions:** ADR 0097, 0098, 0100 — the ribbon's *Product frame* cell opens it; three whole-millimetre sides on one label column (a grid, the unit outside the shared
+field) and the registry's product classes as a foldable family/type tree behind one search field, the chosen branch open; the draft becomes `product.create`
+and the new frame is opened as a session operation; the cell's second method, *Frame by drawing*, arms the box tool with the envelope as its owner (ADR
+0101)
+
+## Tool card (the armed tool's parameters at the pointer, and the same rows in the inspector — not for a hand carrying a piece, ADR 0278)
+
+**Owner:** `crates/ui/src/tool_card.rs` (`ToolView`, `ToolView::lettered` , `ToolRow` , `show` , `section` ), `crates/ui/src/distance.rs` (`Distances::rows`, the gaps'
+first instance), `crates/ui/src/scrub.rs` , `crates/ui/src/editor/cards.rs` (`Editor::show_card`), `app/src/document.rs` (`show_tool_card`, `height_view` ,
+`tool_view` , `apply_tool_outcome` , `advance_or_finish_extrude` , `card_anchor` , `tool_card_rect` ), `app/src/extrude_gizmo.rs` (`ExtrudeGizmo`,
+`ConeStep` ), `app/src/side_panels.rs` (`Chrome::tool`)
+
+**Decisions:** ADR 0119 (one card near the pointer, the inspector mirrors the same draft, ✓/✕ only for a tool with one commit, the card is chrome and stays put while the
+pointer is on it), 0092 (the shared field and its unit outside), 0093 (the preview it drives), 0278 (a carried piece's gaps are mirrored nowhere and the
+placement card follows the hand); a cone pull shows one lettered plate per step — `H` then `R` — in place (ADR 0141 amended V7)
+
+## The catalogue window (a second window, `z3l catalogue`)
+
+**Owner:** `crates/ui/src/catalogue.rs` (`CatalogueEditor`: the tabs, the navigator, the table, the card, the filter bar), `app/src/catalogue_app.rs` (`run`,
+`CatalogueWindow` , `Queries` : the worker that answers a query off the frame path)
+
+**Decisions:** ADR 0257 (tabs name surfaces, never kinds; the navigator is the folder tree with a count on every branch, *Unfiled* and the by-folder/by-kind switch; the
+table is virtualized and its header orders by one column; the filter bar carries the text, the kind, the retired switch and the count; the tab, the open
+branches, the sort, the filter and the selection are the window's view state), 0158 (its own screen, no document, one record per save), 0255 (a kind
+composes sets, a record is filed in a folder), 0117 (a capability is a row, never a second list); the query is a value the shell runs on a worker, so a
+keystroke costs the worker and a frame costs its rows
+
+## Material picker (catalogue material browser over the scene)
+
+**Owner:** `crates/ui/src/material_picker.rs` (`MaterialPicker`, `families` , `visible_boards` , `show_preview` ), `crates/ui/src/panel_card.rs`
+(`PanelCard::show_material_picker`, `Action::OpenMaterialPicker` ), `crates/ui/src/editor/cards.rs` (`Editor::show_material_picker`), `app/src/document.rs`
+(`Document::show_material_picker`), `app/src/side_panels.rs` (`Chrome::picker`), `app/src/main.rs` (`show_material_picker`), `xtask/src/ui_rules.rs`
+(`HOST_OWNERS`)
+
+**Decisions:** ADR 0297 (a panel material is chosen in a browser window, not a combo box): an `Area` on `Order::Middle` over the scene with the catalogue's sheet families
+on the left, a search field and the directory's boards in the middle, and a preview on the right; the panel row is a button naming its record, a pick writes
+one `panel.material.set` , Escape closes without a write, and the window is chrome (U141)
+
+## Numeric field (scrub)
+
+**Owner:** `crates/ui/src/scrub.rs` , `ui_scale.rs`
+
+**Decisions:** ADR 0092
+
+## Operation card (the parameter card an inspector button opens)
+
+**Owner:** `crates/ui/src/operation_card.rs` (`OperationCard`, `Outcome` , `show` ), `crates/ui/src/panel_card.rs` (`show_corner_card`, `show_fasten_card` ),
+`app/src/document.rs` (`show_operation_card`, `operation_card_rect` , `operation_card_is_open` ), `crates/ui/src/editor/cards.rs` (`show_operation_card`)
+
+**Decisions:** ADR 0292 (one host draws the title, the close, Apply/Cancel and Escape; the operation's own module draws the rows), 0080 (an `Area` on `Order::Middle` over
+the scene, its rectangle in `Chrome::covers` ), 0119 (the draft is view state), 0092 (the shared numeric field with the unit outside); the host answers
+Enter when no field owns the keyboard and one primary confirm; the card never writes a document itself
+
+## Drilling card (a selected drilling segment)
+
+**Owner:** `crates/ui/src/drilling_card.rs` (`DrillingCard::show`, `blank_row` , `show_holes` ), `crates/ui/src/drilling.rs` , `crates/ui/src/tool_card.rs`
+(`ToolView`, `section` ), `crates/ui/src/editor/cards.rs`
+
+**Decisions:** ADR 0272 (a segment is its two bores and the holes they make), 0119 (the same rows the armed tool shows before the click), 0092 (one edit scope, one undo
+entry), O38 (a workshop blank fills the numbers in one `drilling.blank.apply` , and a lost blank is named without erasing the stored numbers)
+
+## Instance card (a placed catalogue record)
+
+**Owner:** `crates/ui/src/instance_card.rs` (`InstanceCard::show`), `crates/ui/src/editor/cards.rs`
+
+**Decisions:** ADR 0149, O39 (the record's name and lines, the resolution state, and the placement switch; the record is read, never edited from here)
+
+## Material slot row (the render material on a panel or an object)
+
+**Owner:** `crates/ui/src/material_slot.rs` (`field`, `row` ), `crates/ui/src/panel_card.rs` , `crates/ui/src/object_card.rs`
+
+**Decisions:** ADR 0245 (one material record for the render; the catalogue material of a panel is the cut list's fact and stays its own row), U129 (one row shared by the
+panel and the object cards, assigned through `node.material.set` )
+
+## Decor mapping section (a node's own picture placement)
+
+**Owner:** `crates/ui/src/decor_mapping.rs` (`section`, `run` , `DecorEdit` , `DecorOutcome` ), `crates/ui/src/material_slot.rs` (`record_of`),
+`crates/ui/src/panel_card.rs` , `crates/ui/src/object_card.rs`
+
+**Decisions:** ADR 0252 (the node's own tile width, offset on its own axes and quarter turn over the record's picture), Y17 (one section shared by both cards below the
+render material row, the record's numbers as the quiet value with a clear row, `node.decor.set` in one edit scope and one undo entry, nothing drawn when the
+record names no picture)
+
+## Profile object card
+
+**Owner:** `crates/ui/src/object_card.rs` (`ObjectCard::profile_fields`, `ProfileDraft` , `ProfileGuideKind` , `ProfileCutKind` , `replace_profile` ,
+`profile_length_row` , `profile_angle_row` )
+
+**Decisions:** the profile member's three groups in one reading order (N42, ADR 0349; X170): Guide (Straight / Bent segmented choice, Length X, Length Y and signed Bend
+radius), Section (searchable Contour chooser listing catalogue profile records and closed scene contours with a small contour preview, Mirror X and Mirror Y
+each on its own row, Turn, Offset X, Offset Y), Ends (Start and End each with Trim, a Cut combo of No cut / Width cut / Height cut and an angle shown only
+for a cut); every field is the shared `Scrub` or a visible segmented choice, commits through its own `object.profile.*` command in the field's edit scope,
+and a refusal is the card's one error sentence

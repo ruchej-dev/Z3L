@@ -19,11 +19,12 @@ Realism comes from plausible numbers before a texture, and from a texture at the
 before a coat. A material record is the renderer's surface (`crates/materials/src/material.rs`):
 a **base** (colour, optional decor picture, roughness, metallic, IOR, transmission, absorption,
 specular, emission, sheen, bump, normal map, roughness noise) and at most one **coat** (weight, gloss,
-IOR, tint). The workshop library is `~/.config/z3l/library.json` with its pictures under
+IOR, tint). The workshop library is library.json beside settings.json (platform config directory; see
+`app/src/settings_store.rs`) with its pictures under
 `textures/`; the embedded standard set is `crates/materials/assets/standard/library.json` and is
 edited through workspace overrides in the material window (`crates/ui/src/material_window.rs`).
-**Units:** every colour channel (`colour`, `absorption`, `emission`, `sheen_tint`, `coat_tint`,
-palette stops) is **linear RGB 0..1**, never sRGB hex or 0..255; a white scan is `[1, 1, 1]` and a
+**Units:** colour, emission, sheen/coat tint and palette stops are **linear RGB 0..1**, not sRGB hex or
+0..255; absorption is a separate per-mm coefficient (0..4096), not RGB colour; a white scan is `[1, 1, 1]` and a
 mid-grey paint is about `0.21`. Every physical size is `units::Length` (integer micrometres in
 JSON/MCP fields; CLI `-mm` flags take millimetres). Tile width and height are the real sheet size,
 not a resolution: a 1300 x 2800 mm scan is `1300000` x `2800000` in JSON or
@@ -50,18 +51,18 @@ worked starting points are in `references/recipes.md`.
 ## 2. Measure the decor before saving
 
 1. Find the board sample's real width and height in millimetres. A 1300 x 2800 mm EGGER scan goes in
-   `width_um = 1_300_000`, `height_um = 2_800_000`; a 600 mm tile goes in `600_000`.
+   MCP `decor.width = 1300000`, `decor.height = 2800000`; a 600 mm tile goes in `600000`.
 2. Say which picture axis carries the grain: `fibre = width` for a landscape grain, `fibre = height`
    for a portrait scan (EGGER scans are portrait: fibre runs along picture height).
 3. Keep the base `colour` white when the picture is the albedo. A tinted colour multiplies the scan
    and darkens it; use `colour` for solid materials and for a deliberate stain.
 4. Set `projection` to `planar` for a board face and `box` for a cube/object whose faces all need it.
-5. Use `turns` only to fix an already-wrong picture; prefer the record's fibre axis and the node's
+5. Use the decor direction only to fix an already-wrong picture; prefer the record's fibre axis and the node's
    decor direction (`node.decor_direction.set`) so one picture serves upright and horizontal parts.
 
 ## 3. Add realism with the right channel
 
-- **Roughness noise** (`pattern`, `strength`, `scale_um`): `brushed` on metal, `grain` on wood,
+- **Roughness noise** (`pattern`, `strength`, `scale` (MCP edit fields)): `brushed` on metal, `grain` on wood,
   `pores` on open-pore paint, `cloud` on worn plastic, `fine` as a light break-up. Strength 0.1–0.3
   is a variation; 0.8 is a different material.
 - **Normal map** (`normal.picture`, `normal.strength`): use a tangent-space map derived from the
@@ -123,10 +124,9 @@ same JSON body. Never edit `library.json`, `libraries.json` or `textures/` direc
 2. Check the list chip: a decor record shows the picture tinted by its base colour. A white chip for
    a scan means the base colour is white and the chip fell back to colour — the list needs the decor
    thumbnail loaded.
-3. Trace a small render of the real scene, not only the preview:
-   `z3l materials preview <id> --out look.png --size 360x250 --samples 12`, or the MCP `materials`
-   action `preview`, or the Render place. Judge grain direction, sheen, noise and coat highlights at
-   the size the person sees.
+3. Trace the swatch with `z3l materials preview <id> --out look.png --size 360x250 --samples 12`
+   or MCP `preview`; this is not the actual scene. If tuning a scene, render its saved copy with the
+   assigned material as well. Judge grain, sheen and coat at the size the person sees.
 4. After a save, re-read the channels to prove what landed:
    `z3l materials read <id>`, `z3l materials list --name <text>`, or the MCP `materials` actions
    `read` and `list`; `z3l query <scene.z3l> render_materials` reads the same channels from a scene.

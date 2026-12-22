@@ -139,14 +139,12 @@ output, since a skipped test is not a pass.
 
 ## Inspect a suspect area without rewriting the scene
 
-Crop and high-sample checks while the batch/crop render (U192) is not built: render a small
-whole-scene frame, then crop the region offline (ImageMagick `convert out.png -crop WxH+X+Y
-crop.png` or a scratch script) or re-render at 256–1024 samples for noise. Do experiments on a
-scratch copy. To isolate one top-level group, delete the other root children with one
-`node.delete.many` recipe and render the copy at small size with `--camera fit`. Combine several
-isolated renders into a contact sheet offline to identify which group is the fridge, the chairs, the
-sink, the garbage or the noise source. Never delete suspicious objects from the owner's file while
-diagnosing.
+Render a small whole-scene frame, then use `--crop x,y,w,h` or `--region <node>` (U192), or
+re-render at 256–1024 samples for noise. Use `--only <node>` to isolate a top-level group without
+deleting anything; `render-batch` makes comparison sheets (see
+`.pi/skills/render-photo-staging/references/contact-sheets.md`). Keep framing and settings fixed
+when comparing a crop. Never delete suspicious objects from the owner's file while diagnosing.
+An isolated render cannot prove the whole scene is correct.
 
 ## Open the real window and capture it
 

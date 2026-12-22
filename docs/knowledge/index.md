@@ -1122,6 +1122,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `domain:technology#9-tests` | domain | 9. Tests | `docs/domain/technology.md` |
 | `skill:body-family/SKILL.md` | skill | A body family is one entity through every layer | `.pi/skills/body-family/SKILL.md` |
 | `skill:create-command/SKILL.md` | skill | Add a command to Z3L | `.pi/skills/create-command/SKILL.md` |
+| `skill:debugging-runbook/SKILL.md` | skill | Reproduce, isolate, fix one cause, prove the result | `.pi/skills/debugging-runbook/SKILL.md` |
 | `skill:design-operation/SKILL.md` | skill | Design one operation | `.pi/skills/design-operation/SKILL.md` |
 | `skill:drafting/SKILL.md` | skill | Read and draw a drawing | `.pi/skills/drafting/SKILL.md` |
 | `skill:drafting/references/dimensions.md` | skill | Dimensions | `.pi/skills/drafting/references/dimensions.md` |
@@ -1147,6 +1148,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `skill:render-photo-staging/references/lighting-rigs.md` | skill | Lighting rigs | `.pi/skills/render-photo-staging/references/lighting-rigs.md` |
 | `skill:render-photo-staging/references/material-finish.md` | skill | Material and finish look | `.pi/skills/render-photo-staging/references/material-finish.md` |
 | `skill:scene-clean-materialize/SKILL.md` | skill | Clean an imported scene and give it materials and a room | `.pi/skills/scene-clean-materialize/SKILL.md` |
+| `skill:test-strategy/SKILL.md` | skill | Test one claim before propagating it | `.pi/skills/test-strategy/SKILL.md` |
 | `skill:ui-design/SKILL.md` | skill | Design the Z3L interface | `.pi/skills/ui-design/SKILL.md` |
 | `skill:ui-design/references/audit.md` | skill | Audit the interface, before and after | `.pi/skills/ui-design/references/audit.md` |
 | `skill:ui-design/references/checklist.md` | skill | Review form | `.pi/skills/ui-design/references/checklist.md` |
@@ -1156,5 +1158,10 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `skill:ui-design/references/layout.md` | skill | Desktop layout, states and keyboard | `.pi/skills/ui-design/references/layout.md` |
 | `skill:ui-design/references/patterns.md` | skill | Ready shapes and worked examples | `.pi/skills/ui-design/references/patterns.md` |
 | `skill:ui-design/references/render-screen.md` | skill | The render screen: target design | `.pi/skills/ui-design/references/render-screen.md` |
-| `skill:ui-design/references/surfaces.md` | skill | Surfaces | `.pi/skills/ui-design/references/surfaces.md` |
+| `skill:ui-design/references/surfaces-cards.md` | skill | Surfaces — tree, cards and catalogue | `.pi/skills/ui-design/references/surfaces-cards.md` |
+| `skill:ui-design/references/surfaces-materials.md` | skill | Surfaces — material window | `.pi/skills/ui-design/references/surfaces-materials.md` |
+| `skill:ui-design/references/surfaces-render.md` | skill | Surfaces — current render place and live pane | `.pi/skills/ui-design/references/surfaces-render.md` |
+| `skill:ui-design/references/surfaces-tools.md` | skill | Surfaces — gestures, viewport and assistant | `.pi/skills/ui-design/references/surfaces-tools.md` |
+| `skill:ui-design/references/surfaces.md` | skill | Surfaces — shell and view controls | `.pi/skills/ui-design/references/surfaces.md` |
 | `skill:visual-render-check/SKILL.md` | skill | Look at the picture before calling it done | `.pi/skills/visual-render-check/SKILL.md` |
+| `skill:workshop-output/SKILL.md` | skill | Deliver verified workshop data, not invented production instructions | `.pi/skills/workshop-output/SKILL.md` |

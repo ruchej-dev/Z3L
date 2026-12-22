@@ -21,8 +21,8 @@ metadata:
 A scene that comes from an importer can contain thousands of nodes that are not furniture: path
 segments, one-triangle shards, zero-thickness planes and degenerate extrusions. The editor must keep
 the useful objects (appliances, chairs, tableware, handles, plants) and give every visible surface a
-material. Work on a copy first, dry-run every recipe, and change the real file only once the rendered
-picture is right. Recipe mechanics live in `headless-recipe-workflow`, staging in
+material. Work on a copy first, dry-run every recipe, and deliver a new scene file once the rendered
+picture is right. Never overwrite the original without explicit approval. Recipe mechanics live in `headless-recipe-workflow`, staging in
 `render-photo-staging`, geometry diagnosis in `visual-render-check`.
 
 ## 1. Protect and inspect
@@ -48,7 +48,8 @@ changed. Counts and sizes matter more than names because most imported objects a
 
 ## 2. Separate garbage from props
 
-Delete these, and only these, unless the owner says otherwise:
+Flag these as candidates, not an automatic deletion list. For each id record geometry, bounds,
+relationships, reason and keep/delete verdict; confirm uncertain cases with the owner:
 
 - `closed` path objects (one or more line segments) — the overwhelming majority of import noise;
 - asset meshes whose local bounding box has a side under 5 mm, whose mesh has four or fewer
@@ -62,7 +63,7 @@ Keep large and medium meshes: fridges, chairs, tables, the sink, cooktop, hood, 
 utensils, bottles, plants, handles and hinges. Check isolated renders of suspicious top-level groups
 when the geometry is not obvious; a useful prop is worth one extra look.
 
-Delete with one `node.delete.many` step listing the selected ids, so the whole cleanup is one undo
+After reviewing only confirmed garbage, delete with one `node.delete.many` step listing the selected ids, so the whole cleanup is one undo
 entry and the document never passes through a half-deleted state.
 
 ## 3. Geometry is identity, names are not
@@ -109,9 +110,9 @@ Material ids are the render library's numbers, not catalogue `ItemId`s:
 - panels usually want one consistent body/front/back/countertop scheme: bodies and shelves one wood,
   fronts another, back panels a lighter one, countertops and the table top a darker one, cornices and
   plinths a trim colour;
-- a band drawn on a panel shares its panel's surface, so assigning the panel covers its edges in the
-  render; keep `panel.edge_banding.set` for catalogue edge banding when the record exists in the
-  session catalogue;
+- a real band wears its own catalogue appearance (base/finish) or neutral fallback, not the panel
+  colour; see `app/src/scene_build.rs`, `.pi/skills/material-authoring/SKILL.md` §7. Use the catalogue
+  band id in `panel.edge_banding.set` only when that record exists;
 - objects: cooktop black metal, sink white ceramic with nickel/steel tap, hood and pot/pan aluminium,
   dish rack aluminium with glass/white plates, handles brass or nickel, hinges and slides nickel,
   fridge and chairs white plastic or matte paint, fruit and tableware varied standard colours,
@@ -147,7 +148,7 @@ and the exit code.
   Aim with `camera.aim.set` (target in micrometres), set projection/lens with
   `camera.projection.set`/`camera.lens.set`; see `render-photo-staging`.
 - Lights: one sun for the key, one area light at the window, one fill area light from the open side,
-  and one or two warm point lights under the ceiling. Remember arena light emits along its local
+  and one or two warm point lights under the ceiling. Remember an area light emits along its local
   `-Z`; the sun's local `+Z` is the direction from the surface towards the sun.
 - `panel.create` builds a box from the catalogue material's thickness; use a quaternion rotation to
   stand a panel up (local X/Y/Z are length, width, thickness). Check the actual thickness rather than
@@ -171,20 +172,20 @@ millidegrees; see `panel-geometry-feature` and its kernel envelope before adding
 - Never guess a radius or a K3 numeric field: measure the panel thickness and profile bounds, check
   the wiki corpus with `cargo xtask k3` when the domain meaning is unclear, and record the decision.
 
-## 8. Verify before changing the real scene
+## 8. Verify and deliver the new scene
 
 Apply the recipe to the copy, render with `z3l render ... --camera scene` (see
 `visual-render-check`), and look at the picture. Check: no path noise, no black coplanar patches, all
 useful props still present, materials distinct, grain direction right, walls/window/floor/ceiling
 visible, camera framed on the room. Validate before trusting the PNG (`z3l validate <scene.z3l>`
 exits 0 with no geometry failures), capture stdout and stderr, and do not use `--only` as the sole
-verification. Only then write the edited copy over the owner's file (keeping the backup in a scratch
-folder) and open it.
+verification. Deliver the verified copy and keep the original untouched. Replacement needs explicit owner
+approval and a preserved backup.
 
 ## Failure modes to expect
 
 - An all-or-nothing recipe refuses one step and writes nothing: read the reported line and fix that
-  step; never split the edit into partial writes.
+  step; fix and dry-run the complete batch again; do not bypass the failed step.
 - `node.material.set` refuses a container: assign to the panel or object inside the container.
 - Deleting an old panel that connections name may need its joints removed first; test with dry-run.
 - A scene with no authored camera falls back to the fit view; an authored camera only becomes active

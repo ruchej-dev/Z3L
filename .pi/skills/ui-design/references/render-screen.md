@@ -1,11 +1,11 @@
 # The render screen: target design
 
-**Status: a proposal, not the current program.** It was written from the description in
-`surfaces.md`, rows "Render place" and "Live render pane", without seeing the screen. Before using
+**Status: UNAPPROVED PROPOSAL (Y60), not the current program or a mandatory UI rule.** It was written from the description in
+`surfaces-render.md`, entries "Render place" and "Live render pane", without seeing the screen. Before using
 it: read `app/src/render_place.rs` and `crates/ui/src/render_page.rs`, take screenshots, list the
 differences, and get the owner's approval. Moving or regrouping controls is a rework of a screen.
 
-Do not add new render features from this file. Regroup what exists.
+Until the owner explicitly approves Y60, use the live implementation and surfaces-render entries for ordinary fixes. Do not implement this layout, regroup controls or add render features merely because this file describes them.
 
 ## The maker's task
 

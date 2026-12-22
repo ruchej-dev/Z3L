@@ -12,7 +12,7 @@ metadata:
 
 ## Execution contract — read before drawing
 
-1. Identify the deliverable first: drawing, dimension behavior, icon, or export. Route geometry/command work to its own skill; this file defines drawing grammar only.
+1. Identify the deliverable first: drawing, dimension behavior, icon, or export. Route geometry/command work to its own skill, production order data to workshop-output; this file defines drawing grammar only.
 2. Read the relevant domain chapter and existing drawing implementation before adding a convention. Standards are references, not permission to invent missing product data.
 3. Never derive a tolerance, datum, fit, grain direction or manufacturing value that is absent from the document. Mark it as unavailable or ask the owner.
 4. Keep model data authoritative; drawing layout is presentation and must not mutate the part.
