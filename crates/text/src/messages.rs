@@ -2724,6 +2724,34 @@ messages! {
     CatalogueFinish = ["Finish", "Отделка"],
     CatalogueNoFinish = ["No finish", "Без отделки"],
     CatalogueFinishNeedsBase = ["Choose a base material first", "Сначала выберите основу"],
+    CatalogueSectionMain = ["Main", "Основное"],
+    CatalogueSectionDimensions = ["Dimensions", "Размеры"],
+    CatalogueSectionPrice = ["Price and purchase", "Цена и закупка"],
+    CatalogueSectionRender = ["Render look", "Вид в рендере"],
+    CatalogueSectionModel = ["Model", "Модель"],
+    CatalogueSectionAdvanced = ["More", "Дополнительно"],
+    CatalogueDecorForCut = ["Decor (for cutting)", "Декор (для раскроя)"],
+    CatalogueArticle = ["Article", "Артикул"],
+    CatalogueSheetSize = ["Sheet size", "Размер листа"],
+    CatalogueDimensions = ["Dimensions", "Габариты"],
+    CatalogueSize = ["Size", "Размер"],
+    CatalogueSupplierStock = ["Supplier / stock", "Поставщик / склад"],
+    CataloguePriceColumn = ["Price / unit", "Цена / ед."],
+    CataloguePriceUnitSheet = ["sheet", "лист"],
+    CataloguePriceUnitMetre = ["m", "м"],
+    CataloguePriceUnitPiece = ["piece", "шт"],
+    CataloguePriceUnitSet = ["set", "комплект"],
+    CatalogueFieldRequired = ["{} ({}) is required", "Поле «{}» ({}) обязательно"],
+    CatalogueFieldInvalid = ["{} ({}): {}", "Поле «{}» ({}): {}"],
+    CatalogueNameRequired = ["Name is required", "Укажите название"],
+    CatalogueRenderBaseMissing = [
+        "Render base material {} is not in the library; choose another one.",
+        "Основного материала {} нет в библиотеке; выберите другой."
+    ],
+    CatalogueRenderFinishMissing = [
+        "Render finish material {} is not in the library; choose another one.",
+        "Материала отделки {} нет в библиотеке; выберите другой."
+    ],
 
     // ── The words a package brings ────────────────────────────────────────
     // The starter rows are shipped with this build, so their words are ours; any other slug keeps

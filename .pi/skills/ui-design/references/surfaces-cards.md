@@ -78,9 +78,9 @@ tooltip, Reload, dirty badge) and an action row (labelled package picker, New it
 confirmation), makes Packages manage connected and available folders through `FolderWriter::connect`/`disconnect` with inline disconnect confirmation, open folder via a
 shell request, and no delete, shows package id/version/rules/records/read-only and a dash for the absent date, adds Registries search with Escape and the directory-wide
 revision in the status line, and binds window-local Ctrl+N (no text focus), Ctrl+F and three-level Escape; the tab, the open branches, the sort, the filter and the
-selection are the window's view state), 0158 (its own screen, no document, one record per save), 0255 (a kind
-composes sets, a record is filed in a folder), 0117 (a capability is a row, never a second list); the query is a value the shell runs on a worker, so a
-keystroke costs the worker and a frame costs its rows
+selection are the window's view state), 0158 (its own screen, no document, one record per save), 0255 (a kind composes sets, a record is filed in a folder),
+0117 (a capability is a row, never a second list), O49 (the table shows kind-specific columns and a swatch cell by traits, keeps four priority columns at 720 px
+with no empty Decor/Thickness for hardware or tools; the card groups Main, Dimensions, Price and purchase, Render look, Model only for parts and collapsible More, keeps Decor (for cutting) and the render look separate, edits price once with Where to buy as a read-only supplier/stock/freshness summary, marks every invalid field inline and focuses the first, truncates with tooltips); the query is a value the shell runs on a worker, so a keystroke costs the worker and a frame costs its rows
 
 ## Material picker (catalogue material browser over the scene)
 
