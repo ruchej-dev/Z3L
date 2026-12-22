@@ -768,7 +768,11 @@ impl RenderPlace {
         if let Some(job) = &self.job {
             job.progress.cancel();
         }
-        if self.draft.is_some() {
+        if let Some(draft) = &self.draft {
+            // The camera moved again while a draft traced the old one: stop it at its next sample
+            // so the GPU spends its time on the camera the person is looking at now, and schedule
+            // the new draft as soon as the worker hands the tracer back (Y54).
+            draft.progress.cancel();
             self.draft_pending = true;
         } else {
             self.draft_due = Some(Instant::now());
@@ -1192,8 +1196,13 @@ impl RenderPlace {
             .as_ref()
             .filter(|job| !job.progress.cancelled() && job.inner.is_none())
             .and_then(|job| job.snapshots.take().map(|snapshot| (snapshot, job.frame)));
-        if let Some((snapshot, frame)) = full {
-            changed |= self.show(&snapshot, state, frame);
+        if let Some((snapshot, frame)) = full
+            && self.show(&snapshot, state, frame)
+        {
+            // The full run's first clean checkpoint replaces the cheap draft preview; until this
+            // picture arrives the draft stays visible instead of blanking the room (Y54).
+            self.preview_active = false;
+            changed = true;
         }
         changed
     }
@@ -1364,9 +1373,10 @@ impl RenderPlace {
         if let Some(draft) = &self.draft {
             draft.progress.cancel();
         }
-        // A running full render shows its own progressive pictures; the upscaled camera draft must
-        // not stay on screen as a blocky first frame while it starts (Y51, Y52).
-        self.preview_active = false;
+        // A running full render shows its own progressive pictures; the camera draft stays on
+        // screen until the first full checkpoint replaces it, so starting the run never blanks the
+        // picture (Y51, Y52, Y54). A place with no draft keeps whatever finished plate it holds.
+        self.preview_active = self.preview_active && self.preview.is_some();
         let Some(render_state) = render_state else {
             return Err("this machine has no device to render with".to_owned());
         };
@@ -1582,8 +1592,9 @@ const ORBIT_RADIANS_PER_POINT: f64 = 0.008;
 const ZOOM_PER_SCROLL_POINT: f64 = 0.004;
 
 /// How long the interactive picture holds before a settled camera redraws the full quality picture
-/// (Y43): about a second after the hand stops, like a rendered viewport's settle debounce.
-const FULL_REDRAW_DELAY: Duration = Duration::from_millis(1000);
+/// (Y43, Y54): long enough that the last pointer samples land in one camera, short enough that
+/// letting go settles at once rather than a second later.
+const FULL_REDRAW_DELAY: Duration = Duration::from_millis(300);
 
 /// The longest estimate the status row prints: a day.
 ///
@@ -1787,14 +1798,16 @@ mod tests {
     }
 
     #[test]
-    fn starting_a_full_run_drops_a_stale_draft_preview_so_no_upscaled_draft_is_the_first_frame() {
+    fn starting_a_full_run_only_keeps_a_preview_that_really_exists() {
+        // Y54: a real draft stays visible until the full run's first clean checkpoint replaces it;
+        // a stale preview flag with no picture behind it is dropped instead of claiming a picture.
         let ctx = eframe::egui::Context::default();
         let (frame, camera) = fixture();
         let mut place = RenderPlace::new();
         place.preview_active = true;
         let error = place.start(&ctx, None, frame, camera, 1).expect_err("no device refuses the thread");
         assert!(error.contains("device"), "{error}");
-        assert!(!place.preview_active, "the stale draft preview is no longer the shown picture");
+        assert!(!place.preview_active, "a preview flag without a picture is cleared");
     }
 
     #[test]
@@ -2503,10 +2516,7 @@ mod tests {
         place.settle_camera();
         assert!(place.has_pending_re_render());
         assert!(!place.take_due_re_render(settled), "the debounce holds the full redraw");
-        assert!(
-            !place.take_due_re_render(settled + Duration::from_millis(500)),
-            "still inside the one-second debounce"
-        );
+        assert!(!place.take_due_re_render(settled + FULL_REDRAW_DELAY / 2), "still inside the settle debounce");
         assert!(
             place.take_due_re_render(settled + FULL_REDRAW_DELAY + Duration::from_millis(1)),
             "a settled drag is due after the debounce"
@@ -2544,6 +2554,119 @@ mod tests {
         place.set_environment_map(None);
         assert!(place.render_settings(request).expect("the settings").environment_map().is_none());
     }
+    #[test]
+    fn a_camera_move_cancels_the_stale_draft_and_asks_for_a_fresh_one() {
+        // Y54: a drag during a draft stops the old camera's trace at its next sample and leaves the
+        // next draft due, instead of finishing a picture nobody will see before starting again.
+        let mut place = RenderPlace::new();
+        place.mode = PictureMode::Camera;
+        let progress = Arc::new(Progress::new(4));
+        let snapshots = Arc::new(Snapshots::new());
+        let thread = std::thread::spawn(|| (Err("stopped".to_owned()), None));
+        place.draft = Some(Job {
+            progress: Arc::clone(&progress),
+            snapshots,
+            thread,
+            width: 8,
+            height: 8,
+            total: 4,
+            started: Instant::now(),
+            inner: None,
+            frame: PictureFrame::full(8, 8),
+            metadata: test_metadata(),
+        });
+        let pinned = scene::Camera::new(geom::DVec3::ZERO, 2_000.0).expect("a camera");
+        place.orbit(pinned, 10.0, 4.0);
+        assert!(progress.cancelled(), "the draft tracing the old camera is cancelled");
+        assert!(place.has_pending_draft(), "and a fresh draft is owed once the worker returns");
+        assert!(!place.take_due_draft(Instant::now()), "it waits for the worker to hand back the tracer");
+        if let Some(job) = place.draft.take() {
+            let _ = job.thread.join();
+        }
+    }
+
+    #[test]
+    fn a_camera_orbit_keeps_a_picture_through_every_draft_and_the_settled_full_run() {
+        // Y54: while the hand orbits, the previous good preview stays on screen through cancelled
+        // drafts and each new draft replaces it; starting the settled full render keeps the draft
+        // until the first full checkpoint replaces it, so no poll leaves the picture empty.
+        let Ok(state) = crate::ui_shots::render_state() else {
+            println!("this machine has no GPU adapter to keep a live render continuous on");
+            return;
+        };
+        let ctx = eframe::egui::Context::default();
+        let (frame, camera) = fixture();
+        let mut place = RenderPlace::new();
+        place.mode = PictureMode::Camera;
+        place.settings.width = 160;
+        place.settings.height = 120;
+        place.settings.samples = 16;
+        place.settings.auto_size = false;
+        place.settings.denoise = true;
+        let deadline = Duration::from_secs(10);
+        // First draft: wait until the page shows a draft preview.
+        place.start_draft(&ctx, Some(&state), frame.clone(), camera, 1).expect("the first draft starts");
+        let start = Instant::now();
+        while !place.is_draft_shown() && start.elapsed() < deadline {
+            place.poll(&ctx, Some(&state));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(place.is_draft_shown(), "the first draft shows a preview");
+        assert!(place.picture().is_some(), "the first draft is a picture");
+        // Simulate a continuous orbit: each move cancels the draft in flight, keeps the preview
+        // visible, and starts the next draft from the returned tracer.
+        for step in 0..3 {
+            let camera_now = place.camera_for(camera);
+            place.orbit(camera_now, 6.0 + step as f32, 3.0);
+            assert!(place.picture().is_some(), "the preview stays visible while the old draft cancels");
+            let start = Instant::now();
+            while !place.take_due_draft(Instant::now()) && start.elapsed() < deadline {
+                place.poll(&ctx, Some(&state));
+                assert!(place.picture().is_some(), "no poll blanks the picture while waiting for the tracer");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let turned = place.camera_for(camera);
+            place.start_draft(&ctx, Some(&state), frame.clone(), turned, 1).expect("the next draft starts");
+            assert!(place.picture().is_some(), "the previous preview holds as the next draft starts");
+            let start = Instant::now();
+            while place.is_running() || place.draft.is_some() {
+                if start.elapsed() > deadline {
+                    break;
+                }
+                place.poll(&ctx, Some(&state));
+                assert!(place.picture().is_some(), "the picture stays present throughout a draft");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert!(place.picture().is_some(), "the draft left a picture");
+        }
+        // Let go: the full redraw starts after the short debounce and keeps a picture throughout.
+        place.settle_camera();
+        assert!(!place.take_due_re_render(Instant::now()), "the full redraw is debounced");
+        let start = Instant::now();
+        while !place.take_due_re_render(Instant::now()) && start.elapsed() < deadline {
+            place.poll(&ctx, Some(&state));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let camera_now = place.camera_for(camera);
+        let plan = place.plan(camera_now, None).expect("the settled plan");
+        place.set_plan(Ok(plan));
+        place.start(&ctx, Some(&state), frame, camera_now, 1).expect("the settled full render starts");
+        assert!(place.picture().is_some(), "the draft stays visible when the full render starts");
+        let start = Instant::now();
+        while place.is_running() || place.job.is_some() {
+            if start.elapsed() > deadline {
+                break;
+            }
+            place.poll(&ctx, Some(&state));
+            assert!(place.picture().is_some(), "the full run never blanks the picture");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(!place.is_running(), "the full run settled");
+        assert!(place.picture().is_some(), "the settled render is shown");
+        assert!(!place.preview_active, "the full render replaced the draft preview");
+        place.release(&state);
+    }
+
     #[test]
     #[ignore = "performance measurement: needs a GPU adapter; prints and asserts the Y43 budgets"]
     fn interactive_and_first_render_timings_meet_the_budget() {

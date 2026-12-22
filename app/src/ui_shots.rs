@@ -4085,7 +4085,7 @@ fn the_live_render_shows_a_cheap_draft_and_then_the_settled_render() {
                 let (render, _, _, _) = document.render_place.page_parts();
                 render.width = 640;
                 render.height = 400;
-                render.samples = 16;
+                render.samples = 64;
                 render.auto_size = false;
                 render.global_light = true;
                 render.studio = 40.0;
@@ -4140,8 +4140,26 @@ fn the_live_render_shows_a_cheap_draft_and_then_the_settled_render() {
                 .render_place
                 .start(&ctx, Some(&render_state), frame, draft_camera, revision)
                 .expect("the settled full render starts");
+            assert!(document.render_place.picture().is_some(), "the draft stays visible when the full render starts");
+            let waited = Instant::now();
+            while document.render_place.is_running()
+                && document.render_place.is_draft_shown()
+                && waited.elapsed() < Duration::from_secs(10)
+            {
+                document.render_place.poll(&ctx, Some(&render_state));
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert!(
+                document.render_place.is_running(),
+                "the 64-sample full run is still tracing when its first clean checkpoint arrives"
+            );
+            assert!(!document.render_place.is_draft_shown(), "the full checkpoint replaced the draft");
+        }
+        let _progressive = paint_and_write(&mut app, &format!("render-live-progressive{suffix}.png"));
+        {
+            let document = app.tabs.active_mut();
             document.render_place.wait(&ctx, Some(&render_state));
-            assert!(!document.render_place.is_draft_shown(), "the settled run replaces the draft");
+            assert!(!document.render_place.is_draft_shown(), "the settled run keeps the full picture");
         }
         let settled = paint_and_write(&mut app, &format!("render-live-settled{suffix}.png"));
         assert!(

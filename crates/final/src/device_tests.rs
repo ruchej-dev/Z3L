@@ -90,6 +90,56 @@ fn pixel_of(camera: Camera, point: DVec3, request: Request) -> Option<(u32, u32)
     ))
 }
 
+/// Collects every checkpoint a run publishes, from a reader thread that takes each picture as it
+/// arrives so a run does not overwrite one before the test sees it.
+fn watch_checkpoints(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    frame: &SceneFrame,
+    camera: Camera,
+    request: Request,
+    samples: u32,
+) -> Vec<crate::Snapshot> {
+    let settings = Settings::default_for(request).expect("a render setting");
+    let snapshots = Arc::new(Snapshots::new());
+    let finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    std::thread::scope(|scope| {
+        let mailbox = Arc::clone(&snapshots);
+        let stop = Arc::clone(&finished);
+        let reader = scope.spawn(move || {
+            let mut seen: Vec<crate::Snapshot> = Vec::new();
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                if let Some(snapshot) = mailbox.take() {
+                    seen.push(snapshot);
+                }
+                std::thread::yield_now();
+            }
+            if let Some(snapshot) = mailbox.take() {
+                seen.push(snapshot);
+            }
+            seen
+        });
+        let mut tracer = Tracer::new(device).expect("the integrator compiles");
+        let progress = Progress::new(request.samples());
+        let pictures = run(
+            &mut tracer,
+            device,
+            queue,
+            Input { frame, camera, revision: 54, light_ids: &crate::LightIds::default() },
+            &settings,
+            &progress,
+            &snapshots,
+        )
+        .expect("the fixture renders");
+        let _ = pictures.finished(&settings).expect("the pair blends");
+        finished.store(true, std::sync::atomic::Ordering::Relaxed);
+        reader.join().expect("the reader finishes")
+    })
+    .into_iter()
+    .filter(|snapshot| snapshot.samples() < samples)
+    .collect()
+}
+
 /// The eight-bit pixels of the PNG a render wrote, row-major from the top.
 fn read_png(path: &std::path::Path) -> (u32, u32, Vec<[u8; 4]>) {
     let file = std::fs::File::open(path).expect("the written file");
@@ -194,6 +244,45 @@ fn a_checkpoint_shows_the_whole_frame_and_the_last_picture_is_the_written_file()
     let expected = last.image().to_rgba8(settings.exposure());
     let written: Vec<u8> = pixels.iter().flatten().copied().collect();
     assert_eq!(expected, written, "the last picture is not the image the file holds");
+}
+
+#[test]
+fn intermediate_checkpoints_are_the_scene_across_bands_and_downscaled_blocks() {
+    // Y54: a snapshot made by the device reduce pass must read GpuPixel at its real pitch, clip
+    // every band's dispatch to that band's rows, and average blocks when the frame is larger than
+    // the snapshot cap. Three sizes cover one 128-row band, two bands at 512 x 1000, and a
+    // downscaled 2100 x 64 snapshot (stride 2). Every intermediate checkpoint shows the lit panel
+    // and a dark background corner, never a wrong-stride or zeroed-band picture.
+    let (frame, camera) = fixture();
+    let Some((device, queue)) = gpu_device() else {
+        println!("this machine has no GPU adapter to check intermediate render checkpoints on");
+        return;
+    };
+    for (width, height, samples) in [(512, 1000, 4), (2100, 64, 8)] {
+        let request = Request::new(width, height, samples).expect("a test render");
+        let seen = watch_checkpoints(&device, &queue, &frame, camera, request, samples);
+        assert!(seen.len() >= 2, "{width} x {height} published {} intermediate checkpoints", seen.len());
+        let (cx, cy) = pixel_of(camera, PANEL_CENTRE, request).expect("the panel centre is in frame");
+        let shape = {
+            let longest = width.max(height);
+            let mut stride = 1u32;
+            while longest.div_ceil(stride) > 2048 {
+                stride *= 2;
+            }
+            (stride, width.div_ceil(stride), height.div_ceil(stride))
+        };
+        let (stride, snap_width, snap_height) = shape;
+        for snapshot in &seen {
+            assert_eq!((snapshot.width(), snapshot.height()), (snap_width, snap_height), "{width} x {height}");
+            assert!(snapshot.samples() >= 1);
+            let centre = snapshot.image().radiance_at(cx / stride, cy / stride).expect("centre pixel");
+            let lit: f32 = centre.iter().sum();
+            assert!(lit > 0.01, "{width} x {height} checkpoint centre is dark: {centre:?}");
+            let corner = snapshot.image().radiance_at(snap_width - 1, 0).expect("corner pixel");
+            let background: f32 = corner.iter().sum();
+            assert!(background < 0.01, "{width} x {height} checkpoint corner is lit: {corner:?}");
+        }
+    }
 }
 
 #[test]

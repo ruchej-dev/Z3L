@@ -1823,6 +1823,25 @@ mod tests {
     }
 
     #[test]
+    fn the_checkpoint_shader_reads_the_accumulator_pitch_and_stays_inside_its_band() {
+        // The reduce binding is a raw `array<vec4<f32>>`: one GpuPixel is size_of/16 vec4 words,
+        // and the shader's constant and its out-of-band guard are what keep a checkpoint from
+        // reading the wrong pixels or zeroing the next band's rows (Y54).
+        let source = include_str!("reduce.wgsl");
+        let vec4s = std::mem::size_of::<layout::GpuPixel>() / 16;
+        assert_eq!(vec4s, 11, "GpuPixel is eleven vec4 words");
+        assert!(
+            source.contains(&format!("const PIXEL_VEC4: u32 = {vec4s}u;")),
+            "the checkpoint shader's pixel pitch matches GpuPixel's {vec4s} vec4 words"
+        );
+        assert!(source.contains("id.y >= band_out_rows"), "extra reduce threads stop at the band's last row");
+        let module = naga::front::wgsl::parse_str(source).expect("the checkpoint shader parses as WGSL");
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+            .validate(&module)
+            .expect("the checkpoint shader validates");
+    }
+
+    #[test]
     fn the_mailbox_keeps_one_unread_picture_and_counts_the_ones_it_lost() {
         // Bounded, not a queue: this is what keeps a render faster than the screen from growing
         // memory behind it, and the counter is how a test sees it without a wall clock.

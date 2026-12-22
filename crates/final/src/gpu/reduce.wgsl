@@ -23,7 +23,12 @@ struct Reduce {
     picture: vec4<u32>,
 };
 
-// The band's pixels, four `vec4`s each; the first is the sum and the count.
+// One accumulator pixel is eleven `vec4`s (`layout::GpuPixel`): its sum and sample count, its
+// second moment, the light split, the guide and the material id. The binding is a raw array of
+// `vec4` words so this module names no scene type, and the pitch must match that struct.
+const PIXEL_VEC4: u32 = 11u;
+
+// The band's pixels at the accumulator's own pitch; the first word is the sum and the count.
 @group(0) @binding(0) var<storage, read> sums: array<vec4<f32>>;
 @group(0) @binding(1) var<uniform> reduce: Reduce;
 
@@ -35,8 +40,9 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let block = max(reduce.band.z, 1u);
     let first_row = reduce.band.w;
     let out_x = id.x;
+    let band_out_rows = (reduce.band.y + block - 1u) / block;
     let out_row = id.y + first_row / block;
-    if (out_x >= reduce.picture.x || out_row >= reduce.picture.y) {
+    if (out_x >= reduce.picture.x || id.y >= band_out_rows || out_row >= reduce.picture.y) {
         return;
     }
     // The block this snapshot pixel stands for, clipped to the band and to the image's own edge.
@@ -56,7 +62,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             if (x >= x1) {
                 break;
             }
-            sum = sum + sums[(y * reduce.band.x + x) * 4u];
+            sum = sum + sums[(y * reduce.band.x + x) * PIXEL_VEC4];
             x = x + 1u;
         }
         y = y + 1u;
