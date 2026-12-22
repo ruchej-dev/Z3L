@@ -742,6 +742,7 @@ fn a_bounce_limit_changes_the_picture_and_a_clamp_bounds_every_sample() {
                     budget: None,
                     bounces,
                     sample_clamp: clamp,
+                    gpu_load_limit: 100,
                     photon_map: false,
                     photon_count: crate::DEFAULT_PHOTON_COUNT,
                     photon_resolution: crate::DEFAULT_PHOTON_RESOLUTION,
@@ -3068,6 +3069,7 @@ fn the_learned_denoiser_beats_the_wavelet_filter_on_the_board_fixture() {
                         budget: None,
                         bounces: 24,
                         sample_clamp: 1.0e6,
+                        gpu_load_limit: 100,
                         photon_map: false,
                         photon_count: crate::DEFAULT_PHOTON_COUNT,
                         photon_resolution: crate::DEFAULT_PHOTON_RESOLUTION,
@@ -3183,6 +3185,7 @@ fn the_learned_denoiser_leaves_every_stripe_edge_column_where_the_wavelet_filter
                     budget: None,
                     bounces: 24,
                     sample_clamp: 1.0e6,
+                    gpu_load_limit: 100,
                     photon_map: false,
                     photon_count: crate::DEFAULT_PHOTON_COUNT,
                     photon_resolution: crate::DEFAULT_PHOTON_RESOLUTION,
@@ -3279,6 +3282,7 @@ fn a_time_budget_stops_the_run_on_the_samples_it_has() {
                 budget: Some(std::time::Duration::ZERO),
                 bounces: 24,
                 sample_clamp: 1.0e6,
+                gpu_load_limit: 100,
                 photon_map: false,
                 photon_count: crate::DEFAULT_PHOTON_COUNT,
                 photon_resolution: crate::DEFAULT_PHOTON_RESOLUTION,
@@ -3320,6 +3324,79 @@ fn a_time_budget_stops_the_run_on_the_samples_it_has() {
     let last = snapshots.take().expect("the run published its finished picture");
     assert_eq!(last.samples(), taken, "the published picture names the samples it took");
     assert!(pictures.finished(&settings).is_ok(), "the picture is complete enough to tone");
+}
+
+#[test]
+fn a_gpu_load_limit_keeps_the_picture_byte_identical_and_a_cancel_stops_the_pause() {
+    // Y63: a lower average GPU load only sleeps between samples, so the accumulated samples and the
+    // finished picture are byte-identical to the 100% run; Cancel during the paced run returns
+    // promptly and reports the samples it took.
+    let Some((device, queue, _guard)) = gpu_device() else {
+        println!("this machine has no GPU adapter to pace a render on");
+        return;
+    };
+    let (frame, camera) = fixture();
+    let request = Request::new(96, 72, 4).expect("a small render");
+    let full = Settings::default_for(request).expect("a setting").with_gpu_load_limit(100).expect("100%");
+    let paced = Settings::default_for(request).expect("a setting").with_gpu_load_limit(10).expect("10%");
+    let render = |settings: &Settings, frame: &SceneFrame| {
+        let mut tracer = Tracer::new(&device).expect("the integrator compiles");
+        let progress = Progress::new(request.samples());
+        let pictures = run(
+            &mut tracer,
+            &device,
+            &queue,
+            Input { frame, camera, revision: 631, light_ids: &crate::LightIds::default() },
+            settings,
+            &progress,
+            &Snapshots::new(),
+        )
+        .expect("the render finishes");
+        (pictures.raw().clone(), pictures.finished(settings).expect("the pair blends"))
+    };
+    let (fast_raw, fast_finished) = render(&full, &frame);
+    let (slow_raw, slow_finished) = render(&paced, &frame);
+    assert_eq!(slow_raw, fast_raw, "the paced run's samples and raw picture match 100% byte for byte");
+    assert_eq!(slow_finished, fast_finished, "and the finished picture is identical too");
+
+    // A paced run cancelled after its first sample returns promptly instead of sleeping out its
+    // duty-cycle pause; progress is readable while the worker is in the pause.
+    let progress = Arc::new(Progress::new(request.samples()));
+    let snapshots = Arc::new(Snapshots::new());
+    let (device_worker, queue_worker) = (device.clone(), queue.clone());
+    let frame_worker = frame.clone();
+    let progress_worker = Arc::clone(&progress);
+    let snapshots_worker = Arc::clone(&snapshots);
+    let paced_worker = paced.clone();
+    let worker = std::thread::spawn(move || {
+        let mut tracer = Tracer::new(&device_worker).expect("the integrator compiles");
+        run(
+            &mut tracer,
+            &device_worker,
+            &queue_worker,
+            Input { frame: &frame_worker, camera, revision: 632, light_ids: &crate::LightIds::default() },
+            &paced_worker,
+            &progress_worker,
+            &snapshots_worker,
+        )
+    });
+    let waited = std::time::Instant::now();
+    while progress.done() < 1 && !worker.is_finished() {
+        assert!(waited.elapsed() < std::time::Duration::from_secs(10), "the paced run started a sample");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(progress.done(), 1, "progress advances while the run is paced");
+    let cancel_at = std::time::Instant::now();
+    progress.cancel();
+    let outcome = worker.join().expect("the worker thread ends");
+    let error = outcome.expect_err("a cancelled paced run does not finish");
+    assert!(error.is_cancelled(), "{error}");
+    assert!(
+        cancel_at.elapsed() < std::time::Duration::from_millis(250),
+        "a cancel in the duty pause is honoured promptly: {:?}",
+        cancel_at.elapsed()
+    );
+    assert_eq!(progress.done(), 1, "the cancelled run reports the samples it took");
 }
 
 /// A small helper so the budget test reads the cancel flag without naming its type.
@@ -3445,6 +3522,7 @@ fn the_split_filter_beats_the_single_wavelet_at_one_accumulation_on_the_board_fi
                     budget: Some(std::time::Duration::from_secs(3600)),
                     bounces: 24,
                     sample_clamp: 1.0e6,
+                    gpu_load_limit: 100,
                     photon_map: false,
                     photon_count: crate::DEFAULT_PHOTON_COUNT,
                     photon_resolution: crate::DEFAULT_PHOTON_RESOLUTION,
@@ -3601,6 +3679,7 @@ fn render_with_photons_map(
                 budget: None,
                 bounces: 24,
                 sample_clamp: 1.0e6,
+                gpu_load_limit: 100,
                 photon_map: photons.photon_map,
                 photon_count: photons.photon_count,
                 photon_resolution: photons.photon_resolution,
@@ -4479,6 +4558,7 @@ fn render_with_reservoir(
                 budget: None,
                 bounces: 24,
                 sample_clamp: 1.0e6,
+                gpu_load_limit: 100,
                 photon_map: false,
                 photon_count: crate::DEFAULT_PHOTON_COUNT,
                 photon_resolution: crate::DEFAULT_PHOTON_RESOLUTION,

@@ -472,6 +472,37 @@ machine. The ordinary non-GPU tests stay parallel; the two full `cargo xtask ci`
 `refresh_bench_reference_images` (writes the stored references only when `Z3L_BENCH_REFRESH=1` is
 set: `Z3L_BENCH_REFRESH=1 cargo test -p final --lib refresh_bench_reference_images -- --ignored --nocapture`).
 
+### 1.11 Limiting GPU load during a render (Y63)
+
+The final tracer submits one compute sample, waits for its fence and immediately submits the next:
+in `crates/final/src/gpu/mod.rs::Tracer::trace` that keeps the GPU at 100% for the whole plate, which
+with a shared desktop and the recent driver instability can make the machine lag or hang. Y63 adds a
+duty-cycle pause after every sample except the last: the sample's active wall time is measured around
+its dispatch, fence, progress advance and checkpoint, and the loop sleeps
+`active × (100 − limit) / limit` before the next sample, so the active share of a completed period is
+exactly `limit / 100`. At `limit = 100` (`MAX_GPU_LOAD_PERCENT`) `duty_pause` is exactly zero and no
+sleep call runs — the loop, samples, accumulation and picture are byte-identical to before. The
+default `DEFAULT_GPU_LOAD_PERCENT` is 75, which adds one third of the active sample time to each
+period (a 1.33× wall-clock cost); 50 adds 100% (2×); the floor `MIN_GPU_LOAD_PERCENT` is 10 (10×).
+The pause is interruptible: `sleep_unless_cancelled` checks the cancel flag every 5 ms, so Cancel
+during a long pause returns `FinalError::Cancelled` promptly with the samples already done instead of
+waiting out the period; progress is an atomic counter and stays readable throughout. Both the full
+render (`job::run`) and the live camera draft (`app/src/render_place.rs::draft_settings`) carry the
+limit: `final::Settings::with_gpu_load_limit` validates 10..=100, `Watch::gpu_load_limit` carries it
+to the loop, and the saved picture's metadata gains `gpu_load_limit` (metadata version 2). The value
+is workspace/render view state (`ui::settings::Settings::render_gpu_load`, mirrored into every tab's
+`RenderPlace` and live panes), never document data; changing it moves no revision and no undo entry.
+
+Probe and assertions (2026-12-22, dev profile): `final::gpu::tests::the_duty_cycle_pauses_proportionally_and_is_exactly_zero_at_full_load`
+checks the exact zero at 100% and the ratios 75→+1/3, 50→+100%, 25→+300%, 10→+900%;
+`final::gpu::tests::a_cancel_interrupts_the_duty_pause_without_waiting_it_out` asserts a cancel during
+a two-second pause returns in under 100 ms;
+`final::device_tests::a_gpu_load_limit_keeps_the_picture_byte_identical_and_a_cancel_stops_the_pause`
+renders the same fixture at 100% and 10% and asserts byte-identical raw and finished pictures, then
+cancels a paced run after its first sample and asserts it ends in under 250 ms with that one sample;
+`app::render_place::tests::the_gpu_load_limit_reaches_the_full_render_and_a_camera_draft` checks both
+settings paths and clamping.
+
 ## 2. Memory layout and alignment
 
 ### 2.1 The four mechanisms, and what each is good for

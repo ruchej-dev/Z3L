@@ -3365,6 +3365,31 @@ impl App {
                 document.set_selection(selection.clone());
             }
         }
+        if self.settings.render_gpu_load != before.render_gpu_load {
+            let load = self.settings.render_gpu_load;
+            for (_, document) in self.tabs.iter_mut() {
+                document.set_render_gpu_load(load);
+            }
+        }
+    }
+
+    /// Carries the Render place's average GPU load limit into the workspace (Y63).
+    ///
+    /// The page owns the live control, the workspace owns the file and every other tab's render
+    /// places and live panes follow at once; nothing here touches the document, its revision or its
+    /// undo history.
+    fn take_render_gpu_load(&mut self) {
+        let load = self.tabs.active().render_place.gpu_load_limit();
+        if load == self.settings.render_gpu_load {
+            return;
+        }
+        self.settings.render_gpu_load = load;
+        self.settings.sanitize();
+        let load = self.settings.render_gpu_load;
+        for (_, document) in self.tabs.iter_mut() {
+            document.set_render_gpu_load(load);
+        }
+        self.persist_settings();
     }
 
     /// Writes the snap choice a tab switched into the workspace settings, and into every other tab.
@@ -3764,6 +3789,7 @@ impl App {
             }
             None => {}
         }
+        self.take_render_gpu_load();
     }
 
     /// Starts the run the page asked for, or reports on the place why it could not.

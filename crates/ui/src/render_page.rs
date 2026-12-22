@@ -261,6 +261,15 @@ fn fit_draft_to_room(
     }
 }
 
+/// The lowest average GPU load the page offers, in percent (Y63).
+pub const MIN_GPU_LOAD_PERCENT: u32 = 10;
+
+/// The highest average GPU load the page offers, in percent: full speed (Y63).
+pub const MAX_GPU_LOAD_PERCENT: u32 = 100;
+
+/// The average GPU load a fresh page starts with, in percent (Y63).
+pub const DEFAULT_GPU_LOAD_PERCENT: u32 = 75;
+
 /// The limits a render's numbers are kept inside.
 ///
 /// They are handed in by the shell from the final render's own constants (`final::MIN_SIDE` and its
@@ -285,6 +294,10 @@ pub struct Bounds {
     pub max_bounces: u32,
     /// The largest sample clamp, in linear radiance; zero is off.
     pub max_clamp: f32,
+    /// The lowest average GPU load, in percent (Y63).
+    pub min_gpu_load: u32,
+    /// The highest average GPU load, in percent (Y63).
+    pub max_gpu_load: u32,
 }
 
 impl Bounds {
@@ -582,6 +595,9 @@ pub struct Settings {
     pub bounces: u32,
     /// Ceiling on one sample's linear radiance; zero is off.
     pub sample_clamp: f32,
+    /// Average GPU load limit during rendering, in percent (Y63): 100 is full speed and lower values
+    /// pause between samples so the system stays responsive.
+    pub gpu_load_limit: u32,
     /// Whether the draft's size follows the picture's room on the display instead of standing at a
     /// fixed number. A draft that matches the window is shown one pixel per pixel and can never be a
     /// small picture stretched across a large screen; editing a size or choosing Print turns it off.
@@ -648,6 +664,7 @@ impl Settings {
             budget_seconds: 0,
             bounces: 24,
             sample_clamp: 0.0,
+            gpu_load_limit: DEFAULT_GPU_LOAD_PERCENT,
             auto_size: true,
             look_curve: LookCurve::Filmic,
             temperature: NEUTRAL_TEMPERATURE,
@@ -765,6 +782,7 @@ impl Settings {
         self.budget_seconds = self.budget_seconds.min(MAX_TIME_BUDGET_SECONDS);
         self.bounces = self.bounces.clamp(bounds.min_bounces, bounds.max_bounces);
         self.sample_clamp = finite_or(self.sample_clamp, 0.0).clamp(0.0, bounds.max_clamp);
+        self.gpu_load_limit = self.gpu_load_limit.clamp(bounds.min_gpu_load, bounds.max_gpu_load);
         self.crop_x = self.crop_x.min(bounds.max_side);
         self.crop_y = self.crop_y.min(bounds.max_side);
         self.crop_width = self.crop_width.min(bounds.max_side);
@@ -3233,6 +3251,19 @@ fn quality_card(ui: &mut Ui, settings: &mut Settings, bounds: Bounds, stage: &St
                     .on_hover_text(Message::RenderClampHint.text(lang));
             });
             ui.end_row();
+            ui.label(Message::RenderGpuLoad.text(lang)).on_hover_text(Message::RenderGpuLoadHint.text(lang));
+            ui.horizontal(|ui| {
+                Scrub::new(&mut settings.gpu_load_limit)
+                    .decimals(0)
+                    .speed(1.0)
+                    .range(bounds.min_gpu_load..=bounds.max_gpu_load)
+                    .unit("%")
+                    .policy(CommitPolicy::Live)
+                    .show(ui)
+                    .response
+                    .on_hover_text(Message::RenderGpuLoadHint.text(lang));
+            });
+            ui.end_row();
             ui.horizontal(|ui| {
                 let enabled = settings.denoise;
                 let response = ui
@@ -3974,6 +4005,8 @@ mod tests {
             min_bounces: 1,
             max_bounces: 2048,
             max_clamp: 1_000_000.0,
+            min_gpu_load: MIN_GPU_LOAD_PERCENT,
+            max_gpu_load: MAX_GPU_LOAD_PERCENT,
         }
     }
 
@@ -5504,6 +5537,60 @@ mod tests {
         settings.bounces = 5000;
         settings.clamp(bounds());
         assert_eq!(settings.bounces, 2048, "and to its ceiling");
+    }
+
+    #[test]
+    fn the_gpu_load_field_is_in_advanced_and_clamps_its_range() {
+        // Y63: one Advanced row, 10..=100% with unit outside the field, default 75, 100 = full speed.
+        let mut page = PageRun::new(Stage::Idle, false);
+        page.screen = egui::vec2(1400.0, 2800.0);
+        assert_eq!(page.settings.gpu_load_limit, 75, "a render opens at the default load limit");
+        let label = Message::RenderGpuLoad.text(text::Lang::En);
+        let (_, output) = page.frame(Vec::new());
+        let at = text_center_where(&output, |text| text == label).expect("the GPU load row is drawn");
+        let field = text_center_near(&output, "75", at.y).expect("the load limit starts at 75");
+        let press = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let enter = || egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let type_into = |page: &mut PageRun, field: egui::Pos2, text: &str| {
+            let _ = page.frame(vec![egui::Event::PointerMoved(field)]);
+            let _ = page.frame(vec![press(field, true)]);
+            let _ = page.frame(vec![press(field, false)]);
+            let _ = page.frame(vec![egui::Event::Text(text.to_owned())]);
+            let _ = page.frame(vec![enter()]);
+        };
+        type_into(&mut page, field, "40");
+        assert_eq!(page.settings.gpu_load_limit, 40, "the typed load limit is kept");
+        let (_, output) = page.frame(Vec::new());
+        let at = text_center_where(&output, |text| text == label).expect("the label stays");
+        let field = text_center_near(&output, "40", at.y).expect("the field shows the typed limit");
+        type_into(&mut page, field, "5");
+        assert_eq!(page.settings.gpu_load_limit, 10, "a value below the floor clamps to 10%");
+        let (_, output) = page.frame(Vec::new());
+        let at = text_center_where(&output, |text| text == label).expect("the label stays");
+        let field = text_center_near(&output, "10", at.y).expect("the field shows the floor");
+        type_into(&mut page, field, "250");
+        assert_eq!(page.settings.gpu_load_limit, 100, "a value past 100 clamps to full speed");
+        let mut settings = Settings::draft();
+        settings.gpu_load_limit = 0;
+        settings.clamp(bounds());
+        assert_eq!(settings.gpu_load_limit, 10, "Settings::clamp keeps the tracer's floor");
+        settings.gpu_load_limit = 500;
+        settings.clamp(bounds());
+        assert_eq!(settings.gpu_load_limit, 100, "and its ceiling");
+        settings.gpu_load_limit = 60;
+        settings.apply(Preset::Print);
+        assert_eq!(settings.gpu_load_limit, 60, "a preset keeps the GPU load limit");
     }
 
     #[test]

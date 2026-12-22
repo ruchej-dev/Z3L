@@ -1128,6 +1128,49 @@ fn the_render_button_turns_the_workspace_into_this_scene_s_render_place_and_back
 }
 
 #[test]
+fn the_render_gpu_load_limit_is_in_advanced_and_lives_in_the_workspace() {
+    // Y63: the Advanced row starts at 75%, a change reaches the workspace file, every render place
+    // and live pane, and it never moves the document revision or undo history.
+    let mut harness = Harness::new("frame-render-gpu-load");
+    // A taller window keeps the whole rail on screen so the Advanced rows are drawn, not clipped
+    // inside the scrolling rail.
+    harness.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 1800.0));
+    harness.settle();
+    let revision = harness.revision();
+    harness.app.handle_header_action(crate::header::HeaderAction::Render, &harness.ctx);
+    harness.settle();
+    assert!(
+        harness.drew(Message::RenderGpuLoad.text(Lang::En)),
+        "the GPU load row is drawn in Advanced: {:?}",
+        harness.drawn
+    );
+    assert_eq!(harness.app.settings.render_gpu_load, 75);
+    assert_eq!(harness.app.tabs.active().render_place.gpu_load_limit(), 75);
+    {
+        let (settings, _, _, _) = harness.app.tabs.active_mut().render_place.page_parts();
+        settings.gpu_load_limit = 40;
+    }
+    harness.settle();
+    assert_eq!(harness.app.settings.render_gpu_load, 40, "the page carries the limit into the workspace");
+    assert_eq!(harness.app.tabs.active().render_place.gpu_load_limit(), 40);
+    let written = std::fs::read_to_string(&harness.path).expect("the workspace file is written");
+    assert!(written.contains("\"render_gpu_load\": 40"), "the workspace file carries the limit: {written}");
+    assert_eq!(harness.revision(), revision, "the render load limit writes no document");
+
+    // A live pane created later picks up the workspace value too.
+    harness.app.tabs.active_mut().render_open = false;
+    harness.app.tabs.active_mut().set_active_content(crate::view_layout::LeafContent::Render);
+    harness.settle();
+    let slot = harness.app.tabs.active_mut().render_pane_slots()[0];
+    assert_eq!(
+        harness.app.tabs.active_mut().render_slot_mut(slot).gpu_load_limit(),
+        40,
+        "a live render pane follows the workspace limit"
+    );
+    assert_eq!(harness.revision(), revision, "and still no document revision moved");
+}
+
+#[test]
 fn the_render_place_status_strip_ends_above_the_window_status_bar_at_both_sizes() {
     // Y59: the window status bar is reserved before the render page, so the page's own bottom strip
     // (progress, readings, Cancel/stale note) stays inside the area above it at 1280 x 840 and 640 x 480.
