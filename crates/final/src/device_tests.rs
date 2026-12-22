@@ -4641,9 +4641,10 @@ fn a_render_without_an_environment_map_or_sky_is_the_old_picture_byte_for_byte()
         assert!((mean[channel] - 0.8 * 0.3).abs() < 1.0e-4, "the uniform picture changed: {mean:?}");
     }
 
-    // The light tables buffer is empty when no map and no photometry are present (Y67).
+    // The light tables buffer holds only the reserved zero sentinel when no map and no photometry
+    // are present (Y67), so no table starts at offset zero.
     let (data, fields) = crate::gpu::layout::scene_tables(&frame.lighting, None).expect("plain tables");
-    assert!(data.is_empty(), "an absent map appends nothing");
+    assert_eq!(data, vec![0], "an absent map appends nothing beyond the zero sentinel");
     assert_eq!(fields, crate::gpu::layout::TableFields::default(), "and names no table");
 
     // Two full renders through the entry point, one naming no map explicitly, write the same bytes.
