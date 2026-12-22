@@ -67,34 +67,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    clear of the picture and live render controls, works for all layouts and leaf states, is
    view state only, and has tests and both-theme visual checks; cargo xtask ci is green.
   `files: app/src/view_cluster.rs,app/src/document.rs,app/src/view_layout.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,crates/text/src/messages.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
-- `[ ]` **Y55** Every enabled light casts its own shadow in the final render, including the area light alongside the sun
-  Why: Owner report on /home/alx/Documents/Z3L/still_life.z3l: the scene has two lights — Light
-   (kind sun, intensity 1.0) and Back light (kind area, 1×1 m, 2000 W). With both enabled the
-   final render shows only the shadow from Light; switching Light off makes the shadow from
-   Back light appear. The owner expects shadows from every light source, so an area light seems
-   to lose, hide or contribute no visible shadow while the sun/key light is present.
-  Shape: Reproduce the report on still_life.z3l with both lights on and with each switched off.
-   Measure whether the area light contribution and its own visibility shadow (a shadow ray to a
-   point on the light face) are still present when the sun/key light is enabled, and whether
-   the shadow is lost, overwritten, mis-weighted, or merely invisible: inspect direct-light
-   accumulation, key/sun and rectangular/area light sampling and MIS weights, light selection
-   and visibility tests in the shader and layout packing, light-mix/per-light channels, and the
-   area light waveform/size transform. Remember sun(key) and rectangular/area light
-   contributions are additive, and a 1×1 m softbox gives a very soft, low-contrast shadow —
-   verify physically whether the area-light shadow is truly there and matches the source
-   size/position, or whether there is a real defect that drops the area shadow when a sun/key
-   is present (and vice versa). Fix any real loss (sampling, weight, light selection,
-   visibility, shadow-ray direction/offset) and add a regression device/headless test with two
-   lights of different kinds where each casts its own shadow and switching one off leaves the
-   other shadow visible; also add a readable check through light-mix/per-light output or direct
-   measurement so the result is not judged by eye alone.
-  Done: On still_life.z3l with Light (sun) and Back light (area 1×1 m, 2000 W) both enabled,
-   the render shows contributions and shadows from both sources (the area light casts its own
-   soft shadow matching its size/position; if the softness makes it subtle, the measured
-   contribution proves it is present), and disabling either light leaves the shadow of the
-   other; any real defect dropping an area shadow in the presence of a sun/key (or vice versa)
-   is fixed with a regression test and measured verification; cargo xtask ci is green.
-  `files: crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/gpu/mod.rs,crates/final/src/device_tests.rs,crates/final/src/light.rs,app/src/scene_build.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,crates/model/src/light.rs`
 
 ## Bugs
 
@@ -153,6 +125,35 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
 
 ## Done
+
+- `[x]` **Y55** Every enabled light casts its own shadow in the final render, including the area light alongside the sun
+  Why: Owner report on /home/alx/Documents/Z3L/still_life.z3l: the scene has two lights — Light
+   (kind sun, intensity 1.0) and Back light (kind area, 1×1 m, 2000 W). With both enabled the
+   final render shows only the shadow from Light; switching Light off makes the shadow from
+   Back light appear. The owner expects shadows from every light source, so an area light seems
+   to lose, hide or contribute no visible shadow while the sun/key light is present.
+  Shape: Reproduce the report on still_life.z3l with both lights on and with each switched off.
+   Measure whether the area light contribution and its own visibility shadow (a shadow ray to a
+   point on the light face) are still present when the sun/key light is enabled, and whether
+   the shadow is lost, overwritten, mis-weighted, or merely invisible: inspect direct-light
+   accumulation, key/sun and rectangular/area light sampling and MIS weights, light selection
+   and visibility tests in the shader and layout packing, light-mix/per-light channels, and the
+   area light waveform/size transform. Remember sun(key) and rectangular/area light
+   contributions are additive, and a 1×1 m softbox gives a very soft, low-contrast shadow —
+   verify physically whether the area-light shadow is truly there and matches the source
+   size/position, or whether there is a real defect that drops the area shadow when a sun/key
+   is present (and vice versa). Fix any real loss (sampling, weight, light selection,
+   visibility, shadow-ray direction/offset) and add a regression device/headless test with two
+   lights of different kinds where each casts its own shadow and switching one off leaves the
+   other shadow visible; also add a readable check through light-mix/per-light output or direct
+   measurement so the result is not judged by eye alone.
+  Done: On still_life.z3l with Light (sun) and Back light (area 1×1 m, 2000 W) both enabled,
+   the render shows contributions and shadows from both sources (the area light casts its own
+   soft shadow matching its size/position; if the softness makes it subtle, the measured
+   contribution proves it is present), and disabling either light leaves the shadow of the
+   other; any real defect dropping an area shadow in the presence of a sun/key (or vice versa)
+   is fixed with a regression test and measured verification; cargo xtask ci is green.
+  `files: crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/gpu/mod.rs,crates/final/src/device_tests.rs,crates/final/src/light.rs,app/src/scene_build.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,crates/model/src/light.rs` — `846a9d9`
 
 - `[x]` **U232** Camera visibility, selection halo, focus/render and focus target gizmo work on the still life, and camera presets are a dropdown
   Why: Owner report after U227/U228, reproduced on
