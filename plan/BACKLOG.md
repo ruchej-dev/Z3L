@@ -103,23 +103,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    end numbers with no refusal counted; an unrepresentable bend is still refused naming its
    object; cargo xtask ci is green.
   `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
-- `[ ]` **J41** Chat presentation: coloured dialogue blocks and multi-line input
-  Why: The chat window shows only plain text lines for assistant and user answers with no
-   visual distinction, and its input is a single-line field that makes typing long multi-line
-   messages awkward; the owner asks for chat colours and a comfortable multi-line input.
-  Shape: Redesign the chat transcript and input for comfortable conversation: visually separate
-   speakers/dialogues using theme inks/backgrounds (person, agent, tool/work, note, and
-   reasoning from J40) with clear alignment/spacing, timestamps/role labels where useful,
-   comfortable wrapping of long text and code; replace the single-line field with an
-   auto-growing multi-line text area up to a sensible cap with internal scrolling for long
-   drafts, Enter to send and Shift+Enter for a newline (and visible hint), preserving draft
-   while a turn runs; keep the panel resizable and bounded as X131 requires, use only theme
-   colours via ui-design skill/ui-rules, and add both-theme offscreen visual checks and
-   interaction tests.
-  Done: The chat clearly distinguishes speakers/blocks with theme colours in both themes, long
-   messages wrap readably, and the input is a multi-line auto-growing area supporting
-   Enter/Shift+Enter and scrolling; tests and visual checks pass; cargo xtask ci is green.
-  `files: app/src/chat.rs,crates/ui/src/theme.rs,crates/text/src/messages.rs,app/src/ui_shots.rs`
 - `[ ]` **J42** Chat workflow polish: message actions, retry, timestamps and quick context
   Why: Beyond the explicitly requested items the owner asks the session to think through what a
    comfortable agent workflow needs; the current panel lacks per-message actions,
@@ -138,6 +121,24 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: app/src/chat.rs,crates/mcp/src/chat.rs,crates/mcp/src/openai.rs,app/src/file_picker.rs,crates/text/src/messages.rs`
 
 ## Done
+
+- `[x]` **J41** Chat presentation: coloured dialogue blocks and multi-line input
+  Why: The chat window shows only plain text lines for assistant and user answers with no
+   visual distinction, and its input is a single-line field that makes typing long multi-line
+   messages awkward; the owner asks for chat colours and a comfortable multi-line input.
+  Shape: Redesign the chat transcript and input for comfortable conversation: visually separate
+   speakers/dialogues using theme inks/backgrounds (person, agent, tool/work, note, and
+   reasoning from J40) with clear alignment/spacing, timestamps/role labels where useful,
+   comfortable wrapping of long text and code; replace the single-line field with an
+   auto-growing multi-line text area up to a sensible cap with internal scrolling for long
+   drafts, Enter to send and Shift+Enter for a newline (and visible hint), preserving draft
+   while a turn runs; keep the panel resizable and bounded as X131 requires, use only theme
+   colours via ui-design skill/ui-rules, and add both-theme offscreen visual checks and
+   interaction tests.
+  Done: The chat clearly distinguishes speakers/blocks with theme colours in both themes, long
+   messages wrap readably, and the input is a multi-line auto-growing area supporting
+   Enter/Shift+Enter and scrolling; tests and visual checks pass; cargo xtask ci is green.
+  `files: app/src/chat.rs,crates/ui/src/theme.rs,crates/text/src/messages.rs,app/src/ui_shots.rs` — `e40e6b8`
 
 - `[x]` **J40** Show agent reasoning/thinking in the chat
   Why: The main chat shows only the assistant's final answers and the person's messages; the
