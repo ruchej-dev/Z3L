@@ -8385,12 +8385,16 @@ impl Document {
     ) -> Result<(), String> {
         let frame = self.render_frame()?;
         let stamp = self.render_stamp();
-        let (camera, revision, light_ids, light_bases, plan) = {
+        let (camera, revision, light_ids, light_bases, camera_frame) = {
             let project = self.session.project();
             let choice = self
                 .render_slot(slot)
                 .map(|place| place.effective_camera_choice(project.active_camera(), |id| project.camera(id).is_some()))
                 .unwrap_or(ui::render_page::CameraChoice::View);
+            let camera_frame = match choice {
+                ui::render_page::CameraChoice::Camera(id) => project.camera(id).map(model::CameraNode::size),
+                ui::render_page::CameraChoice::View => None,
+            };
             let camera = self
                 .render_slot(slot)
                 .map(|place| place.camera_for(crate::render_camera_base(project, self.camera(), choice)))
@@ -8404,11 +8408,18 @@ impl Document {
                 .into_iter()
                 .filter_map(|id| project.light(id).map(|light| (id.get(), light.color())))
                 .collect();
+            if self.render_slot(slot).is_none() {
+                return Err("the render pane has no place to start".to_owned());
+            }
+            (camera, project.revision().get(), light_ids, light_bases, camera_frame)
+        };
+        self.render_slot_mut(slot).set_camera_frame(camera_frame);
+        let plan = {
+            let project = self.session.project();
             let Some(place) = self.render_slot(slot) else {
                 return Err("the render pane has no place to start".to_owned());
             };
-            let plan = place.plan(camera, Some(project));
-            (camera, project.revision().get(), light_ids, light_bases, plan)
+            place.plan(camera, Some(project))
         };
         let scene_path = self.path().map(std::path::Path::to_path_buf);
         let environment = self.session.project().environment().clone();
@@ -8431,21 +8442,29 @@ impl Document {
         render_state: Option<&eframe::egui_wgpu::RenderState>,
     ) -> Result<(), String> {
         let frame = self.render_frame()?;
-        let (camera, revision) = {
+        let (camera, revision, camera_frame) = {
             let project = self.session.project();
             let choice = self
                 .render_slot(slot)
                 .map(|place| place.effective_camera_choice(project.active_camera(), |id| project.camera(id).is_some()))
                 .unwrap_or(ui::render_page::CameraChoice::View);
+            let camera_frame = match choice {
+                ui::render_page::CameraChoice::Camera(id) => project.camera(id).map(model::CameraNode::size),
+                ui::render_page::CameraChoice::View => None,
+            };
             let camera = self
                 .render_slot(slot)
                 .map(|place| place.camera_for(crate::render_camera_base(project, self.camera(), choice)))
                 .unwrap_or_else(|| self.camera());
-            (camera, project.revision().get())
+            (camera, project.revision().get(), camera_frame)
         };
         let scene_path = self.path().map(std::path::Path::to_path_buf);
         let environment = self.session.project().environment().clone();
-        self.render_slot_mut(slot).prepare_environment(scene_path.as_deref(), &environment)?;
+        {
+            let place = self.render_slot_mut(slot);
+            place.set_camera_frame(camera_frame);
+            place.prepare_environment(scene_path.as_deref(), &environment)?;
+        }
         self.render_slot_mut(slot).start_draft(ctx, render_state, frame, camera, revision)
     }
 
