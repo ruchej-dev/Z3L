@@ -47,6 +47,33 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
+- `[ ]` **I11** Interactive app/product CLI must not block on the test GPU lock; restrict process lock to tests/headless test runs and keep ci lock (P0)
+  Why: P0 regression from I10: ./target/debug/z3l does not start because it hangs on 'gpu-lock:
+   another process is using the GPU; waiting for /tmp/z3l-gpu-test.lock to be released' while a
+   test binary or ci holds the process-lifetime lock. I10 put acquire_gpu_lock into normal app
+   startup (before the editor/catalogue windows in app/src/main.rs) and into
+   app/src/preview.rs::create_render_state, so an interactive app and ordinary product commands
+   wait for the test GPU lock. Only tests and headless test runs need cross-process GPU
+   serialization; the interactive app must never block on the test lock.
+  Shape: Remove gpu_lock from ordinary window startup and product preview/CLI paths: an
+   interactive app and ordinary product commands must not wait on /tmp/z3l-gpu-test.lock. Keep
+   the inter-process GPU lock only in test processes (cfg(test) device creators in
+   crates/final/src/device_tests.rs, crates/render/src/lib.rs, app frame_tests/ui_shots/preview
+   tests, examples) and in headless test runs such as ui-shots or CLI render launched from
+   tests/CI only through an explicit flag or mode. Keep the cargo xtask ci inter-process ci
+   lock unchanged. A product binary may optionally take a non-blocking try_lock and log a
+   warning, but must never wait. Update the xtask test that required the lock in
+   app/src/main.rs and app/src/preview.rs, update ADR 0397, docs/performance.md and the I10
+   notes, and add a regression test proving an ordinary launch does not block while
+   /tmp/z3l-gpu-test.lock is held (for example the command/function does not call the lock, or
+   z3l --help / a headless GPU-free command returns promptly with the lock held). cargo xtask
+   ci green.
+  Done: Normal interactive app startup and ordinary product CLI/preview never wait on the test
+   GPU lock; cross-process GPU serialization remains for test device creators and explicit
+   headless test runs, and the cargo xtask ci lock stays; xtask tests, ADR 0397, docs and a
+   regression test with a held lock pass cargo xtask ci.
+  `files: app/src/gpu_lock.rs,app/src/main.rs,app/src/preview.rs,app/src/ui_shots.rs,app/src/cli/render.rs,app/src/frame_tests.rs,crates/testkit/src/lib.rs,crates/final/src/device_tests.rs,crates/render/src/lib.rs,xtask/src/main.rs,docs/decisions/0397-gpu-use-and-ci-runs-are-serialized-across-processes-by-lock-files.md,docs/performance.md,plan/notes`
+
 - `[ ]` **U247** Chat layout: fixed visible input zone and clearly separated Person/Agent/Tool/Note/Reasoning blocks, respecting U243/U246
   Why: Owner complaint: the chat window is inconvenient — blocks merge together and the input
    field is hard to see. Audit: app/src/chat.rs draws all dialogue_block styles almost
