@@ -118,34 +118,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    where needed and cargo xtask ci is green.
   `files: app/src/chat.rs,crates/mcp/src/chat.rs,crates/mcp/src/acp.rs,crates/mcp/src/openai.rs,crates/text/src/messages.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
 
-- `[ ]` **Y70** Restore first-frame latency and render throughput after Y65 adaptive tiling (revisit batch target/modes, multi-inflight/larger tiles, keep p95 ≤16 ms and no pauses)
-  Why: Urgent performance regression after Y65: the adaptive tiling scheduler default batch
-   target of 8 ms dropped throughput by ~54% (balanced tile occupancy floor) and the old
-   880×600 first-frame probe grew to 1485.7 ms against its 150 ms budget (measured and recorded
-   in plan/notes/Y66.md and docs/performance.md). Y64 removed pauses and Y66 added a persistent
-   worker, but the first interactive frame and full render throughput must be restored without
-   reintroducing pauses or 60 fps idle repaint.
-  Shape: Restore first-frame latency and render throughput without bringing back
-   pauses/throttling or full-FPS idle repaint: revisit the Default batch target and separate
-   interactive vs progressive vs final batch modes; evaluate multi-inflight (2+) or larger
-   tiles/adaptive size/more work per submit while keeping p95 Balanced ≤16 ms, per-batch
-   cancellation, no partial-sample publication, no pauses, correct accumulation/seams and Y66
-   latest-wins/worker semantics. Measure the 4/8/16/32/64 ms targets and first-frame/full
-   throughput against the 1.58 Msample-px/s baseline (and the 150 ms first-picture budget) on
-   the same scene, returning p95 Balanced ≤16 ms and the first-frame budget; if no single
-   default satisfies both, justify and select the optimal targets/modes with measured data.
-   Add/update perf tests and docs/performance.md; record an ADR if the scheduling decision
-   changes; keep Y54–Y66 fixes intact and cargo xtask ci green.
-  Done: First-frame latency and full throughput are restored (first 880×600 picture within its
-   150 ms budget where physically feasible and throughput close to the 1.58 Msample-px/s
-   baseline) with no pauses, no 60 fps idle repaint, p95 Balanced GPU batch ≤16 ms, per-batch
-   cancellation ≤50 ms, unchanged image/seams/sample counts and Y66
-   persistent-worker/latest-wins behavior; target experiments 4/8/16/32/64 ms,
-   multi-inflight/larger-tile findings and the chosen default are measured and documented in
-   docs/performance.md (and an ADR if a scheduling decision changes) with tests; cargo xtask ci
-   is green.
-  `files: crates/final/src/gpu/mod.rs,crates/final/src/job.rs,crates/final/src/lib.rs,crates/final/src/device_tests.rs,app/src/render_place.rs,app/src/frame_tests.rs,docs/performance.md,docs/research/render-performance-Y64-Y68.md`
-
 - `[ ]` **Y67** GPU Scene Cache: profile reloads, cache by geometry/material/light/camera revisions with selective invalidation and zero BVH rebuild on camera rotation
   Why: Expert analysis docs/research/render-performance-Y64-Y68.md (Y67 P2: GPU Scene Cache):
    repeated geometry/BVH/pipeline/bind-group/texture uploads may be happening during live
@@ -340,31 +312,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    docs/performance.md, plan/notes and docs/decisions, with no default change without owner
    approval.
   `files: crates/final/src/gpu/mod.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/job.rs,crates/final/src/lib.rs,crates/final/src/device_tests.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,docs/performance.md,docs/decisions,plan/notes`
-- `[ ]` **U242** Show the camera target cube/focus marker only when that camera is selected, in look-through and free views; no overlay or hit without selection
-  Why: Owner feedback: the camera target marker (the cube with the focus label) should appear
-   only when the camera is selected, otherwise it gets in the way. Today
-   Document::focus_target/focus_gizmo::paint show the focus overlay/cube/ray/label/ring both in
-   the look-through view and in free/ordinary views for the active camera even when it is not
-   selected (U236 active-camera fallback, U238 picked ring/quick focus).
-  Shape: Change the camera focus/aim overlay visibility: render the target marker/cube/Focus
-   <mm> label/ray/ring ONLY when the corresponding camera node is selected (selection is that
-   camera), both in the look-through camera view and in the free/ordinary scene view; with no
-   selected camera the overlay paints nothing and intercepts no click/drag; deselecting or
-   selecting another node makes the marker disappear immediately; update Document::focus_target
-   and FocusGizmo gating (including the active-camera fallback from U236) so hidden cameras
-   never draw or hit; preserve U238 behavior when the camera is selected (damped cube drag,
-   picked ring staying at its screen point, quick Focus under cursor button/F context,
-   ring/cube/quick-focus one-undo semantics) and preserve U235/U237 camera-view/free-view
-   behavior; add/adjust headless frame/unit tests and both-theme ui-shots for selected
-   look-through, selected free view, and unselected/other-node no-overlay cases; update docs
-   and UI audit notes; cargo xtask ci green.
-  Done: The camera target cube/Focus label/ray/ring are drawn and interactive only when the
-   corresponding camera is the selected node, in both look-through and free/ordinary views;
-   with no selected camera or another node selected nothing is painted or clicked/dragged; U238
-   selected-camera behaviors (damped drag, persistent picked ring, quick focus button/F, one
-   undo) and U235/U237 remain intact; tests and both-theme ui-shots cover selected/unselected
-   cases, and cargo xtask ci is green.
-  `files: app/src/document.rs,app/src/focus_gizmo.rs,app/src/scene_gizmo.rs,app/src/frame_tests.rs,app/src/ui_shots.rs`
 - `[ ]` **U243** Move chat Findings out of the permanent footer into a hidden-by-default header button with severity count, bounded scrollable panel, close/Escape and empty state
   Why: Owner audit of the agent window/Findings: the old permanent footer was removed by moving
    Findings to a hidden-by-default header button, but the list itself must be genuinely useful
@@ -522,24 +469,100 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    "cut the answer short". Any long answer/stream/tool-call sequence over 3 minutes is cut off
    by our timeout and looks like the agent stopped; the error is also not written to
    ~/.config/z3l/z3l.log (log has only materials/start).
-  Shape: Fix the OpenAI-compatible client timeout and diagnostics: for chat
-   completions/streaming do not apply a global timeout to the whole response — replace
+  Shape: Fix the OpenAI-compatible client timeout and diagnostics (coordinated with J46): for
+   chat completions/streaming do not apply a global timeout to the whole response — replace
    timeout_global with separate connect timeout (15–30 s), recv-response/header timeout and
-   send-request timeout, and a per-read idle timeout (120–180 s) with no overall limit on
-   stream duration (timeout_recv_body(None)/timeout_global(None)); keep /models on a short ~15
-   s timeout; Stop/user cancel must still abort the connection; distinguish in the error
-   message a local idle timeout from a gateway disconnect/truncation; log backend errors to
-   z3l.log at warn without secrets/keys; add tests: a mock SSE server streaming longer than the
-   old/new threshold (or config assertion), idle timeout fires when the server goes silent,
-   long streaming is not cut by a total timeout, cancel works; update app/chat error surfacing;
+   send-request timeout, and a configurable per-read idle timeout defaulting to ~180 s
+   (Settings → Assistant, J46) with no overall limit on stream duration
+   (timeout_recv_body(None)/timeout_global(None)); keep /models on a short ~15 s timeout;
+   Stop/user cancel must still abort the connection; distinguish in the error message a local
+   idle timeout from a gateway disconnect/truncation; log backend errors to z3l.log at warn
+   without secrets/keys; add tests: a mock SSE server streaming longer than the old/new
+   threshold (or config assertion), idle timeout fires when the server goes silent, long
+   streaming is not cut by a total timeout, cancel works; update app/chat error surfacing;
    record an ADR if the timeout policy decision warrants it; full ci green.
   Done: Streaming chat/OpenAI responses are bounded only by connect/header/idle per-read
-   timeouts, not a global 180 s wall-clock; a long stream beyond 3 minutes continues, a silent
-   server hits a clear local idle-timeout message distinct from a gateway cut, /models keeps
-   its short timeout, Stop cancels the request, backend errors are logged to z3l.log at warn
-   without secrets, and tests cover long stream, idle silence, config, and cancel; cargo xtask
-   ci is green.
+   timeouts, not a global 180 s wall-clock and not as a token budget; the idle timeout is
+   configurable (default ~180 s, shared with J46 settings), a long stream beyond 3 minutes
+   continues, a silent server hits a clear local idle-timeout message distinct from a gateway
+   cut, /models keeps its short timeout, Stop cancels the request, backend errors are logged to
+   z3l.log at warn without secrets, and tests cover long stream, idle silence, config, and
+   cancel; cargo xtask ci is green.
   `files: crates/mcp/src/openai.rs,crates/mcp/src/lib.rs,crates/mcp/src/acp.rs,crates/mcp/tests,app/src/chat.rs,app/src/main.rs,docs/decisions`
+- `[ ]` **J46** Agent limits and live turn control: remove default MAX_CALLS, add always-visible live turn status and optional Settings → Assistant limits off by default (spec-first)
+  Why: Owner decision: improve the agent mechanism — the protection was introduced when tokens
+   were expensive and limited; add a sensible control mechanism that is at hand and makes clear
+   what is happening, and remove restrictions by default. Today MAX_CALLS = 12 in
+   crates/mcp/src/chat.rs cuts a turn off by default, there is no compact always-visible live
+   status of the turn (state, elapsed, model replies, turn/session tokens/cost, current
+   step/checklist, Stop) without opening a hidden info panel, and Settings → Assistant has no
+   explicit optional limits (reply count, soft token/cost warning, idle timeout). Safety
+   confirmations (endpoint/channel consent, dangerous action confirmation, Stop, request
+   cancel) are not token-economy and must stay.
+  Shape: SPEC-FIRST: first write and show the owner a short UI/UX specification in
+   plan/notes/J46.md (surfaces, controls, states, EN/RU strings, interactions with
+   U243/U246/U247 and J45) and WAIT for owner approval before code. Then implement: remove the
+   hard default turn limit — MAX_CALLS = 12 no longer truncates a turn by default (0/None =
+   unlimited replies/calls per turn until Stop; no silent auto-limit), coordinated with J45
+   which removes the global 180s SSE wall-clock (only configurable connect/idle/per-read
+   timeouts as dead-connection protection, not a token budget). Add an always-visible compact
+   live turn-status row above the input/in the chat header showing state (thinking / waiting
+   for model / executing step / stopped), elapsed time, model replies count this turn, turn and
+   session tokens (prompt/completion/total/cached, never inventing absent numbers), current
+   step/checklist and an explicit Stop button, with an expandable detail view of full
+   statistics/activity; visible without opening a hidden info panel, live-updating, not
+   conflicting with U243 Findings/U246 Reasoning/U247 input. In Settings → Assistant add a
+   Limits/Control section (EN/RU) with optional limits OFF by default: a checkbox-enabled turn
+   reply limit (e.g. 12/32/64), an optional soft warning threshold for tokens/cost when backend
+   reports usage/cost, and the configurable idle response timeout (default ~180s); reaching an
+   enabled hard limit shows a clear note and a Continue button preserving unfinished history,
+   approaching the soft threshold warns without stopping. Keep safety confirmations
+   (endpoint/channel consent, dangerous action confirmation, Stop, cancel). Tests: a turn runs
+   beyond 12 steps with default off; an enabled limit stops and Continue keeps history;
+   usage/cost shown and absent values not invented; live status updates; settings serialize
+   with defaults off; RawInput/egui tests and both-theme ui-shots; full ci green.
+  Done: The owner-approved J46 UI/UX specification is recorded in plan/notes/J46.md before
+   code; by default a turn has no artificial MAX_CALLS limit and runs until Stop (no silent
+   auto-limit), J45 timeout behavior has no global wall-clock and keeps configurable
+   connect/idle/per-read timeouts; the chat always shows a compact live turn-status row (state,
+   elapsed, replies, turn/session tokens/cost, current step, Stop) with expandable detail
+   without covering U243/U246/U247; Settings → Assistant has optional Limits disabled by
+   default (turn reply limit, soft token/cost warning, configurable idle timeout) with clear
+   warning/limit and Continue preserving history; usage/cost never invented, safety
+   confirmations preserved; tests cover >12 steps unlimited, enabled limit + Continue, usage
+   display/absence, live status, settings serialization off by default, RawInput/egui +
+   both-theme ui-shots, and cargo xtask ci is green.
+  `files: crates/mcp/src/chat.rs,crates/mcp/src/openai.rs,crates/mcp/src/acp.rs,app/src/chat.rs,crates/ui/src/settings.rs,app/src/settings_store.rs,crates/text/src/messages.rs,app/src/main.rs,app/src/ui_shots.rs,app/src/frame_tests.rs,plan/notes`
+- `[ ]` **Y72** Volumetric light in final render: fog/haze scattering and light shafts through glazing (spec-first, ADR question in plan/notes/Y72.md)
+  Why: Owner decision: the first volumetric-light version should be simple and cheap in render
+   time, but structured so it can grow later. The owner wants to use it to see volume with
+   light coming through a window or from a lamp. Today the final render is a GPU ray tracer
+   (BVH, glass Fresnel/absorption Y37) with no participating media/volume. The spec remains
+   spec-first in plan/notes/Y72.md (no code before owner approval).
+  Shape: SPEC-FIRST: write/update the specification in plan/notes/Y72.md and wait for owner
+   approval before code. Owner decision for the MVP: a simple cheap global fog/haze volume with
+   single scattering — direct light from the sun (including light that passed through a
+   window/glass with Fresnel/absorption transmittance) and from point/lamp lights; minimal
+   parameters (on/off, density, colour/brightness, optionally anisotropy) and no heavy
+   multi-scattering. Use cheap deterministic sampling (fixed small number of steps or an
+   analytic/clamped evaluation along the ray, jitter/blue-noise, no noisy expensive fallback).
+   Put the volume in a separate module/parameters struct with extensible points designed for
+   future height falloff, bounded volume box, multiple scattering and denoise, but do not
+   implement those now. Add Render page controls (EN/RU, default OFF so existing scenes are
+   unchanged, preview and final). Measure the time cost and do not break Y70/Y67/Y68/Y69. The
+   spec covers the MVP model, parameter/API structures for future extension, performance
+   budget, compatibility, GPU opt-in and CPU math tests and UI audit; questions for the owner
+   are light shafts vs general fog, bounded vs global (default global), and acceptable
+   render-time cost.
+  Done: The owner-approved Y72 specification in plan/notes/Y72.md defines the simple cheap
+   global fog/haze MVP (single scattering from sun including glass transmittance and point/lamp
+   lights; on/off, density, colour/brightness, optional anisotropy; no heavy multi-scattering),
+   cheap deterministic fixed-step/analytic jittered sampling, a separate volume
+   module/parameter API with documented extension points (height falloff, bounded volume,
+   multiple scattering, denoise) left unimplemented, Render page controls EN/RU default OFF for
+   preview/final, measured cost budget and compatibility with Y70/Y67/Y68/Y69, plus GPU
+   opt-in/CPU math tests and UI audit; no code starts until the owner approves the spec.
+  `files: crates/final/src/gpu/mod.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/lib.rs,crates/final/src/job.rs,crates/final/src/device_tests.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,crates/model/src/environment.rs,docs/decisions,plan/notes`
 
 ## Bugs
 
@@ -635,6 +658,60 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/ui/src/render_page.rs,app/src/render_place.rs,app/src/main.rs,crates/text/src/messages.rs,.pi/skills/ui-design/references/surfaces.md,.pi/skills/ui-design/references/render-screen.md,app/src/ui_shots.rs,app/src/frame_tests.rs,docs/decisions`
 
 ## Done
+
+- `[x]` **Y70** Restore first-frame latency and render throughput after Y65 adaptive tiling (revisit batch target/modes, multi-inflight/larger tiles, keep p95 ≤16 ms and no pauses)
+  Why: Urgent performance regression after Y65: the adaptive tiling scheduler default batch
+   target of 8 ms dropped throughput by ~54% (balanced tile occupancy floor) and the old
+   880×600 first-frame probe grew to 1485.7 ms against its 150 ms budget (measured and recorded
+   in plan/notes/Y66.md and docs/performance.md). Y64 removed pauses and Y66 added a persistent
+   worker, but the first interactive frame and full render throughput must be restored without
+   reintroducing pauses or 60 fps idle repaint.
+  Shape: Restore first-frame latency and render throughput without bringing back
+   pauses/throttling or full-FPS idle repaint: revisit the Default batch target and separate
+   interactive vs progressive vs final batch modes; evaluate multi-inflight (2+) or larger
+   tiles/adaptive size/more work per submit while keeping p95 Balanced ≤16 ms, per-batch
+   cancellation, no partial-sample publication, no pauses, correct accumulation/seams and Y66
+   latest-wins/worker semantics. Measure the 4/8/16/32/64 ms targets and first-frame/full
+   throughput against the 1.58 Msample-px/s baseline (and the 150 ms first-picture budget) on
+   the same scene, returning p95 Balanced ≤16 ms and the first-frame budget; if no single
+   default satisfies both, justify and select the optimal targets/modes with measured data.
+   Add/update perf tests and docs/performance.md; record an ADR if the scheduling decision
+   changes; keep Y54–Y66 fixes intact and cargo xtask ci green.
+  Done: First-frame latency and full throughput are restored (first 880×600 picture within its
+   150 ms budget where physically feasible and throughput close to the 1.58 Msample-px/s
+   baseline) with no pauses, no 60 fps idle repaint, p95 Balanced GPU batch ≤16 ms, per-batch
+   cancellation ≤50 ms, unchanged image/seams/sample counts and Y66
+   persistent-worker/latest-wins behavior; target experiments 4/8/16/32/64 ms,
+   multi-inflight/larger-tile findings and the chosen default are measured and documented in
+   docs/performance.md (and an ADR if a scheduling decision changes) with tests; cargo xtask ci
+   is green.
+  `files: crates/final/src/gpu/mod.rs,crates/final/src/job.rs,crates/final/src/lib.rs,crates/final/src/device_tests.rs,app/src/render_place.rs,app/src/frame_tests.rs,docs/performance.md,docs/research/render-performance-Y64-Y68.md` — `67b1971`
+
+- `[x]` **U242** Show the camera target cube/focus marker only when that camera is selected, in look-through and free views; no overlay or hit without selection
+  Why: Owner feedback: the camera target marker (the cube with the focus label) should appear
+   only when the camera is selected, otherwise it gets in the way. Today
+   Document::focus_target/focus_gizmo::paint show the focus overlay/cube/ray/label/ring both in
+   the look-through view and in free/ordinary views for the active camera even when it is not
+   selected (U236 active-camera fallback, U238 picked ring/quick focus).
+  Shape: Change the camera focus/aim overlay visibility: render the target marker/cube/Focus
+   <mm> label/ray/ring ONLY when the corresponding camera node is selected (selection is that
+   camera), both in the look-through camera view and in the free/ordinary scene view; with no
+   selected camera the overlay paints nothing and intercepts no click/drag; deselecting or
+   selecting another node makes the marker disappear immediately; update Document::focus_target
+   and FocusGizmo gating (including the active-camera fallback from U236) so hidden cameras
+   never draw or hit; preserve U238 behavior when the camera is selected (damped cube drag,
+   picked ring staying at its screen point, quick Focus under cursor button/F context,
+   ring/cube/quick-focus one-undo semantics) and preserve U235/U237 camera-view/free-view
+   behavior; add/adjust headless frame/unit tests and both-theme ui-shots for selected
+   look-through, selected free view, and unselected/other-node no-overlay cases; update docs
+   and UI audit notes; cargo xtask ci green.
+  Done: The camera target cube/Focus label/ray/ring are drawn and interactive only when the
+   corresponding camera is the selected node, in both look-through and free/ordinary views;
+   with no selected camera or another node selected nothing is painted or clicked/dragged; U238
+   selected-camera behaviors (damped drag, persistent picked ring, quick focus button/F, one
+   undo) and U235/U237 remain intact; tests and both-theme ui-shots cover selected/unselected
+   cases, and cargo xtask ci is green.
+  `files: app/src/document.rs,app/src/focus_gizmo.rs,app/src/scene_gizmo.rs,app/src/frame_tests.rs,app/src/ui_shots.rs` — `968d77a`
 
 - `[x]` **U239** Camera card lens fields preview live in the viewport during scrub/drag with one undo scope (Focal length, F-stop, Sensor height, Focus)
   Why: Owner feedback on camera lens editing: the Focal length, F-stop, Sensor height and Focus
