@@ -359,6 +359,8 @@ struct Driver {
     checklist: Vec<String>,
     /// Usage the process reported for the turn in flight (J39).
     usage: Option<Usage>,
+    /// Reasoning/thinking the process streamed for the turn in flight (J40).
+    thought: String,
 }
 
 impl Driver {
@@ -385,6 +387,7 @@ impl Driver {
             titles: BTreeMap::new(),
             checklist: Vec::new(),
             usage: None,
+            thought: String::new(),
         }
     }
 
@@ -508,6 +511,7 @@ impl Driver {
         self.pending.clear();
         self.titles.clear();
         self.usage = None;
+        self.thought.clear();
         let params = json!({
             "sessionId": session,
             "prompt": [{ "type": "text", "text": text }],
@@ -585,6 +589,7 @@ impl Driver {
         self.prompting = false;
         let mut reply = Reply {
             lines: self.flush(),
+            reasoning: std::mem::take(&mut self.thought),
             checklist: std::mem::take(&mut self.checklist),
             usage: self.usage.take(),
             ..Reply::default()
@@ -609,6 +614,12 @@ impl Driver {
             Some("agent_message_chunk") => {
                 if let Some(text) = content_text(update) {
                     self.pending.push_str(&text);
+                }
+            }
+            Some("agent_thought_chunk") => {
+                if let Some(text) = content_text(update) {
+                    self.thought.push_str(&text);
+                    self.emit(Reply { reasoning: self.thought.clone(), more: true, ..Reply::default() });
                 }
             }
             Some("tool_call") => {
@@ -874,6 +885,17 @@ mod tests {
                 "method": "session/update",
                 "params": {
                     "sessionId": session,
+                    "update": {
+                        "sessionUpdate": "agent_thought_chunk",
+                        "content": { "type": "text", "text": "Check the shelf." },
+                    },
+                },
+            }));
+            peer.send(json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": session,
                     "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "Let me " } },
                 },
             }));
@@ -974,6 +996,16 @@ mod tests {
         assert_eq!(
             (usage.prompt_tokens, usage.completion_tokens, usage.total_tokens),
             (Some(100), Some(20), Some(120))
+        );
+        assert_eq!(last.reasoning, "Check the shelf.", "the process's thought arrives separately");
+        let mut thought_conversation = Conversation::new();
+        thought_conversation.push_answer(&last);
+        assert!(
+            thought_conversation
+                .lines()
+                .iter()
+                .any(|line| line.speaker == Speaker::Reasoning && line.text == "Check the shelf."),
+            "the conversation draws it as reasoning"
         );
 
         // The wire itself: the client named version one, opened a session with the window's bridge
