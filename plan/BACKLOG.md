@@ -99,6 +99,28 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    correspondence, and regression tests plus screenshots cover the case; cargo xtask ci is
    green.
   `files: crates/ui/src/render_page.rs,app/src/render_place.rs,app/src/main.rs,app/src/scene_gizmo.rs,app/src/document.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
+- `[ ]` **Y62** Make parallel cargo xtask ci stable: stop the SIGSEGV in final::device_tests GPU tests without requiring RUST_TEST_THREADS=1
+  Why: Recurring CI failure: a normal parallel cargo xtask ci (without RUST_TEST_THREADS=1)
+   crashed twice in a row with SIGSEGV inside final::device_tests, while RUST_TEST_THREADS=1
+   cargo xtask ci is green. CI must be reliable by default; a developer or gate should not need
+   a manual environment variable to get a stable run.
+  Shape: Reproduce and localise the crash under the normal parallel cargo test invocation:
+   several GPU tests run in one test binary process and create devices/queues concurrently;
+   inspect wgpu device/queue sharing, the TestHarness and adapter acquisition in
+   device_tests/gpu/mod.rs, and whether concurrent device/queue creation or teardown from
+   parallel tests causes the driver SIGSEGV. Fix it so parallel cargo xtask ci is stable by
+   default without manual env variables — for example serialize GPU test execution through a
+   shared mutex/once or an explicit test-harness serial mechanism, share one device/queue
+   safely across tests, or constrain only the GPU tests parallelism while keeping the ordinary
+   test run fast; do not paper over the crash with retries. Add a repeat-run check (run the
+   final test binary in the default parallel mode several times, plus the affected CI path) and
+   document the cause/fix in a task note and docs/performance.md where the test timing is
+   recorded; verify the whole cargo xtask ci passes repeatedly without RUST_TEST_THREADS=1.
+  Done: A normal parallel cargo xtask ci (no RUST_TEST_THREADS=1) passes reliably in repeated
+   runs with no SIGSEGV in final::device_tests; the root cause is documented in the note and
+   the fix does not slow the ordinary non-GPU test suite unnecessarily; docs/performance.md
+   records the cause/timing; cargo xtask ci is green repeatedly by default.
+  `files: crates/final/src/device_tests.rs,crates/final/src/gpu/mod.rs,crates/final/src/lib.rs,xtask/src/main.rs,docs/performance.md`
 
 ## Bugs
 
