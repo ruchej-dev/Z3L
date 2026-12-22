@@ -2848,6 +2848,15 @@ impl App {
                 self.tabs.active_mut().session.set_agent_mode(mode);
             }
             ChatAction::AttachImage => self.ask_chat_image(ctx),
+            ChatAction::Retry => {
+                let document = self.tabs.active_mut();
+                let _ = document.chat.retry(&mut document.session, lang);
+            }
+            ChatAction::OpenSettings => {
+                self.settings_open = true;
+                self.settings_section = SettingsSection::Assistant;
+                self.settings_notice = None;
+            }
             ChatAction::Close => {
                 self.assistant_open = false;
                 self.chat_mut().forget_attachments();

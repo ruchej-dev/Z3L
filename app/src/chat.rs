@@ -90,6 +90,10 @@ pub(crate) enum ChatAction {
     Mode(AgentMode),
     /// Ask the shell for an image file to attach to the next message (J38).
     AttachImage,
+    /// Send the last person message again as a new turn (J42).
+    Retry,
+    /// Open Settings › Assistant from the quick model badge (J42).
+    OpenSettings,
     /// Close the panel.
     Close,
 }
@@ -171,6 +175,16 @@ pub(crate) struct Chat {
     /// A fingerprint of the transcript last scrolled into view, so a new line or a growing stream
     /// follows to the bottom without fighting the person's own scroll (J41).
     scroll_mark: usize,
+    /// Whether the transcript was at its bottom on the last drawn frame (J42).
+    at_bottom: bool,
+    /// The transcript scroll offset carried between frames so a user scroll stays put (J42).
+    scroll_offset: f32,
+    /// The transcript's last known maximum scroll offset, for the jump-to-latest button (J42).
+    max_scroll: f32,
+    /// The epoch seconds each drawn line arrived, parallel to the conversation lines (J42).
+    line_times: Vec<u64>,
+    /// The last person prompt and its images, for Retry (J42).
+    last_prompt: Option<(String, Vec<mcp::ImageAttachment>)>,
 }
 
 impl Default for Chat {
@@ -214,6 +228,11 @@ impl Chat {
             key_folder: None,
             reasoning_open: std::collections::HashSet::new(),
             scroll_mark: 0,
+            at_bottom: true,
+            scroll_offset: 0.0,
+            max_scroll: 0.0,
+            line_times: Vec::new(),
+            last_prompt: None,
         }
     }
 
@@ -413,6 +432,11 @@ impl Chat {
         self.last_elapsed = None;
         self.reasoning_open.clear();
         self.scroll_mark = 0;
+        self.at_bottom = true;
+        self.scroll_offset = 0.0;
+        self.max_scroll = 0.0;
+        self.line_times.clear();
+        self.last_prompt = None;
         self.session = new_session_id();
         if let Some(endpoint) = self.model.clone() {
             self.backend =
@@ -526,6 +550,7 @@ impl Chat {
         }
         let images = std::mem::take(&mut self.attachments);
         self.attachment_notice = None;
+        self.last_prompt = Some((text.clone(), images.clone()));
         if let Err(error) = self.conversation.push_with_images(Speaker::Person, text, &images) {
             self.attachments = images;
             self.attachment_notice = Some(error.to_string());
@@ -556,6 +581,41 @@ impl Chat {
         if let Some(turn) = self.turn.as_mut() {
             turn.stop();
         }
+    }
+
+    /// Sends the last person message again as a new turn (J42).
+    ///
+    /// Refused while a turn is in flight or when no message was sent yet; the backend choice and
+    /// settings stay untouched, and the retried message is a new undo entry like any other turn.
+    pub(crate) fn retry(&mut self, session: &mut Session, lang: Lang) -> bool {
+        if self.turn.is_some() || self.backend.is_none() {
+            return false;
+        }
+        let Some((text, images)) = self.last_prompt.clone() else {
+            return false;
+        };
+        self.attachments = images;
+        self.begin(session, text, lang);
+        self.turn.is_some()
+    }
+
+    /// Whether the transcript was at its bottom on the last drawn frame (J42).
+    #[cfg(test)]
+    pub(crate) const fn is_at_bottom(&self) -> bool {
+        self.at_bottom
+    }
+
+    /// The short backend label the panel header shows, or `None` when no backend is connected (J42).
+    pub(crate) fn quick_backend(&self) -> Option<String> {
+        if let Some(program) = &self.agent {
+            let mut words = program.program.clone();
+            for arg in &program.args {
+                words.push(' ');
+                words.push_str(arg);
+            }
+            return Some(words);
+        }
+        self.model.as_ref().map(|endpoint| endpoint.model().to_owned())
     }
 
     /// Drives the turn one step, at the frame boundary.
@@ -655,7 +715,7 @@ impl Chat {
     /// directions, so a drag inward hit the cap and a drag outward ran off the screen.
     fn body(&mut self, ui: &mut Ui, mode: AgentMode, lang: Lang, held: bool) -> ChatAction {
         let mut action = ChatAction::None;
-        self.header_controls(ui, lang);
+        self.header_controls(ui, lang, &mut action);
         self.mode_switch(ui, mode, lang, &mut action);
         if self.info_open {
             ui.add_space(theme::STEP);
@@ -667,20 +727,31 @@ impl Chat {
             .frame(egui::Frame::NONE)
             .show_separator_line(false)
             .show(ui, |ui| self.footer(ui, lang, held, &mut action));
-        let mark = self
-            .conversation
-            .lines()
-            .iter()
-            .fold(self.conversation.lines().len(), |acc, line| acc.saturating_add(line.text.len()));
-        let follow = mark != self.scroll_mark;
-        egui::ScrollArea::vertical().stick_to_bottom(true).animated(false).auto_shrink([false, false]).show(ui, |ui| {
+        let count = self.conversation.lines().len();
+        if self.line_times.len() < count {
+            let now = epoch_seconds();
+            self.line_times.resize(count, now);
+        } else if self.line_times.len() > count {
+            self.line_times.truncate(count);
+        }
+        let mark = self.conversation.lines().iter().fold(count, |acc, line| acc.saturating_add(line.text.len()));
+        let follow = mark != self.scroll_mark || self.scroll_mark == usize::MAX;
+        let jumping = self.scroll_mark == usize::MAX;
+        let mut area = egui::ScrollArea::vertical().stick_to_bottom(true).animated(false).auto_shrink([false, false]);
+        if jumping {
+            area = area.vertical_scroll_offset(self.max_scroll);
+        }
+        let shown = area.show(ui, |ui| {
             self.transcript(ui, lang);
-            if follow {
-                let content = ui.min_rect();
-                ui.scroll_to_rect(content, Some(egui::Align::BOTTOM));
+            if follow && !jumping {
+                ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
             }
         });
-        if follow {
+        let max_offset = shown.content_size.y - shown.inner_rect.height();
+        self.max_scroll = max_offset.max(0.0);
+        self.scroll_offset = shown.state.clamped_offset().y;
+        self.at_bottom = self.scroll_offset >= (max_offset - 8.0).max(0.0);
+        if follow && self.at_bottom {
             self.scroll_mark = mark;
         }
         action
@@ -738,10 +809,48 @@ impl Chat {
     ///
     /// Clearing is refused while a turn runs: the button is disabled with that sentence as its hint
     /// and the method itself refuses too, so no click can cut an answer in half.
-    fn header_controls(&mut self, ui: &mut Ui, lang: Lang) {
+    fn header_controls(&mut self, ui: &mut Ui, lang: Lang, action: &mut ChatAction) {
         ui.horizontal(|ui| {
+            if !self.at_bottom && !self.conversation.is_empty() {
+                let jump = ui
+                    .button(Message::AssistantJumpLatest.text(lang))
+                    .on_hover_text(Message::AssistantJumpLatestHint.text(lang));
+                if jump.clicked() {
+                    self.scroll_mark = usize::MAX;
+                    self.scroll_offset = self.max_scroll;
+                    ui.ctx().request_repaint();
+                }
+            }
+            let label = self.quick_backend().map_or_else(
+                || Message::AssistantQuickNone.text(lang).to_owned(),
+                |model| {
+                    if self.agent.is_some() {
+                        Message::AssistantQuickProcess.with(lang, [model])
+                    } else {
+                        Message::AssistantQuickEndpoint.with(lang, [model])
+                    }
+                },
+            );
+            let badge = ui.button(RichText::new(label).small()).on_hover_text(Message::AssistantQuickHint.text(lang));
+            if badge.clicked() {
+                *action = ChatAction::OpenSettings;
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let busy = self.is_busy();
+                let retry = ui.add_enabled_ui(!busy && self.last_prompt.is_some() && self.backend.is_some(), |ui| {
+                    ui.button(Message::AssistantRetry.text(lang))
+                });
+                let retry = retry.inner;
+                let retry = if busy {
+                    retry.on_disabled_hover_text(Message::AssistantRetryBusy.text(lang))
+                } else if self.last_prompt.is_none() || self.backend.is_none() {
+                    retry.on_disabled_hover_text(Message::AssistantRetryNone.text(lang))
+                } else {
+                    retry.on_hover_text(Message::AssistantRetryHint.text(lang))
+                };
+                if retry.clicked() {
+                    *action = ChatAction::Retry;
+                }
                 let clear = ui.add_enabled_ui(!busy, |ui| {
                     ui::icons::flat_icon_button(
                         ui,
@@ -908,14 +1017,15 @@ impl Chat {
         }
         let mut toggle = None;
         for (index, line) in self.conversation.lines().iter().enumerate() {
+            let stamp = self.line_times.get(index).map_or_else(String::new, |seconds| clock(*seconds));
             match line.speaker {
                 Speaker::Person => dialogue_block(
                     ui,
                     lang,
                     Message::AssistantYou,
                     &line.text,
-                    theme::chat_person_fill(ui),
-                    theme::chat_person_edge(ui),
+                    &stamp,
+                    (theme::chat_person_fill(ui), theme::chat_person_edge(ui)),
                     true,
                 ),
                 Speaker::Agent => dialogue_block(
@@ -923,8 +1033,8 @@ impl Chat {
                     lang,
                     Message::AssistantAgent,
                     &line.text,
-                    theme::chat_agent_fill(ui),
-                    theme::chat_agent_edge(ui),
+                    &stamp,
+                    (theme::chat_agent_fill(ui), theme::chat_agent_edge(ui)),
                     false,
                 ),
                 Speaker::Reasoning => {
@@ -936,13 +1046,19 @@ impl Chat {
                         .inner_margin(egui::Margin::symmetric(8, 4))
                         .show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
-                            if ui
-                                .add(egui::Button::new(RichText::new(word).italics()).frame(false))
-                                .on_hover_text(Message::AssistantReasoningHint.text(lang))
-                                .clicked()
-                            {
-                                toggle = Some(index);
-                            }
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .add(egui::Button::new(RichText::new(word).italics()).frame(false))
+                                    .on_hover_text(Message::AssistantReasoningHint.text(lang))
+                                    .clicked()
+                                {
+                                    toggle = Some(index);
+                                }
+                                let copy = ui.small_button(Message::AssistantCopyMessage.text(lang));
+                                if copy.clicked() {
+                                    ui.ctx().copy_text(line.text.clone());
+                                }
+                            });
                             if open {
                                 ui.add(
                                     egui::Label::new(
@@ -958,8 +1074,8 @@ impl Chat {
                     lang,
                     Message::AssistantTool,
                     &format!("· {}", line.text),
-                    theme::chat_work_fill(ui),
-                    theme::line(ui),
+                    &stamp,
+                    (theme::chat_work_fill(ui), theme::line(ui)),
                     false,
                 ),
                 Speaker::Note => dialogue_block(
@@ -967,8 +1083,8 @@ impl Chat {
                     lang,
                     Message::AssistantNote,
                     &line.text,
-                    theme::chat_work_fill(ui),
-                    theme::line(ui),
+                    &stamp,
+                    (theme::chat_work_fill(ui), theme::line(ui)),
                     false,
                 ),
             }
@@ -1128,8 +1244,8 @@ fn dialogue_block(
     lang: Lang,
     role: Message,
     text: &str,
-    fill: egui::Color32,
-    edge: egui::Color32,
+    stamp: &str,
+    (fill, edge): (egui::Color32, egui::Color32),
     strong: bool,
 ) {
     egui::Frame::new()
@@ -1139,10 +1255,34 @@ fn dialogue_block(
         .inner_margin(egui::Margin::symmetric(8, 5))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.label(RichText::new(role.text(lang)).small().color(theme::text_dim(ui)));
+            ui.horizontal(|ui| {
+                let caption = if stamp.is_empty() {
+                    role.text(lang).to_owned()
+                } else {
+                    format!("{} · {stamp}", role.text(lang))
+                };
+                ui.label(RichText::new(caption).small().color(theme::text_dim(ui)));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let copy = ui.small_button(Message::AssistantCopyMessage.text(lang));
+                    if copy.clicked() {
+                        ui.ctx().copy_text(text.to_owned());
+                    }
+                });
+            });
             let body = if strong { RichText::new(text).strong() } else { RichText::new(text) };
             ui.add(egui::Label::new(body).wrap());
         });
+}
+
+/// The UTC clock a chat timestamp shows, `HH:MM:SS`, derived from epoch seconds (J42).
+fn clock(seconds: u64) -> String {
+    let day = seconds % 86_400;
+    format!("{:02}:{:02}:{:02} UTC", day / 3600, (day % 3600) / 60, day % 60)
+}
+
+/// The current wall-clock time in epoch seconds, zero when the platform clock is before the epoch.
+fn epoch_seconds() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|duration| duration.as_secs()).unwrap_or(0)
 }
 
 /// Four usage numbers as strings, with a dash for every field the backend did not report (J39).
