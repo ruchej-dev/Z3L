@@ -36,7 +36,7 @@ use std::thread::JoinHandle;
 
 use serde_json::{Value, json};
 
-use crate::chat::{BackendError, ChatBackend, Conversation, Line, Reply, Speaker};
+use crate::chat::{BackendError, ChatBackend, Conversation, Line, Reply, Speaker, Usage};
 
 /// The protocol version this build speaks: ACP's major version, one integer.
 pub const PROTOCOL_VERSION: u64 = 1;
@@ -357,6 +357,8 @@ struct Driver {
     titles: BTreeMap<String, String>,
     /// The plan the agent last sent, which the panel draws beside the conversation.
     checklist: Vec<String>,
+    /// Usage the process reported for the turn in flight (J39).
+    usage: Option<Usage>,
 }
 
 impl Driver {
@@ -382,6 +384,7 @@ impl Driver {
             pending: String::new(),
             titles: BTreeMap::new(),
             checklist: Vec::new(),
+            usage: None,
         }
     }
 
@@ -504,6 +507,7 @@ impl Driver {
         self.prompting = true;
         self.pending.clear();
         self.titles.clear();
+        self.usage = None;
         let params = json!({
             "sessionId": session,
             "prompt": [{ "type": "text", "text": text }],
@@ -579,8 +583,12 @@ impl Driver {
     /// The message's answer: what the agent stopped for, and the last of what it said.
     fn answered(&mut self, result: &Value) {
         self.prompting = false;
-        let mut reply =
-            Reply { lines: self.flush(), checklist: std::mem::take(&mut self.checklist), ..Reply::default() };
+        let mut reply = Reply {
+            lines: self.flush(),
+            checklist: std::mem::take(&mut self.checklist),
+            usage: self.usage.take(),
+            ..Reply::default()
+        };
         if let Some(reason) = result.get("stopReason").and_then(Value::as_str)
             && reason == "refusal"
         {
@@ -628,9 +636,14 @@ impl Driver {
             Some("plan") => {
                 self.checklist = plan_entries(update);
             }
-            // Species of update this build does not draw: a notice, a usage report, the list of the
-            // agent's own commands, a compaction. Ignoring one costs nothing a person can see, and
-            // the protocol says a client must ignore what it does not know.
+            Some("usage_update") => {
+                if let Some(usage) = Usage::from_wire(update) {
+                    self.usage = Some(usage);
+                }
+            }
+            // Species of update this build does not draw: a notice, the list of the agent's own
+            // commands, a compaction. Ignoring one costs nothing a person can see, and the protocol
+            // says a client must ignore what it does not know.
             _ => {}
         }
     }
@@ -916,6 +929,19 @@ mod tests {
                     },
                 },
             }));
+            peer.send(json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": session,
+                    "update": {
+                        "sessionUpdate": "usage_update",
+                        "inputTokens": 100,
+                        "outputTokens": 20,
+                        "totalTokens": 120,
+                    },
+                },
+            }));
             peer.answer(&prompt, json!({ "stopReason": "end_turn" }));
         });
         let mut backend = Acp::with_spawner(Box::new(spawner));
@@ -944,6 +970,11 @@ mod tests {
         );
         let last = finished.expect("the turn ended with an answer of its own");
         assert_eq!(last.checklist, vec!["rename the side".to_owned()], "the plan is the panel's checklist");
+        let usage = last.usage.expect("the process reported usage for the turn");
+        assert_eq!(
+            (usage.prompt_tokens, usage.completion_tokens, usage.total_tokens),
+            (Some(100), Some(20), Some(120))
+        );
 
         // The wire itself: the client named version one, opened a session with the window's bridge
         // as its one server, and sent the person's words as the prompt.

@@ -337,6 +337,72 @@ impl Conversation {
     }
 }
 
+/// Token usage one backend reported for one reply, or the running total of a turn (J39).
+///
+/// Every field is optional because a backend may report only some of them: a missing number is
+/// shown as missing and never invented as zero (the panel prints a dash). The wire's own names are
+/// read when a response carries them; a backend that reports nothing leaves the whole value absent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Usage {
+    /// Input (prompt) tokens.
+    pub prompt_tokens: Option<u64>,
+    /// Output (completion) tokens.
+    pub completion_tokens: Option<u64>,
+    /// Total tokens when the backend reports one; otherwise derived from the two halves by [`Self::total`].
+    pub total_tokens: Option<u64>,
+    /// Cached input tokens when reported.
+    pub cached_tokens: Option<u64>,
+}
+
+impl Usage {
+    /// Reads a usage object from a response or update, accepting the OpenAI and ACP spellings.
+    pub fn from_wire(value: &Value) -> Option<Self> {
+        let source = value.get("usage").unwrap_or(value);
+        let number = |keys: &[&str]| keys.iter().find_map(|key| source.get(*key).and_then(Value::as_u64));
+        let nested = source.get("prompt_tokens_details").or_else(|| source.get("promptTokensDetails"));
+        let cached_nested = nested.and_then(|details| {
+            details.get("cached_tokens").or_else(|| details.get("cachedTokens")).and_then(Value::as_u64)
+        });
+        let usage = Self {
+            prompt_tokens: number(&["prompt_tokens", "input_tokens", "inputTokens"]),
+            completion_tokens: number(&["completion_tokens", "output_tokens", "outputTokens"]),
+            total_tokens: number(&["total_tokens", "totalTokens"]),
+            cached_tokens: number(&["cached_tokens", "cachedTokens", "cache_read_input_tokens"]).or(cached_nested),
+        };
+        (!usage.is_empty()).then_some(usage)
+    }
+
+    /// Adds `other`'s reported numbers to this total, field by field.
+    pub fn accumulate(&mut self, other: Self) {
+        fn add(total: &mut Option<u64>, value: Option<u64>) {
+            if let Some(value) = value {
+                *total = Some(total.unwrap_or(0).saturating_add(value));
+            }
+        }
+        add(&mut self.prompt_tokens, other.prompt_tokens);
+        add(&mut self.completion_tokens, other.completion_tokens);
+        add(&mut self.total_tokens, other.total_tokens);
+        add(&mut self.cached_tokens, other.cached_tokens);
+    }
+
+    /// Whether the backend reported no number at all.
+    pub fn is_empty(&self) -> bool {
+        self.prompt_tokens.is_none()
+            && self.completion_tokens.is_none()
+            && self.total_tokens.is_none()
+            && self.cached_tokens.is_none()
+    }
+
+    /// The total, the reported one when it exists and the sum of the two halves otherwise.
+    pub fn total(&self) -> Option<u64> {
+        self.total_tokens.or_else(|| match (self.prompt_tokens, self.completion_tokens) {
+            (Some(prompt), Some(completion)) => Some(prompt.saturating_add(completion)),
+            (Some(one), None) | (None, Some(one)) => Some(one),
+            (None, None) => None,
+        })
+    }
+}
+
 /// What the model answered: words for the person and, when it acts, one batch of commands.
 ///
 /// The batch is the model's whole answer, not one command of it: a turn that needs twenty commands
@@ -379,6 +445,8 @@ pub struct Reply {
     /// Nothing enters the wire's history until the answer is whole: a model reads one assistant
     /// message per answer.
     pub more: bool,
+    /// Token usage the backend reported for this reply, when it reported any (J39).
+    pub usage: Option<Usage>,
 }
 
 impl Reply {
@@ -561,6 +629,8 @@ pub struct Turn {
     /// a person waiting for an answer reads `panel.create` and knows what is happening, where a
     /// spinner tells them nothing (J26).
     current: Option<String>,
+    /// Token usage accumulated from the replies of this turn (J39).
+    usage: Usage,
 }
 
 impl Default for Turn {
@@ -581,6 +651,7 @@ impl Turn {
             checklist: Vec::new(),
             landed: None,
             current: None,
+            usage: Usage::default(),
         }
     }
 
@@ -619,6 +690,11 @@ impl Turn {
     /// How many replies the turn has taken, which the panel prints as "3/12" if it ever needs to.
     pub fn calls(&self) -> u32 {
         self.calls
+    }
+
+    /// Token usage accumulated from this turn's replies, empty when no backend reported any (J39).
+    pub const fn usage(&self) -> Usage {
+        self.usage
     }
 
     /// What the turn last did — the step it dispatched or the read it made — while it runs.
@@ -690,6 +766,9 @@ impl Turn {
         if reply.more {
             self.asked = true;
             return;
+        }
+        if let Some(usage) = reply.usage {
+            self.usage.accumulate(usage);
         }
         self.checklist = reply.checklist;
         if reply.tool_calls.is_empty() {
@@ -1290,6 +1369,32 @@ pub(crate) mod tests {
         assert_eq!(error, AttachmentError::TooMany);
         assert!(error.to_string().contains("at most"), "{error}");
         assert!(conversation.messages().is_empty(), "nothing reached the wire");
+    }
+
+    #[test]
+    fn usage_reads_the_wire_spellings_and_accumulates_without_inventing_missing_numbers() {
+        let openai = Usage::from_wire(&json!({
+            "prompt_tokens": 120,
+            "completion_tokens": 30,
+            "total_tokens": 150,
+            "prompt_tokens_details": { "cached_tokens": 80 }
+        }))
+        .expect("OpenAI usage");
+        assert_eq!(
+            (openai.prompt_tokens, openai.completion_tokens, openai.total_tokens, openai.cached_tokens),
+            (Some(120), Some(30), Some(150), Some(80))
+        );
+        let acp = Usage::from_wire(&json!({ "inputTokens": 50, "outputTokens": 10 })).expect("ACP usage");
+        assert_eq!((acp.prompt_tokens, acp.completion_tokens), (Some(50), Some(10)));
+        assert_eq!(acp.total(), Some(60), "the total is derived from the two halves when absent");
+        assert_eq!(Usage::from_wire(&json!({ "nothing": true })), None, "nothing reported is absent, not zero");
+
+        let mut total = openai;
+        total.accumulate(acp);
+        assert_eq!(total.prompt_tokens, Some(170));
+        assert_eq!(total.completion_tokens, Some(40));
+        assert_eq!(total.total_tokens, Some(150), "a reported total stays what the backend said");
+        assert_eq!(total.cached_tokens, Some(80), "a missing cached count never invents one");
     }
 
     #[test]

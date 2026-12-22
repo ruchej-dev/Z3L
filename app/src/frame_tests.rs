@@ -9554,6 +9554,52 @@ fn chat_image_file(name: &str, width: u32, height: u32) -> std::path::PathBuf {
 }
 
 #[test]
+fn the_chat_header_opens_session_info_and_clears_the_chat_safely() {
+    // J39: a turn with reported usage accumulates it; the info button opens the session panel and
+    // the clear button starts a fresh session without touching the document or settings.
+    let (mut harness, panel) = chat_fixture("frame-chat-session-info");
+    harness.app.assistant_open = true;
+    let before = harness.revision();
+    let mut reply = mcp::Reply::saying("done");
+    reply.usage = Some(mcp::Usage {
+        prompt_tokens: Some(11),
+        completion_tokens: Some(7),
+        total_tokens: Some(18),
+        cached_tokens: Some(3),
+    });
+    harness.app.chat_mut().backend = Some(Box::new(mcp::Scripted::new(vec![reply])));
+    harness.app.send_chat("hello".to_owned(), Lang::En);
+    drive_turn(&mut harness, 24);
+    assert_eq!(harness.app.chat().turns(), 1);
+    assert_eq!(harness.app.chat().session_usage().prompt_tokens, Some(11));
+    let old_session = harness.app.chat().session_id().to_owned();
+    harness.settle();
+
+    let info = harness.face(Message::AssistantInfo.text(Lang::En)).expect("the info button is published");
+    harness.click(info, egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.drew(Message::AssistantInfoTitle.text(Lang::En)), "the info panel is open: {:?}", harness.drawn);
+    assert!(
+        harness.drew("Session tokens: 11 prompt, 7 completion, 18 total, 3 cached"),
+        "the panel shows the reported usage: {:?}",
+        harness.drawn
+    );
+    assert!(harness.drew("Session id: "), "and the session id");
+
+    let clear = harness.face(Message::AssistantClear.text(Lang::En)).expect("the clear button is published");
+    harness.click(clear, egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.app.chat().conversation.is_empty(), "clearing empties the conversation");
+    assert_eq!(harness.app.chat().turns(), 0);
+    assert!(harness.app.chat().session_usage().is_empty());
+    assert_ne!(harness.app.chat().session_id(), old_session, "a new session id is minted");
+    assert_eq!(harness.revision(), before, "clearing the chat writes no document");
+    assert_eq!(panel_name(&harness, panel).as_deref(), Some("Side"));
+    harness.app.tabs.active_mut().session.undo().expect("the fixture creation is still the only entry");
+    assert!(panel_name(&harness, panel).is_none(), "clearing the chat left no undo entry");
+}
+
+#[test]
 fn the_assistant_attaches_a_picked_image_removes_nothing_from_the_document_and_sends_it() {
     // J38: the paperclip button asks the file manager, the answer becomes a removable chip above
     // the field, and sending sends the multimodal message with no document revision or undo entry.

@@ -148,6 +148,21 @@ pub(crate) struct Chat {
     attachments: Vec<mcp::ImageAttachment>,
     /// The last refusal while attaching an image, shown under the chips until the next attach.
     attachment_notice: Option<String>,
+    /// Whether the session-info panel is open under the panel's header (J39).
+    info_open: bool,
+    /// Token usage accumulated over the whole chat session.
+    session_usage: mcp::Usage,
+    /// Token usage of the last completed turn, when its backend reported any.
+    last_turn_usage: Option<mcp::Usage>,
+    /// Completed turns in this session.
+    turns: u32,
+    /// Replies the last completed turn used.
+    last_turn_calls: u32,
+    /// How long the last completed turn took.
+    last_elapsed: Option<std::time::Duration>,
+    /// The settings folder last handed to [`Self::apply_model`], so a new session can rebuild the
+    /// endpoint backend with the new id without touching the workspace settings.
+    key_folder: Option<std::path::PathBuf>,
 }
 
 impl Default for Chat {
@@ -182,6 +197,13 @@ impl Chat {
             activity: None,
             attachments: Vec::new(),
             attachment_notice: None,
+            info_open: false,
+            session_usage: mcp::Usage::default(),
+            last_turn_usage: None,
+            turns: 0,
+            last_turn_calls: 0,
+            last_elapsed: None,
+            key_folder: None,
         }
     }
 
@@ -245,9 +267,9 @@ impl Chat {
         if same || self.turn.is_some() {
             return;
         }
+        self.key_folder = key_folder.clone();
         self.backend = wanted.clone().map(|endpoint| {
-            Box::new(mcp::OpenAi::with_session(endpoint, key_folder.clone(), self.session.clone()))
-                as Box<dyn ChatBackend>
+            Box::new(mcp::OpenAi::with_session(endpoint, key_folder, self.session.clone())) as Box<dyn ChatBackend>
         });
         self.model = wanted;
     }
@@ -354,6 +376,99 @@ impl Chat {
     pub(crate) fn forget_attachments(&mut self) {
         self.attachments.clear();
         self.attachment_notice = None;
+    }
+
+    /// Clears the conversation and starts a new chat session (J39).
+    ///
+    /// Refused while a turn is in flight: clearing under an answer would leave its edits half
+    /// accounted for. The workspace settings, backend choice and document are untouched; the
+    /// conversation, brief, checklist, input, attachments, consent card, usage and session id are
+    /// reset, and a shell-owned backend is rebuilt so the next message starts a fresh session.
+    pub(crate) fn clear_session(&mut self) -> bool {
+        if self.turn.is_some() {
+            return false;
+        }
+        self.conversation.clear();
+        self.input.clear();
+        self.checklist.clear();
+        self.step = None;
+        self.started = None;
+        self.consent = None;
+        self.attachments.clear();
+        self.attachment_notice = None;
+        self.session_usage = mcp::Usage::default();
+        self.last_turn_usage = None;
+        self.turns = 0;
+        self.last_turn_calls = 0;
+        self.last_elapsed = None;
+        self.session = new_session_id();
+        if let Some(endpoint) = self.model.clone() {
+            self.backend =
+                Some(Box::new(mcp::OpenAi::with_session(endpoint, self.key_folder.clone(), self.session.clone()))
+                    as Box<dyn ChatBackend>);
+        } else if let Some(program) = self.agent.clone() {
+            self.backend = Some(Box::new(mcp::Acp::new(program)) as Box<dyn ChatBackend>);
+        }
+        self.field_focus = true;
+        true
+    }
+
+    /// The token usage accumulated over this session (J39).
+    #[cfg(test)]
+    pub(crate) const fn session_usage(&self) -> mcp::Usage {
+        self.session_usage
+    }
+
+    /// How many turns this session has completed.
+    #[cfg(test)]
+    pub(crate) const fn turns(&self) -> u32 {
+        self.turns
+    }
+
+    /// This chat's stable session id, for tests of clearing (J39).
+    #[cfg(test)]
+    pub(crate) fn session_id(&self) -> &str {
+        &self.session
+    }
+
+    /// The lines the session-info panel draws, in the interface's language (J39).
+    pub(crate) fn info_lines(&self, lang: Lang) -> Vec<String> {
+        let mut lines = Vec::new();
+        if let Some(program) = &self.agent {
+            let mut words = program.program.clone();
+            for arg in &program.args {
+                words.push(' ');
+                words.push_str(arg);
+            }
+            lines.push(Message::AssistantInfoProcess.with(lang, [words]));
+        } else if let Some(endpoint) = &self.model {
+            lines.push(
+                Message::AssistantInfoEndpoint
+                    .with(lang, [endpoint.base_url().to_owned(), endpoint.model().to_owned()]),
+            );
+        } else {
+            lines.push(Message::AssistantInfoNone.text(lang).to_owned());
+        }
+        let elapsed = self.last_elapsed.map_or_else(|| "—".to_owned(), |elapsed| elapsed.as_secs().to_string());
+        lines.push(Message::AssistantInfoCounts.with(
+            lang,
+            [
+                self.conversation.lines().len().to_string(),
+                self.turns.to_string(),
+                self.last_turn_calls.to_string(),
+                elapsed,
+            ],
+        ));
+        if self.session_usage.is_empty() {
+            lines.push(Message::AssistantInfoNoUsage.text(lang).to_owned());
+        } else {
+            lines.push(Message::AssistantInfoUsage.with(lang, usage_numbers(self.session_usage)));
+        }
+        if let Some(last) = self.last_turn_usage {
+            lines.push(Message::AssistantInfoLastUsage.with(lang, usage_numbers(last)));
+        }
+        lines.push(Message::AssistantInfoSession.with(lang, [self.session.clone()]));
+        lines
     }
 
     /// Names the assistant's last UI action in the panel while its highlight is live (J37).
@@ -464,6 +579,16 @@ impl Chat {
         self.checklist = turn.checklist().to_vec();
         self.step = turn.current().map(str::to_owned);
         if turn.is_done() {
+            let usage = turn.usage();
+            if !usage.is_empty() {
+                self.session_usage.accumulate(usage);
+                self.last_turn_usage = Some(usage);
+            }
+            self.turns = self.turns.saturating_add(1);
+            self.last_turn_calls = turn.calls();
+            if let Some(started) = self.started {
+                self.last_elapsed = Some(started.elapsed());
+            }
             session.end_edit();
             self.scope = None;
             self.started = None;
@@ -515,7 +640,12 @@ impl Chat {
     /// directions, so a drag inward hit the cap and a drag outward ran off the screen.
     fn body(&mut self, ui: &mut Ui, mode: AgentMode, lang: Lang, held: bool) -> ChatAction {
         let mut action = ChatAction::None;
+        self.header_controls(ui, lang);
         self.mode_switch(ui, mode, lang, &mut action);
+        if self.info_open {
+            ui.add_space(theme::STEP);
+            self.info_panel(ui, lang);
+        }
         ui.add_space(theme::STEP);
         ui.separator();
         egui::Panel::bottom("assistant_footer")
@@ -575,6 +705,62 @@ impl Chat {
         }
         self.attachment_strip(ui, lang);
         self.field(ui, lang, held, action);
+    }
+
+    /// The panel's header controls: session info and the clear/new-chat button (J39).
+    ///
+    /// Clearing is refused while a turn runs: the button is disabled with that sentence as its hint
+    /// and the method itself refuses too, so no click can cut an answer in half.
+    fn header_controls(&mut self, ui: &mut Ui, lang: Lang) {
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let busy = self.is_busy();
+                let clear = ui.add_enabled_ui(!busy, |ui| {
+                    ui::icons::flat_icon_button(
+                        ui,
+                        ui::icons::actions::FILE_NEW,
+                        20.0,
+                        ui::icons::ICON_POINT_SIZE,
+                        Message::AssistantClear.text(lang),
+                        !busy,
+                    )
+                });
+                let clear = clear.inner;
+                let clear = if busy {
+                    clear.on_disabled_hover_text(Message::AssistantClearBusy.text(lang))
+                } else {
+                    clear.on_hover_text(Message::AssistantClearHint.text(lang))
+                };
+                if clear.clicked() && self.clear_session() {
+                    self.info_open = false;
+                }
+                let info = ui::icons::flat_icon_button(
+                    ui,
+                    ui::icons::actions::INFO,
+                    20.0,
+                    ui::icons::ICON_POINT_SIZE,
+                    Message::AssistantInfo.text(lang),
+                    true,
+                );
+                if info.on_hover_text(Message::AssistantInfoHint.text(lang)).clicked() {
+                    self.info_open = !self.info_open;
+                }
+            });
+        });
+    }
+
+    /// The concise session-info panel under the chat header: backend, counts, token usage, session id.
+    fn info_panel(&self, ui: &mut Ui, lang: Lang) {
+        egui::Frame::new()
+            .fill(theme::control(ui))
+            .corner_radius(egui::CornerRadius::same(theme::RADIUS))
+            .inner_margin(egui::Margin::same(6))
+            .show(ui, |ui| {
+                ui.label(RichText::new(Message::AssistantInfoTitle.text(lang)).strong());
+                for line in self.info_lines(lang) {
+                    ui.add(egui::Label::new(RichText::new(line).small()).truncate());
+                }
+            });
     }
 
     /// The attached-image chips above the field: each names its file and pixel size and has a remove
@@ -845,6 +1031,12 @@ impl Chat {
     }
 }
 
+/// Four usage numbers as strings, with a dash for every field the backend did not report (J39).
+fn usage_numbers(usage: mcp::Usage) -> [String; 4] {
+    let number = |value: Option<u64>| value.map_or_else(|| "—".to_owned(), |value| value.to_string());
+    [number(usage.prompt_tokens), number(usage.completion_tokens), number(usage.total()), number(usage.cached_tokens)]
+}
+
 /// Reads a picked image file into an attachment, enforcing the file-size cap before reading (J38).
 ///
 /// The bytes stay in the chat turn and the wire request; nothing writes them into the document, the
@@ -900,5 +1092,65 @@ mod tests {
         assert!(text.contains("Agent: Готово"), "{text}");
         assert!(text.contains("Tool: объект создан"), "{text}");
         assert!(text.contains("Note: одна запись истории"), "{text}");
+    }
+
+    #[test]
+    fn clearing_refuses_during_a_turn_and_resets_chat_state_without_touching_settings() {
+        let mut chat = Chat::new();
+        chat.conversation.push(Speaker::Person, "hello");
+        chat.input = "draft".to_owned();
+        chat.checklist = vec!["step".to_owned()];
+        chat.session_usage = mcp::Usage { prompt_tokens: Some(10), completion_tokens: Some(5), ..Default::default() };
+        chat.turns = 2;
+        let old_session = chat.session_id().to_owned();
+        chat.turn = Some(mcp::Turn::new());
+        assert!(!chat.clear_session(), "a turn in flight refuses the clear");
+        assert!(!chat.conversation.is_empty(), "and the conversation stays");
+        chat.turn = None;
+        chat.model = Some(mcp::Endpoint::new("https://api.example.com/v1", "m"));
+        assert!(chat.clear_session(), "an idle chat clears");
+        assert!(chat.conversation.is_empty());
+        assert!(chat.input.is_empty());
+        assert!(chat.checklist.is_empty());
+        assert!(chat.attachments.is_empty());
+        assert!(chat.session_usage().is_empty());
+        assert_eq!(chat.turns(), 0);
+        assert_ne!(chat.session_id(), old_session, "a new chat gets a new session id");
+        assert_eq!(chat.model.as_ref().map(mcp::Endpoint::model), Some("m"), "settings/backend choice stay untouched");
+    }
+
+    #[test]
+    fn the_info_lines_name_the_backend_and_show_usage_without_inventing_missing_numbers() {
+        let mut chat = Chat::new();
+        chat.model = Some(mcp::Endpoint::new("https://api.example.com/v1", "wood-model"));
+        chat.conversation.push(Speaker::Person, "hi");
+        chat.turns = 1;
+        chat.last_turn_calls = 3;
+        chat.last_elapsed = Some(std::time::Duration::from_secs(2));
+        chat.session_usage = mcp::Usage {
+            prompt_tokens: Some(11),
+            completion_tokens: Some(7),
+            total_tokens: Some(18),
+            cached_tokens: Some(3),
+        };
+        chat.last_turn_usage = Some(mcp::Usage { prompt_tokens: Some(11), ..Default::default() });
+        let en = chat.info_lines(Lang::En).join("\n");
+        assert!(en.contains("Endpoint: https://api.example.com/v1 · model: wood-model"), "{en}");
+        assert!(en.contains("Messages: 1 · turns: 1 · last calls: 3 · last time: 2 s"), "{en}");
+        assert!(en.contains("Session tokens: 11 prompt, 7 completion, 18 total, 3 cached"), "{en}");
+        assert!(en.contains("Last turn: 11 prompt, — completion, 11 total, — cached"), "{en}");
+        assert!(en.contains("Session id:"), "{en}");
+        let ru = chat.info_lines(Lang::Ru).join("\n");
+        assert!(ru.contains("модель:"), "Russian info is translated: {ru}");
+        assert!(ru.contains("Токены сеанса:"), "{ru}");
+        assert!(ru.contains("Идентификатор сеанса:"), "{ru}");
+
+        let empty = Chat::new();
+        let en = empty.info_lines(Lang::En).join("\n");
+        assert!(en.contains("No model connected"), "{en}");
+        assert!(en.contains("Usage: not reported by this backend"), "{en}");
+        let ru = empty.info_lines(Lang::Ru).join("\n");
+        assert!(ru.contains("Модель не подключена"), "{ru}");
+        assert!(ru.contains("не сообщает"), "{ru}");
     }
 }
