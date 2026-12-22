@@ -60,3 +60,8 @@ and leaf, renders its first picture once, drafts while navigating and settles, s
 camera/preset/samples/Render/Scene-view controls, while every other leaf stays an interactive scene viewport; content, place and layout are view state,
 never document data. U233 adds the compact view switcher band above each render pane bar — Scene/Render plus the shared Layout/View preset/View content menu
 — reserved by `pane_layout` so it stays clear of the picture and live controls.
+
+Y64 removes the Advanced Quality *GPU load* row and its messages (the legacy workspace/metadata value
+defaults to 100% and never pauses a render); the live render pane opens on a light draft, runs a heavy
+full render only from its Render control, coalesces camera moves without heavy settles, and shows the
+existing `RenderPictureOlder` warning badge when its frozen result is out of date.

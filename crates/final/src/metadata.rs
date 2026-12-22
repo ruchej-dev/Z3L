@@ -193,7 +193,8 @@ pub struct RenderMetadata {
     pub light_mix: bool,
     /// The run's time budget in seconds; zero is no limit.
     pub time_budget: f32,
-    /// The average GPU load limit in percent (Y63); 100 is full speed.
+    /// The recorded GPU load value in percent (Y63); kept for metadata compatibility, 100 is
+    /// full speed and no value pauses the tracer (Y64).
     pub gpu_load_limit: u32,
     /// The look's filmic curve name (`filmic` or `agx`).
     pub look_curve: String,

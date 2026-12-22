@@ -3327,47 +3327,74 @@ fn a_time_budget_stops_the_run_on_the_samples_it_has() {
 }
 
 #[test]
-fn a_gpu_load_limit_keeps_the_picture_byte_identical_and_a_cancel_stops_the_pause() {
-    // Y63: a lower average GPU load only sleeps between samples, so the accumulated samples and the
-    // finished picture are byte-identical to the 100% run; Cancel during the paced run returns
-    // promptly and reports the samples it took.
+fn a_legacy_gpu_load_value_never_pauses_and_keeps_the_picture_identical() {
+    // Y64: a lower legacy load value is accepted and recorded for workspace/metadata
+    // compatibility, but the tracer runs every sample continuously at full speed with no sleep or
+    // artificial delay; the picture stays byte-identical to the 100% run and cancel stays prompt.
     let Some((device, queue, _guard)) = gpu_device() else {
-        println!("this machine has no GPU adapter to pace a render on");
+        println!("this machine has no GPU adapter to measure the legacy load value on");
         return;
     };
     let (frame, camera) = fixture();
-    let request = Request::new(96, 72, 4).expect("a small render");
+    let request = Request::new(96, 72, 32).expect("a render long enough to cancel at a sample boundary");
     let full = Settings::default_for(request).expect("a setting").with_gpu_load_limit(100).expect("100%");
-    let paced = Settings::default_for(request).expect("a setting").with_gpu_load_limit(10).expect("10%");
-    let render = |settings: &Settings, frame: &SceneFrame| {
-        let mut tracer = Tracer::new(&device).expect("the integrator compiles");
-        let progress = Progress::new(request.samples());
-        let pictures = run(
-            &mut tracer,
-            &device,
-            &queue,
-            Input { frame, camera, revision: 631, light_ids: &crate::LightIds::default() },
-            settings,
-            &progress,
-            &Snapshots::new(),
-        )
-        .expect("the render finishes");
-        (pictures.raw().clone(), pictures.finished(settings).expect("the pair blends"))
-    };
-    let (fast_raw, fast_finished) = render(&full, &frame);
-    let (slow_raw, slow_finished) = render(&paced, &frame);
-    assert_eq!(slow_raw, fast_raw, "the paced run's samples and raw picture match 100% byte for byte");
-    assert_eq!(slow_finished, fast_finished, "and the finished picture is identical too");
+    let low = Settings::default_for(request).expect("a setting").with_gpu_load_limit(10).expect("10%");
+    let mut tracer = Tracer::new(&device).expect("the integrator compiles");
+    // Warm the lazy pipeline/frame cache once, then time both values on the same tracer.
+    let _warm = run(
+        &mut tracer,
+        &device,
+        &queue,
+        Input { frame: &frame, camera, revision: 631, light_ids: &crate::LightIds::default() },
+        &low,
+        &Progress::new(request.samples()),
+        &Snapshots::new(),
+    )
+    .expect("the warm-up render finishes");
+    let started = std::time::Instant::now();
+    let pictures_full = run(
+        &mut tracer,
+        &device,
+        &queue,
+        Input { frame: &frame, camera, revision: 631, light_ids: &crate::LightIds::default() },
+        &full,
+        &Progress::new(request.samples()),
+        &Snapshots::new(),
+    )
+    .expect("the 100% render finishes");
+    let full_elapsed = started.elapsed();
+    let started = std::time::Instant::now();
+    let pictures_low = run(
+        &mut tracer,
+        &device,
+        &queue,
+        Input { frame: &frame, camera, revision: 631, light_ids: &crate::LightIds::default() },
+        &low,
+        &Progress::new(request.samples()),
+        &Snapshots::new(),
+    )
+    .expect("the legacy 10% render finishes");
+    let low_elapsed = started.elapsed();
+    assert_eq!(pictures_low.raw(), pictures_full.raw(), "the legacy value's raw picture matches 100%");
+    assert_eq!(
+        pictures_low.finished(&low).expect("blend"),
+        pictures_full.finished(&full).expect("blend"),
+        "and the finished picture is identical too"
+    );
+    assert!(
+        low_elapsed <= full_elapsed.saturating_mul(2) + std::time::Duration::from_millis(100),
+        "a legacy 10% value must not add a duty pause: 100% {full_elapsed:?}, 10% {low_elapsed:?}"
+    );
+    println!("legacy GPU load 10% vs 100%: {low_elapsed:?} vs {full_elapsed:?} on 96 x 72 x 32");
 
-    // A paced run cancelled after its first sample returns promptly instead of sleeping out its
-    // duty-cycle pause; progress is readable while the worker is in the pause.
+    // A cancel still returns the refusal at a sample boundary and reports the samples it took.
     let progress = Arc::new(Progress::new(request.samples()));
     let snapshots = Arc::new(Snapshots::new());
     let (device_worker, queue_worker) = (device.clone(), queue.clone());
     let frame_worker = frame.clone();
     let progress_worker = Arc::clone(&progress);
     let snapshots_worker = Arc::clone(&snapshots);
-    let paced_worker = paced.clone();
+    let low_worker = low.clone();
     let worker = std::thread::spawn(move || {
         let mut tracer = Tracer::new(&device_worker).expect("the integrator compiles");
         run(
@@ -3375,28 +3402,29 @@ fn a_gpu_load_limit_keeps_the_picture_byte_identical_and_a_cancel_stops_the_paus
             &device_worker,
             &queue_worker,
             Input { frame: &frame_worker, camera, revision: 632, light_ids: &crate::LightIds::default() },
-            &paced_worker,
+            &low_worker,
             &progress_worker,
             &snapshots_worker,
         )
     });
     let waited = std::time::Instant::now();
     while progress.done() < 1 && !worker.is_finished() {
-        assert!(waited.elapsed() < std::time::Duration::from_secs(10), "the paced run started a sample");
+        assert!(waited.elapsed() < std::time::Duration::from_secs(10), "the render started a sample");
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
-    assert_eq!(progress.done(), 1, "progress advances while the run is paced");
+    assert!(progress.done() >= 1, "progress advances as samples finish");
     let cancel_at = std::time::Instant::now();
     progress.cancel();
     let outcome = worker.join().expect("the worker thread ends");
-    let error = outcome.expect_err("a cancelled paced run does not finish");
+    let error = outcome.expect_err("a cancelled run does not finish every sample");
     assert!(error.is_cancelled(), "{error}");
     assert!(
         cancel_at.elapsed() < std::time::Duration::from_millis(250),
-        "a cancel in the duty pause is honoured promptly: {:?}",
+        "a cancel is honoured promptly: {:?}",
         cancel_at.elapsed()
     );
-    assert_eq!(progress.done(), 1, "the cancelled run reports the samples it took");
+    let done = progress.done();
+    assert!(done >= 1 && done < request.samples(), "the cancelled run stops on a whole sample: {done}");
 }
 
 /// A small helper so the budget test reads the cancel flag without naming its type.

@@ -186,7 +186,8 @@ struct Uniform {
     // x: the face count; y: the node count; z: the sample index; w: the point-light count.
     counts: vec4<u32>,
     // x: the first image row of this strip; y: its row count; z: one when early retirement is
-    // enabled and zero when every pixel takes every sample (Y39); w: unused.
+    // enabled and zero when every pixel takes every sample (Y39); w: one when the frame uses the
+    // two-level instance layout (Y48).
     strip: vec4<u32>,
     // x: the fewest samples a pixel takes before it may retire; y: the relative error a finished image
     // is held to; z: the dimmest light a relative error is measured against; w: the wider standard-

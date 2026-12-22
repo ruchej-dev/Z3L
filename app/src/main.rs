@@ -4076,7 +4076,7 @@ impl App {
         let state = self.render_state.clone();
         let mut animating = false;
         for (_, document) in self.tabs.iter_mut() {
-            animating |= document.render_place.poll(ui.ctx(), state.as_ref()) || document.render_place.is_running();
+            animating |= document.render_place.poll(ui.ctx(), state.as_ref());
             animating |= document.poll_render_panes(ui.ctx(), state.as_ref());
         }
         // A camera gesture in the place asks for its own redraw: a drag at once when it lets go, the
@@ -4093,7 +4093,7 @@ impl App {
         if self.tabs.active().render_place.has_pending_re_render()
             || self.tabs.active().render_place.has_pending_draft()
         {
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
         }
         // The live render panes of the visible layout advance on the same boundary: a due draft or
         // settled run starts here, and a fresh pane asks for its first render once (U219).
@@ -4108,13 +4108,15 @@ impl App {
                     place.needs_first_render() && !place.is_running(),
                 )
             };
-            if due_render || first {
+            if due_render {
                 let result = self.tabs.active_mut().start_render_on(slot, ui.ctx(), state.as_ref());
                 if let Err(reason) = result {
                     self.tabs.active_mut().render_slot_mut(slot).failed(reason);
                 }
             }
-            if due_draft {
+            // Y64: a fresh live pane starts its cheap draft, not a heavy full render; the full run
+            // waits for the explicit Render action.
+            if due_draft || first {
                 let result = self.tabs.active_mut().start_draft_on(slot, ui.ctx(), state.as_ref());
                 if let Err(error) = result {
                     log::warn!(target: "z3l::shell", "the pane draft did not start: {error}");
@@ -4126,7 +4128,7 @@ impl App {
                 .render_slot(slot)
                 .is_some_and(|place| place.has_pending_re_render() || place.has_pending_draft())
             {
-                ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
             }
         }
         if animating {

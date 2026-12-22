@@ -339,7 +339,8 @@ pub(crate) struct Uniform {
     /// count including the key light.
     pub(crate) counts: [u32; 4],
     /// `x` the first image row of the strip this dispatch traces, `y` its row count, `z` one when
-    /// early retirement is enabled and zero when every pixel takes every sample (Y39); `w` unused.
+    /// early retirement is enabled and zero when every pixel takes every sample (Y39); `w` one when
+    /// the frame uses the two-level instance layout (Y48).
     /// An image larger than one accumulator buffer is traced strip by strip
     /// (`gpu::MAX_STRIP_PIXELS`), and a strip is traced wider than the rows it owns so the filter's
     /// widest tap has a neighbour.

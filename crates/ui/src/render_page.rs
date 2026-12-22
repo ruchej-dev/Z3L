@@ -261,14 +261,16 @@ fn fit_draft_to_room(
     }
 }
 
-/// The lowest average GPU load the page offers, in percent (Y63).
+/// The lowest legacy GPU load value accepted from a workspace in percent (Y63); the control was
+/// removed in Y64 and the value never pauses a render.
 pub const MIN_GPU_LOAD_PERCENT: u32 = 10;
 
-/// The highest average GPU load the page offers, in percent: full speed (Y63).
+/// The highest GPU load value in percent: full speed (Y63, Y64).
 pub const MAX_GPU_LOAD_PERCENT: u32 = 100;
 
-/// The average GPU load a fresh page starts with, in percent (Y63).
-pub const DEFAULT_GPU_LOAD_PERCENT: u32 = 75;
+/// The GPU load value a fresh page keeps for metadata/workspace compatibility, in percent: full
+/// speed (Y64); the Advanced control is gone and the tracer never pauses.
+pub const DEFAULT_GPU_LOAD_PERCENT: u32 = 100;
 
 /// The limits a render's numbers are kept inside.
 ///
@@ -294,9 +296,9 @@ pub struct Bounds {
     pub max_bounces: u32,
     /// The largest sample clamp, in linear radiance; zero is off.
     pub max_clamp: f32,
-    /// The lowest average GPU load, in percent (Y63).
+    /// The lowest legacy GPU load value, in percent (Y63, compatibility only).
     pub min_gpu_load: u32,
-    /// The highest average GPU load, in percent (Y63).
+    /// The highest GPU load value, in percent (Y63, compatibility only).
     pub max_gpu_load: u32,
 }
 
@@ -595,8 +597,8 @@ pub struct Settings {
     pub bounces: u32,
     /// Ceiling on one sample's linear radiance; zero is off.
     pub sample_clamp: f32,
-    /// Average GPU load limit during rendering, in percent (Y63): 100 is full speed and lower values
-    /// pause between samples so the system stays responsive.
+    /// Legacy GPU load value kept in metadata/workspace compatibility, in percent (Y63); the
+    /// Advanced control was removed in Y64 and the tracer always runs at full speed without pauses.
     pub gpu_load_limit: u32,
     /// Whether the draft's size follows the picture's room on the display instead of standing at a
     /// fixed number. A draft that matches the window is shown one pixel per pixel and can never be a
@@ -1659,9 +1661,8 @@ pub fn show(ui: &mut Ui, page: Page<'_>) -> Option<Action> {
         }
     }
     if stage.is_running() {
-        // The counter moves on the worker's thread; the page asks for the next frame itself so the
-        // bar keeps up without the shell repainting for the whole run.
-        ui.ctx().request_repaint_after(Duration::from_millis(120));
+        // Y64: progress refreshes at 10 Hz; new snapshots and finished answers notify the shell.
+        ui.ctx().request_repaint_after(Duration::from_millis(100));
     }
     action
 }
@@ -2369,7 +2370,7 @@ pub fn pane_show(ui: &mut Ui, rect: egui::Rect, id: egui::Id, active: bool, page
         camera_size,
         camera_free: _,
         environment,
-        trace: _,
+        trace,
         settings,
         bounds,
         stage,
@@ -2456,6 +2457,17 @@ pub fn pane_show(ui: &mut Ui, rect: egui::Rect, id: egui::Id, active: bool, page
             theme::accent_fill(ui),
             theme::accent(ui),
         );
+    } else if stage.run().is_some_and(|run| !run.is_current(settings, trace, environment)) {
+        // Y64: a finished pane picture is tied to the frozen scene and camera snapshot; changing
+        // the document marks it Out of date instead of presenting it as current.
+        paint_badge(
+            ui,
+            &painter,
+            badge_at + egui::vec2(0.0, 26.0),
+            Message::RenderPictureOlder.text(lang).to_owned(),
+            theme::floating(ui),
+            theme::warn(ui),
+        );
     }
     // Picture navigation when this leaf is the active view.
     if active
@@ -2537,7 +2549,8 @@ pub fn pane_show(ui: &mut Ui, rect: egui::Rect, id: egui::Id, active: bool, page
         },
     );
     if stage.is_running() {
-        ui.ctx().request_repaint_after(Duration::from_millis(120));
+        // Y64: pane progress refreshes at 10 Hz; new snapshots notify the shell.
+        ui.ctx().request_repaint_after(Duration::from_millis(100));
     }
     action
 }
@@ -3249,19 +3262,6 @@ fn quality_card(ui: &mut Ui, settings: &mut Settings, bounds: Bounds, stage: &St
                     .show(ui)
                     .response
                     .on_hover_text(Message::RenderClampHint.text(lang));
-            });
-            ui.end_row();
-            ui.label(Message::RenderGpuLoad.text(lang)).on_hover_text(Message::RenderGpuLoadHint.text(lang));
-            ui.horizontal(|ui| {
-                Scrub::new(&mut settings.gpu_load_limit)
-                    .decimals(0)
-                    .speed(1.0)
-                    .range(bounds.min_gpu_load..=bounds.max_gpu_load)
-                    .unit("%")
-                    .policy(CommitPolicy::Live)
-                    .show(ui)
-                    .response
-                    .on_hover_text(Message::RenderGpuLoadHint.text(lang));
             });
             ui.end_row();
             ui.horizontal(|ui| {
@@ -5540,57 +5540,28 @@ mod tests {
     }
 
     #[test]
-    fn the_gpu_load_field_is_in_advanced_and_clamps_its_range() {
-        // Y63: one Advanced row, 10..=100% with unit outside the field, default 75, 100 = full speed.
+    fn the_removed_gpu_load_row_leaves_advanced_clean_and_defaults_to_full_speed() {
+        // Y64: the Advanced GPU load control is gone in both languages; the compatibility field
+        // stays at 100% by default and still clamps an old workspace value for metadata only.
         let mut page = PageRun::new(Stage::Idle, false);
         page.screen = egui::vec2(1400.0, 2800.0);
-        assert_eq!(page.settings.gpu_load_limit, 75, "a render opens at the default load limit");
-        let label = Message::RenderGpuLoad.text(text::Lang::En);
+        assert_eq!(page.settings.gpu_load_limit, 100, "a render opens at full speed");
         let (_, output) = page.frame(Vec::new());
-        let at = text_center_where(&output, |text| text == label).expect("the GPU load row is drawn");
-        let field = text_center_near(&output, "75", at.y).expect("the load limit starts at 75");
-        let press = |pos, pressed| egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
-        };
-        let enter = || egui::Event::Key {
-            key: egui::Key::Enter,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::NONE,
-        };
-        let type_into = |page: &mut PageRun, field: egui::Pos2, text: &str| {
-            let _ = page.frame(vec![egui::Event::PointerMoved(field)]);
-            let _ = page.frame(vec![press(field, true)]);
-            let _ = page.frame(vec![press(field, false)]);
-            let _ = page.frame(vec![egui::Event::Text(text.to_owned())]);
-            let _ = page.frame(vec![enter()]);
-        };
-        type_into(&mut page, field, "40");
-        assert_eq!(page.settings.gpu_load_limit, 40, "the typed load limit is kept");
-        let (_, output) = page.frame(Vec::new());
-        let at = text_center_where(&output, |text| text == label).expect("the label stays");
-        let field = text_center_near(&output, "40", at.y).expect("the field shows the typed limit");
-        type_into(&mut page, field, "5");
-        assert_eq!(page.settings.gpu_load_limit, 10, "a value below the floor clamps to 10%");
-        let (_, output) = page.frame(Vec::new());
-        let at = text_center_where(&output, |text| text == label).expect("the label stays");
-        let field = text_center_near(&output, "10", at.y).expect("the field shows the floor");
-        type_into(&mut page, field, "250");
-        assert_eq!(page.settings.gpu_load_limit, 100, "a value past 100 clamps to full speed");
+        assert!(
+            text_center_where(&output, |text| text == "GPU load" || text == "Нагрузка GPU").is_none(),
+            "the removed GPU load row is not drawn"
+        );
         let mut settings = Settings::draft();
+        assert_eq!(settings.gpu_load_limit, 100);
         settings.gpu_load_limit = 0;
         settings.clamp(bounds());
-        assert_eq!(settings.gpu_load_limit, 10, "Settings::clamp keeps the tracer's floor");
+        assert_eq!(settings.gpu_load_limit, 10, "a legacy value below the floor clamps to 10%");
         settings.gpu_load_limit = 500;
         settings.clamp(bounds());
-        assert_eq!(settings.gpu_load_limit, 100, "and its ceiling");
+        assert_eq!(settings.gpu_load_limit, 100, "and its ceiling is full speed");
         settings.gpu_load_limit = 60;
         settings.apply(Preset::Print);
-        assert_eq!(settings.gpu_load_limit, 60, "a preset keeps the GPU load limit");
+        assert_eq!(settings.gpu_load_limit, 60, "a preset keeps the legacy value without pausing");
     }
 
     #[test]
@@ -6395,6 +6366,7 @@ mod tests {
         view: PictureView,
         stage: Stage,
         cameras: Vec<CameraOption>,
+        trace: SceneTrace,
     }
 
     impl PaneRun {
@@ -6410,6 +6382,7 @@ mod tests {
                     choice: CameraChoice::View,
                     name: Message::RenderViewCameraName.text(text::Lang::En).to_owned(),
                 }],
+                trace: SceneTrace::default(),
             }
         }
 
@@ -6433,7 +6406,7 @@ mod tests {
                         camera_size: None,
                         camera_free: false,
                         environment: &model::Environment::None,
-                        trace: SceneTrace::default(),
+                        trace: self.trace,
                         settings: &mut self.settings,
                         bounds: bounds(),
                         stage: &self.stage,
@@ -6499,6 +6472,32 @@ mod tests {
         assert_eq!(run.click(Message::RenderPaneRenderAction.text(text::Lang::En)), Some(Action::Render));
         assert_eq!(run.click(Message::RenderPaneBack.text(text::Lang::En)), Some(Action::LeavePane));
         assert_eq!(run.click(Message::RenderPaneSettings.text(text::Lang::En)), Some(Action::OpenSettings));
+    }
+
+    #[test]
+    fn a_live_render_pane_marks_its_frozen_picture_out_of_date_when_the_scene_moves() {
+        // Y64: a finished pane picture is tied to the frozen scene/camera snapshot; changing the
+        // document marks it Out of date until the person presses Render again.
+        let mut run = PaneRun::new(Stage::Done(run(4, 4)));
+        run.settings.auto_size = false;
+        run.settings.width = 64;
+        run.settings.height = 48;
+        let inputs = RenderInputs::of(&run.settings, run.trace, &model::Environment::None);
+        run.stage = Stage::Done(Run {
+            width: 64,
+            height: 48,
+            done: 4,
+            total: 4,
+            elapsed: Duration::from_secs(1),
+            estimate: None,
+            inputs,
+        });
+        let note = Message::RenderPictureOlder.text(text::Lang::En);
+        let (_, output) = run.frame(Vec::new());
+        assert!(text_center(&output, note).is_none(), "a current picture shows no stale badge");
+        run.trace.frame.revision += 1;
+        let (_, output) = run.frame(Vec::new());
+        assert!(text_center(&output, note).is_some(), "a document change marks the pane picture Out of date");
     }
 
     #[test]

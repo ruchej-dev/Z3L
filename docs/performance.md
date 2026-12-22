@@ -472,36 +472,73 @@ machine. The ordinary non-GPU tests stay parallel; the two full `cargo xtask ci`
 `refresh_bench_reference_images` (writes the stored references only when `Z3L_BENCH_REFRESH=1` is
 set: `Z3L_BENCH_REFRESH=1 cargo test -p final --lib refresh_bench_reference_images -- --ignored --nocapture`).
 
-### 1.11 Limiting GPU load during a render (Y63)
+### 1.11 Limiting GPU load during a render (Y63, removed by Y64)
 
-The final tracer submits one compute sample, waits for its fence and immediately submits the next:
-in `crates/final/src/gpu/mod.rs::Tracer::trace` that keeps the GPU at 100% for the whole plate, which
-with a shared desktop and the recent driver instability can make the machine lag or hang. Y63 adds a
-duty-cycle pause after every sample except the last: the sample's active wall time is measured around
-its dispatch, fence, progress advance and checkpoint, and the loop sleeps
-`active × (100 − limit) / limit` before the next sample, so the active share of a completed period is
-exactly `limit / 100`. At `limit = 100` (`MAX_GPU_LOAD_PERCENT`) `duty_pause` is exactly zero and no
-sleep call runs — the loop, samples, accumulation and picture are byte-identical to before. The
-default `DEFAULT_GPU_LOAD_PERCENT` is 75, which adds one third of the active sample time to each
-period (a 1.33× wall-clock cost); 50 adds 100% (2×); the floor `MIN_GPU_LOAD_PERCENT` is 10 (10×).
-The pause is interruptible: `sleep_unless_cancelled` checks the cancel flag every 5 ms, so Cancel
-during a long pause returns `FinalError::Cancelled` promptly with the samples already done instead of
-waiting out the period; progress is an atomic counter and stays readable throughout. Both the full
-render (`job::run`) and the live camera draft (`app/src/render_place.rs::draft_settings`) carry the
-limit: `final::Settings::with_gpu_load_limit` validates 10..=100, `Watch::gpu_load_limit` carries it
-to the loop, and the saved picture's metadata gains `gpu_load_limit` (metadata version 2). The value
-is workspace/render view state (`ui::settings::Settings::render_gpu_load`, mirrored into every tab's
-`RenderPlace` and live panes), never document data; changing it moves no revision and no undo entry.
+Y63 added an Advanced *GPU load* control (10–100%, default 75%) and a duty-cycle pause between
+samples in `crates/final/src/gpu/mod.rs`. On the owner's running instance this only slowed every
+render: one heavy sample still held the GPU at 100% for 2–4 s, with a 1–1.5 s pause only between
+the peaks, while the average GPU load stayed far below 75%. The owner's decision for Y64 was to
+remove the pauses completely — “убирай паузы между рендерами” — and Y64 does so: no `duty_pause`,
+`sleep_unless_cancelled` or other sleep remains on the render path. The legacy
+`gpu_load_limit` / `render_gpu_load` fields stay in the settings, workspace and saved metadata for
+compatibility, default to 100 and never slow a run.
 
-Probe and assertions (2026-12-22, dev profile): `final::gpu::tests::the_duty_cycle_pauses_proportionally_and_is_exactly_zero_at_full_load`
-checks the exact zero at 100% and the ratios 75→+1/3, 50→+100%, 25→+300%, 10→+900%;
-`final::gpu::tests::a_cancel_interrupts_the_duty_pause_without_waiting_it_out` asserts a cancel during
-a two-second pause returns in under 100 ms;
-`final::device_tests::a_gpu_load_limit_keeps_the_picture_byte_identical_and_a_cancel_stops_the_pause`
-renders the same fixture at 100% and 10% and asserts byte-identical raw and finished pictures, then
-cancels a paced run after its first sample and asserts it ends in under 250 ms with that one sample;
-`app::render_place::tests::the_gpu_load_limit_reaches_the_full_render_and_a_camera_draft` checks both
-settings paths and clamping.
+### 1.12 Continuous full-speed rendering, idle repaint and live-pane settles (Y64)
+
+`crates/final/src/gpu/mod.rs::Tracer::trace` is the continuous loop again: every sample writes its
+band uniforms, submits one compute pass over the bands, waits for that sample once, advances
+progress, publishes checkpoints when due and starts the next sample immediately. No artificial
+delay, batching or duty-cycle sleep exists in the render path. 100% is the default
+(`DEFAULT_GPU_LOAD_PERCENT = 100`); the Advanced *GPU load* row and its messages were removed, while
+an older workspace or metadata record carrying a lower value still loads and has no effect on speed.
+
+The shell no longer treats a running render as a reason to repaint at full frame rate:
+`Document::poll_render_panes` and the shell's `animating` loop do not return `is_running()` as a
+change. `RenderPlace::poll` wakes progress at 100 ms (10 Hz; final previews still arrive on the
+snapshot notifications, 2–5 Hz by `SNAPSHOT_INTERVAL`) and drafts at 80 ms (~12.5 Hz); the Render
+page's active progress timer is 100 ms. Test coverage:
+`app::frame_tests::a_running_background_render_asks_for_a_timer_not_a_full_rate_repaint` proves a
+job frame has no `app/src/main.rs` repaint cause and does have the render poll timer;
+`app::render_place::tests::a_running_render_polls_at_the_progress_and_draft_cadence_not_full_rate`
+proves the 100 ms / 80 ms timers and that no immediate (zero-delay) repaint is requested;
+`app::document::tests::a_running_render_pane_is_not_a_change_that_asks_for_a_full_rate_repaint`
+proves a running pane returns false from `poll_render_panes` when no new snapshot or answer landed.
+
+A live render pane is created by `RenderPlace::live_pane()`: opening it starts the cheap camera
+draft (480 px, 4 raw samples), not a heavy full render; camera moves coalesce through
+`request_draft`/`draft_pending`, cancel any explicit full run and schedule only the light draft;
+`settle_camera`/`settle_zoom`/`schedule` never schedule a heavy full redraw in a pane — the pane's
+Render button is the explicit full-render action. The result is tied to the frozen scene/camera
+snapshot through `RenderInputs`, and a changed document marks both the full Render place and the
+live pane *Out of date* (`RenderPictureOlder` note/badge; test
+`a_live_render_pane_marks_its_frozen_picture_out_of_date_when_the_scene_moves`). The live-pane tests
+`a_live_pane_keeps_a_light_draft_and_never_schedules_a_settled_full_run` and
+`a_live_pane_first_preview_uses_the_draft_path_and_marks_the_pane_started` cover the cancelled
+worker, repeated settles and one-shot first preview. Y54–Y62 fixes (checkpoint reduce pitch,
+preview retention, coalescing, zoom/FOV, out-of-date, camera aspect, serialized GPU tests) remain.
+
+Probes and measurements (dev profile, RTX 5060 Ti, 2026-12-22):
+
+- `final::device_tests::a_legacy_gpu_load_value_never_pauses_and_keeps_the_picture_identical`:
+  96 × 72 × 32 on one warmed tracer, 100% vs legacy 10%: **21.85 ms vs 22.00 ms** (identical within
+  noise), raw and finished pictures byte-identical; a cancel at a sample boundary returns promptly
+  with the completed samples.
+- `final::gpu::tests::the_sample_loop_has_no_pause_and_runs_every_sample_back_to_back` checks the
+  loop source contains no `duty_pause`, `sleep_unless_cancelled`, thread sleep or batch planner and
+  keeps the one-submit-per-sample shape. `final::job::tests::a_gpu_load_limit_is_bounded_and_defaults_to_100_percent`
+  and the metadata/workspace compatibility tests keep old values loadable while defaulting to 100.
+- `app::render_place::tests::interactive_and_first_render_timings_meet_the_budget` after Y64: warm
+  1718.7 ms, first 880 × 600 render picture **48.9 ms**, finished **504.1 ms**, interactive draft
+  **35.2 ms**, preview after moving during a 64-sample render **15.6 ms**, worst headless UI frame
+  **0.5 ms** during a draft / **0.4 ms** during a full render (all Y43 budgets hold; UI frame well
+  below the 33 ms target).
+- Owner's `kitchen-photo.z3l` through the debug CLI (1568 × 863, 4 samples, `--no-denoise`), now
+  with the pause and row-batching code gone: **53.9 s for all 4 samples** (13.5 s each including
+  debug host scene/accumulation work), GPU utilization averaged **31.4%** over the wall time because
+  GPU tracing alternates with host work; the same previous Y64+pause build had reached only sample
+  2 of 4 at a 120 s timeout (with the duty pause and per-row fences). No artificial delay remains;
+  the remaining multi-second single-sample GPU dispatch is the Y65 Adaptive GPU Batch Scheduler's
+  target, not a Y64 pause.
 
 ## 2. Memory layout and alignment
 
