@@ -352,31 +352,39 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    cases, and cargo xtask ci is green.
   `files: app/src/document.rs,app/src/focus_gizmo.rs,app/src/scene_gizmo.rs,app/src/frame_tests.rs,app/src/ui_shots.rs`
 - `[ ]` **U243** Move chat Findings out of the permanent footer into a hidden-by-default header button with severity count, bounded scrollable panel, close/Escape and empty state
-  Why: Owner complaint: in the agent window (app/src/chat.rs) the large Findings/«Замечания»
-   block in the panel footer/body takes a lot of space and cannot be cleared or hidden. The
-   owner wants remarks moved out of the permanent chat body/footer into a separate header
-   control (beside Info/Retry/Clear) with a severity count and a bounded scrollable
-   list/popover/panel, hidden by default even when findings exist, closable with a
-   button/Escape, with an empty state, derived from session.inspect and never deleting data or
-   changing the document. See .pi/skills/ui-design/SKILL.md and
-   references/controls.md/layout.md.
-  Shape: Implement the chat Findings UX: remove the permanent Findings/Замечания block from the
-   chat body/footer and add a chat-header button beside Info/Retry/Clear with an icon or label
-   and a severity count/badge (for example "Замечания 3"); clicking toggles a height-bounded,
-   internally scrollable list/popover/panel that does not stretch the chat or cover the input
-   field, with a close button and Escape; the list starts hidden even when findings exist; show
-   a localized empty state ("Замечаний нет"/"No remarks") when opened with none; findings
-   remain derived from session.inspect() and never mutate the document or delete data,
-   hiding/opening is view state only; keep findings readable with no model/agent; add EN/RU
-   Message ids, an icon if needed per assets rules, RawInput/egui tests for hidden
-   default/toggle/count/Escape/empty/30+ rows and both-theme ui-shots verifying the chat and
-   input stay readable with 30+ findings; audit and full ci.
-  Done: The Findings/remarks block no longer occupies the permanent chat body/footer; a header
-   button beside Info/Retry/Clear shows a severity count and toggles a bounded scrollable list
-   with close button/Escape, closed by default, with an empty state; findings stay derived from
-   session.inspect with view-state-only open/closed and work without a model/agent; EN/RU
-   messages, icon (if added), RawInput/egui tests and both-theme ui-shots with 30+ findings
-   pass and the chat/input remain readable; cargo xtask ci is green.
+  Why: Owner audit of the agent window/Findings: the old permanent footer was removed by moving
+   Findings to a hidden-by-default header button, but the list itself must be genuinely useful
+   rather than just hidden. Findings are derived from session.inspect() and must not be deleted
+   or mutate the document; the owner wants the header button with severity counts, a
+   height-bounded scrollable list of all findings (or Show all), severity/rule-code grouping
+   and filter, readable per-row context (rule code, short reason, Finding.nodes), clicking a
+   row selects/reveals the node(s) in tree/inspector and highlights them, suggested_commands
+   shown as "Suggest fix" actions (Plan/Build with confirmation, never auto-write) or text, and
+   aggregation of repeated same-code/node findings (for example connection_lost over 100
+   fasteners as one expandable "N connections" row).
+  Shape: Extend the chat Findings panel (hidden by default, header button with severity
+   counts/badge; bounded scrollable panel/popover, close/Escape, empty state, readable with no
+   model, view-state open/filter/expanded only, no document/library change or finding
+   deletion): show the scrollable list of ALL findings (or a Show all control), group/filter by
+   severity and rule code, and give each row a readable context (rule code/short reason and
+   Finding.nodes); clicking a row selects/reveals the node(s) in the scene tree and inspector
+   through the existing select/find-in-tree actions and highlights them; render
+   suggested_commands as a "Suggest fix" button (Plan/Build with explicit confirmation, never
+   auto-write) or as readable text; aggregate repeated findings with the same code/node set
+   (for example connection_lost over 100 fasteners as one expandable row "N connections" with
+   children); keep EN/RU messages, RawInput/egui tests with 30+ rows and repeated findings,
+   both-theme ui-shots proving chat/input readability, and the finding data stays derived from
+   session.inspect() with no mutation. Keep the U243 header button/severity
+   count/close/Escape/default-hidden contract.
+  Done: The chat Findings panel remains hidden by default behind a header button with severity
+   counts, bounded scrollable, close/Escape and empty state; it lists all findings (or Show
+   all), groups/filters by severity/rule code, shows rule code/reason/Finding.nodes per row,
+   clicking a row selects/reveals/highlights the node(s) through existing select/find-in-tree,
+   suggested_commands appear as Suggest fix Plan/Build actions requiring confirmation (never
+   auto-written) or text, and repeated same-code/node findings aggregate into one expandable
+   row (e.g. N connections); findings stay derived from session.inspect with view-state-only
+   hide/filter/expand, readable without a model; EN/RU messages, tests with 30+ and repeated
+   findings, both-theme ui-shots and cargo xtask ci are green.
   `files: app/src/chat.rs,crates/text/src/messages.rs,app/src/main.rs,crates/ui/src/icons.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
 - `[ ]` **U244** MaterialWindow view-state API for agent: open on tab, reveal/select material by id or name, scroll/highlight via AssistantUi and expose inspect state
   Why: From a real owner/agent dialogue: the agent created render material "Procedural Oak
@@ -437,6 +445,60 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    remain compatible (deny_unknown_fields handled carefully), EN/RU messages and tests for
    parsing/description/response pass with U244, and cargo xtask ci is green.
   `files: crates/mcp/src/tools.rs,crates/mcp/src/openai.rs,crates/mcp/src/server.rs,crates/mcp/src/lib.rs,app/src/main.rs,crates/text/src/messages.rs`
+- `[ ]` **U245** UI target registry foundation for full agent control: stable control ids/state, ui_inspect snapshot, generalized open/press/focus/type/select/reveal/highlight actions and migration of existing UiRequest
+  Why: Owner direction after the material/UI audit: build the foundation for the agent to own
+   the whole interface — a runtime registry of UI targets/controls with stable ids and state,
+   so an agent can open any surface/tab/section, click any registered control by id, focus/fill
+   any field, select a list row/item, reveal/scroll, and highlight via AssistantUi without
+   asking the owner to click. Today UiRequest/Surface/UiControl/UiField are ad-hoc per-surface
+   lists and ui_inspect exposes only a partial snapshot; new surfaces are not discoverable.
+  Shape: Build U245 UI target registry foundation: a runtime registry of UI targets/controls
+   for all editor surfaces (header, ribbon, scene tree, inspector cards, side panels, tool
+   cards, render page, camera card, material window, settings, assistant, dialogs, popovers)
+   with stable ids and fields label/kind/value/enabled/visible/tooltip/rect; ui_inspect returns
+   a snapshot of visible surfaces/tabs/controls/fields/rows; ui_action can open any
+   surface/tab/section, press any registered control by id, focus/fill any field, select a
+   row/item, reveal/scroll/hide/show and highlight the target via AssistantUi; everything is
+   view state and any document-changing action goes only through an existing command id and
+   explicit confirmation; migrate existing ad-hoc UiRequest/Surface/UiControl/UiField onto the
+   registry without breaking old actions or clients; start with editor, material window,
+   settings, render page and camera card; document the limitation/decision for the separate
+   nomenclature window process if not in this process. Add EN/RU messages, headless/egui tests
+   and both-theme ui-shots, audit and full ci.
+  Done: U245 provides a runtime UI target/control registry with stable ids and
+   label/kind/value/enabled/visible/tooltip/rect for editor surfaces, material window,
+   settings, render page, camera card, assistant and dialogs; ui_inspect returns the visible
+   snapshot; ui_action can open surfaces/tabs/sections, press controls by id, focus/fill
+   fields, select rows/items, reveal/scroll/hide/show and highlight via AssistantUi; all
+   actions are view state with document changes only through existing command ids/confirmation;
+   existing UiRequest/Surface/UiControl/UiField actions migrate without regression;
+   nomenclature-window limitation is documented/decided; tests/ui-shots/audit and cargo xtask
+   ci are green.
+  `files: crates/ui/src/inventory.rs,crates/ui/src/lib.rs,crates/ui/src/material_window.rs,crates/ui/src/settings.rs,crates/ui/src/render_page.rs,crates/ui/src/camera_card.rs,crates/ui/src/editor,crates/ui/src/toolbars.rs,crates/ui/src/scene_tree.rs,app/src/main.rs,app/src/document.rs,app/src/assistant_ui.rs,app/src/chat.rs,crates/mcp/src/tools.rs,crates/mcp/src/openai.rs,crates/mcp/src/server.rs,crates/mcp/src/lib.rs,app/src/ui_shots.rs,app/src/frame_tests.rs,crates/text/src/messages.rs`
+- `[ ]` **J44** MCP contract on U245 registry: inspect all controls/rows, generalized open/press/focus/type/select/reveal/highlight actions and system prompt for full interface assistance
+  Why: Owner direction after the agent/material dialogue audit: the assistant should be a full
+   interface helper, not one that answers “I cannot select rows, click yourself”. Building on
+   U245 UI target registry, the MCP ui_inspect/ui_action/ui_open contract and system prompt
+   must expose the registry and generalized actions so the agent opens any window/tab, presses
+   buttons, shows/fills fields, selects rows, highlights and explains itself without asking the
+   owner.
+  Shape: Extend J44 MCP/agent contract on U245: ui_inspect returns the registry snapshot of all
+   visible surfaces/tabs/controls/fields/rows with stable ids (including MaterialWindow state);
+   ui_action exposes generalized open/press/focus/type/select/reveal/scroll/show/hide/switch
+   tab/switch section actions using stable ids; ui_open covers surfaces; keep old action shapes
+   compatible/serialized safely; update tool schema and system prompt so the assistant is a
+   full helper that opens windows/tabs, presses buttons, shows/fills fields, selects rows,
+   highlights and explains—without asking the owner to click, with explicit
+   confirmation/command id when a document edit is involved; tests for serialization/backward
+   compatibility and the scenario "create material → open Materials window → switch tab →
+   select/show material → highlight"; full ci green.
+  Done: J44 maps MCP ui_inspect/ui_action/ui_open onto U245 registry with stable ids and
+   generalized open/press/focus/type/select/reveal/highlight actions plus MaterialWindow state;
+   old clients/actions remain compatible; tool schemas and system prompt teach the agent to act
+   across the whole interface without asking the owner; tests cover serialization/backward
+   compatibility and the material create → open Materials → switch tab → select/show/highlight
+   scenario; EN/RU messages and cargo xtask ci are green.
+  `files: crates/mcp/src/tools.rs,crates/mcp/src/openai.rs,crates/mcp/src/server.rs,crates/mcp/src/lib.rs,crates/mcp/src/reads.rs,app/src/main.rs,crates/text/src/messages.rs,app/src/frame_tests.rs`
 
 ## Bugs
 
