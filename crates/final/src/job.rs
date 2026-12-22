@@ -109,6 +109,9 @@ pub struct Settings {
     denoise_levels: u32,
     /// The diagnostic channels written beside the finished picture (Y40); empty by default.
     aovs: Vec<Aov>,
+    /// The target wall time of one bounded GPU batch (Y70); an explicit final render defaults to
+    /// [`crate::FINAL_BATCH_TARGET`], and a preview sets its own interactive/progressive target.
+    batch_target: Duration,
 }
 
 impl Settings {
@@ -145,6 +148,7 @@ impl Settings {
             retire: true,
             denoise_levels: crate::denoise::LEVELS,
             aovs: Vec::new(),
+            batch_target: crate::FINAL_BATCH_TARGET,
         })
     }
 
@@ -260,6 +264,17 @@ impl Settings {
     /// The recorded GPU load value in percent; the default is 100 (Y64), and no value pauses.
     pub fn gpu_load_limit(&self) -> u32 {
         self.gpu_load_limit
+    }
+
+    /// The same render with a target wall time for one bounded GPU batch (Y70).
+    pub fn with_batch_target(mut self, target: Duration) -> Self {
+        self.batch_target = target;
+        self
+    }
+
+    /// The target wall time of one GPU batch.
+    pub fn batch_target(&self) -> Duration {
+        self.batch_target
     }
 
     /// The same render with the photon map switched on or off (Y26).
@@ -633,7 +648,7 @@ pub fn run(
             bounces: settings.bounces,
             sample_clamp: settings.effective_sample_clamp(),
             gpu_load_limit: settings.gpu_load_limit,
-            batch_target: crate::DEFAULT_BATCH_TARGET,
+            batch_target: settings.batch_target,
             batch_tile: None,
             photon_map: settings.photon_map,
             photon_count: settings.photon_count,
@@ -1124,6 +1139,21 @@ mod tests {
             let error = defaults.clone().with_gpu_load_limit(hostile).expect_err("a hostile limit is refused");
             assert!(matches!(error, FinalError::GpuLoadLimit { percent, min: 10, max: 100 } if percent == hostile));
         }
+    }
+
+    #[test]
+    fn a_final_render_defaults_to_the_final_batch_target_and_accepts_a_mode_override() {
+        // Y70: an explicit final render uses the larger final target to restore full throughput,
+        // while the preview paths override it with the interactive or progressive target.
+        let request = Request::new(64, 48, 4).expect("a request");
+        let defaults = Settings::default_for(request).expect("a setting");
+        assert_eq!(defaults.batch_target(), crate::FINAL_BATCH_TARGET);
+        assert_eq!(defaults.batch_target(), Duration::from_millis(256));
+        let interactive = defaults.clone().with_batch_target(crate::INTERACTIVE_BATCH_TARGET);
+        assert_eq!(interactive.batch_target(), Duration::from_millis(8));
+        let progressive = defaults.clone().with_batch_target(crate::PROGRESSIVE_BATCH_TARGET);
+        assert_eq!(progressive.batch_target(), Duration::from_millis(16));
+        assert!(progressive.batch_target() <= Duration::from_millis(16), "Balanced p95 budget is 16 ms");
     }
 
     #[test]

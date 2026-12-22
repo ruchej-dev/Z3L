@@ -2469,7 +2469,7 @@ mod tests {
         let targets: Vec<u64> = std::env::var("Z3L_Y65_TARGETS")
             .ok()
             .and_then(|value| value.split(',').map(|part| part.trim().parse().ok()).collect())
-            .unwrap_or_else(|| vec![4, 8, 16, 32]);
+            .unwrap_or_else(|| vec![4, 8, 16, 32, 64]);
         let tile: Option<u32> = std::env::var("Z3L_Y65_TILE").ok().and_then(|value| value.trim().parse().ok());
         let args = RenderArgs {
             scene: PathBuf::from(scene),
@@ -2545,7 +2545,8 @@ mod tests {
                 assert!(report.p95_ms() <= 16.0, "balanced batch p95 is at most 16 ms: {:.2}", report.p95_ms());
             }
         }
-        // Cancel latency on the same heavy scene, during a run at the default 8 ms target.
+        // Cancel latency on the same heavy scene at the final-render target (Y70): the timed tile
+        // wait checks the flag in slices, so a 256 ms tile cannot delay the answer past 50 ms.
         let progress = std::sync::Arc::new(Progress::new(samples));
         let snapshots = std::sync::Arc::new(Snapshots::new());
         let progress_worker = std::sync::Arc::clone(&progress);
@@ -2560,6 +2561,7 @@ mod tests {
                 tracer.prepare(&device_worker, frame, revision).expect("the frame uploads");
                 let mut watch = r#final::Watch::new(&progress_worker, &snapshots_worker);
                 watch.denoise_levels = 0;
+                watch.batch_target = r#final::FINAL_BATCH_TARGET;
                 tracer.render(&device_worker, &queue_worker, camera, &lighting_worker, request, watch)
             });
             let waited = std::time::Instant::now();
@@ -2576,7 +2578,7 @@ mod tests {
         assert!(error.is_cancelled(), "{error}");
         assert!(done >= 1 && done < samples, "the cancelled run stops between whole samples: {done}");
         println!(
-            "Y65 cancel during balanced heavy render: {:.2} ms after {done} whole sample(s)",
+            "Y70 cancel during final-target heavy render: {:.2} ms after {done} whole sample(s)",
             latency.as_secs_f64() * 1000.0
         );
         assert!(latency <= std::time::Duration::from_millis(50), "the heavy cancel is within 50 ms: {latency:?}");
