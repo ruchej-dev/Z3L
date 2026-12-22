@@ -3073,6 +3073,17 @@ messages! {
         "Enter sends · Shift+Enter adds a line",
         "Enter отправляет · Shift+Enter переносит строку"
     ],
+    AssistantRetry = ["Retry", "Повторить"],
+    AssistantRetryHint = ["Send the last message again", "Отправить последнее сообщение ещё раз"],
+    AssistantRetryBusy = ["Stop the turn before retrying", "Остановите ответ перед повтором"],
+    AssistantRetryNone = ["No message to retry yet", "Пока нечего повторять"],
+    AssistantCopyMessage = ["Copy message", "Копировать сообщение"],
+    AssistantJumpLatest = ["↓ Latest", "↓ К последнему"],
+    AssistantJumpLatestHint = ["Scroll to the newest message", "Прокрутить к последнему сообщению"],
+    AssistantQuickProcess = ["Process: {}", "Процесс: {}"],
+    AssistantQuickEndpoint = ["{} · {}", "{} · {}"],
+    AssistantQuickNone = ["No model", "Нет модели"],
+    AssistantQuickHint = ["Open the assistant settings", "Открыть настройки ассистента"],
     AssistantAttachmentLimit = [
         "A message may carry at most {} images",
         "К сообщению можно прикрепить не больше {} изображений"

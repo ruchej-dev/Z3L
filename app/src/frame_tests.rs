@@ -206,6 +206,8 @@ struct Harness {
     /// The scene rectangle the frame before the last one gave the split views, so [`Harness::settle`]
     /// can tell a settled frame from one whose layout is still moving.
     last_scene: Option<egui::Rect>,
+    /// Text the last frame asked the window to put on the clipboard (J42).
+    copied: Vec<String>,
 }
 
 impl Harness {
@@ -247,6 +249,7 @@ impl Harness {
             cursor: egui::CursorIcon::Default,
             faces: Vec::new(),
             last_scene: None,
+            copied: Vec::new(),
         }
     }
 
@@ -273,6 +276,10 @@ impl Harness {
         self.drawn_rects = crate::test_support::drawn_text_rects(&output.shapes);
         self.cursor = output.platform_output.cursor_icon;
         self.faces = accessible_faces(&output);
+        self.copied.extend(output.platform_output.commands.iter().filter_map(|command| match command {
+            egui::OutputCommand::CopyText(text) => Some(text.clone()),
+            _ => None,
+        }));
         self.last_scene = self.app.tabs.active().scene_rect();
         // A window applies the viewport commands it is given; a headless run has to play that part,
         // or a carry that asks the pointer back onto its piece never gets an answer (ADR 0156).
@@ -9553,6 +9560,81 @@ fn chat_image_file(name: &str, width: u32, height: u32) -> std::path::PathBuf {
     bytes.extend_from_slice(&[8, 6, 0, 0, 0]);
     std::fs::write(&path, bytes).expect("the scratch PNG is written");
     path
+}
+
+#[test]
+fn chat_message_actions_copy_retry_show_timestamps_and_open_settings_from_the_model_badge() {
+    // J42: messages carry a clock and a copy action, a failed turn is recoverable with Retry, the
+    // quick model badge opens Settings › Assistant, and the scroll affordance returns to the newest
+    // line — all chat state only, no document edit or undo entry.
+    let (mut harness, _panel) = chat_fixture("frame-chat-actions");
+    harness.app.assistant_open = true;
+    let before = harness.revision();
+    harness.app.chat_mut().backend =
+        Some(Box::new(mcp::Scripted::with_failure(Vec::new(), mcp::BackendError::new("the provider refused"))));
+    harness.app.send_chat("first try".to_owned(), Lang::En);
+    drive_turn(&mut harness, 24);
+    harness.settle();
+    assert!(harness.drawn.iter().any(|line| line.contains("UTC")), "messages carry a timestamp: {:?}", harness.drawn);
+    assert!(harness.drew("the provider refused"), "the error note is framed and readable: {:?}", harness.drawn);
+
+    let copy = harness.text_rect(Message::AssistantCopyMessage.text(Lang::En)).center();
+    harness.click(copy, egui::PointerButton::Primary);
+    assert!(
+        harness.copied.iter().any(|text| text == "first try"),
+        "copy puts the message on the clipboard: {:?}",
+        harness.copied
+    );
+
+    // Retry resends the last prompt; the next backend answers and the conversation keeps both turns.
+    harness.app.chat_mut().backend = Some(Box::new(mcp::Scripted::new(vec![mcp::Reply::saying("second answer")])));
+    harness.settle();
+    let retry = harness.face(Message::AssistantRetry.text(Lang::En)).expect("the Retry button is published");
+    harness.click(retry, egui::PointerButton::Primary);
+    drive_turn(&mut harness, 24);
+    harness.settle();
+    assert_eq!(harness.app.chat().turns(), 2, "retry ran a second turn");
+    assert!(harness.drew("second answer"), "the retried answer is drawn: {:?}", harness.drawn);
+    assert_eq!(
+        harness.app.chat().conversation.lines().iter().filter(|line| line.speaker == mcp::Speaker::Person).count(),
+        2,
+        "the retried message is sent again"
+    );
+
+    // A long transcript scrolled up shows the jump affordance, and clicking it returns to the end.
+    for n in 0..30 {
+        harness.app.chat_mut().conversation.push(mcp::Speaker::Agent, format!("long message {n}"));
+    }
+    harness.settle();
+    let point = harness.text_rect("long message 29").center();
+    harness.run(vec![
+        egui::Event::PointerMoved(point),
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, 400.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+        },
+    ]);
+    harness.frame();
+    assert!(!harness.app.chat().is_at_bottom(), "the transcript scrolled away from the bottom");
+    assert!(harness.drew(Message::AssistantJumpLatest.text(Lang::En)), "the jump button appears: {:?}", harness.drawn);
+    let jump = harness.face(Message::AssistantJumpLatest.text(Lang::En)).expect("jump button published");
+    harness.click(jump, egui::PointerButton::Primary);
+    for _ in 0..4 {
+        harness.frame();
+    }
+    assert!(harness.drew("long message 29"), "the newest line is visible after jumping");
+    assert!(harness.app.chat().is_at_bottom(), "clicking Latest returns to the bottom");
+
+    let badge = harness.face(Message::AssistantQuickNone.text(Lang::En)).expect("the quick model badge is published");
+    harness.click(badge, egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.app.settings_open, "the badge opens Settings");
+    assert_eq!(harness.app.settings_section, ui::settings::SettingsSection::Assistant);
+    assert_eq!(harness.revision(), before, "chat convenience actions write no document");
+    harness.app.tabs.active_mut().session.undo().expect("the fixture creation is still the only entry");
 }
 
 #[test]
