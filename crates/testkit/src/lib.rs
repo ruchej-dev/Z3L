@@ -19,9 +19,11 @@
 pub mod acp;
 pub mod basis;
 
+use std::fs::{File, OpenOptions, TryLockError};
 use std::io;
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::sync::mpsc::{self, Receiver};
 
 use catalog::{Catalogue, Currency, Money, Starter};
@@ -45,6 +47,56 @@ pub fn scratch_dir(name: &str) -> PathBuf {
     let _ = std::fs::remove_dir_all(&directory);
     let _ = std::fs::create_dir_all(&directory);
     directory
+}
+
+/// The shared inter-process GPU lock every process that creates a wgpu device acquires (I10).
+///
+/// The file lives in the operating system's temporary directory under one fixed name, so test
+/// binaries, the application, its command-line renderer and concurrent `cargo xtask ci` runs in
+/// every worktree contend on the same lock. The first successful call opens the file, takes an
+/// exclusive `flock`/`LockFileEx` through [`File::lock`], and stores the open file in a `OnceLock`
+/// for the life of the process; every later call reuses it without locking again. The operating
+/// system releases the lock when the process exits or unwinds, so a panic cannot strand it.
+///
+/// Contention is blocking rather than timed out: when another process holds the lock the helper
+/// prints one sentence naming the file and then waits until that process finishes. Because the lock
+/// is process-wide and taken only once, nested device creation on one process cannot deadlock
+/// against itself.
+pub fn gpu_lock() -> Result<&'static File, String> {
+    static LOCK: OnceLock<Result<File, String>> = OnceLock::new();
+    match LOCK.get_or_init(|| acquire_gpu_lock(&gpu_lock_path())) {
+        Ok(file) => Ok(file),
+        Err(error) => Err(error.clone()),
+    }
+}
+
+/// The path of the shared inter-process GPU lock file: `std::env::temp_dir()/z3l-gpu-test.lock`.
+pub fn gpu_lock_path() -> PathBuf {
+    std::env::temp_dir().join("z3l-gpu-test.lock")
+}
+
+/// Opens and exclusively locks `path`, printing a clear sentence before blocking on contention.
+///
+/// `try_lock` first separates a free lock from a held one without blocking; only a real contention
+/// takes the blocking `lock` path and reports it. Every other I/O error is returned as a sentence
+/// the caller can show or turn into a missing-device refusal.
+fn acquire_gpu_lock(path: &Path) -> Result<File, String> {
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path)
+        .map_err(|error| format!("cannot open the GPU test lock {}: {error}", path.display()))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => {
+            eprintln!("gpu-lock: another process is using the GPU; waiting for {} to be released", path.display());
+            file.lock().map_err(|error| format!("cannot lock the GPU test lock {}: {error}", path.display()))?;
+            Ok(file)
+        }
+        Err(TryLockError::Error(error)) => Err(format!("cannot lock the GPU test lock {}: {error}", path.display())),
+    }
 }
 
 /// A stub endpoint on this machine's loopback: it answers one request with `answer` and hands the
@@ -514,5 +566,66 @@ mod tests {
         let directory = super::ui_shots_dir().expect("the shots directory is created");
         assert!(directory.is_dir(), "which exists");
         assert!(directory.ends_with("target/ui-shots"), "and is the one the task names: {}", directory.display());
+    }
+
+    /// The child branch of the cross-process lock test: it takes the real helper's process-lifetime
+    /// lock, announces it, and waits for the parent to let it exit.
+    const GPU_LOCK_CHILD: &str = "Z3L_GPU_LOCK_TEST_CHILD";
+
+    #[test]
+    fn the_gpu_lock_serializes_two_processes_and_is_released_when_the_holder_exits() {
+        use std::io::{BufRead, BufReader, Write};
+
+        if std::env::var_os(GPU_LOCK_CHILD).is_some() {
+            let _lock = super::gpu_lock().expect("the child acquires the shared GPU lock");
+            println!("gpu-lock-child: locked");
+            let _ = std::io::stdout().flush();
+            let mut line = String::new();
+            let _ = std::io::stdin().read_line(&mut line);
+            return;
+        }
+
+        let exe = std::env::current_exe().expect("the test binary path");
+        let mut child = std::process::Command::new(exe)
+            .args([
+                "--exact",
+                "tests::the_gpu_lock_serializes_two_processes_and_is_released_when_the_holder_exits",
+                "--nocapture",
+            ])
+            .env(GPU_LOCK_CHILD, "1")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::inherit())
+            .spawn()
+            .expect("the child test process starts");
+        let stdout = child.stdout.take().expect("the child stdout pipe");
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
+        loop {
+            line.clear();
+            let read = reader.read_line(&mut line).expect("the child writes its lines");
+            assert!(read > 0, "the child exited before acquiring the GPU lock");
+            if line.contains("gpu-lock-child: locked") {
+                break;
+            }
+        }
+
+        let probe = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(super::gpu_lock_path())
+            .expect("the lock file exists after the child acquired it");
+        assert!(
+            matches!(probe.try_lock(), Err(std::fs::TryLockError::WouldBlock)),
+            "while the child holds the GPU lock another process cannot take it"
+        );
+
+        let mut stdin = child.stdin.take().expect("the child stdin pipe");
+        stdin.write_all(b"done\n").expect("the parent releases the child");
+        let status = child.wait().expect("the child exits");
+        assert!(status.success(), "the child test passes: {status:?}");
+
+        probe.try_lock().expect("the lock is released when the holding process exits");
+        probe.unlock().expect("the probe releases its own check lock");
     }
 }

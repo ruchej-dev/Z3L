@@ -41,6 +41,10 @@ static GPU_DEVICE: OnceLock<Option<(wgpu::Device, wgpu::Queue)>> = OnceLock::new
 /// A shared device and queue with no surface behind them plus the serial test guard, or `None` when
 /// the machine has neither.
 fn gpu_device() -> Option<(wgpu::Device, wgpu::Queue, MutexGuard<'static, ()>)> {
+    if let Err(error) = testkit::gpu_lock() {
+        println!("this machine cannot take the shared GPU lock: {error}");
+        return None;
+    }
     let guard = GPU_SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let cached = GPU_DEVICE.get_or_init(|| {
         let instance = wgpu::Instance::default();

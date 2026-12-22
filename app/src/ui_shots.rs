@@ -170,6 +170,7 @@ impl Picture {
 /// The upload probe in `scene_build` and the agent's preview borrow the same device, so the shell
 /// creates one only once (`crate::preview::render_state`).
 pub(crate) fn render_state() -> Result<egui_wgpu::RenderState, String> {
+    crate::gpu_lock::gpu_lock()?;
     crate::preview::render_state()
 }
 
