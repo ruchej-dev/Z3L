@@ -312,6 +312,31 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    clear recommendation/ADR are recorded in docs/performance.md, plan/notes and docs/decisions,
    with no default change without owner approval.
   `files: crates/final/src/gpu/mod.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/job.rs,crates/final/src/lib.rs,crates/final/src/device_tests.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,docs/performance.md,docs/decisions,plan/notes`
+- `[ ]` **U242** Show the camera target cube/focus marker only when that camera is selected, in look-through and free views; no overlay or hit without selection
+  Why: Owner feedback: the camera target marker (the cube with the focus label) should appear
+   only when the camera is selected, otherwise it gets in the way. Today
+   Document::focus_target/focus_gizmo::paint show the focus overlay/cube/ray/label/ring both in
+   the look-through view and in free/ordinary views for the active camera even when it is not
+   selected (U236 active-camera fallback, U238 picked ring/quick focus).
+  Shape: Change the camera focus/aim overlay visibility: render the target marker/cube/Focus
+   <mm> label/ray/ring ONLY when the corresponding camera node is selected (selection is that
+   camera), both in the look-through camera view and in the free/ordinary scene view; with no
+   selected camera the overlay paints nothing and intercepts no click/drag; deselecting or
+   selecting another node makes the marker disappear immediately; update Document::focus_target
+   and FocusGizmo gating (including the active-camera fallback from U236) so hidden cameras
+   never draw or hit; preserve U238 behavior when the camera is selected (damped cube drag,
+   picked ring staying at its screen point, quick Focus under cursor button/F context,
+   ring/cube/quick-focus one-undo semantics) and preserve U235/U237 camera-view/free-view
+   behavior; add/adjust headless frame/unit tests and both-theme ui-shots for selected
+   look-through, selected free view, and unselected/other-node no-overlay cases; update docs
+   and UI audit notes; cargo xtask ci green.
+  Done: The camera target cube/Focus label/ray/ring are drawn and interactive only when the
+   corresponding camera is the selected node, in both look-through and free/ordinary views;
+   with no selected camera or another node selected nothing is painted or clicked/dragged; U238
+   selected-camera behaviors (damped drag, persistent picked ring, quick focus button/F, one
+   undo) and U235/U237 remain intact; tests and both-theme ui-shots cover selected/unselected
+   cases, and cargo xtask ci is green.
+  `files: app/src/document.rs,app/src/focus_gizmo.rs,app/src/scene_gizmo.rs,app/src/frame_tests.rs,app/src/ui_shots.rs`
 
 ## Bugs
 
