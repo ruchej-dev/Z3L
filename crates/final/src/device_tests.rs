@@ -10,6 +10,12 @@
 //! The fixture is the smallest scene that shows the contract: a floor and a panel lit by the key
 //! light, seen from a pinned camera. The image is small — 64 by 48 — because what is asserted is which
 //! pixel is lit, not what colour a cabinet is; a minute-long render makes a test nobody runs.
+//!
+//! The tests run in two tiers (Y56). The fast correctness tests — small frames and short sample counts —
+//! run in the ordinary `cargo xtask ci` and `cargo test -p final --lib`. The heavy tests — reference
+//! benches, converged 512/4096-sample checks, large frames, photon maps, reservoirs and spectral probes —
+//! carry `#[ignore]` and run only on demand with `cargo test -p final --lib -- --ignored` (add
+//! `--nocapture` to read the printed measurements); `docs/performance.md` §1.10 lists both tiers.
 
 #![allow(clippy::expect_used)]
 
@@ -247,6 +253,7 @@ fn a_checkpoint_shows_the_whole_frame_and_the_last_picture_is_the_written_file()
 }
 
 #[test]
+#[ignore = "heavy GPU test; run with `cargo test -p final --lib -- --ignored`"]
 fn intermediate_checkpoints_are_the_scene_across_bands_and_downscaled_blocks() {
     // Y54: a snapshot made by the device reduce pass must read GpuPixel at its real pitch, clip
     // every band's dispatch to that band's rows, and average blocks when the frame is larger than
@@ -882,6 +889,7 @@ fn sphere_band(
 }
 
 #[test]
+#[ignore = "heavy GPU test; run with `cargo test -p final --lib -- --ignored`"]
 fn a_lacquered_sphere_sheens_where_the_matte_one_turns_away() {
     // The clause Y9 owes: the fourth surface a catalogue sells — a dielectric layer over a decal —
     // is a picture and not a number (ADR 0243). Two spheres of the same white board stand under one
@@ -1046,6 +1054,7 @@ fn a_decor_shows_the_board_and_a_turn_runs_its_grain_the_other_way() {
 }
 
 #[test]
+#[ignore = "heavy GPU test; run with `cargo test -p final --lib -- --ignored`"]
 fn a_two_hundred_sample_image_agrees_with_a_converged_reference() {
     // The clause about convergence: the estimator a person waits for at 200 samples must already be
     // the converged picture within the noise the final image will carry.
@@ -1279,6 +1288,7 @@ fn a_pane_darkens_what_is_behind_it_by_the_tint_and_the_path_it_travels_inside()
 }
 
 #[test]
+#[ignore = "heavy GPU test; run with `cargo test -p final --lib -- --ignored`"]
 fn a_shadow_ray_crosses_a_pane_with_fresnel_and_beer_lambert() {
     let Some((device, queue)) = gpu_device() else {
         println!("this machine has no GPU adapter to trace a shadow ray through a pane");
@@ -1358,6 +1368,7 @@ fn a_shadow_ray_crosses_a_pane_with_fresnel_and_beer_lambert() {
 }
 
 #[test]
+#[ignore = "heavy GPU test; run with `cargo test -p final --lib -- --ignored`"]
 fn a_frosted_pane_spreads_the_bar_behind_it_and_the_clear_one_does_not() {
     // Y10's clause, in the picture: the same bright bar under a pane of roughness zero and of 0.6. The
     // clear one is a sharp bar and the picture the tracer took before this entry, sample for sample;
@@ -1638,6 +1649,7 @@ fn two_boards() -> (SceneFrame, Camera) {
 }
 
 #[test]
+#[ignore = "heavy GPU test; run with `cargo test -p final --lib -- --ignored`"]
 fn a_hundred_and_twenty_eight_samples_stay_close_to_a_converged_reference() {
     // With the pixel's scramble fixed across its samples the Sobol net stratifies the light draw too,
     // so the raw 128-sample picture is already close to the 4096-sample reference; the filter must
@@ -1689,6 +1701,7 @@ fn codes(picture: &[[f32; 3]]) -> Vec<f32> {
 }
 
 #[test]
+#[ignore = "heavy GPU test; run with `cargo test -p final --lib -- --ignored`"]
 fn at_four_thousand_samples_the_filter_moves_the_picture_by_under_a_code_value() {
     // The entry's second clause, and the one that rules out a permanent blur: an image that is already
     // converged is not moved by a code value when the filter is done with it.
@@ -1822,6 +1835,7 @@ fn plate_point_of(camera: Camera, request: Request, x: u32, y: u32) -> Option<DV
 }
 
 #[test]
+#[ignore = "heavy GPU test; run with `cargo test -p final --lib -- --ignored`"]
 fn a_window_lights_the_plate_under_it_by_the_irradiance_a_rectangle_gives() {
     // The clause about a soft source: a diffuse plate under a one-metre window must read the
     // irradiance the rectangle gives it, which this test computes twice — once by the tracer sampling
@@ -2203,6 +2217,7 @@ fn picture_mean_luminance(picture: &[[f32; 3]]) -> f64 {
 }
 
 #[test]
+#[ignore = "heavy GPU test; run with `cargo test -p final --lib -- --ignored`"]
 fn a_portal_cleans_a_window_behind_its_opening_and_keeps_the_mean_brightness() {
     // Y24: the kitchen window behind a wall opening is mostly occluded, so uniform rectangle sampling
     // rejects most samples and leaves a rare high-weight survivor. The portal samples the opening
@@ -2326,6 +2341,7 @@ fn dot_at(x: f64, y: f64, z: f64, side: f64) -> (SceneFrame, Camera) {
 }
 
 #[test]
+#[ignore = "heavy GPU test; run with `cargo test -p final --lib -- --ignored`"]
 fn a_wide_aperture_blurs_a_point_by_the_thin_lens_circle() {
     // The clause about the lens, measured on a picture: a board a metre in front of a camera focused at
     // two metres, seen through a lens of a hundred millimetres, has an edge that ramps over exactly the
@@ -2397,6 +2413,7 @@ fn a_wide_aperture_blurs_a_point_by_the_thin_lens_circle() {
 }
 
 #[test]
+#[ignore = "heavy GPU test; run with `cargo test -p final --lib -- --ignored`"]
 fn a_shallow_focus_reaches_the_reference_noise_level_at_its_own_sample_count() {
     // The clause about noise: a lens spends the same samples the estimator always spent, so the count
     // a person waits for must still land inside the two percent the pinhole image does (Y2). A wide
@@ -2995,6 +3012,7 @@ fn board_edge_column(picture: &[[f32; 3]], width: u32, height: u32) -> Option<u3
 }
 
 #[test]
+#[ignore = "heavy GPU test; run with `cargo test -p final --lib -- --ignored`"]
 fn the_learned_denoiser_beats_the_wavelet_filter_on_the_board_fixture() {
     // Y20: the learned pass refines the plain filter without moving the join between the boards, two
     // runs are identical, and the option off is the plain path byte for byte. Since Y41 that plain
@@ -3350,6 +3368,7 @@ fn display_psnr_ssim(picture: &[[f32; 3]], reference: &[[f32; 3]], width: u32, h
 }
 
 #[test]
+#[ignore = "heavy GPU test; run with `cargo test -p final --lib -- --ignored`"]
 fn the_split_filter_beats_the_single_wavelet_at_one_accumulation_on_the_board_fixture() {
     // Y21: one accumulation carries both pictures; the direct/indirect split with demodulated
     // indirect light beats the single-buffer wavelet filter on PSNR and SSIM at 16 and 32 samples.
@@ -3584,6 +3603,7 @@ fn render_with_photons_map(
 }
 
 #[test]
+#[ignore = "heavy GPU test; run with `cargo test -p final --lib -- --ignored`"]
 fn a_photon_map_cleans_the_glass_caustic_at_thirty_two_samples() {
     // Y26's done clause: at 32 samples the switch on is measurably closer to the converged fixture
     // than the switch off, the picture at one seed is deterministic, and the fixture really has a
@@ -3629,6 +3649,7 @@ fn a_photon_map_cleans_the_glass_caustic_at_thirty_two_samples() {
 }
 
 #[test]
+#[ignore = "heavy GPU test; run with `cargo test -p final --lib -- --ignored`"]
 fn a_photon_map_that_is_off_is_the_same_picture_and_its_settings_do_not_leak() {
     // The switch off is the tracer of before: the two photon numbers never reach the shader's path,
     // the same seed gives the same PNG bytes, and a dark frame with no emitter keeps the map off
@@ -3712,6 +3733,7 @@ fn two_plate_fixture() -> (SceneFrame, Camera) {
 }
 
 #[test]
+#[ignore = "heavy GPU test; run with `cargo test -p final --lib -- --ignored`"]
 fn a_normal_aware_photon_kernel_keeps_a_floor_and_a_wall_apart() {
     // Y33's done clause on the two-plate fixture: the normal bin and its cosine weight keep the
     // floor (+Z) and the wall (-Y) from sharing each other's flux at the corner, so the 32-sample
@@ -3746,6 +3768,7 @@ fn a_normal_aware_photon_kernel_keeps_a_floor_and_a_wall_apart() {
 }
 
 #[test]
+#[ignore = "heavy GPU test; run with `cargo test -p final --lib -- --ignored`"]
 fn a_photon_map_emits_from_emitting_faces_and_an_hdr_environment() {
     // Y33's other two source classes: a scene lit only by an emitting face and a scene lit only by
     // an HDR environment map both drive the photon pass, stay deterministic, and the environment
@@ -4253,6 +4276,7 @@ fn kitchen_pictures(
 }
 
 #[test]
+#[ignore = "heavy GPU test; run with `cargo test -p final --lib -- --ignored`"]
 fn a_light_mix_recombines_a_switched_light_without_tracing_and_keeps_the_all_on_picture() {
     let Some((device, queue)) = gpu_device() else {
         println!("this machine has no GPU adapter to recombine a light mix on");
@@ -4503,6 +4527,7 @@ fn reservoir_fixture() -> (SceneFrame, Camera) {
 }
 
 #[test]
+#[ignore = "heavy GPU test; run with `cargo test -p final --lib -- --ignored`"]
 fn a_reservoir_cleans_many_lights_and_a_partly_hidden_window_at_thirty_two_samples() {
     let Some((device, queue)) = gpu_device() else {
         println!("this machine has no GPU adapter to carry a reservoir");
@@ -4536,6 +4561,7 @@ fn a_reservoir_cleans_many_lights_and_a_partly_hidden_window_at_thirty_two_sampl
 }
 
 #[test]
+#[ignore = "heavy GPU test; run with `cargo test -p final --lib -- --ignored`"]
 fn a_reservoir_that_is_off_is_the_same_picture_and_its_light_count_is_refused_by_name() {
     let Some((device, queue)) = gpu_device() else {
         println!("this machine has no GPU adapter to hold the reservoir switch");
@@ -4758,6 +4784,7 @@ fn channel_edge_column(linear: &[[f32; 3]], width: u32, height: u32, channel: us
 }
 
 #[test]
+#[ignore = "heavy GPU test; run with `cargo test -p final --lib -- --ignored`"]
 fn dispersion_spreads_a_bright_edge_into_an_ordered_spectrum() {
     let Some((device, queue)) = gpu_device() else {
         println!("this machine has no GPU adapter to look through a dispersive pane with");
@@ -4787,6 +4814,7 @@ fn dispersion_spreads_a_bright_edge_into_an_ordered_spectrum() {
 }
 
 #[test]
+#[ignore = "heavy GPU test; run with `cargo test -p final --lib -- --ignored`"]
 fn spectral_mode_agrees_with_rgb_on_a_neutral_fixture_within_stated_tolerance() {
     let Some((device, queue)) = gpu_device() else {
         println!("this machine has no GPU adapter to compare spectral and RGB transport on");
@@ -4824,6 +4852,7 @@ fn spectral_mode_agrees_with_rgb_on_a_neutral_fixture_within_stated_tolerance() 
 }
 
 #[test]
+#[ignore = "heavy GPU test; run with `cargo test -p final --lib -- --ignored`"]
 fn spectral_dispersion_produces_ordered_fringes_that_without_dispersion_or_in_rgb_do_not() {
     let Some((device, queue)) = gpu_device() else {
         println!("this machine has no GPU adapter to look through a dispersive pane spectrally");
@@ -4953,6 +4982,7 @@ fn picture_range(linear: &[[f32; 3]]) -> (f64, f64, f64) {
 }
 
 #[test]
+#[ignore = "heavy GPU test; run with `cargo test -p final --lib -- --ignored`"]
 fn a_bumped_panel_at_16_mm_shows_no_leak_or_dot_against_the_no_bump_render() {
     // Y38: a single 16 mm panel face with a steep checker bump, under a uniform room and two
     // bounces so the only light is the environment the BSDF ray escapes to. A flat diffuse face
@@ -5317,6 +5347,7 @@ fn bench_limit(name: &str) -> f64 {
 }
 
 #[test]
+#[ignore = "heavy GPU test; run with `cargo test -p final --lib -- --ignored`"]
 fn the_reference_bench_prints_per_fixture_error_and_passes_its_thresholds() {
     let Some((device, queue)) = gpu_device() else {
         println!("this machine has no GPU adapter to run the reference bench on");
@@ -5345,6 +5376,7 @@ fn the_reference_bench_prints_per_fixture_error_and_passes_its_thresholds() {
 }
 
 #[test]
+#[ignore = "heavy GPU test; run with `cargo test -p final --lib -- --ignored`"]
 fn the_reference_bench_responds_to_denoise_off_one_light_off_and_the_photon_map() {
     let Some((device, queue)) = gpu_device() else {
         println!("this machine has no GPU adapter to measure deliberate changes on");
