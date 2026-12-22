@@ -219,7 +219,11 @@ hit along the aim ray, *Pick focus* writes the depth of the solid under the next
 *Focus under cursor* (also the `F` key in the camera view, which keeps Frame all elsewhere) writes
 the depth of the solid under the pointer already over the view. All write the same stored
 `CameraLens::focus` through `camera.lens.set` in one edit scope, so no focus target is stored
-(U227, U232, U235, U236, U237, U238). The viewport omits an authored camera's own figure
+(U227, U232, U235, U236, U237, U238). Dragging the card's Focal length, F-stop, Sensor height or
+Focus field commits live through `camera.projection.set` or `camera.lens.set` inside one edit scope
+per gesture, so the viewport follows the drag (Escape restores the pre-gesture value with no undo
+entry; release leaves one undo entry), while the orthographic height, pixel frame and aim stay
+on-release (U239). The viewport omits an authored camera's own figure
 only when that view actually looks through it, by id, never by a coincident eye; changing the
 look-through camera rebuilds the frame so the figure appears or hides at once, a selected camera
 joins the same selection halo as other selected objects, and a free render orbit follows the

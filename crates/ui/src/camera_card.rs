@@ -5,8 +5,10 @@
 //! in millimetres or an orthographic height; the lens is an f-stop, a sensor height and a focus
 //! distance. Focal length and f-stop are read against the stored aperture radius and field of view,
 //! so the document keeps the physics (ADR 0249) and the maker reads photographic numbers (ADR 0350).
-//! Each field commits as a scrub: a drag shows the running number and commits once on release as one
-//! undo entry, typed text lands after a short debounce.
+//! Each field commits as a scrub: focal length, f-stop, sensor height and focus follow the drag live
+//! in the viewport inside one edit scope (Escape rolls the gesture back, release keeps one undo
+//! entry), while the orthographic height, the pixel frame and the aim field settle on release; typed
+//! text lands after a short debounce.
 //! The active-camera toggle is a single command of its own.
 //!
 //! The lens is saved with the camera ([ADR 0249]), so a scene renders the picture its author framed
@@ -302,6 +304,11 @@ impl CameraCard {
         // The lens takes its own token: the two commands write two fields of one camera, and a frame
         // that edits only the focus must not rewrite the projection beside it (Y11).
         let mut lens_commit = None;
+        // Whether the commit belongs to a live drag still in flight (U239): the card keeps its draft
+        // baseline in step instead of rebuilding the field text from the quantised document.
+        let mut projection_dragging = false;
+        let mut lens_dragging = false;
+        let mut settled_drag = false;
         let mut size_commit = None;
         let mut aim_commit = None;
         let mut focus_request = None;
@@ -323,11 +330,13 @@ impl CameraCard {
                         .range(1.0..=100_000.0)
                         .decimals(1)
                         .unit("mm")
-                        .policy(CommitPolicy::OnRelease)
+                        .policy(CommitPolicy::Live)
                         .edit(fresh)
                         .show(ui);
+                    settled_drag |= outcome.response.drag_stopped();
                     if outcome.commit {
                         commit = outcome.scope;
+                        projection_dragging = outcome.response.dragged() && !outcome.response.drag_stopped();
                     }
                     refused = refused.or(outcome.error);
                     cancelled.extend(outcome.cancelled);
@@ -368,11 +377,13 @@ impl CameraCard {
                         .speed(0.1)
                         .range(0.0..=1_000_000.0)
                         .decimals(2)
-                        .policy(CommitPolicy::OnRelease)
+                        .policy(CommitPolicy::Live)
                         .edit(fresh)
                         .show(ui);
+                    settled_drag |= outcome.response.drag_stopped();
                     if outcome.commit {
                         lens_commit = outcome.scope;
+                        lens_dragging = outcome.response.dragged() && !outcome.response.drag_stopped();
                     }
                     refused = refused.or(outcome.error);
                     cancelled.extend(outcome.cancelled);
@@ -385,11 +396,13 @@ impl CameraCard {
                     .range(CameraLensBounds::MIN_SENSOR_MM..=CameraLensBounds::MAX_SENSOR_MM)
                     .decimals(1)
                     .unit("mm")
-                    .policy(CommitPolicy::OnRelease)
+                    .policy(CommitPolicy::Live)
                     .edit(fresh)
                     .show(ui);
+                settled_drag |= outcome.response.drag_stopped();
                 if outcome.commit {
                     lens_commit = outcome.scope;
+                    lens_dragging = outcome.response.dragged() && !outcome.response.drag_stopped();
                 }
                 refused = refused.or(outcome.error);
                 cancelled.extend(outcome.cancelled);
@@ -401,11 +414,13 @@ impl CameraCard {
                     .range(CameraLensBounds::MIN_FOCUS_MM..=CameraLensBounds::MAX_FOCUS_MM)
                     .decimals(0)
                     .unit("mm")
-                    .policy(CommitPolicy::OnRelease)
+                    .policy(CommitPolicy::Live)
                     .edit(fresh)
                     .show(ui);
+                settled_drag |= outcome.response.drag_stopped();
                 if outcome.commit {
                     lens_commit = outcome.scope;
+                    lens_dragging = outcome.response.dragged() && !outcome.response.drag_stopped();
                 }
                 refused = refused.or(outcome.error);
                 cancelled.extend(outcome.cancelled);
@@ -547,7 +562,11 @@ impl CameraCard {
             Some(Ok((scope, next))) => match apply_projection(session, camera_id, next, scope) {
                 Ok(()) => {
                     self.error = None;
-                    self.draft = None;
+                    if projection_dragging {
+                        sync_draft_base(session, camera_id, &mut self.draft);
+                    } else {
+                        self.draft = None;
+                    }
                 }
                 Err(error) => self.error = Some(error),
             },
@@ -564,7 +583,13 @@ impl CameraCard {
             match next_lens {
                 Err(error) => self.error = Some(error),
                 Ok(lens) => match apply_lens(session, camera_id, lens, lens_commit) {
-                    Ok(()) => self.draft = None,
+                    Ok(()) => {
+                        if lens_dragging {
+                            sync_draft_base(session, camera_id, &mut self.draft);
+                        } else {
+                            self.draft = None;
+                        }
+                    }
                     Err(error) => self.error = Some(error),
                 },
             }
@@ -612,6 +637,9 @@ impl CameraCard {
         } else {
             false
         };
+        if settled_drag && self.error.is_none() {
+            self.draft = None;
+        }
         if dispatched
             || lens_dispatched
             || size_dispatched
@@ -745,6 +773,15 @@ fn apply_aim(session: &mut Session, camera: Id, target: [Length; 3], scope: Opti
         }
         None => dispatch(session, CAMERA_AIM_SET_ID, &params).map(|_| ()),
     }
+}
+
+/// Keeps the card's draft during a live drag still in flight by moving only its baseline, so the
+/// running field text is not rebuilt from the document's quantised value between frames (U239).
+fn sync_draft_base(session: &Session, camera_id: Id, draft: &mut Option<Draft>) {
+    let Some(draft) = draft.as_mut() else { return };
+    let Some(camera) = session.project().camera(camera_id) else { return };
+    let world = session.project().world_placement(camera_id).unwrap_or(camera.placement());
+    draft.base = (camera.projection(), camera.lens(), camera.size(), world);
 }
 
 /// Reads the draft into a lens, refusing a value that cannot be the camera's.
@@ -1362,6 +1399,285 @@ mod tests {
         assert_eq!(restored.projection(), before.projection(), "the projection is back");
         assert_eq!(restored.lens(), before.lens(), "the lens is back");
         assert_eq!(restored.size(), before.size(), "the frame is back");
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum LiveField {
+        Focal,
+        Fstop,
+        Sensor,
+        Focus,
+    }
+
+    impl LiveField {
+        const ALL: [Self; 4] = [Self::Focal, Self::Fstop, Self::Sensor, Self::Focus];
+
+        fn decimals(self) -> usize {
+            match self {
+                Self::Focal | Self::Sensor => 1,
+                Self::Fstop => 2,
+                Self::Focus => 0,
+            }
+        }
+
+        fn speed(self) -> f64 {
+            match self {
+                Self::Focal => 1.0,
+                Self::Fstop => 0.1,
+                Self::Sensor => 0.5,
+                Self::Focus => 20.0,
+            }
+        }
+
+        fn travel(self) -> f64 {
+            match self {
+                Self::Focal | Self::Focus => -20.0,
+                Self::Fstop => 40.0,
+                Self::Sensor => 20.0,
+            }
+        }
+
+        fn raw(self, draft: &Draft) -> f64 {
+            match self {
+                Self::Focal => draft.focal_mm,
+                Self::Fstop => draft.fstop,
+                Self::Sensor => draft.sensor_mm,
+                Self::Focus => draft.focus_mm,
+            }
+        }
+
+        fn stored(self, session: &Session, camera: Id) -> f64 {
+            let camera = session.project().camera(camera).expect("the camera is in the document");
+            match self {
+                Self::Focal => match camera.projection() {
+                    CameraProjection::Perspective { fov_y } => fov_y.degrees_f64(),
+                    CameraProjection::Orthographic { .. } => panic!("a perspective camera"),
+                },
+                Self::Fstop => camera.lens().aperture().millimetres_f64(),
+                Self::Sensor => camera.lens().sensor_height().millimetres_f64(),
+                Self::Focus => camera.lens().focus().millimetres_f64(),
+            }
+        }
+    }
+
+    fn live_field_session() -> (Session, Id, Draft) {
+        let mut project = testkit::sample_project();
+        let root = project.root().id();
+        let projection = CameraProjection::Perspective { fov_y: Degrees::from_millidegrees(1_000) };
+        let camera = project.add_camera(root, "Camera", Placement::IDENTITY, projection).expect("a camera");
+        let lens = CameraLens::with_sensor_height(
+            testkit::millimetres(5),
+            testkit::millimetres(2_000),
+            testkit::millimetres(24),
+        )
+        .expect("a lens");
+        project.set_camera_lens(camera, lens).expect("the lens is set");
+        let session = Session::with_directory(project, testkit::sample_catalog());
+        let draft = Draft::new(camera, projection, lens, CameraSize::DEFAULT, Placement::IDENTITY);
+        (session, camera, draft)
+    }
+
+    fn collect_nodes(
+        nodes: &mut std::collections::HashMap<egui::accesskit::NodeId, egui::accesskit::Node>,
+        output: &egui::FullOutput,
+    ) {
+        if let Some(update) = output.platform_output.accesskit_update.as_ref() {
+            for (id, node) in &update.nodes {
+                nodes.insert(*id, node.clone());
+            }
+        }
+    }
+
+    fn spin_button(
+        nodes: &std::collections::HashMap<egui::accesskit::NodeId, egui::accesskit::Node>,
+        value: f64,
+    ) -> (egui::accesskit::NodeId, egui::Pos2) {
+        nodes
+            .iter()
+            .find_map(|(id, node)| {
+                if node.role() != egui::accesskit::Role::SpinButton {
+                    return None;
+                }
+                let shown = node.numeric_value()?;
+                if (shown - value).abs() > 0.05 {
+                    return None;
+                }
+                let bounds = node.bounds()?;
+                Some((*id, egui::pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32)))
+            })
+            .expect("the card shows the field")
+    }
+
+    fn painted_texts(output: &egui::FullOutput) -> Vec<String> {
+        fn walk(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) => out.push(text.galley.text().to_owned()),
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        walk(shape, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut texts = Vec::new();
+        for clipped in &output.shapes {
+            walk(&clipped.shape, &mut texts);
+        }
+        texts
+    }
+
+    fn shown_number(value: f64, decimals: usize) -> String {
+        if decimals == 0 {
+            return format!("{}", value.round() as i64);
+        }
+        let text = format!("{value:.decimals$}");
+        let trimmed = if text.contains('.') { text.trim_end_matches('0').trim_end_matches('.') } else { text.as_str() };
+        if trimmed == "-0" { "0".to_owned() } else { trimmed.to_owned() }
+    }
+
+    #[test]
+    fn dragging_focal_fstop_sensor_or_focus_previews_live_in_one_undo_entry() {
+        use egui::{Event, Modifiers, PointerButton, RawInput, Rect, pos2, vec2};
+        for field in LiveField::ALL {
+            let (mut session, camera, draft) = live_field_session();
+            let before = field.stored(&session, camera);
+            let raw = field.raw(&draft);
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            ctx.all_styles_mut(|style| style.animation_time = 0.0);
+            crate::theme::install(&ctx);
+            crate::set_language(&ctx, crate::Lang::En);
+            let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(340.0, 1800.0));
+            let mut card = CameraCard::default();
+            let opened = crate::section::opening::card(&ctx, screen, |ui| {
+                ui.set_width(300.0);
+                let _ = card.show(ui, &mut session, camera, ViewCameraState::default());
+            });
+            opened.drop_without_applying_deltas();
+            let mut nodes = std::collections::HashMap::new();
+            let frame = |session: &mut Session,
+                         card: &mut CameraCard,
+                         nodes: &mut std::collections::HashMap<egui::accesskit::NodeId, egui::accesskit::Node>,
+                         events: Vec<Event>| {
+                let output = ctx.run_ui(RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                    ui.set_width(300.0);
+                    let _ = card.show(ui, session, camera, ViewCameraState::default());
+                });
+                collect_nodes(nodes, &output);
+                let texts = painted_texts(&output);
+                output.drop_without_applying_deltas();
+                texts
+            };
+            let _ = frame(&mut session, &mut card, &mut nodes, Vec::new());
+            let (node_id, at) = spin_button(&nodes, raw);
+            let press = |pressed| Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            let _ = frame(&mut session, &mut card, &mut nodes, vec![Event::PointerMoved(at)]);
+            let _ = frame(&mut session, &mut card, &mut nodes, vec![press(true)]);
+            let end = pos2(at.x + field.travel() as f32, at.y);
+            let _ = frame(&mut session, &mut card, &mut nodes, vec![Event::PointerMoved(end)]);
+            let moved = field.stored(&session, camera);
+            assert_ne!(moved, before, "{field:?}: the drag wrote the field before release");
+            let expected_text = shown_number(raw + field.travel() * field.speed(), field.decimals());
+            let candidate: f64 = expected_text.parse().expect("the field's rounded number");
+            let expected = match field {
+                LiveField::Focal => fov_from_focal(candidate, draft.sensor_mm).expect("fov"),
+                LiveField::Fstop => aperture_from_fstop(candidate, draft.focal_mm),
+                LiveField::Sensor | LiveField::Focus => candidate,
+            };
+            assert!(
+                (moved - expected).abs() < 0.005,
+                "{field:?}: the command followed the drag: {moved} against {expected}"
+            );
+            // An idle frame while the button is still held keeps the running number stable rather than
+            // rebuilding it from the document's quantised value.
+            let texts = frame(&mut session, &mut card, &mut nodes, Vec::new());
+            assert!(
+                texts.iter().any(|text| text == &expected_text),
+                "{field:?}: the field keeps the running text {expected_text:?}: {texts:?}"
+            );
+            let shown = nodes.get(&node_id).and_then(egui::accesskit::Node::numeric_value);
+            assert!(
+                shown.is_some_and(|shown| (shown - candidate).abs() < 0.06),
+                "{field:?}: the field value stays at the dragged number: {shown:?}"
+            );
+            let _ = frame(&mut session, &mut card, &mut nodes, vec![press(false)]);
+            let _ = frame(&mut session, &mut card, &mut nodes, Vec::new());
+            assert!(session.can_undo(), "{field:?}: the drag made one undo entry");
+            session.undo().expect("one undo returns the drag");
+            assert_eq!(field.stored(&session, camera), before, "{field:?}: one undo restores the value");
+            assert!(!session.can_undo(), "{field:?}: the drag was exactly one undo entry");
+        }
+    }
+
+    #[test]
+    fn escape_during_a_live_lens_or_focal_drag_rolls_back_without_an_undo_entry() {
+        use egui::{Event, Modifiers, PointerButton, RawInput, Rect, pos2, vec2};
+        for field in LiveField::ALL {
+            let (mut session, camera, draft) = live_field_session();
+            let before = field.stored(&session, camera);
+            let raw = field.raw(&draft);
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            ctx.all_styles_mut(|style| style.animation_time = 0.0);
+            crate::theme::install(&ctx);
+            crate::set_language(&ctx, crate::Lang::En);
+            let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(340.0, 1800.0));
+            let mut card = CameraCard::default();
+            let opened = crate::section::opening::card(&ctx, screen, |ui| {
+                ui.set_width(300.0);
+                let _ = card.show(ui, &mut session, camera, ViewCameraState::default());
+            });
+            opened.drop_without_applying_deltas();
+            let mut nodes = std::collections::HashMap::new();
+            let frame = |session: &mut Session,
+                         card: &mut CameraCard,
+                         nodes: &mut std::collections::HashMap<egui::accesskit::NodeId, egui::accesskit::Node>,
+                         events: Vec<Event>| {
+                let output = ctx.run_ui(RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                    ui.set_width(300.0);
+                    let _ = card.show(ui, session, camera, ViewCameraState::default());
+                });
+                collect_nodes(nodes, &output);
+                let texts = painted_texts(&output);
+                output.drop_without_applying_deltas();
+                texts
+            };
+            let _ = frame(&mut session, &mut card, &mut nodes, Vec::new());
+            let (_node_id, at) = spin_button(&nodes, raw);
+            let press = |pressed| Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            let _ = frame(&mut session, &mut card, &mut nodes, vec![Event::PointerMoved(at)]);
+            let _ = frame(&mut session, &mut card, &mut nodes, vec![press(true)]);
+            let end = pos2(at.x + field.travel() as f32, at.y);
+            let _ = frame(&mut session, &mut card, &mut nodes, vec![Event::PointerMoved(end)]);
+            assert_ne!(field.stored(&session, camera), before, "{field:?}: the live drag wrote before Escape");
+            let _ = frame(
+                &mut session,
+                &mut card,
+                &mut nodes,
+                vec![Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                }],
+            );
+            let _ = frame(&mut session, &mut card, &mut nodes, vec![press(false)]);
+            let _ = frame(&mut session, &mut card, &mut nodes, Vec::new());
+            assert_eq!(field.stored(&session, camera), before, "{field:?}: Escape restores the value");
+            assert!(!session.can_undo(), "{field:?}: Escape leaves no undo entry");
+        }
     }
 
     #[test]

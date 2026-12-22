@@ -817,10 +817,84 @@ fn the_camera_card_is_painted_offscreen_in_both_themes() {
         let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the camera card paints");
         let path = directory.join(format!("camera-card-{name}.png"));
         testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
-        app.tabs.active_mut().release_target();
         let picture = Picture { width: size[0], height: size[1], rgba };
         assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
         println!("the camera card is in {}", path.display());
+
+        // U239: scrub the Focus distance field and paint the card while the button is still held, so
+        // the both-theme shot shows the running live value during the gesture. The Lens rows sit
+        // below the folded card's first screen, so scroll the inspector to bring them into view.
+        let wheel = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -180.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+        };
+        let _ = frame_output(
+            &mut app,
+            &ctx,
+            &render_state,
+            screen,
+            vec![egui::Event::PointerMoved(egui::pos2(1_100.0, 500.0)), wheel],
+        );
+        for _ in 0..12 {
+            let _ = frame_output(&mut app, &ctx, &render_state, screen, Vec::new());
+        }
+        let output = frame_output(&mut app, &ctx, &render_state, screen, Vec::new());
+        seen.clear();
+        if let Some(update) = output.platform_output.accesskit_update.as_ref() {
+            for (id, node) in &update.nodes {
+                seen.insert(*id, node.clone());
+            }
+        }
+        let focus_at = seen
+            .values()
+            .find_map(|node| {
+                if node.role() != egui::accesskit::Role::SpinButton {
+                    return None;
+                }
+                if (node.numeric_value()? - 2_000.0).abs() > 0.5 {
+                    return None;
+                }
+                let bounds = node.bounds()?;
+                Some(egui::pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32))
+            })
+            .expect("the open Lens section draws the focus field at 2000 mm");
+        let before_focus = app.tabs.active().session.project().camera(camera).expect("camera").lens().focus();
+        let press = |pressed| egui::Event::PointerButton {
+            pos: focus_at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let _ = frame_output(&mut app, &ctx, &render_state, screen, vec![egui::Event::PointerMoved(focus_at)]);
+        let _ = frame_output(&mut app, &ctx, &render_state, screen, vec![press(true)]);
+        let _ = frame_output(
+            &mut app,
+            &ctx,
+            &render_state,
+            screen,
+            vec![egui::Event::PointerMoved(focus_at + egui::vec2(-10.0, 0.0))],
+        );
+        let _ = frame_output(
+            &mut app,
+            &ctx,
+            &render_state,
+            screen,
+            vec![egui::Event::PointerMoved(focus_at + egui::vec2(-20.0, 0.0))],
+        );
+        let during_focus = app.tabs.active().session.project().camera(camera).expect("camera").lens().focus();
+        assert_ne!(during_focus, before_focus, "the live focus drag wrote the lens before release");
+        let live_jobs = settle(&mut app, &ctx, &render_state, screen);
+        let live_rgba = paint(&render_state, &live_jobs, size, pixels_per_point).expect("the live camera card paints");
+        let live_path = directory.join(format!("camera-card-live-{name}.png"));
+        testkit::write_png(&live_path, size[0], size[1], &live_rgba).expect("the live picture is written");
+        let live_picture = Picture { width: size[0], height: size[1], rgba: live_rgba };
+        assert!(!live_picture.is_flat(), "{} draws less than one colour", live_path.display());
+        println!("the live camera card is in {}", live_path.display());
+        let _ = frame_output(&mut app, &ctx, &render_state, screen, vec![press(false)]);
+        app.tabs.active_mut().release_target();
     }
 }
 

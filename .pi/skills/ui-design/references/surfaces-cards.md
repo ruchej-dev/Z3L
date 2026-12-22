@@ -14,7 +14,7 @@ matching preset or *Custom*, popup holds the search field, bounded rows from `mo
 lens and frame in one undo entry), adds the selected-camera aim-target ring beside the centre focus cube (`app/src/focus_gizmo.rs`: drag catches a surface
 under the pointer, live `Focus <mm>` label, one edit scope) and gives the selected camera its selection halo while its wireframe stays drawn in every view
 except looking through itself; U227 adds the Lens focus row's *Auto-focus* and *Pick focus* buttons (pick shows its armed hint and a viewport crosshair) and
-the camera-view focus overlay (reticle, aim-target cube, visual eye ray and readable `Focus <mm>` label, absent in free view); U235 makes the cube the aim
+the camera-view focus overlay (reticle, aim-target cube, visual eye ray and readable `Focus <mm>` label, absent in free view); U239 makes the camera card's Focal length, F-stop, Sensor height and Focus fields live `Scrub` drags that update the viewport during the gesture inside one edit scope (Escape rolls back, release keeps one undo entry) while preserving their running text; U235 makes the cube the aim
 target — dragging it pans/tilts the look-through camera around its eye through `camera.aim.set` and catches focus on the nearest surface along the new aim
 ray through `camera.lens.set` in one edit scope — while the selected-camera ring keeps the U232 pointer focus pick without rotating, and a focus handle
 press wins over an armed navigation gesture so the authored camera view and selected figure/halo stay after release; U236 draws the same aim-target cube,
