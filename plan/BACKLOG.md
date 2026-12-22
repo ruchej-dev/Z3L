@@ -497,24 +497,70 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    "cut the answer short". Any long answer/stream/tool-call sequence over 3 minutes is cut off
    by our timeout and looks like the agent stopped; the error is also not written to
    ~/.config/z3l/z3l.log (log has only materials/start).
-  Shape: Fix the OpenAI-compatible client timeout and diagnostics: for chat
-   completions/streaming do not apply a global timeout to the whole response — replace
+  Shape: Fix the OpenAI-compatible client timeout and diagnostics (coordinated with J46): for
+   chat completions/streaming do not apply a global timeout to the whole response — replace
    timeout_global with separate connect timeout (15–30 s), recv-response/header timeout and
-   send-request timeout, and a per-read idle timeout (120–180 s) with no overall limit on
-   stream duration (timeout_recv_body(None)/timeout_global(None)); keep /models on a short ~15
-   s timeout; Stop/user cancel must still abort the connection; distinguish in the error
-   message a local idle timeout from a gateway disconnect/truncation; log backend errors to
-   z3l.log at warn without secrets/keys; add tests: a mock SSE server streaming longer than the
-   old/new threshold (or config assertion), idle timeout fires when the server goes silent,
-   long streaming is not cut by a total timeout, cancel works; update app/chat error surfacing;
+   send-request timeout, and a configurable per-read idle timeout defaulting to ~180 s
+   (Settings → Assistant, J46) with no overall limit on stream duration
+   (timeout_recv_body(None)/timeout_global(None)); keep /models on a short ~15 s timeout;
+   Stop/user cancel must still abort the connection; distinguish in the error message a local
+   idle timeout from a gateway disconnect/truncation; log backend errors to z3l.log at warn
+   without secrets/keys; add tests: a mock SSE server streaming longer than the old/new
+   threshold (or config assertion), idle timeout fires when the server goes silent, long
+   streaming is not cut by a total timeout, cancel works; update app/chat error surfacing;
    record an ADR if the timeout policy decision warrants it; full ci green.
   Done: Streaming chat/OpenAI responses are bounded only by connect/header/idle per-read
-   timeouts, not a global 180 s wall-clock; a long stream beyond 3 minutes continues, a silent
-   server hits a clear local idle-timeout message distinct from a gateway cut, /models keeps
-   its short timeout, Stop cancels the request, backend errors are logged to z3l.log at warn
-   without secrets, and tests cover long stream, idle silence, config, and cancel; cargo xtask
-   ci is green.
+   timeouts, not a global 180 s wall-clock and not as a token budget; the idle timeout is
+   configurable (default ~180 s, shared with J46 settings), a long stream beyond 3 minutes
+   continues, a silent server hits a clear local idle-timeout message distinct from a gateway
+   cut, /models keeps its short timeout, Stop cancels the request, backend errors are logged to
+   z3l.log at warn without secrets, and tests cover long stream, idle silence, config, and
+   cancel; cargo xtask ci is green.
   `files: crates/mcp/src/openai.rs,crates/mcp/src/lib.rs,crates/mcp/src/acp.rs,crates/mcp/tests,app/src/chat.rs,app/src/main.rs,docs/decisions`
+- `[ ]` **J46** Agent limits and live turn control: remove default MAX_CALLS, add always-visible live turn status and optional Settings → Assistant limits off by default (spec-first)
+  Why: Owner decision: improve the agent mechanism — the protection was introduced when tokens
+   were expensive and limited; add a sensible control mechanism that is at hand and makes clear
+   what is happening, and remove restrictions by default. Today MAX_CALLS = 12 in
+   crates/mcp/src/chat.rs cuts a turn off by default, there is no compact always-visible live
+   status of the turn (state, elapsed, model replies, turn/session tokens/cost, current
+   step/checklist, Stop) without opening a hidden info panel, and Settings → Assistant has no
+   explicit optional limits (reply count, soft token/cost warning, idle timeout). Safety
+   confirmations (endpoint/channel consent, dangerous action confirmation, Stop, request
+   cancel) are not token-economy and must stay.
+  Shape: SPEC-FIRST: first write and show the owner a short UI/UX specification in
+   plan/notes/J46.md (surfaces, controls, states, EN/RU strings, interactions with
+   U243/U246/U247 and J45) and WAIT for owner approval before code. Then implement: remove the
+   hard default turn limit — MAX_CALLS = 12 no longer truncates a turn by default (0/None =
+   unlimited replies/calls per turn until Stop; no silent auto-limit), coordinated with J45
+   which removes the global 180s SSE wall-clock (only configurable connect/idle/per-read
+   timeouts as dead-connection protection, not a token budget). Add an always-visible compact
+   live turn-status row above the input/in the chat header showing state (thinking / waiting
+   for model / executing step / stopped), elapsed time, model replies count this turn, turn and
+   session tokens (prompt/completion/total/cached, never inventing absent numbers), current
+   step/checklist and an explicit Stop button, with an expandable detail view of full
+   statistics/activity; visible without opening a hidden info panel, live-updating, not
+   conflicting with U243 Findings/U246 Reasoning/U247 input. In Settings → Assistant add a
+   Limits/Control section (EN/RU) with optional limits OFF by default: a checkbox-enabled turn
+   reply limit (e.g. 12/32/64), an optional soft warning threshold for tokens/cost when backend
+   reports usage/cost, and the configurable idle response timeout (default ~180s); reaching an
+   enabled hard limit shows a clear note and a Continue button preserving unfinished history,
+   approaching the soft threshold warns without stopping. Keep safety confirmations
+   (endpoint/channel consent, dangerous action confirmation, Stop, cancel). Tests: a turn runs
+   beyond 12 steps with default off; an enabled limit stops and Continue keeps history;
+   usage/cost shown and absent values not invented; live status updates; settings serialize
+   with defaults off; RawInput/egui tests and both-theme ui-shots; full ci green.
+  Done: The owner-approved J46 UI/UX specification is recorded in plan/notes/J46.md before
+   code; by default a turn has no artificial MAX_CALLS limit and runs until Stop (no silent
+   auto-limit), J45 timeout behavior has no global wall-clock and keeps configurable
+   connect/idle/per-read timeouts; the chat always shows a compact live turn-status row (state,
+   elapsed, replies, turn/session tokens/cost, current step, Stop) with expandable detail
+   without covering U243/U246/U247; Settings → Assistant has optional Limits disabled by
+   default (turn reply limit, soft token/cost warning, configurable idle timeout) with clear
+   warning/limit and Continue preserving history; usage/cost never invented, safety
+   confirmations preserved; tests cover >12 steps unlimited, enabled limit + Continue, usage
+   display/absence, live status, settings serialization off by default, RawInput/egui +
+   both-theme ui-shots, and cargo xtask ci is green.
+  `files: crates/mcp/src/chat.rs,crates/mcp/src/openai.rs,crates/mcp/src/acp.rs,app/src/chat.rs,crates/ui/src/settings.rs,app/src/settings_store.rs,crates/text/src/messages.rs,app/src/main.rs,app/src/ui_shots.rs,app/src/frame_tests.rs,plan/notes`
 
 ## Bugs
 
