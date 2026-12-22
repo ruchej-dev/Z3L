@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- Nomenclature Registries now uses human EN/RU labels for fields, types, quantities and behaviour, replaces CSV code lists with pickers and chips plus inline all-field validation, tucks field groups, units, folders and rules into collapsed groups that search opens when needed, and disables creation and editing in a read-only package with a visible reason while keeping it out of the creation package picker (O50).
+
 - Assistant requests no longer stop at a fixed three-minute wall clock: a long streamed answer keeps going while the model is sending, connect/send/header/read-idle phases have their own limits, a silent server and a gateway cut produce distinct Error blocks, backend failures are logged without the key, and Stop closes the socket immediately (J45, ADR 0398).
 
 - GPU tests and `cargo xtask ci` now take inter-process lock files (`z3l-gpu-test.lock` and `z3l-ci.lock`) and share one GPU device per process, so parallel test or ci processes wait instead of loading the GPU together and hanging it (I10, ADR 0397).

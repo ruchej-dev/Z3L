@@ -133,27 +133,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    ≤16 ms and 0 spontaneous full-render restarts where measurable; docs/performance.md and note
    updated; cargo xtask ci is green.
   `files: crates/final/src/gpu/mod.rs,crates/final/src/job.rs,crates/final/src/lib.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,crates/ui/src/settings.rs,crates/text/src/messages.rs,app/src/main.rs,app/src/ui_shots.rs,app/src/frame_tests.rs,docs/performance.md,docs/research/render-performance-Y64-Y68.md`
-- `[ ]` **O50** Nomenclature Registries P2 simplification: human labels and localized types, pickers/chips instead of CSV codes, technical registries out of the way, read-only creation hidden (spec first)
-  Why: P2 Registries simplification findings from the nomenclature application audit
-   (crates/ui/src/catalogue.rs, app/src/catalogue_app.rs; see .pi/skills/ui-design/SKILL.md
-   with references/controls.md, layout.md, audit.md, checklist.md, furniture-workflows.md and
-   .pi/skills/workshop-output/SKILL.md): the Registries surface exposes developer language
-   (Slug/Code/Properties/Required/Sets/Traits/Params and English type names), asks users to
-   type comma-separated CSV codes instead of pickers/chips, mixes technical registries into the
-   main flow, and read-only packages still show creation affordances.
-  Shape: FIRST present a UI specification to the owner following the UI skills and WAIT for
-   approval before code. Then simplify the Registries surface: replace developer wording
-   (Slug/Code/Properties/Required/Sets/Traits/Params and raw English types) with human
-   localized labels through Message EN/RU; replace comma-separated CSV code fields with
-   pickers/chips and validation plus hints; move/hide technical registries under an
-   Advanced/Standards area or give them a clear order; hide/disable creation affordances for a
-   read-only package; add tests and both-theme screenshots; audit and full ci.
-  Done: Owner-approved UI specification is recorded before code; Registries shows human EN/RU
-   labels and localized type names, code lists use pickers/chips with validation/hints,
-   technical registries are moved to a clear Advanced/Standards place or ordered clearly,
-   read-only hides/disables creation, tests and both-theme screenshots pass, and cargo xtask ci
-   is green.
-  `files: crates/ui/src/catalogue.rs,app/src/catalogue_app.rs,crates/text/src/messages.rs,crates/catalog/src/money.rs,crates/catalog/src/import.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
 - `[ ]` **O51** Nomenclature prices/suppliers P2: manual quote and on-hand editing, expiry/removal, preferred source picker and freshness with consistent currency format (spec first)
   Why: P2 prices/suppliers findings from the nomenclature application audit
    (crates/ui/src/catalogue.rs, app/src/catalogue_app.rs; see .pi/skills/ui-design/SKILL.md
@@ -563,6 +542,28 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/ui/src/render_page.rs,app/src/render_place.rs,app/src/main.rs,crates/text/src/messages.rs,.pi/skills/ui-design/references/surfaces.md,.pi/skills/ui-design/references/render-screen.md,app/src/ui_shots.rs,app/src/frame_tests.rs,docs/decisions`
 
 ## Done
+
+- `[x]` **O50** Nomenclature Registries P2 simplification: human labels and localized types, pickers/chips instead of CSV codes, technical registries out of the way, read-only creation hidden (spec first)
+  Why: P2 Registries simplification findings from the nomenclature application audit
+   (crates/ui/src/catalogue.rs, app/src/catalogue_app.rs; see .pi/skills/ui-design/SKILL.md
+   with references/controls.md, layout.md, audit.md, checklist.md, furniture-workflows.md and
+   .pi/skills/workshop-output/SKILL.md): the Registries surface exposes developer language
+   (Slug/Code/Properties/Required/Sets/Traits/Params and English type names), asks users to
+   type comma-separated CSV codes instead of pickers/chips, mixes technical registries into the
+   main flow, and read-only packages still show creation affordances.
+  Shape: FIRST present a UI specification to the owner following the UI skills and WAIT for
+   approval before code. Then simplify the Registries surface: replace developer wording
+   (Slug/Code/Properties/Required/Sets/Traits/Params and raw English types) with human
+   localized labels through Message EN/RU; replace comma-separated CSV code fields with
+   pickers/chips and validation plus hints; move/hide technical registries under an
+   Advanced/Standards area or give them a clear order; hide/disable creation affordances for a
+   read-only package; add tests and both-theme screenshots; audit and full ci.
+  Done: Owner-approved UI specification is recorded before code; Registries shows human EN/RU
+   labels and localized type names, code lists use pickers/chips with validation/hints,
+   technical registries are moved to a clear Advanced/Standards place or ordered clearly,
+   read-only hides/disables creation, tests and both-theme screenshots pass, and cargo xtask ci
+   is green.
+  `files: crates/ui/src/catalogue.rs,app/src/catalogue_app.rs,crates/text/src/messages.rs,crates/catalog/src/money.rs,crates/catalog/src/import.rs,app/src/ui_shots.rs,app/src/frame_tests.rs` — `fdcb385`
 
 - `[x]` **J45** OpenAI client timeouts: no global 3-min limit on streaming responses, separate connect/idle timeouts, distinct error messages and logged backend failures
   Why: Agent-stop diagnosis: the error "https://opencode.ai/inference/go/v1 cut the answer
