@@ -47,48 +47,6 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[ ]` **U235** Camera icon stays visible after dragging the focus aim reticle in the camera view, and the reticle follows the cursor onto the pointed surface
-  Why: Owner bug found after U232 and re-clarified by the owner: in the view from an authored
-   camera (perspective camera view, owner still_life scene / Camera 1), dragging the focus
-   handle makes the camera icon disappear and it does not come back. The owner likes the
-   focus-aiming ring and wants it kept as it is in U232, but the central square logic is
-   unclear and the previous reading would duplicate the ring pick function. Recalling the
-   earlier task: a camera should have an aim target drawn as a square/cube with a ray from the
-   camera to it; dragging that cube turns the camera to follow the target (so the person does
-   not have to rotate axes), while the cube catches the focus of the object it is aimed at.
-   After U232 the central square was a vertical focus-distance drag and the ring was the
-   pointer pick, so the roles must be separated clearly and the camera-icon disappearance after
-   dragging must be fixed.
-  Shape: Separate the two handles in the camera view and fix the camera-icon loss. (1) Ring:
-   keep the current U232 pointer focus-aiming behaviour — drag along the frame, ray-pick the
-   solid surface under the cursor and set the focus distance, without rotating the camera. (2)
-   Square/cube: make it the camera aim target on a ray from the camera, drawn with a visual ray
-   from the camera eye to the cube; dragging the cube rotates the camera/its aim (yaw/pitch
-   around the eye so the camera looks at the target, no axis-gizmo handles) and along the new
-   aim ray the cube catches the focus of the surface it points at, updating the camera lens
-   focus with a live Focus <mm> label. Do not duplicate the ring pick function on the cube and
-   do not leave the vertical distance drag on the cube (either remove it or move it clearly to
-   another control if still needed). (3) Reproduce in the camera view on the owner still_life
-   scene / Camera 1 and trace/fix why after such a drag the camera icon/halo disappears and
-   never returns (look-through camera omission keyed on the wrong camera id/eye, selection
-   dropped, CameraMode falling out of Authored/Pinned to Free, or the updated scene/frame cache
-   losing the camera figure), so after release the camera, its selection/figure and camera mode
-   remain or return correctly. Keep camera turns and focus writes through existing commands
-   with one EditScope/undo entry per drag, Escape cancels and rolls back, no document write
-   outside the existing camera aim/lens commands; add headless/egui regression tests for ring
-   pick, cube aim rotation with focus catch, camera figure/selection retention and Escape
-   rollback, and both-theme ui-shots; follow ui-design skill.
-  Done: In the camera view the ring works as in U232 (pointer-follow focus pick of the surface
-   under the cursor, no camera rotation) and the square/cube is the camera aim target on a
-   visible ray from the camera: dragging the cube turns the camera yaw/pitch around its eye to
-   look at the target without axis handles, and along the new aim ray the cube catches focus on
-   the surface it points at with a live distance label and one undo entry; the ring pick is not
-   duplicated on the cube and no vertical distance drag remains on the cube (removed or moved
-   to an explicit control); after the drag the camera icon/figure, selection state and camera
-   mode remain intact and the icon never disappears permanently; Escape cancels and rolls back;
-   regression tests and both-theme visual checks cover ring focus, cube aim/focus and
-   post-release camera visibility; cargo xtask ci is green.
-  `files: app/src/focus_gizmo.rs,app/src/document.rs,app/src/scene_build.rs,app/src/view_layout.rs,crates/ui/src/camera_card.rs,app/src/scene_gizmo.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
 
 ## Bugs
 
@@ -147,6 +105,49 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
 
 ## Done
+
+- `[x]` **U235** Camera icon stays visible after dragging the focus aim reticle in the camera view, and the reticle follows the cursor onto the pointed surface
+  Why: Owner bug found after U232 and re-clarified by the owner: in the view from an authored
+   camera (perspective camera view, owner still_life scene / Camera 1), dragging the focus
+   handle makes the camera icon disappear and it does not come back. The owner likes the
+   focus-aiming ring and wants it kept as it is in U232, but the central square logic is
+   unclear and the previous reading would duplicate the ring pick function. Recalling the
+   earlier task: a camera should have an aim target drawn as a square/cube with a ray from the
+   camera to it; dragging that cube turns the camera to follow the target (so the person does
+   not have to rotate axes), while the cube catches the focus of the object it is aimed at.
+   After U232 the central square was a vertical focus-distance drag and the ring was the
+   pointer pick, so the roles must be separated clearly and the camera-icon disappearance after
+   dragging must be fixed.
+  Shape: Separate the two handles in the camera view and fix the camera-icon loss. (1) Ring:
+   keep the current U232 pointer focus-aiming behaviour — drag along the frame, ray-pick the
+   solid surface under the cursor and set the focus distance, without rotating the camera. (2)
+   Square/cube: make it the camera aim target on a ray from the camera, drawn with a visual ray
+   from the camera eye to the cube; dragging the cube rotates the camera/its aim (yaw/pitch
+   around the eye so the camera looks at the target, no axis-gizmo handles) and along the new
+   aim ray the cube catches the focus of the surface it points at, updating the camera lens
+   focus with a live Focus <mm> label. Do not duplicate the ring pick function on the cube and
+   do not leave the vertical distance drag on the cube (either remove it or move it clearly to
+   another control if still needed). (3) Reproduce in the camera view on the owner still_life
+   scene / Camera 1 and trace/fix why after such a drag the camera icon/halo disappears and
+   never returns (look-through camera omission keyed on the wrong camera id/eye, selection
+   dropped, CameraMode falling out of Authored/Pinned to Free, or the updated scene/frame cache
+   losing the camera figure), so after release the camera, its selection/figure and camera mode
+   remain or return correctly. Keep camera turns and focus writes through existing commands
+   with one EditScope/undo entry per drag, Escape cancels and rolls back, no document write
+   outside the existing camera aim/lens commands; add headless/egui regression tests for ring
+   pick, cube aim rotation with focus catch, camera figure/selection retention and Escape
+   rollback, and both-theme ui-shots; follow ui-design skill.
+  Done: In the camera view the ring works as in U232 (pointer-follow focus pick of the surface
+   under the cursor, no camera rotation) and the square/cube is the camera aim target on a
+   visible ray from the camera: dragging the cube turns the camera yaw/pitch around its eye to
+   look at the target without axis handles, and along the new aim ray the cube catches focus on
+   the surface it points at with a live distance label and one undo entry; the ring pick is not
+   duplicated on the cube and no vertical distance drag remains on the cube (removed or moved
+   to an explicit control); after the drag the camera icon/figure, selection state and camera
+   mode remain intact and the icon never disappears permanently; Escape cancels and rolls back;
+   regression tests and both-theme visual checks cover ring focus, cube aim/focus and
+   post-release camera visibility; cargo xtask ci is green.
+  `files: app/src/focus_gizmo.rs,app/src/document.rs,app/src/scene_build.rs,app/src/view_layout.rs,crates/ui/src/camera_card.rs,app/src/scene_gizmo.rs,app/src/ui_shots.rs,app/src/frame_tests.rs` — `1eb2de7`
 
 - `[x]` **Y57** Live render stays responsive and shows intermediate drafts during continuous orbit, pan and wheel zoom (Y54 regression)
   Why: Owner regression report after Y54 in the live render (camera mode and scene render

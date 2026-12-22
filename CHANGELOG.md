@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- In the camera view the focus-aiming ring still picks the focus surface under the cursor without turning the camera, while the central aim cube now turns the camera around its eye toward the dragged target and catches focus on the surface it points at with a live distance label; after the drag the camera figure, selection halo and camera view stay intact (U235).
+
 - The live render stays responsive during continuous orbit, pan and wheel zoom, showing intermediate draft frames while the hand moves and settling to the full picture after a short pause (Y57, ADR 0395).
 
 - The window header now shows the running build version and commit beside the wordmark (with the full build line on hover and in the window title), and Settings gains an About page showing the full build line and a hint; the display is read-only and uses the binary's own build info with dirty preserved (U234).
