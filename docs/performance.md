@@ -354,6 +354,12 @@ render at the next row instead of the end of the picture. `Document::render_fram
 `Arc<SceneFrame>` keyed by the document state, and the HDRI map is decoded only when its path or
 setting moves.
 
+Y54 fixed the intermediate checkpoint path (the device reduce read `GpuPixel` at a four-`vec4` pitch
+instead of eleven, which produced the repeated dot/stripe garbage during camera moves) and shortened
+the settle debounce from 1000 ms to `FULL_REDRAW_DELAY = 300 ms`; the draft now stays visible until
+the full run's first clean checkpoint replaces it, and a new camera move cancels the stale draft at
+its next sample. The Y43 budgets above still hold; the ignored probe prints the per-step numbers.
+
 ## 2. Memory layout and alignment
 
 ### 2.1 The four mechanisms, and what each is good for

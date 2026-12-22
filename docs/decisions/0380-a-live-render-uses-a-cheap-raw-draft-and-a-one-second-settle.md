@@ -1,6 +1,6 @@
 # 0380. A live render uses a cheap raw draft, a one-second settle, and a warmed tracer
 
-- Status: Accepted; extends [0250](0250-the-render-place-is-a-picture-with-a-rail.md) and [0357](0357-the-render-place-exposes-a-crop-rectangle-and-a-framed-region-on-one-shared-window-plan.md)
+- Status: Accepted; checkpoint pitch, draft hold and 300 ms settle superseded by 0394; extends [0250](0250-the-render-place-is-a-picture-with-a-rail.md) and [0357](0357-the-render-place-exposes-a-crop-rectangle-and-a-framed-region-on-one-shared-window-plan.md)
 - Date: 2026-12-21
 
 ## Context
