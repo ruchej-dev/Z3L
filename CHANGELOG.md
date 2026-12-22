@@ -63,6 +63,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- The assistant chat header gains **New chat** (clears the conversation, context brief, checklist, input, attachments and session id safely, refusing while a turn runs) and **Session info** (shows backend, message/turn/call/time counts, session and last-turn token usage parsed from OpenAI streaming/non-streaming and ACP reports with a dash where a backend reports nothing); both controls are translated and leave the document and settings untouched (J39).
+
 - The assistant chat accepts up to four PNG, JPEG or WebP images per message through the paperclip button or drag-drop, shows removable preview chips, sends them as multimodal content to OpenAI-compatible vision endpoints, refuses unsupported backends and bad/oversized files with readable sentences, and keeps attachment bytes out of documents, undo history and logs (J38).
 
 - The Render place environment card now offers the fourteen bundled standard HDRI maps in a grouped Standard map list beside a custom .hdr path; choosing one applies it in one undo entry and saved scenes reload it from the program with no external asset folder (Y53, ADR 0393).
