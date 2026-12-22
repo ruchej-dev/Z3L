@@ -87,37 +87,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    xtask ci green.
   `files: app/src/chat.rs,crates/ui/src/theme.rs,crates/text/src/messages.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
 
-- `[ ]` **U246** Reasoning stream must not force-scroll: chat follows only at bottom, bounded inner reasoning ScrollArea with pinned collapse/copy header and Jump to latest
-  Why: Owner complaint: opening the agent reasoning block while it streams makes the text
-   continuously run away — the user cannot collapse it, cannot scroll up, and it keeps
-   auto-scrolling. Cause in app/src/chat.rs: while Speaker::Reasoning streams the text grows
-   every frame, mark changes, follow is always true, and ui.scroll_to_cursor(BOTTOM) is called
-   without checking at_bottom (plus ScrollArea::stick_to_bottom(true)), so auto-scroll drags to
-   the bottom even after the user scrolled up; the reasoning header (collapse/copy button)
-   scrolls off the top; and the expanded reasoning block has no height limit and can be huge
-   (56k tokens), stretching the chat.
-  Shape: Fix the chat Reasoning streaming UX in app/src/chat.rs (and mcp chat/acp/openai only
-   if reasoning deltas need separating): (1) auto-scroll the chat only when the user is really
-   at the bottom (`at_bottom`); when the user scrolls up, pause auto-follow and do not resume
-   it just because new streaming chunks arrive — resume only when the user returns to the
-   bottom or presses Jump to latest; remove unconditional scroll_to_cursor/stick_to_bottom; (2)
-   bound the expanded Reasoning block height (for example 180–240 pt) with its own ScrollArea
-   and no auto-scroll-to-bottom while reading; keep its header with Collapse/Expand and Copy
-   buttons pinned/visible; collapsing/expanding works at any time during streaming; (3) prove
-   new reasoning chunks do not move the inner scroll offset when the user is reading above; (4)
-   add RawInput/egui tests: streaming reasoning with the user scrolled up keeps offset
-   unchanged; collapse/expand during streaming; Jump latest returns to bottom; block height is
-   bounded; update both-theme ui-shots if needed and EN/RU messages; audit and cargo xtask ci
-   green.
-  Done: Streaming reasoning no longer forcibly scrolls the chat or its own block: auto-follow
-   only when the user is at the bottom, scrolling up pauses follow until the user returns to
-   bottom or presses Jump to latest; the expanded Reasoning block has a bounded height with its
-   own non-auto-scrolling ScrollArea and a persistent header with collapse/expand and copy
-   working during streaming; tests cover offset stability while reading above during streaming,
-   collapse/expand mid-stream, Jump latest and bounded height; both-theme ui-shots updated
-   where needed and cargo xtask ci is green.
-  `files: app/src/chat.rs,crates/mcp/src/chat.rs,crates/mcp/src/acp.rs,crates/mcp/src/openai.rs,crates/text/src/messages.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
-
 - `[ ]` **Y67** GPU Scene Cache: profile reloads, cache by geometry/material/light/camera revisions with selective invalidation and zero BVH rebuild on camera rotation
   Why: Expert analysis docs/research/render-performance-Y64-Y68.md (Y67 P2: GPU Scene Cache):
    repeated geometry/BVH/pipeline/bind-group/texture uploads may be happening during live
@@ -623,6 +592,37 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/ui/src/render_page.rs,app/src/render_place.rs,app/src/main.rs,crates/text/src/messages.rs,.pi/skills/ui-design/references/surfaces.md,.pi/skills/ui-design/references/render-screen.md,app/src/ui_shots.rs,app/src/frame_tests.rs,docs/decisions`
 
 ## Done
+
+- `[x]` **U246** Reasoning stream must not force-scroll: chat follows only at bottom, bounded inner reasoning ScrollArea with pinned collapse/copy header and Jump to latest
+  Why: Owner complaint: opening the agent reasoning block while it streams makes the text
+   continuously run away — the user cannot collapse it, cannot scroll up, and it keeps
+   auto-scrolling. Cause in app/src/chat.rs: while Speaker::Reasoning streams the text grows
+   every frame, mark changes, follow is always true, and ui.scroll_to_cursor(BOTTOM) is called
+   without checking at_bottom (plus ScrollArea::stick_to_bottom(true)), so auto-scroll drags to
+   the bottom even after the user scrolled up; the reasoning header (collapse/copy button)
+   scrolls off the top; and the expanded reasoning block has no height limit and can be huge
+   (56k tokens), stretching the chat.
+  Shape: Fix the chat Reasoning streaming UX in app/src/chat.rs (and mcp chat/acp/openai only
+   if reasoning deltas need separating): (1) auto-scroll the chat only when the user is really
+   at the bottom (`at_bottom`); when the user scrolls up, pause auto-follow and do not resume
+   it just because new streaming chunks arrive — resume only when the user returns to the
+   bottom or presses Jump to latest; remove unconditional scroll_to_cursor/stick_to_bottom; (2)
+   bound the expanded Reasoning block height (for example 180–240 pt) with its own ScrollArea
+   and no auto-scroll-to-bottom while reading; keep its header with Collapse/Expand and Copy
+   buttons pinned/visible; collapsing/expanding works at any time during streaming; (3) prove
+   new reasoning chunks do not move the inner scroll offset when the user is reading above; (4)
+   add RawInput/egui tests: streaming reasoning with the user scrolled up keeps offset
+   unchanged; collapse/expand during streaming; Jump latest returns to bottom; block height is
+   bounded; update both-theme ui-shots if needed and EN/RU messages; audit and cargo xtask ci
+   green.
+  Done: Streaming reasoning no longer forcibly scrolls the chat or its own block: auto-follow
+   only when the user is at the bottom, scrolling up pauses follow until the user returns to
+   bottom or presses Jump to latest; the expanded Reasoning block has a bounded height with its
+   own non-auto-scrolling ScrollArea and a persistent header with collapse/expand and copy
+   working during streaming; tests cover offset stability while reading above during streaming,
+   collapse/expand mid-stream, Jump latest and bounded height; both-theme ui-shots updated
+   where needed and cargo xtask ci is green.
+  `files: app/src/chat.rs,crates/mcp/src/chat.rs,crates/mcp/src/acp.rs,crates/mcp/src/openai.rs,crates/text/src/messages.rs,app/src/ui_shots.rs,app/src/frame_tests.rs` — `9ddf3c9`
 
 - `[x]` **U243** Move chat Findings out of the permanent footer into a hidden-by-default header button with severity count, bounded scrollable panel, close/Escape and empty state
   Why: Owner audit of the agent window/Findings: the old permanent footer was removed by moving
