@@ -3081,19 +3081,23 @@ impl Document {
         crate::scene_build::camera_at(self.session.project(), id, *placement).unwrap_or(base)
     }
 
-    /// The camera whose aim marker a view offers (U236).
+    /// The camera whose aim marker a view offers (U236, U242).
     ///
-    /// A view looking through an authored camera offers that camera's U235 overlay. A free view
-    /// offers the selected visible camera, else the document's active visible camera; hidden
-    /// cameras, other unselected cameras and lights get no marker.
+    /// The marker belongs to the selected camera node only. A view looking through an authored
+    /// camera offers that camera's U235 overlay only while that camera is selected (U242); a free
+    /// view offers the first selected visible camera. Without a selected camera, another node
+    /// selected, a hidden camera or the active render camera with no selection, there is no marker.
     fn focus_target(&self, look_through: Option<Id>) -> Option<focus_gizmo::FocusTarget> {
         let project = self.session.project();
-        if let Some(id) = look_through.filter(|id| project.camera(*id).is_some()) {
+        let visible = |id: Id| project.camera(id).is_some() && !self.editor.flags().hides(project, id);
+        let selected = self.editor.selected_nodes();
+        if let Some(id) = look_through.filter(|id| visible(*id)) {
+            if !selected.contains(&id) {
+                return None;
+            }
             return Some(focus_gizmo::FocusTarget { camera: id, look_through: true });
         }
-        let visible = |id: Id| project.camera(id).is_some() && !self.editor.flags().hides(project, id);
-        let selected = self.editor.selected_nodes().iter().copied().find(|id| visible(*id));
-        let camera = selected.or_else(|| project.active_camera().filter(|id| visible(*id)))?;
+        let camera = selected.iter().copied().find(|id| visible(*id))?;
         Some(focus_gizmo::FocusTarget { camera, look_through: false })
     }
 
@@ -6965,8 +6969,7 @@ impl Document {
         let focus_editable =
             interactive && !focus_picking && !material_picking && !tool_owns_pointer && mesh_object.is_none();
         let focus_target = self.focus_target(look_through_camera);
-        let camera_selected = focus_target
-            .is_some_and(|target| target.look_through && self.editor.selected_nodes().contains(&target.camera));
+        let camera_selected = focus_target.is_some_and(|target| self.editor.selected_nodes().contains(&target.camera));
         let focus_update = if focus_editable || self.focus_gizmo.is_dragging() {
             self.focus_gizmo.update(focus_gizmo::FocusInput {
                 ui,
@@ -7966,8 +7969,8 @@ impl Document {
                 scene_gizmo::GizmoView { viewport: *view_rect, camera, look_through },
             );
             let focus_target = self.focus_target(look_through);
-            let selected_camera = focus_target
-                .is_some_and(|target| target.look_through && self.editor.selected_nodes().contains(&target.camera));
+            let selected_camera =
+                focus_target.is_some_and(|target| self.editor.selected_nodes().contains(&target.camera));
             let _ = focus_gizmo::paint(
                 ui,
                 self.session.project(),

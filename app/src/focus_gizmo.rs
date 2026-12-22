@@ -1,15 +1,16 @@
 //! The camera focus overlay and target gizmos (U227, U232, U235, U236, U237, U238).
 //!
 //! Focus is a camera lens property, so it is read from the document and written through
-//! `camera.lens.set` like every other lens field. A view looking through an authored camera draws
-//! the focus target for that camera: a reticle and the aim-target cube at the point the lens focuses
-//! on and the distance printed beside it. A free/ordinary view draws the same aim-target cube and a
-//! visible eye ray for the selected camera (or the active render camera when none is selected),
-//! projected into the view's own camera. Dragging the cube makes its target follow the cursor 1:1 in
-//! the free view; in the look-through view the pointer travel is damped so a close surface does not
-//! whip the camera. The camera aims from its eye through that point through `camera.aim.set`, and
-//! the focus distance follows the target along the new aim ray through `camera.lens.set`, all in
-//! the same one edit scope and one undo entry per drag.
+//! `camera.lens.set` like every other lens field. The marker belongs to the selected camera node
+//! (U242): a view draws it only when that camera is selected, and paints or hits nothing otherwise.
+//! A view looking through an authored camera draws the focus target for that camera when it is
+//! selected: a reticle and the aim-target cube at the point the lens focuses on and the distance
+//! printed beside it. A free/ordinary view draws the same aim-target cube and a visible eye ray for
+//! the selected camera, projected into the view's own camera. Dragging the cube makes its target
+//! follow the cursor 1:1 in the free view; in the look-through view the pointer travel is damped so a
+//! close surface does not whip the camera. The camera aims from its eye through that point through
+//! `camera.aim.set`, and the focus distance follows the target along the new aim ray through
+//! `camera.lens.set`, all in the same one edit scope and one undo entry per drag.
 //!
 //! In the camera view, a separate aim-target ring is shown around the centre handle when that
 //! camera is selected. It is dragged across the camera frame and focuses on the solid surface under
@@ -239,8 +240,9 @@ impl FocusGizmo {
 
     /// Reads the pointer over the focus handles of the view's target camera.
     ///
-    /// Both a free view and a look-through view offer the aim cube; the target ring is offered only
-    /// while the look-through camera is selected.
+    /// Both a free view and a look-through view offer the aim cube, but only while that camera is
+    /// selected (U242); the target ring is offered only while the look-through camera is selected.
+    /// Without a selected camera nothing is hovered, pressed or dragged, and a live drag releases.
     pub(crate) fn update(&mut self, input: FocusInput<'_>) -> FocusUpdate {
         let FocusInput { ui, response, viewport, camera, project, target, pointer_over_widget, frame, camera_selected } =
             input;
@@ -254,6 +256,14 @@ impl FocusGizmo {
         }
         if target_key.is_none_or(|(_, look_through)| !look_through) {
             self.picked = None;
+        }
+        if target_key.is_none() || !camera_selected {
+            self.picked = None;
+            if self.drag.take().is_some() {
+                self.consumed_click = true;
+                return FocusUpdate::Release;
+            }
+            return FocusUpdate::Idle;
         }
         if let Some(mut drag) = self.drag.take() {
             self.consumed_click = true;
@@ -390,7 +400,7 @@ pub(crate) struct FocusInput<'a> {
     pub(crate) pointer_over_widget: bool,
     /// The drawn scene, for the surface catch and the aim-target pick.
     pub(crate) frame: &'a SceneFrame,
-    /// Whether the look-through camera is the selected node, which shows the target ring.
+    /// Whether the target camera is the selected node; without selection no marker is shown or hit.
     pub(crate) camera_selected: bool,
 }
 
@@ -422,8 +432,8 @@ pub(crate) fn overlay(
 /// Paints the focus marker, the optional aim-target ring and its readable distance.
 ///
 /// `target_pointer` is where the aim-target ring sits (live drag or picked point); `None` draws it
-/// around the focus centre. `selected_camera` gates the ring so it appears only with a selected
-/// camera.
+/// around the focus centre. `selected_camera` gates the whole marker: it paints nothing unless that
+/// camera is the selected node (U242).
 #[allow(clippy::too_many_arguments, reason = "one overlay's view, paints and pointer state")]
 pub(crate) fn paint(
     ui: &Ui,
@@ -437,6 +447,9 @@ pub(crate) fn paint(
     target_pointer: Option<Pos2>,
 ) -> Option<FocusOverlay> {
     let target = target?;
+    if !selected_camera {
+        return None;
+    }
     let overlay = overlay(project, Some(target), camera, viewport)?;
     let painter = ui.painter().with_clip_rect(viewport);
     let accent = theme::accent(ui);
@@ -457,7 +470,7 @@ pub(crate) fn paint(
     let fill = theme::at_opacity(accent, if hovered { 60 } else { 32 });
     painter.rect_filled(overlay.handle, 2.0, fill);
     painter.rect_stroke(overlay.handle, 2.0, Stroke::new(2.0, accent), StrokeKind::Inside);
-    if target.look_through && selected_camera {
+    if target.look_through {
         let marker = target_pointer.unwrap_or(at);
         let ring_stroke = Stroke::new(if target_hovered || target_pointer.is_some() { 2.5 } else { 2.0 }, accent);
         painter.circle_stroke(marker, TARGET_RING_RADIUS, ring_stroke);
@@ -685,13 +698,22 @@ mod tests {
         ui::set_language(&ctx, text::Lang::En);
         let draw = |target| {
             let mut output = ctx.run_ui(RawInput { screen_rect: Some(viewport()), ..Default::default() }, |ui| {
-                let _ = paint(ui, &project, target, camera, viewport(), false, false, false, None);
+                let _ = paint(ui, &project, target, camera, viewport(), false, true, false, None);
             });
             let words = crate::test_support::drawn_text(&output.shapes);
             output.textures_delta.clear();
             words
         };
         assert!(draw(None).is_empty(), "no target paints no label");
+        // Without selection the whole marker, including its label, is absent (U242).
+        let mut unselected = false;
+        let mut output = ctx.run_ui(RawInput { screen_rect: Some(viewport()), ..Default::default() }, |ui| {
+            unselected =
+                paint(ui, &project, Some(look_through), camera, viewport(), false, false, false, None).is_some();
+        });
+        let hidden = crate::test_support::drawn_text(&output.shapes);
+        output.textures_delta.clear();
+        assert!(!unselected && hidden.is_empty(), "an unselected camera paints neither marker nor label: {hidden:?}");
         let words = draw(Some(look_through));
         assert!(
             words.iter().any(|word| word == &Message::FocusDistance.with(text::Lang::En, ["2000 mm"])),
@@ -901,7 +923,7 @@ mod tests {
                     target: Some(FocusTarget { camera: camera_id, look_through: true }),
                     pointer_over_widget: false,
                     frame: &frame,
-                    camera_selected: false,
+                    camera_selected: true,
                 });
             });
             output.textures_delta.clear();
@@ -917,7 +939,7 @@ mod tests {
         let before_forward = crate::scene_build::camera_by_id(session.project(), camera_id).expect("camera").forward();
         assert_eq!(frame_of(Vec::new(), &mut gizmo, &session), FocusUpdate::Idle, "first frame registers viewport");
         assert_eq!(frame_of(vec![egui::Event::PointerMoved(centre)], &mut gizmo, &session), FocusUpdate::Idle);
-        assert!(gizmo.hovered(), "the pointer rests on the aim cube even without camera selection");
+        assert!(gizmo.hovered(), "the pointer rests on the aim cube of the selected camera");
         let started = frame_of(vec![egui::Event::PointerMoved(centre), press(centre, true)], &mut gizmo, &session);
         let FocusUpdate::Press { camera: pressed_camera, pointer } = started else {
             panic!("a press on the aim cube must start a drag: {started:?}");
@@ -1235,7 +1257,7 @@ mod tests {
         crate::theme::install(&ctx);
         ui::set_language(&ctx, text::Lang::En);
         let mut output = ctx.run_ui(RawInput { screen_rect: Some(viewport()), ..Default::default() }, |ui| {
-            let _ = paint(ui, &project, Some(target), camera, viewport(), false, false, false, None);
+            let _ = paint(ui, &project, Some(target), camera, viewport(), false, true, false, None);
         });
         fn walk(shape: &egui::Shape, out: &mut Vec<[(egui::Pos2, egui::Pos2); 1]>) {
             match shape {
@@ -1253,9 +1275,13 @@ mod tests {
             walk(&clipped.shape, &mut segments);
         }
         output.textures_delta.clear();
-        let guide = segments.iter().flatten().any(|(a, b)| {
-            (a.x - at.x).abs() < 0.5 && (b.x - at.x).abs() < 0.5 && a.y.max(b.y) < at.y - RETICLE_HALF - 0.5
-        });
+        // Ignore the selected-camera ring's own top tick just above the reticle; a guide from the
+        // camera badge to the cube would reach well above the ring (U238, U242).
+        let ring_top = at.y - TARGET_RING_RADIUS - TARGET_TICK_HALF - 0.5;
+        let guide = segments
+            .iter()
+            .flatten()
+            .any(|(a, b)| (a.x - at.x).abs() < 0.5 && (b.x - at.x).abs() < 0.5 && a.y.max(b.y) < ring_top);
         assert!(!guide, "the look-through reticle draws no dashed guide above the cube (U238)");
     }
 }

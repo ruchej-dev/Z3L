@@ -5166,6 +5166,43 @@ fn the_camera_focus_overlay_is_painted_offscreen_in_both_themes() {
             "the film frame exists beside the focus overlay"
         );
         println!("the camera focus overlay is in {}", path.display());
+
+        // U242: clearing the selection or selecting another node hides the look-through marker.
+        app.tabs.active_mut().editor.select_nodes(Vec::new());
+        let jobs = settle(&mut app, &ctx, &render_state, screen);
+        let output = run_frame_output(&mut app, &ctx, &render_state, screen, Vec::new());
+        let words = crate::test_support::drawn_text(&output.shapes);
+        assert!(
+            !words.iter().any(|text| text.starts_with("Focus ")),
+            "an unselected look-through camera paints no focus marker: {words:?}"
+        );
+        let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the unselected camera view paints");
+        let unselected = directory.join(format!("camera-focus-unselected-{name}.png"));
+        testkit::write_png(&unselected, size[0], size[1], &rgba).expect("the picture is written");
+        app.tabs.active_mut().release_target();
+        println!("the unselected camera view is in {}", unselected.display());
+        let other = app
+            .tabs
+            .active()
+            .session
+            .project()
+            .query(&model::NodeQuery::any().with_kind(model::StructuralKind::Panel))
+            .into_iter()
+            .next()
+            .expect("the sample scene has another node");
+        app.tabs.active_mut().editor.select_nodes(vec![other]);
+        let jobs = settle(&mut app, &ctx, &render_state, screen);
+        let output = run_frame_output(&mut app, &ctx, &render_state, screen, Vec::new());
+        let words = crate::test_support::drawn_text(&output.shapes);
+        assert!(
+            !words.iter().any(|text| text.starts_with("Focus ")),
+            "selecting another node hides the look-through focus marker: {words:?}"
+        );
+        let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the other-node camera view paints");
+        let other_node = directory.join(format!("camera-focus-other-node-{name}.png"));
+        testkit::write_png(&other_node, size[0], size[1], &rgba).expect("the picture is written");
+        app.tabs.active_mut().release_target();
+        println!("the other-node camera view is in {}", other_node.display());
     }
 }
 
@@ -5402,6 +5439,36 @@ fn the_free_view_camera_aim_marker_and_drag_are_painted_in_both_themes() {
         };
         let jobs = settle(&mut app, &ctx, &render_state, screen);
         shot(&jobs, "marker");
+        // U242: clearing selection or selecting another node hides the free-view marker too.
+        app.tabs.active_mut().editor.select_nodes(Vec::new());
+        let jobs = settle(&mut app, &ctx, &render_state, screen);
+        let output = run_frame_output(&mut app, &ctx, &render_state, screen, Vec::new());
+        let words = crate::test_support::drawn_text(&output.shapes);
+        assert!(
+            !words.iter().any(|text| text.starts_with("Focus ")),
+            "an unselected free view paints no focus marker: {words:?}"
+        );
+        shot(&jobs, "unselected");
+        let other = app
+            .tabs
+            .active()
+            .session
+            .project()
+            .query(&model::NodeQuery::any().with_kind(model::StructuralKind::Panel))
+            .into_iter()
+            .next()
+            .expect("the sample scene has another node");
+        app.tabs.active_mut().editor.select_nodes(vec![other]);
+        let jobs = settle(&mut app, &ctx, &render_state, screen);
+        let output = run_frame_output(&mut app, &ctx, &render_state, screen, Vec::new());
+        let words = crate::test_support::drawn_text(&output.shapes);
+        assert!(
+            !words.iter().any(|text| text.starts_with("Focus ")),
+            "selecting another node hides the free-view focus marker: {words:?}"
+        );
+        shot(&jobs, "other-node");
+        app.tabs.active_mut().editor.select_nodes(vec![camera]);
+        let _ = settle(&mut app, &ctx, &render_state, screen);
         // Drag the free-view aim cube to turn the selected camera and catch the aimed surface.
         let moved = cube + egui::vec2(24.0, 0.0);
         let before_forward = crate::scene_build::camera_by_id(app.tabs.active().session.project(), camera)
