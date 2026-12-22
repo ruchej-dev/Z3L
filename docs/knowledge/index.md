@@ -834,6 +834,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `adr:0394` | adr | 0394. Live render checkpoints read the accumulator pitch and the draft holds until a clean frame | `docs/decisions/0394-live-render-checkpoints-read-the-accumulator-and-hold-the-draft.md` |
 | `adr:0395` | adr | 0395. Camera moves coalesce into one pending draft instead of cancelling the running draft | `docs/decisions/0395-camera-moves-coalesce-into-one-pending-draft.md` |
 | `adr:0396` | adr | 0396. Render batch targets follow the render mode and tiles partition each band evenly | `docs/decisions/0396-render-batch-targets-follow-the-mode-and-tiles-partition-each-band-evenly.md` |
+| `adr:0397` | adr | 0397. GPU use and `cargo xtask ci` are serialized across processes by lock files | `docs/decisions/0397-gpu-use-and-ci-runs-are-serialized-across-processes-by-lock-files.md` |
 | `domain:basis-file` | domain | The Basis-Mebelshchik files: container, documents and the objects they carry | `docs/domain/basis-file.md` |
 | `domain:basis-file#contours-and-trajectories` | domain | Contours and trajectories | `docs/domain/basis-file.md` |
 | `domain:basis-file#materials-the-catalogue-and-the-library-set` | domain | Materials, the catalogue and the library set | `docs/domain/basis-file.md` |
