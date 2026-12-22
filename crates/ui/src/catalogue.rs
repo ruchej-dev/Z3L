@@ -522,6 +522,12 @@ pub struct CatalogueEditor {
     folder_delete: Option<FolderCode>,
     /// The preferred source the card lists first, read from the workspace settings (O24).
     preferred_source: Option<String>,
+    /// A preferred-source choice the shell persists into the workspace settings (O51).
+    preferred_source_requested: Option<Option<String>>,
+    /// The quote or stock row being authored inline in the card.
+    overlay_edit: Option<OverlayEdit>,
+    /// The quote or stock row waiting for its one inline removal confirmation.
+    overlay_remove: Option<OverlayRemoval>,
     /// Today, and the age past which a price is called stale, as the shell supplies them.
     ///
     /// The catalogue has no clock: the day a card judges a price against is the shell's, and the limit
@@ -558,10 +564,82 @@ impl PriceAging {
     }
 }
 
+/// Which overlay a manual card edit is writing: a supplier quote or a stock count.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OverlayEditKind {
+    Quote,
+    Stock,
+}
+
+/// Which field of an overlay form an inline refusal belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum OverlayField {
+    Source,
+    Amount,
+    Currency,
+    Date,
+    Count,
+}
+
+/// One quote or stock row being authored in the card.
+#[derive(Clone, Debug, PartialEq)]
+struct OverlayEdit {
+    kind: OverlayEditKind,
+    item: ItemId,
+    /// The overlay file being edited, when the row already exists.
+    overlay: Option<String>,
+    source: String,
+    amount: f64,
+    currency: String,
+    date: String,
+    count: f64,
+    errors: BTreeMap<OverlayField, String>,
+    scroll_error: bool,
+}
+
+/// A removal waiting for one inline confirmation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct OverlayRemoval {
+    kind: OverlayEditKind,
+    item: ItemId,
+    overlay: String,
+    source: String,
+}
+
+/// What the overlay controls did in one frame, to run after the card's borrow ends.
+enum OverlayAction {
+    Save(OverlayEdit),
+    Remove(OverlayRemoval),
+}
+
+/// What the inline overlay form asked to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OverlayFormAction {
+    None,
+    Save,
+    Cancel,
+}
+
 /// A section heading in the record card.
 fn card_section(ui: &mut Ui, title: Message, lang: Lang) {
     ui.add_space(8.0);
     ui.strong(title.text(lang));
+}
+
+/// A small helper sentence that wraps inside the card's column with a little right slack.
+fn wrapped_small(ui: &mut Ui, sentence: &str) {
+    ui.scope(|ui| {
+        ui.set_max_width((ui.available_width() - 8.0).max(40.0));
+        ui.add(egui::Label::new(egui::RichText::new(sentence).small()).wrap());
+    });
+}
+
+/// A wrapped inline refusal in danger ink.
+fn wrapped_error(ui: &mut Ui, sentence: &str) {
+    ui.scope(|ui| {
+        ui.set_max_width((ui.available_width() - 8.0).max(40.0));
+        ui.add(egui::Label::new(egui::RichText::new(sentence).small().color(theme::danger(ui))).wrap());
+    });
 }
 
 /// One label cell of the card, truncated with the full label on hover.
@@ -789,6 +867,9 @@ impl CatalogueEditor {
             bulk_confirm: None,
             folder_delete: None,
             preferred_source: None,
+            preferred_source_requested: None,
+            overlay_edit: None,
+            overlay_remove: None,
             price_aging: PriceAging::default(),
         };
         editor.reload();
@@ -1117,6 +1198,8 @@ impl CatalogueEditor {
 
     /// Opens one record from the current snapshot and makes it the clean baseline.
     fn select_now(&mut self, id: ItemId) {
+        self.overlay_edit = None;
+        self.overlay_remove = None;
         let Some(catalogue) = self.catalogue.clone() else { return };
         let Some(item) = catalogue.item(id) else { return };
         let draft = Draft::of(&catalogue, item, false);
@@ -1152,6 +1235,8 @@ impl CatalogueEditor {
 
     /// Creates the blank record draft now, without the dirty guard.
     fn new_item_now(&mut self) {
+        self.overlay_edit = None;
+        self.overlay_remove = None;
         let Some(catalogue) = self.catalogue.clone() else { return };
         let Some(package) = self.writable_new_package().cloned() else { return };
         let serial = catalogue
@@ -1409,6 +1494,350 @@ impl CatalogueEditor {
         self.preferred_source = source;
     }
 
+    /// The preferred source the maker chose in the card, for the shell to persist in the workspace
+    /// settings: `Some(None)` clears the preference, `None` means nothing changed this frame.
+    pub fn take_preferred_source_request(&mut self) -> Option<Option<String>> {
+        self.preferred_source_requested.take()
+    }
+
+    /// The preferred source the card shows first, for a test.
+    pub fn preferred_source(&self) -> Option<&str> {
+        self.preferred_source.as_deref()
+    }
+
+    /// The package folder that carries overlay `name`, when a connected package does.
+    fn overlay_package(&self, name: &str) -> Option<String> {
+        self.packages
+            .iter()
+            .find(|package| {
+                self.root.join("packages").join(&package.folder).join("overlays").join(format!("{name}.json")).is_file()
+            })
+            .map(|package| package.folder.clone())
+    }
+
+    /// Writes one manually authored quote or stock row as one validated overlay write.
+    fn write_overlay_edit(&mut self, edit: OverlayEdit, lang: Lang) -> Result<String, String> {
+        if self.read_only {
+            return Err(self.refuse_read_only(lang));
+        }
+        if self.is_dirty() {
+            let sentence = Message::CatalogueSaveRecordFirst.text(lang).to_owned();
+            self.status = Some(sentence.clone());
+            return Err(sentence);
+        }
+        let Some(catalogue) = self.catalogue.clone() else {
+            let sentence = Message::CatalogueEmpty.text(lang).to_owned();
+            self.status = Some(sentence.clone());
+            return Err(sentence);
+        };
+        let mut edit = edit;
+        edit.errors.clear();
+        let source_text = edit.source.trim().to_owned();
+        let source_ok =
+            catalog::ExternalSystemId::new(source_text.clone()).ok().filter(|source| catalogue.systems().has(source));
+        let source = match source_ok {
+            Some(source) => source,
+            None => {
+                edit.errors.insert(OverlayField::Source, Message::CatalogueOverlaySourceRequired.text(lang).to_owned());
+                let sentence = Message::CatalogueOverlaySourceRequired.text(lang).to_owned();
+                self.status = Some(sentence.clone());
+                self.overlay_edit = Some(edit);
+                return Err(sentence);
+            }
+        };
+        let date = match catalog::Date::parse(edit.date.trim()) {
+            Ok(date) => date,
+            Err(_) => {
+                let sentence = Message::CatalogueOverlayDateInvalid.with(lang, [edit.date.trim()]);
+                edit.errors.insert(OverlayField::Date, sentence.clone());
+                self.status = Some(sentence.clone());
+                self.overlay_edit = Some(edit);
+                return Err(sentence);
+            }
+        };
+        let item = edit.item;
+        let (overlay_name, overlay) = match edit.kind {
+            OverlayEditKind::Quote => {
+                let code = edit.currency.trim().to_ascii_uppercase();
+                let currency = match catalog::Currency::for_code(&code) {
+                    Ok(currency) => currency,
+                    Err(_) => {
+                        let sentence = Message::CatalogueOverlayCurrencyInvalid.with(lang, [&code]);
+                        edit.errors.insert(OverlayField::Currency, sentence.clone());
+                        self.status = Some(sentence.clone());
+                        self.overlay_edit = Some(edit);
+                        return Err(sentence);
+                    }
+                };
+                let scaled = edit.amount * f64::from(currency.minor_scale());
+                if !edit.amount.is_finite() || edit.amount < 0.0 || (scaled - scaled.round()).abs() > 1.0e-4 {
+                    let sentence = if edit.amount.is_finite() && edit.amount >= 0.0 {
+                        Message::CatalogueOverlayAmountPrecision.with(lang, [currency.code()])
+                    } else {
+                        Message::CatalogueOverlayAmountInvalid.text(lang).to_owned()
+                    };
+                    edit.errors.insert(OverlayField::Amount, sentence.clone());
+                    self.status = Some(sentence.clone());
+                    self.overlay_edit = Some(edit);
+                    return Err(sentence);
+                }
+                let Some(amount) = currency.minor_from_major(edit.amount) else {
+                    let sentence = Message::CatalogueOverlayAmountInvalid.text(lang).to_owned();
+                    edit.errors.insert(OverlayField::Amount, sentence.clone());
+                    self.status = Some(sentence.clone());
+                    self.overlay_edit = Some(edit);
+                    return Err(sentence);
+                };
+                if edit.overlay.is_none()
+                    && let Some(other) = catalogue.quotes(item).find(|quote| quote.source() == &source)
+                {
+                    let sentence = Message::CatalogueOverlayDuplicate.with(lang, [source.as_str(), other.overlay()]);
+                    edit.errors.insert(OverlayField::Source, sentence.clone());
+                    self.status = Some(sentence.clone());
+                    self.overlay_edit = Some(edit);
+                    return Err(sentence);
+                }
+                let overlay_name = edit.overlay.clone().unwrap_or_else(|| format!("prices-{}", source.as_str()));
+                let mut rows: BTreeMap<ItemId, Money> = BTreeMap::new();
+                if let Some(existing) = catalogue.overlays().iter().find(|held| held.name() == overlay_name)
+                    && let catalog::Overlay::Prices(prices) = existing
+                {
+                    for (id, amount) in prices.rows() {
+                        rows.insert(id, amount);
+                    }
+                }
+                rows.insert(item, amount);
+                let overlay = match catalog::PriceOverlay::new(overlay_name.clone(), source, date, currency, rows) {
+                    Ok(overlay) => catalog::Overlay::Prices(overlay),
+                    Err(error) => {
+                        let sentence = error.to_string();
+                        edit.errors.insert(OverlayField::Amount, sentence.clone());
+                        self.status = Some(sentence.clone());
+                        self.overlay_edit = Some(edit);
+                        return Err(sentence);
+                    }
+                };
+                (overlay_name, overlay)
+            }
+            OverlayEditKind::Stock => {
+                if !edit.count.is_finite()
+                    || edit.count < 0.0
+                    || edit.count.fract().abs() > 1.0e-9
+                    || edit.count > 9.0e15
+                {
+                    let sentence = Message::CatalogueOverlayCountInvalid.text(lang).to_owned();
+                    edit.errors.insert(OverlayField::Count, sentence.clone());
+                    self.status = Some(sentence.clone());
+                    self.overlay_edit = Some(edit);
+                    return Err(sentence);
+                }
+                if edit.overlay.is_none()
+                    && let Some(other) = catalogue.stocks(item).find(|stock| stock.source() == &source)
+                {
+                    let sentence = Message::CatalogueOverlayDuplicate.with(lang, [source.as_str(), other.overlay()]);
+                    edit.errors.insert(OverlayField::Source, sentence.clone());
+                    self.status = Some(sentence.clone());
+                    self.overlay_edit = Some(edit);
+                    return Err(sentence);
+                }
+                let default_name = format!("stock-{}", source.as_str());
+                let overlay_name = if let Some(name) = edit.overlay.clone() {
+                    name
+                } else if catalogue.overlays().iter().any(|held| held.name() == default_name) {
+                    default_name.clone()
+                } else if let Some(existing) = catalogue
+                    .overlays()
+                    .iter()
+                    .find(|held| held.source() == &source && matches!(held, catalog::Overlay::Stock(_)))
+                {
+                    existing.name().to_owned()
+                } else {
+                    default_name.clone()
+                };
+                let mut rows: BTreeMap<ItemId, u64> = BTreeMap::new();
+                if let Some(existing) = catalogue.overlays().iter().find(|held| held.name() == overlay_name)
+                    && let catalog::Overlay::Stock(stock) = existing
+                {
+                    for (id, count) in stock.rows() {
+                        rows.insert(id, count);
+                    }
+                }
+                rows.insert(item, edit.count as u64);
+                let overlay = match catalog::StockOverlay::new(overlay_name.clone(), source, date, rows) {
+                    Ok(overlay) => catalog::Overlay::Stock(overlay),
+                    Err(error) => {
+                        let sentence = error.to_string();
+                        edit.errors.insert(OverlayField::Source, sentence.clone());
+                        self.status = Some(sentence.clone());
+                        self.overlay_edit = Some(edit);
+                        return Err(sentence);
+                    }
+                };
+                (overlay_name, overlay)
+            }
+        };
+        let package = self
+            .overlay_package(&overlay_name)
+            .or_else(|| {
+                self.packages.iter().find(|package| package.id == item.package()).map(|package| package.folder.clone())
+            })
+            .ok_or_else(|| {
+                let sentence = format!("no connected package carries the id {}", item.serial());
+                sentence
+            })?;
+        if !self.package_writable(&package) {
+            let sentence = self
+                .package_read_only_reason(&package, lang)
+                .unwrap_or_else(|| Message::CatalogueStarterReadOnly.text(lang).to_owned());
+            self.status = Some(sentence.clone());
+            self.overlay_edit = Some(edit);
+            return Err(sentence);
+        }
+        let mut writer = match FolderWriter::open(&self.root) {
+            Ok(writer) => writer,
+            Err(error) => {
+                let sentence = error.to_string();
+                self.status = Some(sentence.clone());
+                self.overlay_edit = Some(edit);
+                return Err(sentence);
+            }
+        };
+        if let Err(error) = writer.save_overlay(&package, &overlay) {
+            let sentence = error.to_string();
+            self.status = Some(sentence.clone());
+            self.overlay_edit = Some(edit);
+            return Err(sentence);
+        }
+        writer.close();
+        self.overlay_edit = None;
+        self.overlay_remove = None;
+        self.reload_now();
+        self.select_now(item);
+        let sentence = match edit.kind {
+            OverlayEditKind::Quote => Message::CatalogueQuoteSaved.text(lang),
+            OverlayEditKind::Stock => Message::CatalogueStockSaved.text(lang),
+        }
+        .to_owned();
+        self.status = Some(sentence.clone());
+        Ok(sentence)
+    }
+
+    /// Confirms removing one quote or stock row; its last row removes the overlay file too.
+    fn confirm_overlay_removal(&mut self, removal: OverlayRemoval, lang: Lang) -> Result<String, String> {
+        if self.read_only {
+            return Err(self.refuse_read_only(lang));
+        }
+        if self.is_dirty() {
+            let sentence = Message::CatalogueSaveRecordFirst.text(lang).to_owned();
+            self.status = Some(sentence.clone());
+            return Err(sentence);
+        }
+        let Some(catalogue) = self.catalogue.clone() else {
+            let sentence = Message::CatalogueEmpty.text(lang).to_owned();
+            self.status = Some(sentence.clone());
+            return Err(sentence);
+        };
+        let Some(existing) = catalogue.overlays().iter().find(|held| held.name() == removal.overlay).cloned() else {
+            self.overlay_remove = None;
+            let sentence = "the overlay is already gone".to_owned();
+            self.status = Some(sentence.clone());
+            return Err(sentence);
+        };
+        let package = self
+            .overlay_package(&removal.overlay)
+            .or_else(|| {
+                self.packages
+                    .iter()
+                    .find(|package| package.id == removal.item.package())
+                    .map(|package| package.folder.clone())
+            })
+            .ok_or_else(|| format!("no connected package carries the id {}", removal.item.serial()))?;
+        if !self.package_writable(&package) {
+            let sentence = self
+                .package_read_only_reason(&package, lang)
+                .unwrap_or_else(|| Message::CatalogueStarterReadOnly.text(lang).to_owned());
+            self.status = Some(sentence.clone());
+            return Err(sentence);
+        }
+        let mut writer = match FolderWriter::open(&self.root) {
+            Ok(writer) => writer,
+            Err(error) => {
+                let sentence = error.to_string();
+                self.status = Some(sentence.clone());
+                return Err(sentence);
+            }
+        };
+        let mut empty = false;
+        let result = match (removal.kind, existing) {
+            (OverlayEditKind::Quote, catalog::Overlay::Prices(prices)) => {
+                let rows: Vec<(ItemId, Money)> = prices.rows().filter(|(id, _)| *id != removal.item).collect();
+                if rows.is_empty() {
+                    empty = true;
+                    writer.remove_overlay(&package, &removal.overlay)
+                } else {
+                    match catalog::PriceOverlay::new(
+                        removal.overlay.clone(),
+                        prices.source().clone(),
+                        prices.date(),
+                        prices.currency().clone(),
+                        rows,
+                    ) {
+                        Ok(overlay) => writer.save_overlay(&package, &catalog::Overlay::Prices(overlay)).map(|_| ()),
+                        Err(error) => {
+                            let sentence = error.to_string();
+                            self.status = Some(sentence.clone());
+                            return Err(sentence);
+                        }
+                    }
+                }
+            }
+            (OverlayEditKind::Stock, catalog::Overlay::Stock(stock)) => {
+                let rows: Vec<(ItemId, u64)> = stock.rows().filter(|(id, _)| *id != removal.item).collect();
+                if rows.is_empty() {
+                    empty = true;
+                    writer.remove_overlay(&package, &removal.overlay)
+                } else {
+                    match catalog::StockOverlay::new(
+                        removal.overlay.clone(),
+                        stock.source().clone(),
+                        stock.date(),
+                        rows,
+                    ) {
+                        Ok(overlay) => writer.save_overlay(&package, &catalog::Overlay::Stock(overlay)).map(|_| ()),
+                        Err(error) => {
+                            let sentence = error.to_string();
+                            self.status = Some(sentence.clone());
+                            return Err(sentence);
+                        }
+                    }
+                }
+            }
+            _ => {
+                let sentence = "the overlay is not the kind the row named".to_owned();
+                self.status = Some(sentence.clone());
+                return Err(sentence);
+            }
+        };
+        if let Err(error) = result {
+            let sentence = error.to_string();
+            self.status = Some(sentence.clone());
+            return Err(sentence);
+        }
+        writer.close();
+        let _ = empty;
+        self.overlay_remove = None;
+        self.overlay_edit = None;
+        self.reload_now();
+        self.select_now(removal.item);
+        let sentence = match removal.kind {
+            OverlayEditKind::Quote => Message::CatalogueQuoteRemoved.text(lang),
+            OverlayEditKind::Stock => Message::CatalogueStockRemoved.text(lang),
+        }
+        .to_owned();
+        self.status = Some(sentence.clone());
+        Ok(sentence)
+    }
+
     pub fn set_price_aging(&mut self, today: Option<catalog::Date>, max_age_days: Option<u32>) {
         self.price_aging = PriceAging { today, max_age_days };
     }
@@ -1623,7 +2052,11 @@ impl CatalogueEditor {
             self.new_item(lang);
         }
         if ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-            if let Some(id) = ui.ctx().memory(|memory| memory.focused()) {
+            if self.overlay_edit.take().is_some() {
+                // Escape closes the inline quote/stock form without a write.
+            } else if self.overlay_remove.take().is_some() {
+                // Escape cancels the inline removal confirmation.
+            } else if let Some(id) = ui.ctx().memory(|memory| memory.focused()) {
                 ui.ctx().memory_mut(|memory| memory.surrender_focus(id));
             } else if self.set_confirm {
                 self.set_confirm = false;
@@ -3523,7 +3956,6 @@ impl CatalogueEditor {
         let writable = card_reason.is_none();
         let materials = &self.materials;
         let aging = self.price_aging;
-        let preferred = self.preferred_source.as_deref();
         let packages = &self.packages;
         let root = &self.root;
         let kinds: Vec<(KindCode, String)> = catalogue
@@ -3532,6 +3964,11 @@ impl CatalogueEditor {
             .map(|kind| (kind.code(), kind_label(kind.slug().as_str(), kind.label(), lang)))
             .collect();
         let mut model_requested = false;
+        let mut preferred_choice = self.preferred_source.clone();
+        let mut preferred_changed = false;
+        let mut overlay_edit = self.overlay_edit.take();
+        let mut overlay_remove = self.overlay_remove.take();
+        let mut overlay_action: Option<OverlayAction> = None;
         ui.add_enabled_ui(writable, |ui| {
             let kind = catalogue.kinds().get(draft.kind);
             card_section(ui, Message::CatalogueSectionMain, lang);
@@ -3659,14 +4096,20 @@ impl CatalogueEditor {
                     }
                 }
 
-                // Price and purchase: one price row, then the read-only supplier and stock summary.
+                // Price and purchase: the record's own price, preferred source, and editable
+                // supplier quote and on-hand stock lists (O51).
                 let price_code = property_code_for_kind(catalogue, kind, "price");
                 let group_code = property_code_for_kind(catalogue, kind, "group");
+                let systems: Vec<(String, String)> = catalogue
+                    .systems()
+                    .iter()
+                    .map(|system| (system.id().as_str().to_owned(), system.label().to_owned()))
+                    .collect();
                 let existing_item = catalogue.item(draft.id);
-                let summary = existing_item
-                    .map(|item| supplier_stock_text(catalogue, item, preferred, aging, lang))
-                    .unwrap_or_default();
-                if price_code.is_some() || group_code.is_some() || !summary.is_empty() {
+                let has_overlays = existing_item.is_some_and(|item| {
+                    catalogue.quotes(item.id()).next().is_some() || catalogue.stocks(item.id()).next().is_some()
+                });
+                if price_code.is_some() || group_code.is_some() || !systems.is_empty() || has_overlays {
                     card_section(ui, Message::CatalogueSectionPrice, lang);
                     if let Some(code) = price_code {
                         let unit_label = kind.price_unit().map(|unit| price_unit_label(unit, lang));
@@ -3677,12 +4120,243 @@ impl CatalogueEditor {
                         let ctx = CardFieldCtx { catalogue, kind, lang, aging, price_unit: None };
                         draw_property_row(ui, &ctx, &mut draft, code, &mut errors, &mut scroll_error);
                     }
-                    if !summary.is_empty() {
+                    ui.horizontal(|ui| {
+                        card_label(ui, Message::CataloguePreferredSource.text(lang), false);
+                        let selected = match &preferred_choice {
+                            None => Message::CataloguePreferredNone.text(lang).to_owned(),
+                            Some(id) => systems.iter().find(|(system, _)| system == id).map_or_else(
+                                || Message::CataloguePreferredMissing.with(lang, [id]),
+                                |(_, label)| label.clone(),
+                            ),
+                        };
+                        egui::ComboBox::from_id_salt("catalogue-preferred-source").selected_text(selected).show_ui(
+                            ui,
+                            |ui| {
+                                if ui
+                                    .selectable_label(
+                                        preferred_choice.is_none(),
+                                        Message::CataloguePreferredNone.text(lang),
+                                    )
+                                    .clicked()
+                                    && preferred_choice.is_some()
+                                {
+                                    preferred_choice = None;
+                                    preferred_changed = true;
+                                }
+                                for (id, label) in &systems {
+                                    let active = preferred_choice.as_deref() == Some(id.as_str());
+                                    if ui.selectable_label(active, label.as_str()).clicked() && !active {
+                                        preferred_choice = Some(id.clone());
+                                        preferred_changed = true;
+                                    }
+                                }
+                            },
+                        );
+                    });
+                    wrapped_small(ui, Message::CataloguePreferredHint.text(lang));
+                    if let Some(item) = existing_item {
+                        let base_reason = if systems.is_empty() {
+                            Message::CatalogueNoSupplierSystems.text(lang).to_owned()
+                        } else if dirty {
+                            Message::CatalogueSaveRecordFirst.text(lang).to_owned()
+                        } else {
+                            String::new()
+                        };
+                        let ready = base_reason.is_empty();
+                        if !base_reason.is_empty() {
+                            wrapped_small(ui, &base_reason);
+                        }
+                        let preferred_for_rows = preferred_choice.clone();
+                        let rank = |source: &str| {
+                            if preferred_for_rows.as_deref() == Some(source) { 0u8 } else { 1u8 }
+                        };
+                        ui.add_space(4.0);
                         ui.horizontal(|ui| {
-                            card_label(ui, Message::CatalogueWhereToBuy.text(lang), false);
-                            let response = ui.add(egui::Label::new(egui::RichText::new(&summary).small()).truncate());
-                            let _ = response.on_hover_text(&summary);
+                            ui.strong(Message::CatalogueSupplierQuotes.text(lang));
+                            if action_button(ui, ready, Message::CatalogueAddQuote.text(lang), &base_reason) {
+                                overlay_edit = Some(quote_edit_form(catalogue, item, None, aging));
+                                overlay_remove = None;
+                            }
                         });
+                        let mut quotes: Vec<&catalog::Quote> = catalogue.quotes(item.id()).collect();
+                        quotes.sort_by_key(|quote| (rank(quote.source().as_str()), quote.source().as_str().to_owned()));
+                        if quotes.is_empty() {
+                            ui.small(Message::CatalogueNoQuotes.text(lang));
+                        }
+                        for quote in quotes {
+                            let source = quote.source().as_str();
+                            let amount = format!(
+                                "{} {}",
+                                quote.currency().format_money(quote.amount()),
+                                quote.currency().code()
+                            );
+                            let title = if preferred_for_rows.as_deref() == Some(source) {
+                                format!("{} · {} · {}", Message::CataloguePreferredBadge.text(lang), source, amount)
+                            } else {
+                                format!("{source} · {amount}")
+                            };
+                            ui.add(egui::Label::new(egui::RichText::new(&title).strong()).truncate())
+                                .on_hover_text(&title);
+                            ui.horizontal_wrapped(|ui| {
+                                let mut detail = date_text(quote.date());
+                                if let Some(freshness) = aging.freshness_of_date(quote.date()) {
+                                    detail.push_str(" · ");
+                                    detail.push_str(&freshness_text(freshness, lang));
+                                }
+                                ui.small(detail);
+                                if action_button(ui, ready, Message::CatalogueOverlayEdit.text(lang), &base_reason) {
+                                    overlay_edit = Some(quote_edit_form(catalogue, item, Some(quote), aging));
+                                    overlay_remove = None;
+                                }
+                                if action_button(ui, ready, Message::CatalogueRemove.text(lang), &base_reason) {
+                                    overlay_remove = Some(OverlayRemoval {
+                                        kind: OverlayEditKind::Quote,
+                                        item: item.id(),
+                                        overlay: quote.overlay().to_owned(),
+                                        source: source.to_owned(),
+                                    });
+                                }
+                            });
+                            let confirming = overlay_remove.as_ref().is_some_and(|removal| {
+                                removal.kind == OverlayEditKind::Quote
+                                    && removal.item == item.id()
+                                    && removal.overlay == quote.overlay()
+                                    && removal.source == source
+                            });
+                            if confirming {
+                                wrapped_small(
+                                    ui,
+                                    &Message::CatalogueConfirmRemoveQuote.with(lang, [source, item.name()]),
+                                );
+                                ui.horizontal(|ui| {
+                                    if ui.button(Message::CatalogueConfirm.text(lang)).clicked()
+                                        && let Some(removal) = overlay_remove.clone()
+                                    {
+                                        overlay_action = Some(OverlayAction::Remove(removal));
+                                    }
+                                    if ui.button(Message::Cancel.text(lang)).clicked() {
+                                        overlay_remove = None;
+                                    }
+                                });
+                            }
+                        }
+                        let quote_form_open = overlay_edit
+                            .as_ref()
+                            .is_some_and(|form| form.kind == OverlayEditKind::Quote && form.item == item.id());
+                        if quote_form_open {
+                            let mut decision = OverlayFormAction::None;
+                            let mut saved = None;
+                            if let Some(form) = overlay_edit.as_mut() {
+                                decision = show_overlay_form(ui, form, &systems, lang);
+                                if decision == OverlayFormAction::Save {
+                                    saved = Some(form.clone());
+                                }
+                            }
+                            match decision {
+                                OverlayFormAction::Save => {
+                                    if let Some(form) = saved {
+                                        overlay_action = Some(OverlayAction::Save(form));
+                                    }
+                                }
+                                OverlayFormAction::Cancel => overlay_edit = None,
+                                OverlayFormAction::None => {}
+                            }
+                        }
+
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            ui.strong(Message::CatalogueStockOnHand.text(lang));
+                            if action_button(ui, ready, Message::CatalogueAddStock.text(lang), &base_reason) {
+                                overlay_edit = Some(stock_edit_form(catalogue, item, None, aging));
+                                overlay_remove = None;
+                            }
+                        });
+                        let mut stocks: Vec<&catalog::OnHand> = catalogue.stocks(item.id()).collect();
+                        stocks.sort_by_key(|stock| (rank(stock.source().as_str()), stock.source().as_str().to_owned()));
+                        if stocks.is_empty() {
+                            ui.small(Message::CatalogueNoStock.text(lang));
+                        }
+                        for stock in stocks {
+                            let source = stock.source().as_str();
+                            let title = if preferred_for_rows.as_deref() == Some(source) {
+                                format!(
+                                    "{} · {} · {}",
+                                    Message::CataloguePreferredBadge.text(lang),
+                                    source,
+                                    stock.count()
+                                )
+                            } else {
+                                format!("{} · {}", source, stock.count())
+                            };
+                            ui.add(egui::Label::new(egui::RichText::new(&title).strong()).truncate())
+                                .on_hover_text(&title);
+                            ui.horizontal_wrapped(|ui| {
+                                let mut detail = date_text(stock.date());
+                                if let Some(freshness) = aging.freshness_of_date(stock.date()) {
+                                    detail.push_str(" · ");
+                                    detail.push_str(&freshness_text(freshness, lang));
+                                }
+                                ui.small(detail);
+                                if action_button(ui, ready, Message::CatalogueOverlayEdit.text(lang), &base_reason) {
+                                    overlay_edit = Some(stock_edit_form(catalogue, item, Some(stock), aging));
+                                    overlay_remove = None;
+                                }
+                                if action_button(ui, ready, Message::CatalogueRemove.text(lang), &base_reason) {
+                                    overlay_remove = Some(OverlayRemoval {
+                                        kind: OverlayEditKind::Stock,
+                                        item: item.id(),
+                                        overlay: stock.overlay().to_owned(),
+                                        source: source.to_owned(),
+                                    });
+                                }
+                            });
+                            let confirming = overlay_remove.as_ref().is_some_and(|removal| {
+                                removal.kind == OverlayEditKind::Stock
+                                    && removal.item == item.id()
+                                    && removal.overlay == stock.overlay()
+                                    && removal.source == source
+                            });
+                            if confirming {
+                                wrapped_small(
+                                    ui,
+                                    &Message::CatalogueConfirmRemoveStock.with(lang, [source, item.name()]),
+                                );
+                                ui.horizontal(|ui| {
+                                    if ui.button(Message::CatalogueConfirm.text(lang)).clicked()
+                                        && let Some(removal) = overlay_remove.clone()
+                                    {
+                                        overlay_action = Some(OverlayAction::Remove(removal));
+                                    }
+                                    if ui.button(Message::Cancel.text(lang)).clicked() {
+                                        overlay_remove = None;
+                                    }
+                                });
+                            }
+                        }
+                        let stock_form_open = overlay_edit
+                            .as_ref()
+                            .is_some_and(|form| form.kind == OverlayEditKind::Stock && form.item == item.id());
+                        if stock_form_open {
+                            let mut decision = OverlayFormAction::None;
+                            let mut saved = None;
+                            if let Some(form) = overlay_edit.as_mut() {
+                                decision = show_overlay_form(ui, form, &systems, lang);
+                                if decision == OverlayFormAction::Save {
+                                    saved = Some(form.clone());
+                                }
+                            }
+                            match decision {
+                                OverlayFormAction::Save => {
+                                    if let Some(form) = saved {
+                                        overlay_action = Some(OverlayAction::Save(form));
+                                    }
+                                }
+                                OverlayFormAction::Cancel => overlay_edit = None,
+                                OverlayFormAction::None => {}
+                            }
+                        }
+                    } else {
+                        ui.small(Message::CatalogueSaveRecordFirst.text(lang));
                     }
                 }
 
@@ -3804,6 +4478,12 @@ impl CatalogueEditor {
                     });
             }
         });
+        if preferred_changed {
+            self.preferred_source = preferred_choice.clone();
+            self.preferred_source_requested = Some(preferred_choice);
+        }
+        self.overlay_edit = overlay_edit;
+        self.overlay_remove = overlay_remove;
         if draft.slug_follows_name && !draft.name.is_empty() {
             draft.slug = slug_of(&draft.name);
         }
@@ -3811,6 +4491,17 @@ impl CatalogueEditor {
         self.field_errors = errors;
         if model_requested {
             self.model_requested = true;
+        }
+        if let Some(action) = overlay_action {
+            match action {
+                OverlayAction::Save(edit) => {
+                    self.overlay_edit = None;
+                    let _ = self.write_overlay_edit(edit, lang);
+                }
+                OverlayAction::Remove(removal) => {
+                    let _ = self.confirm_overlay_removal(removal, lang);
+                }
+            }
         }
         if let Some(reason) = card_reason {
             ui.separator();
@@ -5494,13 +6185,13 @@ fn price_cell(catalogue: &Catalogue, item: &NomenclatureItem, lang: Lang) -> Str
 /// The freshness sentence of a measured date, when the shell supplied the rule.
 fn freshness_text(freshness: catalog::Freshness, lang: Lang) -> String {
     match freshness {
-        catalog::Freshness::Stale { days, limit_days } => Message::PriceStale.with(lang, [days, limit_days]),
+        catalog::Freshness::Stale { days, limit_days } => Message::PriceExpired.with(lang, [days, limit_days]),
         catalog::Freshness::Fresh { days } => Message::PriceFresh.with(lang, [days]),
         catalog::Freshness::Undated => Message::PriceUndated.text(lang).to_owned(),
     }
 }
 
-/// The read-only supplier, stock and freshness summary for one record, without a price.
+/// The compact supplier, stock and freshness summary for one table cell.
 fn supplier_stock_text(
     catalogue: &Catalogue,
     item: &NomenclatureItem,
@@ -5518,7 +6209,12 @@ fn supplier_stock_text(
     stocks.sort_by_key(|stock| (rank(stock.source().as_str()), stock.source().as_str().to_owned()));
     let mut lines = Vec::new();
     for quote in quotes {
-        let mut line = format!("{} · {}", quote.source().as_str(), date_text(quote.date()));
+        let mut line = format!(
+            "{} · {} {}",
+            quote.source().as_str(),
+            quote.currency().format_money(quote.amount()),
+            quote.currency().code()
+        );
         if let Some(freshness) = aging.freshness_of_date(quote.date()) {
             line.push_str(" · ");
             line.push_str(&freshness_text(freshness, lang));
@@ -5526,7 +6222,7 @@ fn supplier_stock_text(
         lines.push(line);
     }
     for stock in stocks {
-        let mut line = format!("{} · {} · {}", stock.source().as_str(), stock.count(), date_text(stock.date()));
+        let mut line = format!("{} · {}", stock.source().as_str(), stock.count());
         if let Some(freshness) = aging.freshness_of_date(stock.date()) {
             line.push_str(" · ");
             line.push_str(&freshness_text(freshness, lang));
@@ -5534,6 +6230,187 @@ fn supplier_stock_text(
         lines.push(line);
     }
     lines.join("; ")
+}
+
+/// A form for adding or editing one supplier quote or stock count.
+fn show_overlay_form(
+    ui: &mut Ui,
+    form: &mut OverlayEdit,
+    systems: &[(String, String)],
+    lang: Lang,
+) -> OverlayFormAction {
+    let quote = form.kind == OverlayEditKind::Quote;
+    let selected_source = systems
+        .iter()
+        .find(|(id, _)| id == &form.source)
+        .map_or_else(|| form.source.clone(), |(_, label)| label.clone());
+    ui.horizontal(|ui| {
+        card_label(ui, Message::CatalogueOverlaySource.text(lang), true);
+        egui::ComboBox::from_id_salt("catalogue-overlay-source").selected_text(selected_source).show_ui(ui, |ui| {
+            for (id, label) in systems {
+                if ui.selectable_label(form.source == *id, label.as_str()).clicked() {
+                    form.source = id.clone();
+                    form.errors.remove(&OverlayField::Source);
+                }
+            }
+        });
+    });
+    if let Some(error) = form.errors.get(&OverlayField::Source) {
+        wrapped_error(ui, error);
+    }
+    if quote {
+        ui.horizontal(|ui| {
+            card_label(ui, Message::CatalogueOverlayAmount.text(lang), true);
+            let decimals = catalog::Currency::for_code(form.currency.trim()).map(|c| c.decimals()).unwrap_or(2);
+            let max = catalog::Currency::for_code(form.currency.trim())
+                .map(|currency| u64::MAX as f64 / f64::from(currency.minor_scale()))
+                .unwrap_or(1.0e12);
+            let outcome = Scrub::new(&mut form.amount)
+                .decimals(decimals)
+                .width(80.0)
+                .range(0.0..=max)
+                .policy(CommitPolicy::Live)
+                .show(ui);
+            if outcome.commit {
+                form.errors.remove(&OverlayField::Amount);
+            }
+        });
+        if let Some(error) = form.errors.get(&OverlayField::Amount) {
+            wrapped_error(ui, error);
+        }
+        ui.horizontal(|ui| {
+            card_label(ui, Message::CatalogueOverlayCurrency.text(lang), true);
+            let response = ui.add(TextEdit::singleline(&mut form.currency).desired_width(48.0));
+            if response.changed() {
+                form.errors.remove(&OverlayField::Currency);
+            }
+        });
+        if let Some(error) = form.errors.get(&OverlayField::Currency) {
+            wrapped_error(ui, error);
+        }
+    } else {
+        ui.horizontal(|ui| {
+            card_label(ui, Message::CatalogueOverlayCount.text(lang), true);
+            let outcome = Scrub::new(&mut form.count)
+                .decimals(0)
+                .width(80.0)
+                .range(0.0..=9.0e15)
+                .policy(CommitPolicy::Live)
+                .show(ui);
+            if outcome.commit {
+                form.errors.remove(&OverlayField::Count);
+            }
+        });
+        if let Some(error) = form.errors.get(&OverlayField::Count) {
+            wrapped_error(ui, error);
+        }
+    }
+    ui.horizontal(|ui| {
+        card_label(ui, Message::CatalogueOverlayDate.text(lang), true);
+        let response = ui.add(
+            TextEdit::singleline(&mut form.date)
+                .desired_width(84.0)
+                .hint_text(Message::CatalogueOverlayDateHint.text(lang)),
+        );
+        if response.changed() {
+            form.errors.remove(&OverlayField::Date);
+        }
+    });
+    if let Some(error) = form.errors.get(&OverlayField::Date) {
+        wrapped_error(ui, error);
+    }
+    wrapped_small(ui, Message::CatalogueOverlayListNote.text(lang));
+    if quote {
+        wrapped_small(ui, Message::CatalogueOverlayCsvNote.text(lang));
+    }
+    let mut action = OverlayFormAction::None;
+    ui.horizontal(|ui| {
+        if ui.button(Message::CatalogueSave.text(lang)).clicked() {
+            action = OverlayFormAction::Save;
+        }
+        if ui.button(Message::Cancel.text(lang)).clicked() {
+            action = OverlayFormAction::Cancel;
+        }
+    });
+    action
+}
+
+/// The quote form for `quote`, or a new quote form for `item`.
+fn quote_edit_form(
+    catalogue: &Catalogue,
+    item: &NomenclatureItem,
+    quote: Option<&catalog::Quote>,
+    aging: PriceAging,
+) -> OverlayEdit {
+    let systems: Vec<String> = catalogue.systems().iter().map(|s| s.id().as_str().to_owned()).collect();
+    let (overlay, source, amount, currency, date) = match quote {
+        Some(quote) => (
+            Some(quote.overlay().to_owned()),
+            quote.source().as_str().to_owned(),
+            quote.currency().major(quote.amount()),
+            quote.currency().code().to_owned(),
+            quote.date().iso(),
+        ),
+        None => (
+            None,
+            systems.first().cloned().unwrap_or_default(),
+            0.0,
+            catalogue
+                .price(item)
+                .map(|view| view.currency().code().to_owned())
+                .or_else(|| catalogue.currency().map(|currency| currency.code().to_owned()))
+                .unwrap_or_default(),
+            aging.today.map(catalog::Date::iso).unwrap_or_default(),
+        ),
+    };
+    OverlayEdit {
+        kind: OverlayEditKind::Quote,
+        item: item.id(),
+        overlay,
+        source,
+        amount,
+        currency,
+        date,
+        count: 0.0,
+        errors: BTreeMap::new(),
+        scroll_error: false,
+    }
+}
+
+/// The stock form for `stock`, or a new stock form for `item`.
+fn stock_edit_form(
+    catalogue: &Catalogue,
+    item: &NomenclatureItem,
+    stock: Option<&catalog::OnHand>,
+    aging: PriceAging,
+) -> OverlayEdit {
+    let systems: Vec<String> = catalogue.systems().iter().map(|s| s.id().as_str().to_owned()).collect();
+    let (overlay, source, count, date) = match stock {
+        Some(stock) => (
+            Some(stock.overlay().to_owned()),
+            stock.source().as_str().to_owned(),
+            stock.count() as f64,
+            stock.date().iso(),
+        ),
+        None => (
+            None,
+            systems.first().cloned().unwrap_or_default(),
+            0.0,
+            aging.today.map(catalog::Date::iso).unwrap_or_default(),
+        ),
+    };
+    OverlayEdit {
+        kind: OverlayEditKind::Stock,
+        item: item.id(),
+        overlay,
+        source,
+        amount: 0.0,
+        currency: String::new(),
+        date,
+        count,
+        errors: BTreeMap::new(),
+        scroll_error: false,
+    }
 }
 
 /// A known decor word as an RGB colour, or `None` when the value names an unknown colour.
@@ -8795,13 +9672,14 @@ mod tests {
         assert!(drawn.iter().any(|text| text == "1234.5"), "the card shows major units: {drawn:?}");
         assert!(drawn.iter().any(|text| text == "RUB / sheet"), "the price row shows its currency and unit: {drawn:?}");
         assert!(
-            drawn.iter().any(|text| text == "erp · 2026-11-20"),
-            "Where to buy is the read-only supplier summary without a second price: {drawn:?}"
+            drawn.iter().any(|text| text == "erp · 9990.50 RUB"),
+            "the quote row shows its amount in major units: {drawn:?}"
         );
-        assert!(
-            !drawn.iter().any(|text| text.contains("9990.50") || text.contains("999050")),
-            "the quote's amount is not repeated: {drawn:?}"
-        );
+        assert!(drawn.iter().any(|text| text == "2026-11-20"), "the quote row shows its date: {drawn:?}");
+        for expected in ["Preferred source", "Add quote", "Add stock", "Edit", "Remove"] {
+            assert!(drawn.iter().any(|text| text == expected), "the card draws `{expected}`: {drawn:?}");
+        }
+        assert!(!drawn.iter().any(|text| text.contains("999050")), "no raw minor units: {drawn:?}");
         assert!(!drawn.iter().any(|text| text == "123450" || text == "1234.50"), "no raw minor units");
 
         editor.draft.as_mut().expect("the open record").name = "Oak board renamed".to_owned();
@@ -9603,7 +10481,7 @@ mod tests {
     }
 
     #[test]
-    fn the_price_is_edited_once_and_where_to_buy_is_a_read_only_summary() {
+    fn the_price_is_edited_once_and_supplier_stock_rows_show_amounts_and_controls() {
         let root = priced_record_folder("catalogue-o49-summary", "RUB", 100, 123_450, 999_050);
         let package = root.join("packages").join("starter");
         std::fs::create_dir_all(package.join("overlays")).expect("the overlays folder");
@@ -9629,14 +10507,369 @@ mod tests {
         assert!(texts.iter().any(|text| text == "RUB / sheet"), "{texts:?}");
         assert!(texts.iter().any(|text| text == "1234.5"), "the one price scrub: {texts:?}");
         assert!(
-            texts.iter().any(|text| text.contains("erp") && text.contains("24") && text.contains("2026-11-20")),
-            "the supplier summary names the stock and date: {texts:?}"
+            texts.iter().any(|text| text.contains("erp") && text.contains("24")),
+            "the on-hand row names the stock count: {texts:?}"
         );
+        assert!(texts.iter().any(|text| text == "erp · 9990.50 RUB"), "the quote row shows its amount: {texts:?}");
+        assert!(texts.iter().any(|text| text == "2026-11-20 · 0 days old"), "the row shows date and age: {texts:?}");
+        assert!(!texts.iter().any(|text| text.contains("999050")), "no raw minor units: {texts:?}");
+        assert!(texts.iter().any(|text| text == "Add quote"), "the add-quote button is drawn");
+        assert!(texts.iter().any(|text| text == "Add stock"), "the add-stock button is drawn");
+    }
+    /// Adds a second supplier system to a test package, so two sources can quote one record.
+    fn add_dealer_system(root: &Path) {
+        let path = root.join("packages").join("starter").join("registry.json");
+        let mut registry: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).expect("the registry")).expect("registry json");
+        if let Some(systems) = registry["systems"].as_array_mut() {
+            systems.push(json!({ "id": "dealer", "label": "Dealer" }));
+        }
+        std::fs::write(&path, registry.to_string()).expect("the registry with the dealer");
+    }
+
+    #[test]
+    fn a_supplier_quote_is_added_edited_and_removed_and_its_last_row_removes_the_file() {
+        let root = priced_record_folder("catalogue-o51-quote", "RUB", 100, 123_450, 999_050);
+        add_dealer_system(&root);
+        let package = root.join("packages").join("starter");
+        let mut editor = CatalogueEditor::open(&root);
+        assert!(editor.catalogue().is_some(), "{:?}", editor.refusal());
+        editor.set_price_aging(Some(catalog::Date::new(2026, 11, 20).expect("a date")), Some(365));
+        let id = ItemId::new(1, 1).expect("an id");
+        editor.select(id);
+        let context = egui::Context::default();
+        crate::set_language(&context, Lang::En);
+        context.all_styles_mut(|style| style.animation_time = 0.0);
+        let size = egui::vec2(1200.0, 1200.0);
+        let drawn = frame_size(&context, &mut editor, Vec::new(), size);
+        click(&context, &mut editor, &drawn, "Add quote");
+        let mut form = editor.overlay_edit.take().expect("the add-quote form opens");
+        assert_eq!(form.kind, OverlayEditKind::Quote);
+        // A duplicate (item, source) is refused with the existing overlay named and keeps the input.
+        let before = FolderSource::at(&root).revision().expect("a stamp");
+        let mut duplicate = form.clone();
+        duplicate.source = "erp".to_owned();
+        let refusal = editor.write_overlay_edit(duplicate, Lang::En).expect_err("erp already quotes this item");
+        assert!(refusal.contains("erp-prices"), "{refusal}");
+        assert_eq!(FolderSource::at(&root).revision().expect("a stamp"), before, "nothing was written");
+        assert!(editor.overlay_edit.is_some(), "the form and its input stay open");
+
+        form.source = "dealer".to_owned();
+        form.amount = 3500.0;
+        form.currency = "RUB".to_owned();
+        form.date = "2026-11-21".to_owned();
+        editor.overlay_edit = None;
+        let sentence = editor.write_overlay_edit(form, Lang::En).expect("the dealer quote writes");
+        assert_eq!(sentence, Message::CatalogueQuoteSaved.text(Lang::En));
+        assert!(package.join("overlays").join("prices-dealer.json").is_file(), "one overlay per source");
+        {
+            let catalogue = editor.catalogue().expect("read back");
+            let quote =
+                catalogue.quotes(id).find(|quote| quote.source().as_str() == "dealer").expect("the dealer quote");
+            assert_eq!(quote.amount().minor(), 350_000);
+            assert_eq!(quote.date().iso(), "2026-11-21");
+            assert_eq!(quote.currency().code(), "RUB");
+        }
+
+        // Edit an existing row: the shared header keeps its date and currency.
+        let catalogue = editor.catalogue().expect("read").clone();
+        let item = catalogue.item(id).expect("the record");
+        let quote = catalogue.quotes(id).find(|quote| quote.source().as_str() == "erp").expect("the erp quote");
+        let mut edit = quote_edit_form(&catalogue, item, Some(quote), editor.price_aging);
+        edit.amount = 10_000.0;
+        editor.write_overlay_edit(edit, Lang::En).expect("the erp quote edits");
+        let catalogue = editor.catalogue().expect("read back").clone();
+        let quote = catalogue.quotes(id).find(|quote| quote.source().as_str() == "erp").expect("the edited quote");
+        assert_eq!(quote.amount().minor(), 1_000_000);
+        assert_eq!(quote.date().iso(), "2026-11-20", "an amount edit keeps the list date");
+
+        // Removing the last row of erp-prices removes its file.
+        let erp_file = package.join("overlays").join("erp-prices.json");
+        assert!(erp_file.is_file());
+        let removal = OverlayRemoval {
+            kind: OverlayEditKind::Quote,
+            item: id,
+            overlay: "erp-prices".to_owned(),
+            source: "erp".to_owned(),
+        };
+        editor.confirm_overlay_removal(removal, Lang::En).expect("the quote is removed");
+        assert!(!erp_file.exists(), "the last row removes the overlay file");
         assert!(
-            !texts.iter().any(|text| text.contains("9990.50") || text.contains("999050")),
-            "the quote amount is not repeated as a second price editor: {texts:?}"
+            editor.catalogue().expect("read back").quotes(id).all(|quote| quote.source().as_str() != "erp"),
+            "the removed quote is gone"
         );
     }
+
+    #[test]
+    fn an_on_hand_count_is_added_edited_and_removed_and_its_last_row_removes_the_file() {
+        let root = priced_record_folder("catalogue-o51-stock", "RUB", 100, 123_450, 999_050);
+        let package = root.join("packages").join("starter");
+        let mut editor = CatalogueEditor::open(&root);
+        editor.set_price_aging(Some(catalog::Date::new(2026, 11, 20).expect("a date")), Some(365));
+        let id = ItemId::new(1, 1).expect("an id");
+        editor.select(id);
+        let catalogue = editor.catalogue().expect("read").clone();
+        let item = catalogue.item(id).expect("the record");
+        let mut form = stock_edit_form(&catalogue, item, None, editor.price_aging);
+        form.count = 24.0;
+        form.date = "2026-11-20".to_owned();
+        let sentence = editor.write_overlay_edit(form, Lang::En).expect("the stock count writes");
+        assert_eq!(sentence, Message::CatalogueStockSaved.text(Lang::En));
+        let file = package.join("overlays").join("stock-erp.json");
+        assert!(file.is_file(), "manual stock lives in one overlay for the source");
+        assert_eq!(editor.catalogue().expect("read").stocks(id).next().map(|stock| stock.count()), Some(24));
+
+        let catalogue = editor.catalogue().expect("read").clone();
+        let item = catalogue.item(id).expect("the record");
+        let stock = catalogue.stocks(id).next().expect("the stock row");
+        let mut edit = stock_edit_form(&catalogue, item, Some(stock), editor.price_aging);
+        edit.count = 30.0;
+        editor.write_overlay_edit(edit, Lang::En).expect("the stock count edits");
+        assert_eq!(editor.catalogue().expect("read").stocks(id).next().map(|stock| stock.count()), Some(30));
+
+        let removal = OverlayRemoval {
+            kind: OverlayEditKind::Stock,
+            item: id,
+            overlay: "stock-erp".to_owned(),
+            source: "erp".to_owned(),
+        };
+        editor.confirm_overlay_removal(removal, Lang::En).expect("the stock row is removed");
+        assert!(!file.exists(), "the last stock row removes its overlay file");
+        assert!(editor.catalogue().expect("read").stocks(id).next().is_none());
+    }
+
+    #[test]
+    fn overlay_validation_keeps_the_input_and_writes_nothing() {
+        let root = priced_record_folder("catalogue-o51-invalid", "RUB", 100, 123_450, 999_050);
+        add_dealer_system(&root);
+        let package = root.join("packages").join("starter");
+        let mut editor = CatalogueEditor::open(&root);
+        let id = ItemId::new(1, 1).expect("an id");
+        editor.select(id);
+        let catalogue = editor.catalogue().expect("read").clone();
+        let item = catalogue.item(id).expect("the record");
+        let revision = FolderSource::at(&root).revision().expect("a stamp");
+        let mut form = quote_edit_form(&catalogue, item, None, editor.price_aging);
+        form.source = "dealer".to_owned();
+        form.amount = 12.0;
+        form.currency = "RUB".to_owned();
+        form.date = "2026-13-40".to_owned();
+        let refusal = editor.write_overlay_edit(form, Lang::En).expect_err("a bad date is refused");
+        assert_eq!(refusal, Message::CatalogueOverlayDateInvalid.with(Lang::En, ["2026-13-40"]));
+        assert!(editor.overlay_edit.as_ref().is_some_and(|form| form.errors.contains_key(&OverlayField::Date)));
+        assert_eq!(FolderSource::at(&root).revision().expect("a stamp"), revision, "nothing was written");
+        assert!(!package.join("overlays").join("prices-dealer.json").exists());
+
+        editor.set_price_aging(Some(catalog::Date::new(2026, 11, 20).expect("a date")), Some(365));
+        let catalogue = editor.catalogue().expect("read").clone();
+        let item = catalogue.item(id).expect("the record");
+        let mut form = stock_edit_form(&catalogue, item, None, editor.price_aging);
+        form.count = 1.5;
+        let refusal = editor.write_overlay_edit(form, Lang::En).expect_err("a fractional count is refused");
+        assert_eq!(refusal, Message::CatalogueOverlayCountInvalid.text(Lang::En));
+        assert!(editor.overlay_edit.as_ref().is_some_and(|form| form.errors.contains_key(&OverlayField::Count)));
+    }
+
+    #[test]
+    fn preferred_source_sorts_marks_and_requests_settings_persistence() {
+        let root = priced_record_folder("catalogue-o51-preferred", "RUB", 100, 123_450, 999_050);
+        add_dealer_system(&root);
+        let package = root.join("packages").join("starter");
+        std::fs::write(
+            package.join("overlays").join("dealer-prices.json"),
+            json!({
+                "version": 1, "kind": "price", "source": "dealer", "currency": "RUB",
+                "date": { "year": 2026, "month": 11, "day": 20 },
+                "rows": [{ "id": "1-1", "price_minor": 350_000 }]
+            })
+            .to_string(),
+        )
+        .expect("the dealer quote");
+        let mut editor = CatalogueEditor::open(&root);
+        editor.set_price_aging(Some(catalog::Date::new(2026, 11, 20).expect("a date")), Some(365));
+        let id = ItemId::new(1, 1).expect("an id");
+        editor.select(id);
+        let context = egui::Context::default();
+        crate::set_language(&context, Lang::En);
+        context.all_styles_mut(|style| style.animation_time = 0.0);
+        let size = egui::vec2(1200.0, 1200.0);
+        editor.set_preferred_source(Some("dealer".to_owned()));
+        let drawn = frame_size(&context, &mut editor, Vec::new(), size);
+        let dealer_y = drawn
+            .iter()
+            .find(|(text, _)| text == "Preferred · dealer · 3500.00 RUB")
+            .map(|(_, rect)| rect.min.y)
+            .expect("the preferred dealer row is marked");
+        let erp_y = drawn
+            .iter()
+            .find(|(text, _)| text == "erp · 9990.50 RUB")
+            .map(|(_, rect)| rect.min.y)
+            .expect("the erp row is drawn");
+        assert!(dealer_y < erp_y, "the preferred source sorts first");
+
+        editor.set_preferred_source(Some("missing".to_owned()));
+        let drawn = frame_size(&context, &mut editor, Vec::new(), size);
+        let texts = words(&drawn);
+        assert!(
+            texts.iter().any(|text| text == "missing (not in this catalogue)"),
+            "a stored id absent from the package is named: {texts:?}"
+        );
+        assert!(
+            drawn
+                .iter()
+                .find(|(text, _)| text == "dealer · 3500.00 RUB")
+                .map(|(_, rect)| rect.min.y)
+                .expect("dealer row")
+                < drawn
+                    .iter()
+                    .find(|(text, _)| text == "erp · 9990.50 RUB")
+                    .map(|(_, rect)| rect.min.y)
+                    .expect("erp row"),
+            "a missing preference falls back to name order (dealer before erp)"
+        );
+
+        // Choosing a source in the window records one request for the shell to persist.
+        editor.set_preferred_source(None);
+        let drawn = frame_size(&context, &mut editor, Vec::new(), size);
+        click(&context, &mut editor, &drawn, "No preference");
+        let opened = frame_size(&context, &mut editor, Vec::new(), size);
+        click(&context, &mut editor, &opened, "Dealer");
+        assert_eq!(editor.preferred_source(), Some("dealer"));
+        assert_eq!(editor.take_preferred_source_request(), Some(Some("dealer".to_owned())));
+    }
+
+    #[test]
+    fn freshness_and_currency_are_localized_and_use_the_minor_scale() {
+        let root = priced_record_folder("catalogue-o51-freshness", "JPY", 1, 1234, 5000);
+        let mut editor = CatalogueEditor::open(&root);
+        let today = catalog::Date::new(2027, 11, 21).expect("a later date");
+        let quote_date = catalog::Date::new(2026, 11, 20).expect("a quote date");
+        let days = u64::try_from(today.days_since_epoch() - quote_date.days_since_epoch()).expect("days");
+        editor.set_price_aging(Some(today), Some(365));
+        editor.select(ItemId::new(1, 1).expect("an id"));
+        let context = egui::Context::default();
+        crate::set_language(&context, Lang::En);
+        context.all_styles_mut(|style| style.animation_time = 0.0);
+        let size = egui::vec2(1200.0, 1200.0);
+        let drawn = frame_size(&context, &mut editor, Vec::new(), size);
+        let english = words(&drawn);
+        assert!(english.iter().any(|text| text == "erp · 5000 JPY"), "JPY scale 1 is whole: {english:?}");
+        assert!(!english.iter().any(|text| text.contains("5000.00")), "no forced two decimals: {english:?}");
+        let expired = format!("2026-11-20 · {}", Message::PriceExpired.with(Lang::En, [days, 365]));
+        assert!(english.contains(&expired), "English expired age: {english:?}");
+
+        crate::set_language(&context, Lang::Ru);
+        let drawn = frame_size(&context, &mut editor, Vec::new(), size);
+        let russian = words(&drawn);
+        let expired_ru = format!("2026-11-20 · {}", Message::PriceExpired.with(Lang::Ru, [days, 365]));
+        assert!(russian.contains(&expired_ru), "Russian expired age: {russian:?}");
+        assert!(russian.iter().any(|text| text == "Цены поставщиков"), "{russian:?}");
+    }
+
+    #[test]
+    fn editing_the_shared_overlay_header_updates_every_row_of_the_source() {
+        let root = priced_record_folder("catalogue-o51-header", "RUB", 100, 123_450, 999_050);
+        add_dealer_system(&root);
+        let package = root.join("packages").join("starter");
+        std::fs::write(
+            package.join("items").join("sheet-material-2.json"),
+            json!({
+                "id": "1-2", "kind": "sheet-material", "name": "Birch board", "slug": "birch-board",
+                "props": {
+                    "thickness": { "type": "length", "value": 18000 },
+                    "price": serde_json::to_value(PropertyValue::Money(Price::typed(
+                        Money::from_minor(50_000),
+                        Currency::new("RUB", 100).expect("a currency"),
+                    )))
+                    .expect("a price value")
+                }
+            })
+            .to_string(),
+        )
+        .expect("the second record");
+        let mut editor = CatalogueEditor::open(&root);
+        editor.set_price_aging(Some(catalog::Date::new(2026, 11, 22).expect("a date")), Some(365));
+        let first = ItemId::new(1, 1).expect("an id");
+        let second = ItemId::new(1, 2).expect("an id");
+        let catalogue = editor.catalogue().expect("read").clone();
+        let item = catalogue.item(first).expect("the first record");
+        let mut form = quote_edit_form(&catalogue, item, None, editor.price_aging);
+        form.source = "dealer".to_owned();
+        form.amount = 3500.0;
+        form.currency = "RUB".to_owned();
+        form.date = "2026-11-21".to_owned();
+        editor.select(first);
+        editor.write_overlay_edit(form, Lang::En).expect("the first dealer quote writes");
+
+        let catalogue = editor.catalogue().expect("read").clone();
+        let item = catalogue.item(second).expect("the second record");
+        let mut form = quote_edit_form(&catalogue, item, None, editor.price_aging);
+        form.source = "dealer".to_owned();
+        form.amount = 4000.0;
+        form.currency = "RUB".to_owned();
+        form.date = "2026-11-22".to_owned();
+        editor.select(second);
+        editor.write_overlay_edit(form, Lang::En).expect("the second dealer quote joins the same list");
+        let catalogue = editor.catalogue().expect("read").clone();
+        assert_eq!(
+            catalogue.quotes(first).find(|q| q.source().as_str() == "dealer").map(|q| q.date().iso()),
+            Some("2026-11-22".to_owned())
+        );
+        assert_eq!(
+            catalogue.quotes(second).find(|q| q.source().as_str() == "dealer").map(|q| q.date().iso()),
+            Some("2026-11-22".to_owned())
+        );
+        let rows = catalog::FolderSource::at(&root)
+            .snapshot()
+            .expect("read back")
+            .overlays()
+            .iter()
+            .find(|overlay| overlay.name() == "prices-dealer")
+            .cloned()
+            .expect("one prices-dealer overlay");
+        assert_eq!(rows.name(), "prices-dealer");
+    }
+
+    #[test]
+    fn read_only_and_no_system_packages_disable_overlay_controls_with_a_reason() {
+        let root = priced_record_folder("catalogue-o51-readonly", "RUB", 100, 123_450, 999_050);
+        let dir = root.join("directory.json");
+        std::fs::write(&dir, json!({ "version": 1, "packages": ["starter"], "read_only": ["starter"] }).to_string())
+            .expect("the read-only list");
+        let mut editor = CatalogueEditor::open(&root);
+        let id = ItemId::new(1, 1).expect("an id");
+        editor.select(id);
+        let context = egui::Context::default();
+        crate::set_language(&context, Lang::En);
+        context.all_styles_mut(|style| style.animation_time = 0.0);
+        let drawn = frame_size(&context, &mut editor, Vec::new(), egui::vec2(1200.0, 1200.0));
+        let texts = words(&drawn);
+        assert!(texts.iter().any(|text| text == "Add quote"), "the disabled control stays in place: {texts:?}");
+        assert!(texts.iter().any(|text| text.contains("read-only")), "the reason is visible: {texts:?}");
+        click(&context, &mut editor, &drawn, "Add quote");
+        assert!(editor.overlay_edit.is_none(), "a disabled add button opens nothing");
+
+        let no_system = priced_record_folder("catalogue-o51-no-systems", "RUB", 100, 123_450, 999_050);
+        let package = no_system.join("packages").join("starter");
+        std::fs::remove_dir_all(package.join("overlays")).expect("drop the overlay");
+        let path = package.join("registry.json");
+        let mut registry: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).expect("registry")).expect("registry json");
+        registry["systems"] = json!([]);
+        std::fs::write(&path, registry.to_string()).expect("the package without systems");
+        let mut editor = CatalogueEditor::open(&no_system);
+        assert!(editor.catalogue().is_some(), "{:?}", editor.refusal());
+        editor.select(id);
+        let drawn = frame_size(&context, &mut editor, Vec::new(), egui::vec2(1200.0, 1200.0));
+        let texts = words(&drawn);
+        assert!(
+            texts.iter().any(|text| text == "This package declares no supplier systems"),
+            "the no-system reason is shown: {texts:?}"
+        );
+        click(&context, &mut editor, &drawn, "Add quote");
+        assert!(editor.overlay_edit.is_none(), "Add quote is disabled without declared systems");
+    }
+
     #[test]
     fn the_registry_tabs_speak_human_labels_and_localized_type_names() {
         let root = folder("catalogue-o50-labels");
