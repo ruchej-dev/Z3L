@@ -351,6 +351,33 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    undo) and U235/U237 remain intact; tests and both-theme ui-shots cover selected/unselected
    cases, and cargo xtask ci is green.
   `files: app/src/document.rs,app/src/focus_gizmo.rs,app/src/scene_gizmo.rs,app/src/frame_tests.rs,app/src/ui_shots.rs`
+- `[ ]` **U243** Move chat Findings out of the permanent footer into a hidden-by-default header button with severity count, bounded scrollable panel, close/Escape and empty state
+  Why: Owner complaint: in the agent window (app/src/chat.rs) the large Findings/«Замечания»
+   block in the panel footer/body takes a lot of space and cannot be cleared or hidden. The
+   owner wants remarks moved out of the permanent chat body/footer into a separate header
+   control (beside Info/Retry/Clear) with a severity count and a bounded scrollable
+   list/popover/panel, hidden by default even when findings exist, closable with a
+   button/Escape, with an empty state, derived from session.inspect and never deleting data or
+   changing the document. See .pi/skills/ui-design/SKILL.md and
+   references/controls.md/layout.md.
+  Shape: Implement the chat Findings UX: remove the permanent Findings/Замечания block from the
+   chat body/footer and add a chat-header button beside Info/Retry/Clear with an icon or label
+   and a severity count/badge (for example "Замечания 3"); clicking toggles a height-bounded,
+   internally scrollable list/popover/panel that does not stretch the chat or cover the input
+   field, with a close button and Escape; the list starts hidden even when findings exist; show
+   a localized empty state ("Замечаний нет"/"No remarks") when opened with none; findings
+   remain derived from session.inspect() and never mutate the document or delete data,
+   hiding/opening is view state only; keep findings readable with no model/agent; add EN/RU
+   Message ids, an icon if needed per assets rules, RawInput/egui tests for hidden
+   default/toggle/count/Escape/empty/30+ rows and both-theme ui-shots verifying the chat and
+   input stay readable with 30+ findings; audit and full ci.
+  Done: The Findings/remarks block no longer occupies the permanent chat body/footer; a header
+   button beside Info/Retry/Clear shows a severity count and toggles a bounded scrollable list
+   with close button/Escape, closed by default, with an empty state; findings stay derived from
+   session.inspect with view-state-only open/closed and work without a model/agent; EN/RU
+   messages, icon (if added), RawInput/egui tests and both-theme ui-shots with 30+ findings
+   pass and the chat/input remain readable; cargo xtask ci is green.
+  `files: app/src/chat.rs,crates/text/src/messages.rs,app/src/main.rs,crates/ui/src/icons.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
 
 ## Bugs
 
