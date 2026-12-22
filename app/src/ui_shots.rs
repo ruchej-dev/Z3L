@@ -494,6 +494,7 @@ fn the_render_empty_rendering_and_live_pane_states_are_painted_offscreen() {
             }
         };
         let ctx = egui::Context::default();
+        ctx.enable_accesskit();
         ctx.all_styles_mut(|style| style.animation_time = 0.0);
         let directory = testkit::ui_shots_dir().expect("the shots directory is created");
         let workspace = testkit::scratch_dir("ui-shots").join(format!("render-states{suffix}.json"));
@@ -568,6 +569,67 @@ fn the_render_empty_rendering_and_live_pane_states_are_painted_offscreen() {
             "the pane render finished"
         );
         write(&mut app, &format!("render-pane{suffix}.png"), &directory);
+        // 4. The compact view switcher returns the render pane to the scene, then a render pane
+        // changes the workspace layout from its own layout menu (U233).
+        let find_text = |app: &mut App, needle: &str, left: bool, bottom: bool| -> egui::Pos2 {
+            let output = app_frame(app, &ctx, &render_state, screen, Vec::new());
+            let rects = crate::test_support::drawn_text_rects(&output.shapes);
+            rects
+                .into_iter()
+                .find(|(rect, text)| {
+                    text == needle
+                        && (!left || rect.center().x < screen.center().x)
+                        && (!bottom || rect.center().y > screen.center().y)
+                })
+                .map(|(rect, _)| rect.center())
+                .unwrap_or_else(|| panic!("the frame drew no `{needle}` on the requested side"))
+        };
+        let find_control = |app: &mut App, label: &str| -> egui::Pos2 {
+            let output = app_frame(app, &ctx, &render_state, screen, Vec::new());
+            let update = output.platform_output.accesskit_update.as_ref().expect("the frame reported its tree");
+            update
+                .nodes
+                .iter()
+                .find_map(|(_, node)| {
+                    if node.role() != egui::accesskit::Role::Button || node.label() != Some(label) {
+                        return None;
+                    }
+                    let bounds = node.bounds()?;
+                    let at = egui::pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32);
+                    (at.x < screen.center().x && at.y > screen.center().y).then_some(at)
+                })
+                .unwrap_or_else(|| panic!("the frame drew no `{label}` control"))
+        };
+        let click = |app: &mut App, at: egui::Pos2| {
+            for events in [vec![egui::Event::PointerMoved(at)], vec![pointer(at, true)], vec![pointer(at, false)]] {
+                let output = app_frame(app, &ctx, &render_state, screen, events);
+                output.drop_without_applying_deltas();
+            }
+        };
+        let scene = find_text(&mut app, text::Message::ViewContentScene.text(text::Lang::En), true, true);
+        click(&mut app, scene);
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+        assert_eq!(
+            app.tabs.active().layout.active_content(),
+            crate::view_layout::LeafContent::Scene,
+            "the render pane switcher returns to the scene view"
+        );
+        write(&mut app, &format!("render-pane-scene-return{suffix}.png"), &directory);
+        app.tabs.active_mut().set_active_content(crate::view_layout::LeafContent::Render);
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+        let layout = find_control(&mut app, text::Message::Layout.text(text::Lang::En));
+        click(&mut app, layout);
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+        write(&mut app, &format!("render-pane-layout-menu{suffix}.png"), &directory);
+        let quad = find_text(&mut app, text::Message::LayoutFourViews.text(text::Lang::En), false, false);
+        click(&mut app, quad);
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+        assert_eq!(
+            app.tabs.active().layout.kind(),
+            crate::view_layout::LayoutKind::Quad,
+            "the render pane layout menu changes the workspace layout"
+        );
+        write(&mut app, &format!("render-pane-layout-changed{suffix}.png"), &directory);
         app.tabs.active_mut().render_slot_mut(slot).release(&render_state);
         app.tabs.active_mut().release_target();
     }

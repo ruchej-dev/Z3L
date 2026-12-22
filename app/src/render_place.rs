@@ -299,6 +299,8 @@ pub(crate) struct RenderPlace {
     /// Whether a full run has ever been started here, so a live pane starts its first picture once
     /// when the leaf becomes a render pane (U219).
     started: bool,
+    /// Whether this live pane's compact view switcher has its layout menu open (U233).
+    view_menu_open: bool,
 }
 
 impl Drop for RenderPlace {
@@ -340,7 +342,13 @@ impl RenderPlace {
             pending_plan: None,
             light_bases: Vec::new(),
             started: false,
+            view_menu_open: false,
         }
+    }
+
+    /// Whether this pane's compact view switcher has its layout menu open (U233).
+    pub(crate) fn view_menu_open(&mut self) -> &mut bool {
+        &mut self.view_menu_open
     }
 
     /// Stores the node ids aligned with the frame's lighting before a mixed run (Y27).
