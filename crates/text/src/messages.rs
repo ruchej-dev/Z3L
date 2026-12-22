@@ -3066,6 +3066,9 @@ messages! {
     ],
     AssistantInfoNoUsage = ["Usage: not reported by this backend", "Расход токенов: этот backend его не сообщает"],
     AssistantInfoSession = ["Session id: {}", "Идентификатор сеанса: {}"],
+    AssistantReasoning = ["Thinking", "Размышления"],
+    AssistantReasoningHint = ["Show or hide the model's reasoning", "Показать или скрыть рассуждения модели"],
+    AssistantReasoningNone = ["Reasoning: not reported by this backend", "Рассуждения: этот backend их не сообщает"],
     AssistantAttachmentLimit = [
         "A message may carry at most {} images",
         "К сообщению можно прикрепить не больше {} изображений"

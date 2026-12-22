@@ -714,6 +714,7 @@ fn read_stream(
     let mut reader = std::io::BufReader::new(response.body_mut().as_reader());
     let mut line = String::new();
     let mut said = String::new();
+    let mut thinking = String::new();
     let mut calls: Vec<StreamedCall> = Vec::new();
     let mut usage: Option<Usage> = None;
     loop {
@@ -742,17 +743,24 @@ fn read_stream(
         let choice = value.get("choices").and_then(Value::as_array).and_then(|choices| choices.first());
         let Some(delta) = choice.and_then(|choice| choice.get("delta")) else { continue };
         let text = delta_text(delta.get("content"));
+        let reasoning = reasoning_of(delta);
         if !text.is_empty() {
             said.push_str(&text);
+        }
+        if !reasoning.is_empty() {
+            thinking.push_str(&reasoning);
+        }
+        if !text.is_empty() || !reasoning.is_empty() {
             // A send fails only when the turn dropped the request, which is the person's stop: the
             // socket is let go of instead of reading an answer nobody will draw.
-            if sender.send(Ok(Reply::saying_so_far(said.clone()))).is_err() {
-                return Ok(Reply::saying(&said));
+            let piece = Reply { text: said.clone(), reasoning: thinking.clone(), more: true, ..Reply::default() };
+            if sender.send(Ok(piece)).is_err() {
+                return Ok(Reply { text: said, reasoning: thinking, ..Reply::default() });
             }
         }
         collect_calls(delta.get("tool_calls"), &mut calls);
     }
-    let mut reply = Reply { text: said, usage, ..Reply::default() };
+    let mut reply = Reply { text: said, reasoning: thinking, usage, ..Reply::default() };
     for call in &calls {
         read_call(&call.as_wire(), &mut reply)?;
     }
@@ -822,6 +830,28 @@ fn delta_text(content: Option<&Value>) -> String {
     }
 }
 
+/// The reasoning text one message or streamed delta carries, if any (J40).
+///
+/// OpenAI-compatible providers spell it differently: `reasoning_content` or `reasoning`, either a
+/// string or a list of text parts. A message without any of those fields reports nothing.
+fn reasoning_of(message: &Value) -> String {
+    for key in ["reasoning_content", "reasoning", "thinking"] {
+        let Some(value) = message.get(key) else { continue };
+        match value {
+            Value::String(text) => return text.clone(),
+            Value::Array(parts) => {
+                return parts
+                    .iter()
+                    .filter_map(|part| part.get("text").and_then(Value::as_str))
+                    .collect::<Vec<&str>>()
+                    .join("");
+            }
+            _ => {}
+        }
+    }
+    String::new()
+}
+
 /// How much of a provider's refusal is read before the sentence is built.
 const MAX_ERROR_BYTES: u64 = 4096;
 
@@ -878,6 +908,7 @@ fn reply_from(value: &Value) -> Result<Reply, BackendError> {
         .ok_or_else(|| BackendError::new("the endpoint answered no choice: the reply has no message to read"))?;
     let mut reply = Reply {
         text: words(message.get("content")),
+        reasoning: reasoning_of(message),
         usage: value.get("usage").and_then(Usage::from_wire),
         ..Reply::default()
     };
@@ -1193,6 +1224,47 @@ mod tests {
 
         let absent = reply_from(&json!({ "choices": [{ "message": { "content": "no usage" } }] })).expect("reply");
         assert_eq!(absent.usage, None, "a backend that reports nothing leaves usage absent");
+    }
+
+    #[test]
+    fn reasoning_is_read_from_non_streaming_and_streamed_replies_without_mixing_the_answer() {
+        let whole = reply_from(&json!({
+            "choices": [{ "message": { "content": "The answer", "reasoning_content": "First thought" } }]
+        }))
+        .expect("a reply with reasoning");
+        assert_eq!(whole.text, "The answer");
+        assert_eq!(whole.reasoning, "First thought");
+        let plain =
+            reply_from(&json!({ "choices": [{ "message": { "content": "Just the answer" } }] })).expect("plain");
+        assert_eq!(plain.reasoning, "", "a model without reasoning reports none");
+
+        let (url, _requests) = testkit::stub_events(vec![
+            json!({ "choices": [{ "delta": { "reasoning_content": "Check " } }] }).to_string(),
+            json!({ "choices": [{ "delta": { "reasoning_content": "the shelf." } }] }).to_string(),
+            json!({ "choices": [{ "delta": { "content": "It fits." } }] }).to_string(),
+        ]);
+        let mut backend = OpenAi::new(Endpoint::new(url, "stub-model"), Some(keyed("openai-reasoning")));
+        let mut transcript = Conversation::new();
+        transcript.push(Speaker::Person, "does it fit?");
+        backend.ask(&transcript);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut pieces = Vec::new();
+        while Instant::now() < deadline {
+            if let Some(answer) = backend.take() {
+                let reply = answer.expect("a streamed reply");
+                let done = !reply.more;
+                pieces.push(reply);
+                if done {
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(pieces.iter().any(|piece| piece.reasoning == "Check "), "reasoning streams live");
+        assert!(pieces.iter().any(|piece| piece.reasoning == "Check the shelf."));
+        let last = pieces.last().expect("the answer");
+        assert_eq!(last.reasoning, "Check the shelf.");
+        assert_eq!(last.text, "It fits.", "the answer stays separate from reasoning");
     }
 
     #[test]

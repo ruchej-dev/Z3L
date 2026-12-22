@@ -163,6 +163,8 @@ pub(crate) struct Chat {
     /// The settings folder last handed to [`Self::apply_model`], so a new session can rebuild the
     /// endpoint backend with the new id without touching the workspace settings.
     key_folder: Option<std::path::PathBuf>,
+    /// Which reasoning blocks the person has expanded, keyed by the reasoning line's index (J40).
+    reasoning_open: std::collections::HashSet<usize>,
 }
 
 impl Default for Chat {
@@ -204,6 +206,7 @@ impl Chat {
             last_turn_calls: 0,
             last_elapsed: None,
             key_folder: None,
+            reasoning_open: std::collections::HashSet::new(),
         }
     }
 
@@ -401,6 +404,7 @@ impl Chat {
         self.turns = 0;
         self.last_turn_calls = 0;
         self.last_elapsed = None;
+        self.reasoning_open.clear();
         self.session = new_session_id();
         if let Some(endpoint) = self.model.clone() {
             self.backend =
@@ -466,6 +470,9 @@ impl Chat {
         }
         if let Some(last) = self.last_turn_usage {
             lines.push(Message::AssistantInfoLastUsage.with(lang, usage_numbers(last)));
+        }
+        if !self.conversation.lines().iter().any(|line| line.speaker == Speaker::Reasoning) {
+            lines.push(Message::AssistantReasoningNone.text(lang).to_owned());
         }
         lines.push(Message::AssistantInfoSession.with(lang, [self.session.clone()]));
         lines
@@ -872,13 +879,15 @@ impl Chat {
         }
     }
 
-    /// The conversation: who spoke, in the ink the speaker deserves.
-    fn transcript(&self, ui: &mut Ui, lang: Lang) {
+    /// The conversation: who spoke, in the ink the speaker deserves, with each assistant turn's
+    /// reasoning in a separate collapsible block (J40).
+    fn transcript(&mut self, ui: &mut Ui, lang: Lang) {
         if self.conversation.is_empty() {
             ui.label(RichText::new(Message::AssistantPlaceholder.text(lang)).color(theme::text_dim(ui)));
             return;
         }
-        for line in self.conversation.lines() {
+        let mut toggle = None;
+        for (index, line) in self.conversation.lines().iter().enumerate() {
             match line.speaker {
                 Speaker::Person => {
                     let words = format!("{}: {}", Message::AssistantYou.text(lang), line.text);
@@ -886,6 +895,22 @@ impl Chat {
                 }
                 Speaker::Agent => {
                     ui.label(line.text.as_str());
+                }
+                Speaker::Reasoning => {
+                    let open = self.reasoning_open.contains(&index);
+                    let word = format!("{} {}", if open { "▾" } else { "▸" }, Message::AssistantReasoning.text(lang));
+                    if ui
+                        .add(egui::Button::new(RichText::new(word).italics()).frame(false))
+                        .on_hover_text(Message::AssistantReasoningHint.text(lang))
+                        .clicked()
+                    {
+                        toggle = Some(index);
+                    }
+                    if open {
+                        ui.indent(("reasoning", index), |ui| {
+                            ui.label(RichText::new(line.text.as_str()).italics().color(theme::text_dim(ui)));
+                        });
+                    }
                 }
                 Speaker::Tool => {
                     // Work, not speech: the marker says the agent did something, and the dim ink
@@ -897,6 +922,11 @@ impl Chat {
                 }
             }
             ui.add_space(theme::STEP);
+        }
+        if let Some(index) = toggle
+            && !self.reasoning_open.remove(&index)
+        {
+            self.reasoning_open.insert(index);
         }
     }
 
@@ -910,6 +940,7 @@ impl Chat {
                 Speaker::Agent => Message::AssistantAgent,
                 Speaker::Tool => Message::AssistantTool,
                 Speaker::Note => Message::AssistantNote,
+                Speaker::Reasoning => Message::AssistantReasoning,
             };
             text.push_str(who.text(lang));
             text.push_str(": ");
@@ -1149,8 +1180,10 @@ mod tests {
         let en = empty.info_lines(Lang::En).join("\n");
         assert!(en.contains("No model connected"), "{en}");
         assert!(en.contains("Usage: not reported by this backend"), "{en}");
+        assert!(en.contains("Reasoning: not reported by this backend"), "{en}");
         let ru = empty.info_lines(Lang::Ru).join("\n");
         assert!(ru.contains("Модель не подключена"), "{ru}");
         assert!(ru.contains("не сообщает"), "{ru}");
+        assert!(ru.contains("Рассуждения: этот backend их не сообщает"), "{ru}");
     }
 }

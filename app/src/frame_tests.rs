@@ -9554,6 +9554,38 @@ fn chat_image_file(name: &str, width: u32, height: u32) -> std::path::PathBuf {
 }
 
 #[test]
+fn assistant_reasoning_is_a_collapsible_block_separate_from_the_answer() {
+    // J40: reasoning streams into its own block, collapsed by default, toggled per turn; the answer
+    // stays separate and the document is untouched.
+    let (mut harness, panel) = chat_fixture("frame-chat-reasoning");
+    harness.app.assistant_open = true;
+    let before = harness.revision();
+    harness.app.chat_mut().backend = Some(Box::new(mcp::Scripted::new(vec![mcp::Reply::with_reasoning(
+        "The shelf fits.",
+        "Measured the opening first.",
+    )])));
+    harness.app.send_chat("does the shelf fit?".to_owned(), Lang::En);
+    drive_turn(&mut harness, 24);
+    harness.settle();
+    assert!(harness.drew("The shelf fits."), "the answer is drawn: {:?}", harness.drawn);
+    assert!(harness.drew("Thinking"), "the reasoning block has its toggle: {:?}", harness.drawn);
+    assert!(!harness.drew("Measured the opening first."), "reasoning starts collapsed");
+    let toggle = harness.text_rect(&format!("▸ {}", Message::AssistantReasoning.text(Lang::En))).center();
+    harness.click(toggle, egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.drew("Measured the opening first."), "the toggle opens the reasoning block");
+    assert!(harness.drew(&format!("▾ {}", Message::AssistantReasoning.text(Lang::En))));
+    let collapse = harness.text_rect(&format!("▾ {}", Message::AssistantReasoning.text(Lang::En))).center();
+    harness.click(collapse, egui::PointerButton::Primary);
+    harness.settle();
+    assert!(!harness.drew("Measured the opening first."), "the toggle closes it again");
+    assert_eq!(harness.revision(), before, "reasoning display writes no document");
+    assert_eq!(panel_name(&harness, panel).as_deref(), Some("Side"));
+    harness.app.tabs.active_mut().session.undo().expect("the fixture creation is the only entry");
+    assert!(panel_name(&harness, panel).is_none(), "reasoning left no undo entry");
+}
+
+#[test]
 fn the_chat_header_opens_session_info_and_clears_the_chat_safely() {
     // J39: a turn with reported usage accumulates it; the info button opens the session panel and
     // the clear button starts a fresh session without touching the document or settings.
