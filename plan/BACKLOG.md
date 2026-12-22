@@ -103,22 +103,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    end numbers with no refusal counted; an unrepresentable bend is still refused naming its
    object; cargo xtask ci is green.
   `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
-- `[ ]` **J40** Show agent reasoning/thinking in the chat
-  Why: The main chat shows only the assistant's final answers and the person's messages; the
-   owner wants to be able to open and see the agent's reasoning/thinking instead of it being
-   hidden.
-  Shape: Capture reasoning/thinking output from backends where provided (OpenAI-compatible
-   streaming/non-streaming fields such as reasoning_content/reasoning and any ACP thought/plan
-   updates), keep it separate from the spoken answer and tool lines, and display it in a
-   collapsible thinking/reasoning block per assistant turn with a show/hide toggle and a clear
-   indication when the model reports none; ensure streaming updates grow the reasoning block
-   without corrupting the answer, it never enters the document or logs, and limiting/rolling
-   partial reasoning does not break turns; add tests for streaming and non-streaming reasoning,
-   multiple turns and collapse state.
-  Done: Reasoning/thinking reported by the model is shown in an expandable per-turn section,
-   streamed live and kept separate from the final answer; models without reasoning show nothing
-   confusing; tests cover openai/stream and conversation paths; cargo xtask ci is green.
-  `files: crates/mcp/src/chat.rs,crates/mcp/src/openai.rs,crates/mcp/src/acp.rs,app/src/chat.rs,crates/text/src/messages.rs`
 - `[ ]` **J41** Chat presentation: coloured dialogue blocks and multi-line input
   Why: The chat window shows only plain text lines for assistant and user answers with no
    visual distinction, and its input is a single-line field that makes typing long multi-line
@@ -154,6 +138,23 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: app/src/chat.rs,crates/mcp/src/chat.rs,crates/mcp/src/openai.rs,app/src/file_picker.rs,crates/text/src/messages.rs`
 
 ## Done
+
+- `[x]` **J40** Show agent reasoning/thinking in the chat
+  Why: The main chat shows only the assistant's final answers and the person's messages; the
+   owner wants to be able to open and see the agent's reasoning/thinking instead of it being
+   hidden.
+  Shape: Capture reasoning/thinking output from backends where provided (OpenAI-compatible
+   streaming/non-streaming fields such as reasoning_content/reasoning and any ACP thought/plan
+   updates), keep it separate from the spoken answer and tool lines, and display it in a
+   collapsible thinking/reasoning block per assistant turn with a show/hide toggle and a clear
+   indication when the model reports none; ensure streaming updates grow the reasoning block
+   without corrupting the answer, it never enters the document or logs, and limiting/rolling
+   partial reasoning does not break turns; add tests for streaming and non-streaming reasoning,
+   multiple turns and collapse state.
+  Done: Reasoning/thinking reported by the model is shown in an expandable per-turn section,
+   streamed live and kept separate from the final answer; models without reasoning show nothing
+   confusing; tests cover openai/stream and conversation paths; cargo xtask ci is green.
+  `files: crates/mcp/src/chat.rs,crates/mcp/src/openai.rs,crates/mcp/src/acp.rs,app/src/chat.rs,crates/text/src/messages.rs` — `7d944eb`
 
 - `[x]` **J39** Chat clear-session control and token/usage info panel
   Why: The assistant panel has no visible way to clear the conversation/session and no
