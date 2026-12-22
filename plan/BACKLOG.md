@@ -47,35 +47,6 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[ ]` **Y65** Adaptive GPU Batch Scheduler: bounded strips/tiles per sample with in-flight 1, adaptive batch sizing and cancellation per batch
-  Why: Expert analysis docs/research/render-performance-Y64-Y68.md (Y65 P1: Adaptive GPU Batch
-   Scheduler): one sample on a heavy scene is a single 2–4 s GPU dispatch/one queue.submit, so
-   GPU monopolizes the device and the compositor/UI starve; reducing sample count does not
-   limit per-batch latency and whole-sample duty-cycle pauses (Y63, removed by Y64) do not fix
-   the multi-second peaks. The sample must be broken into bounded GPU batches with one
-   in-flight batch and cancellation checks between batches.
-  Shape: Per docs/research/render-performance-Y64-Y68.md Y65: split one sample into bounded
-   strips/tiles with separate submits in crates/final/src/gpu/mod.rs; if a strip is still
-   heavy, split it further; do not submit all strips/tiles up front. Starting experiment
-   parameters: interactive batch 4–8 ms, balanced/background 8–16 ms, shrink threshold 20–25
-   ms, initial tile 64×64 px, in-flight batches 1, artificial pause 0 ms, cancellation check
-   after every batch. Adapt batch size from measured GPU time with min/max bounds and
-   smoothing; compare 4/8/16/32 ms variants and throughput; blocking poll is allowed only in
-   the worker (never UI); do not readback every tile; preserve global coordinates, seed,
-   accumulation, sample count and checkpoints; never publish a partially updated sample as
-   complete; check buffer alignment and uniform-update races; prefer the installed wgpu
-   per-submission completion mechanism and verify API signatures. Add tests for cancellation,
-   stale snapshots, accumulation correctness and tile seams; measure p50/p95/p99/max and
-   throughput and record in docs/performance.md and the task note. Keep Y54–Y62 fixes and Y64
-   changes intact.
-  Done: A heavy-scene sample runs as bounded adaptive batches with in-flight 1, zero artificial
-   pause, per-batch cancellation and no partial-sample publication;
-   image/seed/coordinates/accumulation/sample count/checkpoints are unchanged with no tile
-   seams; measured GPU batch p95 Balanced ≤16 ms, cancel latency ≤50 ms, throughput loss
-   without interaction ≤5–10%, viewport interaction ≥30/60 FPS and UI frame p95 ≤33 ms where
-   measurable, with p50/p95/p99/max timings in docs/performance.md and note; tests cover
-   cancel, stale snapshot, accumulation and seams; cargo xtask ci is green.
-  `files: crates/final/src/gpu/mod.rs,crates/final/src/gpu/layout.rs,crates/final/src/job.rs,crates/final/src/lib.rs,crates/final/src/device_tests.rs,app/src/render_place.rs,app/src/main.rs,app/src/frame_tests.rs,docs/performance.md,docs/research/render-performance-Y64-Y68.md`
 - `[ ]` **Y66** Persistent Render Worker: latest-wins queue, generation/revision checks, interactive/progressive/final states without restart storm
   Why: Expert analysis docs/research/render-performance-Y64-Y68.md (Y66 P2: Persistent Render
    Worker): live rendering currently recreates worker threads/jobs on camera movement or
@@ -353,6 +324,36 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/ui/src/render_page.rs,app/src/render_place.rs,app/src/main.rs,crates/text/src/messages.rs,.pi/skills/ui-design/references/surfaces.md,.pi/skills/ui-design/references/render-screen.md,app/src/ui_shots.rs,app/src/frame_tests.rs,docs/decisions`
 
 ## Done
+
+- `[x]` **Y65** Adaptive GPU Batch Scheduler: bounded strips/tiles per sample with in-flight 1, adaptive batch sizing and cancellation per batch
+  Why: Expert analysis docs/research/render-performance-Y64-Y68.md (Y65 P1: Adaptive GPU Batch
+   Scheduler): one sample on a heavy scene is a single 2–4 s GPU dispatch/one queue.submit, so
+   GPU monopolizes the device and the compositor/UI starve; reducing sample count does not
+   limit per-batch latency and whole-sample duty-cycle pauses (Y63, removed by Y64) do not fix
+   the multi-second peaks. The sample must be broken into bounded GPU batches with one
+   in-flight batch and cancellation checks between batches.
+  Shape: Per docs/research/render-performance-Y64-Y68.md Y65: split one sample into bounded
+   strips/tiles with separate submits in crates/final/src/gpu/mod.rs; if a strip is still
+   heavy, split it further; do not submit all strips/tiles up front. Starting experiment
+   parameters: interactive batch 4–8 ms, balanced/background 8–16 ms, shrink threshold 20–25
+   ms, initial tile 64×64 px, in-flight batches 1, artificial pause 0 ms, cancellation check
+   after every batch. Adapt batch size from measured GPU time with min/max bounds and
+   smoothing; compare 4/8/16/32 ms variants and throughput; blocking poll is allowed only in
+   the worker (never UI); do not readback every tile; preserve global coordinates, seed,
+   accumulation, sample count and checkpoints; never publish a partially updated sample as
+   complete; check buffer alignment and uniform-update races; prefer the installed wgpu
+   per-submission completion mechanism and verify API signatures. Add tests for cancellation,
+   stale snapshots, accumulation correctness and tile seams; measure p50/p95/p99/max and
+   throughput and record in docs/performance.md and the task note. Keep Y54–Y62 fixes and Y64
+   changes intact.
+  Done: A heavy-scene sample runs as bounded adaptive batches with in-flight 1, zero artificial
+   pause, per-batch cancellation and no partial-sample publication;
+   image/seed/coordinates/accumulation/sample count/checkpoints are unchanged with no tile
+   seams; measured GPU batch p95 Balanced ≤16 ms, cancel latency ≤50 ms, throughput loss
+   without interaction ≤5–10%, viewport interaction ≥30/60 FPS and UI frame p95 ≤33 ms where
+   measurable, with p50/p95/p99/max timings in docs/performance.md and note; tests cover
+   cancel, stale snapshot, accumulation and seams; cargo xtask ci is green.
+  `files: crates/final/src/gpu/mod.rs,crates/final/src/gpu/layout.rs,crates/final/src/job.rs,crates/final/src/lib.rs,crates/final/src/device_tests.rs,app/src/render_place.rs,app/src/main.rs,app/src/frame_tests.rs,docs/performance.md,docs/research/render-performance-Y64-Y68.md` — `e1d927c`
 
 - `[x]` **O47** Fix P0 nomenclature audit defects: registry save routing, bulk values confirmation, currency minor-scale display, dirty drafts, folder delete confirm, read-only gating
   Why: P0 bugfixes from the nomenclature application audit (crates/ui/src/catalogue.rs,
