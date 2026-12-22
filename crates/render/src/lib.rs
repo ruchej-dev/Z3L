@@ -1512,7 +1512,7 @@ fn area_uniforms(lighting: &Lighting) -> ([u32; 4], AreaRows, AreaRows, AreaRows
 mod tests {
     #![allow(clippy::expect_used)]
 
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
     use super::*;
     use crate::geometry::{EDGE_INK, MAX_GRID_DIVISIONS, MAX_VERTICES, edge_ink};
@@ -2424,12 +2424,21 @@ mod tests {
         assert_eq!(edge_ink(0.4)[..3], EDGE_INK[..3], "a strength never recolours the line");
     }
 
-    /// A device and a queue with no surface behind them, or the sentence that says why there is
-    /// none; the ignored pixel test below uses it.
-    fn gpu_device() -> Option<(wgpu::Device, wgpu::Queue)> {
-        let instance = wgpu::Instance::default();
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).ok()?;
-        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()
+    /// Serializes the GPU pixel tests and shares one device/queue for all of them (Y62).
+    static GPU_SERIAL: Mutex<()> = Mutex::new(());
+    static GPU_DEVICE: OnceLock<Option<(wgpu::Device, wgpu::Queue)>> = OnceLock::new();
+
+    /// A shared device and queue with no surface behind them plus the serial test guard, or the
+    /// sentence that says why there is none; the ignored pixel tests below use it.
+    fn gpu_device() -> Option<(wgpu::Device, wgpu::Queue, MutexGuard<'static, ()>)> {
+        let guard = GPU_SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let cached = GPU_DEVICE.get_or_init(|| {
+            let instance = wgpu::Instance::default();
+            let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).ok()?;
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()
+        });
+        let (device, queue) = cached.as_ref()?;
+        Some((device.clone(), queue.clone(), guard))
     }
 
     /// A device with no adapter and no surface behind it.
@@ -2548,7 +2557,7 @@ mod tests {
     #[test]
     #[ignore = "needs a GPU adapter; the edge pass draws one buffer per drawable"]
     fn the_edge_pass_draws_every_drawable_own_lines() {
-        let Some((device, queue)) = gpu_device() else {
+        let Some((device, queue, _guard)) = gpu_device() else {
             println!("this machine has no GPU adapter to draw the edge pass with");
             return;
         };
@@ -2605,7 +2614,7 @@ mod tests {
     #[test]
     #[ignore = "needs a GPU adapter; reads a slanted panel back and counts its blended edge pixels"]
     fn a_slanted_panel_edge_is_blended_pixels_and_not_a_staircase() {
-        let Some((device, queue)) = gpu_device() else {
+        let Some((device, queue, _guard)) = gpu_device() else {
             println!("this machine has no GPU adapter to read a slanted panel back with");
             return;
         };
@@ -2824,7 +2833,7 @@ mod tests {
     #[test]
     #[ignore = "needs a GPU adapter; draws the tiling grid over a board and reads the pixels back"]
     fn the_tiling_grid_lays_one_line_on_every_seam_and_none_inside_a_cell() {
-        let Some((device, queue)) = gpu_device() else {
+        let Some((device, queue, _guard)) = gpu_device() else {
             println!("this machine has no GPU adapter to draw a tiling grid with");
             return;
         };
@@ -2901,7 +2910,7 @@ mod tests {
     #[test]
     #[ignore = "needs a GPU adapter; draws a striped board and reads the pixels back"]
     fn a_decor_is_drawn_where_the_board_puts_it_and_a_turn_rotates_it() {
-        let Some((device, queue)) = gpu_device() else {
+        let Some((device, queue, _guard)) = gpu_device() else {
             println!("this machine has no GPU adapter to draw a decor with");
             return;
         };
@@ -2948,7 +2957,7 @@ mod tests {
     #[test]
     #[ignore = "needs a GPU adapter; writes target/ui-shots/product-envelope-*.png"]
     fn the_product_envelope_draws_both_inks_and_nothing_when_it_has_parts() {
-        let Some((device, queue)) = gpu_device() else {
+        let Some((device, queue, _guard)) = gpu_device() else {
             println!("this machine has no GPU adapter to render the product envelope with");
             return;
         };
@@ -3062,7 +3071,7 @@ mod tests {
         // The task's picture, measured: a shelf 300 mm inside an open cabinet stands between the sun
         // and the back panel, so the band under it darkens; remove the shelf — or the shadow — and
         // the same band is lit again.
-        let Some((device, queue)) = gpu_device() else {
+        let Some((device, queue, _guard)) = gpu_device() else {
             println!("this machine has no GPU adapter to draw a shadow map with");
             return;
         };
@@ -3124,7 +3133,7 @@ mod tests {
         // it, an empty one draws neither plate nor shadow. Two patches of floor carry the shadow: one
         // the standing box shades, one it does not, both away from every body so no geometry but
         // plate, mask and background decides the pixel.
-        let Some((device, queue)) = gpu_device() else {
+        let Some((device, queue, _guard)) = gpu_device() else {
             println!("this machine has no GPU adapter to draw a see-through floor with");
             return;
         };
@@ -3215,7 +3224,7 @@ mod tests {
         // The bias decides this picture: with the map on, a lone convex box must look exactly like
         // the same box with the shadow switched off — any darker pixel is the box comparing against
         // itself — and a band lying flush on its top face must add no shadow of its own.
-        let Some((device, queue)) = gpu_device() else {
+        let Some((device, queue, _guard)) = gpu_device() else {
             println!("this machine has no GPU adapter to draw a shadow map with");
             return;
         };
@@ -3268,7 +3277,7 @@ mod tests {
         // The second coplanar case: a shelf whose end meets a side panel's inner face exactly. The
         // panel just above the joint must keep its light — a bias that leaks here draws a dark seam
         // along every shelf in every cabinet.
-        let Some((device, queue)) = gpu_device() else {
+        let Some((device, queue, _guard)) = gpu_device() else {
             println!("this machine has no GPU adapter to draw a shadow map with");
             return;
         };

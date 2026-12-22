@@ -19,7 +19,7 @@
 
 #![allow(clippy::expect_used)]
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use geom::{DMat4, DQuat, DVec3, MeshData};
 use scene::{Camera, Decor, DecorId, DecorImage, Drawable, SceneFrame, Turns};
@@ -29,11 +29,26 @@ use crate::job::{Input, Settings, run};
 use crate::view::aspect;
 use crate::{FinalError, Progress, RENDER_FINAL_ID, Request, Snapshots, Tracer, Watch, faces_of};
 
-/// A device and a queue with no surface behind them, or `None` when the machine has neither.
-fn gpu_device() -> Option<(wgpu::Device, wgpu::Queue)> {
-    let instance = wgpu::Instance::default();
-    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).ok()?;
-    pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()
+/// Serializes the GPU tests in this binary and shares one device/queue for all of them.
+///
+/// Creating and tearing down a device per test from parallel test threads crashed the driver with
+/// SIGSEGV on this machine (Y62), and running dozens of GPU tests at once saturated the GPU. One
+/// cached device is created lazily; the mutex guard returned with it keeps every GPU test in this
+/// binary sequential while non-GPU tests still run in parallel.
+static GPU_SERIAL: Mutex<()> = Mutex::new(());
+static GPU_DEVICE: OnceLock<Option<(wgpu::Device, wgpu::Queue)>> = OnceLock::new();
+
+/// A shared device and queue with no surface behind them plus the serial test guard, or `None` when
+/// the machine has neither.
+fn gpu_device() -> Option<(wgpu::Device, wgpu::Queue, MutexGuard<'static, ()>)> {
+    let guard = GPU_SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let cached = GPU_DEVICE.get_or_init(|| {
+        let instance = wgpu::Instance::default();
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).ok()?;
+        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()
+    });
+    let (device, queue) = cached.as_ref()?;
+    Some((device.clone(), queue.clone(), guard))
 }
 
 /// One quad on the XY plane, `side` millimetres square, facing +Z.
@@ -183,7 +198,7 @@ fn a_checkpoint_shows_the_whole_frame_and_the_last_picture_is_the_written_file()
     // frame and counts more samples than the one before, and the last of them is the image the run
     // hands back and a save writes.
     let (frame, camera) = fixture();
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to watch a checkpoint of");
         return;
     };
@@ -261,7 +276,7 @@ fn intermediate_checkpoints_are_the_scene_across_bands_and_downscaled_blocks() {
     // downscaled 2100 x 64 snapshot (stride 2). Every intermediate checkpoint shows the lit panel
     // and a dark background corner, never a wrong-stride or zeroed-band picture.
     let (frame, camera) = fixture();
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to check intermediate render checkpoints on");
         return;
     };
@@ -297,7 +312,7 @@ fn a_hidden_shell_passes_camera_rays_and_still_casts_its_shadow() {
     // U211: a room shell marked hidden_from_camera keeps every face for light transport; a camera
     // ray passes through it, while a shadow ray still meets it and a wall behind it stays shaded.
     let (_base, camera) = fixture();
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to trace a hidden shell on");
         return;
     };
@@ -355,7 +370,7 @@ fn a_hidden_shell_passes_camera_rays_and_still_casts_its_shadow() {
 #[test]
 fn a_render_twice_at_one_revision_builds_one_tree() {
     let (frame, _camera) = fixture();
-    let Some((device, _queue)) = gpu_device() else {
+    let Some((device, _queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to key a tree by revision with");
         return;
     };
@@ -398,7 +413,7 @@ fn instanced_array_members_render_the_same_pixels_as_expanded_members() {
         frame.lighting.key_direction = DVec3::new(0.0, -0.7, 0.7).try_normalize().unwrap_or(DVec3::Z);
         frame.lighting.key_color = [1.0, 1.0, 1.0];
     }
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to compare an instanced render with");
         return;
     };
@@ -425,7 +440,7 @@ fn instanced_array_members_render_the_same_pixels_as_expanded_members() {
 #[test]
 fn a_pixel_is_lit_where_the_viewport_projects_the_panel_it_sees() {
     let (frame, camera) = fixture();
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to match a camera with");
         return;
     };
@@ -467,7 +482,7 @@ fn a_pixel_is_lit_where_the_viewport_projects_the_panel_it_sees() {
 #[test]
 fn the_entry_point_hands_back_the_image_and_the_save_writes_it() {
     let (frame, camera) = fixture();
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to write a final image with");
         return;
     };
@@ -522,7 +537,7 @@ fn the_entry_point_hands_back_the_image_and_the_save_writes_it() {
 #[test]
 fn a_cancelled_render_writes_nothing_and_leaves_the_old_file() {
     let (frame, camera) = fixture();
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to cancel a render on");
         return;
     };
@@ -699,7 +714,7 @@ fn the_shader_reads_its_bounce_limit_and_sample_clamp_from_the_uniform() {
 
 #[test]
 fn a_bounce_limit_changes_the_picture_and_a_clamp_bounds_every_sample() {
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to measure the bounce limit on");
         return;
     };
@@ -759,7 +774,7 @@ fn a_white_sphere_in_a_white_room_disappears() {
     // of one and a uniform environment, the sphere must return exactly the environment's radiance, so
     // the picture is flat. A grey sphere returns exactly its albedo times that radiance, so the same
     // test reads the albedo out of the image rather than trusting it.
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to hold a sphere in a white room");
         return;
     };
@@ -897,7 +912,7 @@ fn a_lacquered_sphere_sheens_where_the_matte_one_turns_away() {
     // percent of the beam and passes the rest, so the two spheres still agree there; in the grazing
     // band the matte sphere has turned away from the lamp, where the layer's Fresnel is a quarter and
     // rising, so the lacquered one carries a sheen and the matte one does not.
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to sheen a lacquered sphere on");
         return;
     };
@@ -938,7 +953,7 @@ fn a_boards_grain_reaches_the_filtered_picture() {
     // must take the noise and leave the grain. The board is one texel per pixel across 64 columns,
     // waved at two values of albedo under a white room — the furnace, where a diffuse board returns
     // exactly its own albedo — so what the image should be is known without a reference render.
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to filter a board's grain on");
         return;
     };
@@ -1017,7 +1032,7 @@ fn a_decor_shows_the_board_and_a_turn_runs_its_grain_the_other_way() {
     // at the size the record names, and a quarter turn makes the grain cross the board. The furnace
     // says what a diffuse surface returns under a uniform environment — its own albedo — so the
     // picture is read out of the image exactly and the light needs no lamp of its own.
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to draw a decor with");
         return;
     };
@@ -1059,7 +1074,7 @@ fn a_two_hundred_sample_image_agrees_with_a_converged_reference() {
     // The clause about convergence: the estimator a person waits for at 200 samples must already be
     // the converged picture within the noise the final image will carry.
     let (mut frame, camera) = fixture();
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to converge a reference on");
         return;
     };
@@ -1165,7 +1180,7 @@ fn edge_column(linear: &[[f32; 3]], width: u32, height: u32) -> Option<u32> {
 fn a_pane_displaces_the_floor_it_covers_by_the_angle_it_refracts() {
     // One slab, one incidence: what is under it moves by the amount a parallel plate moves a beam,
     // read out of the picture because that is what a catalogue shows.
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to look through a pane with");
         return;
     };
@@ -1234,7 +1249,7 @@ fn a_pane_darkens_what_is_behind_it_by_the_tint_and_the_path_it_travels_inside()
     // Looking through a pane at the empty room is a path with no bounce and no variance: the picture is
     // the environment times the interfaces' Fresnel and the Beer-Lambert loss over the distance the
     // beam travels inside, and every number of it is known before the render starts.
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to look through a pane with");
         return;
     };
@@ -1290,7 +1305,7 @@ fn a_pane_darkens_what_is_behind_it_by_the_tint_and_the_path_it_travels_inside()
 #[test]
 #[ignore = "heavy GPU test; run with `cargo test -p final --lib -- --ignored`"]
 fn a_shadow_ray_crosses_a_pane_with_fresnel_and_beer_lambert() {
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to trace a shadow ray through a pane");
         return;
     };
@@ -1374,7 +1389,7 @@ fn a_frosted_pane_spreads_the_bar_behind_it_and_the_clear_one_does_not() {
     // clear one is a sharp bar and the picture the tracer took before this entry, sample for sample;
     // the frosted one carries the bar's light into the dark air beside it, and the noise that spreads it
     // is the variance the entry adds, measured against a reference of the same frame.
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to frost a pane on");
         return;
     };
@@ -1457,7 +1472,7 @@ fn the_radiance_clamp_is_out_of_reach_and_measurably_biased_when_it_is_not() {
     // Y2 carries one clamp on what a single sample may bring, and owes its bias measured rather than
     // felt. The measurement is two renders of the same plate under a lamp of two powers: light is
     // linear, so the image must scale with the lamp until a sample meets the clamp.
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to measure a clamp on");
         return;
     };
@@ -1508,7 +1523,7 @@ fn the_radiance_clamp_is_out_of_reach_and_measurably_biased_when_it_is_not() {
 fn the_studio_is_the_render_settings_and_not_the_frames() {
     // The frame's own environment is zero here, so a picture that is not black can only come from the
     // command's studio: this is the test that the setting reaches the shader through `run`.
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to light a studio with");
         return;
     };
@@ -1552,7 +1567,7 @@ fn global_light_is_the_builtin_key_and_the_studio_and_never_an_authored_sun() {
     // The render place starts with global light off: the built-in key must not light a scene whose
     // lamps are all hidden, while an authored sun keeps working. Turning global light on brings the
     // built-in key and the studio back.
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to switch global light with");
         return;
     };
@@ -1655,7 +1670,7 @@ fn a_hundred_and_twenty_eight_samples_stay_close_to_a_converged_reference() {
     // so the raw 128-sample picture is already close to the 4096-sample reference; the filter must
     // keep it in that neighbourhood rather than smearing its texture or its edge.
     let (frame, camera) = two_boards();
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to filter a reference with");
         return;
     };
@@ -1706,7 +1721,7 @@ fn at_four_thousand_samples_the_filter_moves_the_picture_by_under_a_code_value()
     // The entry's second clause, and the one that rules out a permanent blur: an image that is already
     // converged is not moved by a code value when the filter is done with it.
     let (frame, camera) = two_boards();
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to converge a picture on");
         return;
     };
@@ -1729,7 +1744,7 @@ fn a_converged_pixel_stops_at_the_floor_and_the_picture_is_still_the_room() {
     // being traced, and the count it stops at is the divisor its mean is averaged by. A white room
     // around a white plate is the deterministic case — one sample is exact — so every pixel retires at
     // the floor and the picture is still the radiance that was asked for.
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to retire a pixel on");
         return;
     };
@@ -1758,7 +1773,7 @@ fn a_no_retire_render_traces_every_pixel_to_the_full_requested_count() {
     // Y39: the diagnostic switch turns early retirement off. The deterministic white room retires
     // every pixel at the floor under the default; with `retire = false` every pixel must reach the
     // requested sample count, and the picture must still be the room.
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to count every pixel's samples on");
         return;
     };
@@ -1840,7 +1855,7 @@ fn a_window_lights_the_plate_under_it_by_the_irradiance_a_rectangle_gives() {
     // The clause about a soft source: a diffuse plate under a one-metre window must read the
     // irradiance the rectangle gives it, which this test computes twice — once by the tracer sampling
     // the face by solid angle, and once by integrating the same cosine law here, pixel by pixel.
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to hold a window over a plate");
         return;
     };
@@ -1939,7 +1954,7 @@ fn a_sun_and_an_area_light_each_cast_their_own_shadow_beside_the_other() {
     // area light must not lose its shadow because a sun is present (or the sun its shadow because
     // a rectangle is present). The black blocker and two bounces isolate the direct light: one
     // bounce carries the area light's BSDF-sampling complement and no light returns from the blocker.
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to trace a sun and an area light together");
         return;
     };
@@ -2081,7 +2096,7 @@ fn a_window_is_transparent_when_the_camera_stands_behind_it() {
     // The clause the defect filed after the still life: a window is a hole in the wall, not a dark
     // obstacle. A rectangle that emits upwards and stands between the camera and a lit plate must
     // leave the picture exactly as it was, because its back face is not geometry.
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to look through a window from behind");
         return;
     };
@@ -2223,7 +2238,7 @@ fn a_portal_cleans_a_window_behind_its_opening_and_keeps_the_mean_brightness() {
     // rejects most samples and leaves a rare high-weight survivor. The portal samples the opening
     // instead, connected to the same emitter; against a 4096-sample reference the 32-sample portal
     // picture is cleaner, and both the behind-wall and in-opening cases keep their mean brightness.
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to compare a portal on");
         return;
     };
@@ -2279,7 +2294,7 @@ fn a_portal_cleans_a_window_behind_its_opening_and_keeps_the_mean_brightness() {
 fn a_scene_without_a_portal_renders_the_same_bytes() {
     // Y24: a scene without a portal takes no portal draw and the same two-strategy MIS, so an
     // empty portal is dropped and the picture is the portal-less one bit for bit.
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to compare a portal-less scene on");
         return;
     };
@@ -2300,7 +2315,7 @@ fn a_render_through_a_pinhole_is_the_render_it_always_was() {
     // The clause about costing nothing: a lens of no radius is the pinhole, sample for sample, so a
     // caller who names a focus and no aperture gets the identical picture (Y5).
     let (frame, camera) = fixture();
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to compare two pinholes on");
         return;
     };
@@ -2351,7 +2366,7 @@ fn a_wide_aperture_blurs_a_point_by_the_thin_lens_circle() {
     // diameter (`C(s) = 0.5 - (s sqrt(r^2-s^2) + r^2 asin(s/r)) / (pi r^2)`), which is one number and
     // a row of pixels — a statistic of a *plane*, not of a dot, so a hundred samples of a point that
     // is smaller than a pixel are not what this test is made of.
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to blur an edge with");
         return;
     };
@@ -2420,7 +2435,7 @@ fn a_shallow_focus_reaches_the_reference_noise_level_at_its_own_sample_count() {
     // aperture is the worst case — the picture mixes two strategies across a blur — so the count this
     // test measures is the count `plan/notes/Y5.md` records.
     let (frame, camera) = fixture();
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to converge a lens on");
         return;
     };
@@ -2453,7 +2468,7 @@ fn a_shallow_focus_reaches_the_reference_noise_level_at_its_own_sample_count() {
 
 #[test]
 fn an_emitting_surface_adds_its_own_radiance_to_the_picture() {
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to render an emission with");
         return;
     };
@@ -2478,7 +2493,7 @@ fn an_emitting_surface_adds_its_own_radiance_to_the_picture() {
 
 #[test]
 fn a_normal_map_tilts_the_shading_normal_toward_the_light() {
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to shade a normal map on");
         return;
     };
@@ -2515,7 +2530,7 @@ fn a_texture_direction_turns_a_decor_in_the_traced_picture() {
     // U183: along the length the two stripes stand left and right; along the width they cross the
     // board; at 45 degrees the boundary runs diagonally, so the top right is the blue half and
     // the top left is the red one.
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to trace a directed decor with");
         return;
     };
@@ -2620,7 +2635,7 @@ fn a_directional_light_narrows_its_beam_and_keeps_its_power() {
     // `(n+2)/2` times the diffuser's radiance and at 60 degrees `((n+2)/2) cos^n`, so the same
     // power is spread over a narrower beam. A camera on axis and at 60 degrees reads both halves of
     // that distribution (Y18, ADR 0319).
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to measure a directional emitter on");
         return;
     };
@@ -2652,7 +2667,7 @@ fn a_two_sided_light_emits_from_the_back_of_its_face() {
     // A single-sided emitter lights only the side its winding faces; the two-sided switch lights
     // both. A black frame has two diffuse receivers, one above the emitting sheet and one below it,
     // and each camera sees the receiver's own lit face.
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to measure a two-sided emitter on");
         return;
     };
@@ -2701,7 +2716,7 @@ fn a_two_sided_light_emits_from_the_back_of_its_face() {
 fn an_emission_mask_scales_the_emission_white_lets_it_and_black_hides_it() {
     // The mask multiplies the emitted radiance: a white picture lets the whole strength through, a
     // black one hides it and a grey one scales it by its linear value (Y18, ADR 0319).
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to mask an emitter on");
         return;
     };
@@ -2735,7 +2750,7 @@ fn a_near_fade_removes_the_close_hot_spot_and_keeps_the_far_falloff() {
     // The near fade dims what an emitter casts very close to it: at or below the start the light
     // casts nothing, past the end it is untouched, so the inverse-square falloff far from the
     // emitter is the same with or without a fade (Y18).
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to measure a near fade on");
         return;
     };
@@ -2781,7 +2796,7 @@ fn a_near_fade_removes_the_close_hot_spot_and_keeps_the_far_falloff() {
 fn a_closed_emitting_sphere_emits_outward_in_every_direction_single_sided() {
     // A closed body whose winding normals point out emits from its outside everywhere, with the
     // two-sided switch off: a camera on any axis sees the sphere's own radiance (Y18).
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to view an emitting sphere from every side on");
         return;
     };
@@ -2807,7 +2822,7 @@ fn a_picture_is_srgb_colour_in_a_decor_slot_and_linear_data_in_a_normal_map_slot
     // U202: a texture asset carries no colour space — the slot decides. The same eight-bit grey
     // (128) is an albedo's sRGB colour in a decor slot (decoded to linear 0.216, not 0.502), and a
     // normal map's linear component in a normal-map slot (0.502, a tilt of 0.004, not -0.568).
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to read a texture by slot");
         return;
     };
@@ -2866,7 +2881,7 @@ fn a_picture_is_srgb_colour_in_a_decor_slot_and_linear_data_in_a_normal_map_slot
 
 #[test]
 fn the_learned_pass_on_the_device_matches_the_host_forward() {
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to compare the learned pass on");
         return;
     };
@@ -3020,7 +3035,7 @@ fn the_learned_denoiser_beats_the_wavelet_filter_on_the_board_fixture() {
     // residual weights were trained on, so this pins the measured class instead of a strict win:
     // linear PSNR within 1.5 dB and SSIM within 0.01 of the split picture at 32 and 64 samples.
     let (frame, camera) = two_boards();
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to measure the learned denoiser on");
         return;
     };
@@ -3139,7 +3154,7 @@ fn four_stripes() -> (SceneFrame, Camera) {
 fn the_learned_denoiser_leaves_every_stripe_edge_column_where_the_wavelet_filter_leaves_it() {
     // Y20: the pass leaves the edge columns where the wavelet filter drew them on every join, not
     // just the centre one of the board fixture.
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to check the learned pass's edge columns on");
         return;
     };
@@ -3220,7 +3235,7 @@ fn the_learned_denoiser_leaves_every_stripe_edge_column_where_the_wavelet_filter
 
 #[test]
 fn a_tile_past_the_cap_is_a_named_refusal_on_the_device() {
-    let Some((device, _queue)) = gpu_device() else {
+    let Some((device, _queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to refuse a learned-denoise tile on");
         return;
     };
@@ -3237,7 +3252,7 @@ fn a_tile_past_the_cap_is_a_named_refusal_on_the_device() {
 fn a_time_budget_stops_the_run_on_the_samples_it_has() {
     // Y21: a budget run ends cleanly after a whole sample, reports how many it took, and still draws
     // a picture; a budget of zero seconds still takes one sample rather than producing nothing.
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to spend a time budget on");
         return;
     };
@@ -3372,7 +3387,7 @@ fn display_psnr_ssim(picture: &[[f32; 3]], reference: &[[f32; 3]], width: u32, h
 fn the_split_filter_beats_the_single_wavelet_at_one_accumulation_on_the_board_fixture() {
     // Y21: one accumulation carries both pictures; the direct/indirect split with demodulated
     // indirect light beats the single-buffer wavelet filter on PSNR and SSIM at 16 and 32 samples.
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to compare the split filter on");
         return;
     };
@@ -3608,7 +3623,7 @@ fn a_photon_map_cleans_the_glass_caustic_at_thirty_two_samples() {
     // Y26's done clause: at 32 samples the switch on is measurably closer to the converged fixture
     // than the switch off, the picture at one seed is deterministic, and the fixture really has a
     // glass ball, a metal ball and a caustic (its mean carries the caustic's energy).
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to carry a photon map");
         return;
     };
@@ -3654,7 +3669,7 @@ fn a_photon_map_that_is_off_is_the_same_picture_and_its_settings_do_not_leak() {
     // The switch off is the tracer of before: the two photon numbers never reach the shader's path,
     // the same seed gives the same PNG bytes, and a dark frame with no emitter keeps the map off
     // even with the switch on.
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to hold the photon switch");
         return;
     };
@@ -3738,7 +3753,7 @@ fn a_normal_aware_photon_kernel_keeps_a_floor_and_a_wall_apart() {
     // Y33's done clause on the two-plate fixture: the normal bin and its cosine weight keep the
     // floor (+Z) and the wall (-Y) from sharing each other's flux at the corner, so the 32-sample
     // photon-map picture is closer to the converged path-traced reference than the switch-off path.
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to check the photon kernel's normals on");
         return;
     };
@@ -3773,7 +3788,7 @@ fn a_photon_map_emits_from_emitting_faces_and_an_hdr_environment() {
     // Y33's other two source classes: a scene lit only by an emitting face and a scene lit only by
     // an HDR environment map both drive the photon pass, stay deterministic, and the environment
     // picture agrees with the path-traced environment instead of swallowing or doubling its flux.
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to emit photons from an emitter and an environment");
         return;
     };
@@ -3947,7 +3962,7 @@ fn environment_reference(map: &scene::EnvironmentMap, albedo: f64) -> [f64; 3] {
 
 #[test]
 fn an_hdri_environment_lights_the_plate_and_samples_bright_texels_with_bounded_variance() {
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to light a plate with an HDRI map");
         return;
     };
@@ -4009,7 +4024,7 @@ fn an_hdri_environment_lights_the_plate_and_samples_bright_texels_with_bounded_v
 
 #[test]
 fn a_physical_sky_lights_the_plate_and_matches_its_analytic_irradiance() {
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to light a plate with the sky");
         return;
     };
@@ -4071,7 +4086,7 @@ fn a_physical_sky_lights_the_plate_and_matches_its_analytic_irradiance() {
 
 #[test]
 fn an_ies_profile_matches_its_analytic_intensity_and_the_uniform_profile_is_the_bare_lamp() {
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to read a photometric profile");
         return;
     };
@@ -4125,7 +4140,7 @@ fn an_ies_profile_matches_its_analytic_intensity_and_the_uniform_profile_is_the_
 
 #[test]
 fn a_render_without_an_environment_map_or_sky_is_the_old_picture_byte_for_byte() {
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to check the absent-field picture");
         return;
     };
@@ -4278,7 +4293,7 @@ fn kitchen_pictures(
 #[test]
 #[ignore = "heavy GPU test; run with `cargo test -p final --lib -- --ignored`"]
 fn a_light_mix_recombines_a_switched_light_without_tracing_and_keeps_the_all_on_picture() {
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to recombine a light mix on");
         return;
     };
@@ -4398,7 +4413,7 @@ fn a_light_mix_refuses_its_caps_and_incompatible_settings_by_name() {
         (base.clone().with_time_budget(5.0).expect("a budget"), "time budget"),
         (base.clone().with_neural_denoise(), "learned denoiser"),
     ] {
-        let Some((device, queue)) = gpu_device() else {
+        let Some((device, queue, _guard)) = gpu_device() else {
             return;
         };
         let mut tracer = Tracer::new(&device).expect("the tracer");
@@ -4529,7 +4544,7 @@ fn reservoir_fixture() -> (SceneFrame, Camera) {
 #[test]
 #[ignore = "heavy GPU test; run with `cargo test -p final --lib -- --ignored`"]
 fn a_reservoir_cleans_many_lights_and_a_partly_hidden_window_at_thirty_two_samples() {
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to carry a reservoir");
         return;
     };
@@ -4563,7 +4578,7 @@ fn a_reservoir_cleans_many_lights_and_a_partly_hidden_window_at_thirty_two_sampl
 #[test]
 #[ignore = "heavy GPU test; run with `cargo test -p final --lib -- --ignored`"]
 fn a_reservoir_that_is_off_is_the_same_picture_and_its_light_count_is_refused_by_name() {
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to hold the reservoir switch");
         return;
     };
@@ -4639,7 +4654,7 @@ fn a_reservoir_that_is_off_is_the_same_picture_and_its_light_count_is_refused_by
 fn subsurface_scattering_matches_the_bounded_diffusion_furnace() {
     // A white non-absorbing diffusion is a white furnace whatever its radius; a coloured or
     // absorbing one returns the same Kubelka–Munk reflectance the CPU model defines, per channel.
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to hold a subsurface sphere in a white room");
         return;
     };
@@ -4741,7 +4756,7 @@ fn highlight_moments(linear: &[[f32; 3]], width: u32, height: u32) -> (f64, f64)
 
 #[test]
 fn an_anisotropic_metal_stretches_its_highlight_along_the_decor_direction() {
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to stretch a metal highlight on");
         return;
     };
@@ -4786,7 +4801,7 @@ fn channel_edge_column(linear: &[[f32; 3]], width: u32, height: u32, channel: us
 #[test]
 #[ignore = "heavy GPU test; run with `cargo test -p final --lib -- --ignored`"]
 fn dispersion_spreads_a_bright_edge_into_an_ordered_spectrum() {
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to look through a dispersive pane with");
         return;
     };
@@ -4816,7 +4831,7 @@ fn dispersion_spreads_a_bright_edge_into_an_ordered_spectrum() {
 #[test]
 #[ignore = "heavy GPU test; run with `cargo test -p final --lib -- --ignored`"]
 fn spectral_mode_agrees_with_rgb_on_a_neutral_fixture_within_stated_tolerance() {
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to compare spectral and RGB transport on");
         return;
     };
@@ -4854,7 +4869,7 @@ fn spectral_mode_agrees_with_rgb_on_a_neutral_fixture_within_stated_tolerance() 
 #[test]
 #[ignore = "heavy GPU test; run with `cargo test -p final --lib -- --ignored`"]
 fn spectral_dispersion_produces_ordered_fringes_that_without_dispersion_or_in_rgb_do_not() {
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to look through a dispersive pane spectrally");
         return;
     };
@@ -4989,7 +5004,7 @@ fn a_bumped_panel_at_16_mm_shows_no_leak_or_dot_against_the_no_bump_render() {
     // returns its albedo; a bump that tilts the shading normal near the geometric plane must still
     // be clipped by the geometric face, never leaked through it (the defect let the below-plane
     // directions escape and read 0.50 instead of the clipped 0.31), and must have no dark dots.
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to trace a bumped 16 mm panel");
         return;
     };
@@ -5035,7 +5050,7 @@ fn a_grazing_shadow_ray_does_not_leak_through_a_bumped_panel() {
     // the panel. The old offset along the shading normal was almost tangent and missed the face
     // (its perpendicular gap fell under `T_MIN`), letting the light below leak through; the offset
     // along the geometric normal hits the face and blocks it, so the picture is black.
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to trace a grazing bumped shadow ray");
         return;
     };
@@ -5349,7 +5364,7 @@ fn bench_limit(name: &str) -> f64 {
 #[test]
 #[ignore = "heavy GPU test; run with `cargo test -p final --lib -- --ignored`"]
 fn the_reference_bench_prints_per_fixture_error_and_passes_its_thresholds() {
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to run the reference bench on");
         return;
     };
@@ -5378,7 +5393,7 @@ fn the_reference_bench_prints_per_fixture_error_and_passes_its_thresholds() {
 #[test]
 #[ignore = "heavy GPU test; run with `cargo test -p final --lib -- --ignored`"]
 fn the_reference_bench_responds_to_denoise_off_one_light_off_and_the_photon_map() {
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to measure deliberate changes on");
         return;
     };
@@ -5438,7 +5453,7 @@ fn refresh_bench_reference_images() {
         println!("set Z3L_BENCH_REFRESH=1 to rewrite crates/final/assets/bench/*.f32");
         return;
     }
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to refresh the references on");
         return;
     };
@@ -5514,7 +5529,7 @@ fn metrics_refuse_a_mismatched_or_empty_pair_and_report_infinite_psnr_for_exact_
 #[test]
 fn the_aov_channels_read_back_within_rounding_and_zero_levels_is_the_raw_samples() {
     let (frame, camera) = fixture();
-    let Some((device, queue)) = gpu_device() else {
+    let Some((device, queue, _guard)) = gpu_device() else {
         println!("this machine has no GPU adapter to measure the diagnostic AOVs on");
         return;
     };

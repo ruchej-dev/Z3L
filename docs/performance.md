@@ -385,7 +385,13 @@ cargo test -p final --lib -- --ignored --nocapture
 
 Measured 2026-12-22 in the dev profile on this machine: the fast run finished 213 tests with 27
 ignored in 13 s at `--test-threads=8`; the heavy opt-in run finished 27 tests in 24 s at
-`--test-threads=4`.
+`--test-threads=4`. Y62 supersedes that parallel timing: the GPU tests in `final::device_tests`
+(and the ignored pixel tests of `render`) now share one cached device/queue per test binary and
+hold a process-wide test mutex for their lifetime, so the fast tier runs its GPU tests one at a time
+and finished 213 tests with 27 ignored in 54.6 s at the default `--test-threads` on the same
+machine. The ordinary non-GPU tests stay parallel; the two full `cargo xtask ci` runs after Y62 took
+2 m 37 s and passed without `RUST_TEST_THREADS=1` (the previous parallel run crashed with SIGSEGV in
+`final::device_tests` and once hung a GPU process).
 
 **Fast tier (50, run by the gate):** `the_integrator_parses_as_wgsl_before_any_device_sees_it`,
 `a_checkpoint_shows_the_whole_frame_and_the_last_picture_is_the_written_file`,

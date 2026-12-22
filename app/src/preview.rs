@@ -38,7 +38,7 @@ use crate::scene_build::{FrameMaterials, evaluate_with, home_camera, scene_camer
 ///
 /// One place in the shell creates a windowless device: the interface shots borrow it, the upload
 /// probe in `scene_build` borrows it, and a headless preview draws with it.
-pub(crate) fn render_state() -> Result<egui_wgpu::RenderState, String> {
+fn create_render_state() -> Result<egui_wgpu::RenderState, String> {
     let configuration = egui_wgpu::WgpuConfiguration::default();
     let instance = wgpu::Instance::default();
     pollster::block_on(egui_wgpu::RenderState::create(
@@ -48,6 +48,49 @@ pub(crate) fn render_state() -> Result<egui_wgpu::RenderState, String> {
         egui_wgpu::RendererOptions::PREDICTABLE,
     ))
     .map_err(|error| format!("this machine has no GPU adapter to draw a picture with: {error}"))
+}
+
+/// In tests the device and queue are shared by every GPU test in the binary (Y62): parallel tests
+/// each creating and tearing down an adapter/device crashed the driver. Each call still gets its
+/// own egui renderer so one test's texture ids cannot collide with another's.
+#[cfg(test)]
+pub(crate) fn render_state() -> Result<egui_wgpu::RenderState, String> {
+    static SHARED: std::sync::OnceLock<Result<egui_wgpu::RenderState, String>> = std::sync::OnceLock::new();
+    static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    // A test runs on its own thread: holding the process-wide GPU guard in a thread-local keeper
+    // serializes the GPU tests while the guard drops as the test thread exits (Y62). A nested
+    // `render_state()` call on the same thread reuses the guard it already holds.
+    thread_local! {
+        static GPU_GUARD: std::cell::RefCell<Option<std::sync::MutexGuard<'static, ()>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    GPU_GUARD.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if slot.is_none() {
+            *slot = Some(SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        }
+    });
+    let base = SHARED.get_or_init(create_render_state);
+    let base = base.as_ref().map_err(Clone::clone)?;
+    Ok(egui_wgpu::RenderState {
+        adapter: base.adapter.clone(),
+        available_adapters: base.available_adapters.clone(),
+        instance: base.instance.clone(),
+        device: base.device.clone(),
+        queue: base.queue.clone(),
+        target_format: base.target_format,
+        renderer: std::sync::Arc::new(eframe::egui::mutex::RwLock::new(egui_wgpu::Renderer::new(
+            &base.device,
+            base.target_format,
+            egui_wgpu::RendererOptions::PREDICTABLE,
+        ))),
+    })
+}
+
+/// A fresh windowless device for the running program.
+#[cfg(not(test))]
+pub(crate) fn render_state() -> Result<egui_wgpu::RenderState, String> {
+    create_render_state()
 }
 
 /// The shell's previewer: one windowless device, and whatever session it is handed.
