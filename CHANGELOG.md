@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- In the free view the camera aim cube now follows the cursor 1:1 during drag: the camera turns from its eye to face the pointed target and catches focus on the surface along the new aim ray in one undo entry, with Escape cancelling and the camera view's ring/cube unchanged (U237).
+
 - In authored-camera mode the Render window now renders the camera's own field and film aspect, matching the camera view's passepartout frame: Draft fit-to-window, Camera size, presets and manual width/height keep the camera aspect (for example 4500×3000 stays 3:2 instead of the window's 16:9) in both the full window and a live pane (Y61).
 
 - The Render window's bottom status/progress/Cancel strip stays fixed and unclipped above the window status bar at every size, Frame region is disabled with a "Render first" reason until a picture exists, and a finished picture is marked out of date after any change to pre-render settings — camera, lights, environment, frame, quality or size (Y59).
