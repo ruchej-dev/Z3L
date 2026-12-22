@@ -311,6 +311,10 @@ pub(crate) struct RenderPlace {
     started: bool,
     /// Whether this live pane's compact view switcher has its layout menu open (U233).
     view_menu_open: bool,
+    /// Whether this place is a live render pane rather than the full Render place (Y64): a pane
+    /// previews with cheap drafts on camera moves and starts a full run only when asked, so moving
+    /// the camera never restarts a heavy full-render on every settle.
+    live_pane: bool,
 }
 
 impl Drop for RenderPlace {
@@ -356,7 +360,17 @@ impl RenderPlace {
             light_bases: Vec::new(),
             started: false,
             view_menu_open: false,
+            live_pane: false,
         }
+    }
+
+    /// A live render pane's place: Camera mode, cheap drafts on its own, full render only when the
+    /// person presses Render (Y64).
+    pub(crate) fn live_pane() -> Self {
+        let mut place = Self::new();
+        place.mode = PictureMode::Camera;
+        place.live_pane = true;
+        place
     }
 
     /// Whether this pane's compact view switcher has its layout menu open (U233).
@@ -620,7 +634,12 @@ impl RenderPlace {
         if self.shown.is_some() {
             self.preview_active = false;
         }
-        self.schedule(Duration::ZERO);
+        if self.live_pane {
+            self.pending = None;
+            self.request_draft();
+        } else {
+            self.schedule(Duration::ZERO);
+        }
     }
 
     /// What a picture gesture does now: inspect the picture, or move the camera.
@@ -774,20 +793,29 @@ impl RenderPlace {
             if self.shown.is_some() {
                 self.preview_active = false;
             }
-            self.schedule(Duration::ZERO);
+            if self.live_pane {
+                self.pending = None;
+                self.request_draft();
+            } else {
+                self.schedule(Duration::ZERO);
+            }
         }
     }
 
     /// A drag ended: redraw from the settled camera after the interactive debounce (Y43).
+    ///
+    /// A live pane never schedules the heavy settle on its own (Y64): its cheap draft already shows
+    /// the camera, and the full render waits for the person to press Render.
     pub(crate) fn settle_camera(&mut self) {
-        if self.free_camera.is_some() {
+        if self.free_camera.is_some() && !self.live_pane {
             self.schedule(FULL_REDRAW_DELAY);
         }
     }
 
-    /// The wheel moved: redraw once the notches have paused for the same debounce (Y43).
+    /// The wheel moved: redraw once the notches have paused for the same debounce (Y43), except in
+    /// a live pane where the cheap draft stays the automatic preview (Y64).
     pub(crate) fn settle_zoom(&mut self) {
-        if self.free_camera.is_some() {
+        if self.free_camera.is_some() && !self.live_pane {
             self.schedule(FULL_REDRAW_DELAY);
         }
     }
@@ -869,6 +897,12 @@ impl RenderPlace {
     /// Schedules a full redraw from the settled camera, cancelling a run of the old camera if one is
     /// live. The draft preview is left running and stays on screen until the full run replaces it.
     fn schedule(&mut self, delay: Duration) {
+        if self.live_pane {
+            // A live pane's automatic preview is its cheap draft; a heavy full redraw is never
+            // scheduled behind the camera, only started by the explicit Render action (Y64).
+            self.pending = None;
+            return;
+        }
         if self.kept.is_none() && self.job.is_none() {
             return;
         }
@@ -1604,6 +1638,9 @@ impl RenderPlace {
         revision: u64,
     ) -> Result<(), String> {
         let frame = frame.into();
+        // Whether the first preview starts or has no device, the pane does not ask again every
+        // frame; `start` already marks the same flag for a full run (U219, Y64).
+        self.started = true;
         if self.mode != PictureMode::Camera {
             return Ok(());
         }
@@ -1820,6 +1857,90 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
+
+    impl RenderPlace {
+        /// Installs a running placeholder job that stays alive until cancelled, so tests of the
+        /// poll/repaint and live-pane paths need no GPU or real trace (Y64).
+        pub(crate) fn hold_test_job(&mut self) {
+            let progress = Arc::new(Progress::new(100));
+            let snapshots = Arc::new(Snapshots::new());
+            let worker = Arc::clone(&progress);
+            let thread = std::thread::spawn(move || {
+                while !worker.cancelled() {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                (Err("the test render was cancelled".to_owned()), None)
+            });
+            self.job = Some(Job {
+                progress,
+                snapshots,
+                thread,
+                width: 8,
+                height: 8,
+                total: 100,
+                started: Instant::now(),
+                inner: None,
+                frame: PictureFrame::full(8, 8),
+                metadata: test_metadata(),
+                inputs: test_inputs(),
+            });
+        }
+    }
+
+    #[test]
+    fn a_live_pane_keeps_a_light_draft_and_never_schedules_a_settled_full_run() {
+        // Y64: in a live pane a camera move cancels a running heavy full render and asks only for
+        // the cheap draft; the settle never schedules another full run, so repeated moves and
+        // settles cannot recreate the z3l-final-render worker.
+        let mut place = RenderPlace::live_pane();
+        hold(&mut place);
+        let pinned = scene::Camera::new(geom::DVec3::ZERO, 2_000.0).expect("a camera");
+        place.orbit(pinned, 20.0, 5.0);
+        assert!(place.has_pending_draft(), "the camera move asks for the light draft");
+        place.settle_camera();
+        place.settle_zoom();
+        assert!(!place.has_pending_re_render(), "the live pane's settle schedules no heavy redraw");
+        assert!(!place.take_due_re_render(Instant::now() + Duration::from_secs(10)));
+
+        // A heavy full run started explicitly is cancelled at a camera move, and the repeated
+        // settle events that follow still schedule no replacement heavy run.
+        place.hold_test_job();
+        assert!(place.is_running());
+        place.orbit(place.camera_for(pinned), 4.0, 2.0);
+        assert!(
+            place.job.as_ref().is_some_and(|job| job.progress.cancelled()),
+            "the camera move cancels the running full run"
+        );
+        for _ in 0..5 {
+            place.settle_camera();
+            place.settle_zoom();
+            assert!(!place.has_pending_re_render(), "no settle restarts the heavy full run");
+        }
+        assert!(place.has_pending_draft(), "only the light draft is waiting for the worker to answer");
+        assert!(!place.take_due_draft(Instant::now()), "the cancelled worker still holds the tracer");
+        let ctx = eframe::egui::Context::default();
+        place.cancel();
+        place.wait(&ctx, None);
+        assert!(!place.is_running(), "the cancelled full job is joined, not restarted");
+        assert!(place.take_due_draft(Instant::now()), "the light draft is due once the tracer returns");
+    }
+
+    #[test]
+    fn a_live_pane_first_preview_uses_the_draft_path_and_marks_the_pane_started() {
+        // Y64: the live pane opens in Camera mode; its automatic first picture is the cheap draft
+        // (the main loop calls start_draft_on), and a start attempt consumes the first flag once
+        // even on a machine with no adapter, so no heavy run is auto-started or retried forever.
+        let mut place = RenderPlace::live_pane();
+        assert!(place.needs_first_render(), "a fresh pane asks for its first preview once");
+        assert_eq!(place.mode(), PictureMode::Camera);
+        let (frame, camera) = fixture();
+        let ctx = eframe::egui::Context::default();
+        let error = place.start_draft(&ctx, None, frame, camera, 1).expect_err("no device refuses a preview");
+        assert!(error.contains("device"), "{error}");
+        assert!(!place.needs_first_render(), "the first preview attempt is consumed once");
+        assert!(!place.is_running(), "the draft path starts no heavy full render");
+    }
+
     #[test]
     fn a_due_draft_and_a_due_full_redraw_wait_for_the_worker_holding_the_tracer() {
         // Y43: one tracer travels between workers; neither the due draft nor the due full redraw

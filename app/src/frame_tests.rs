@@ -1128,6 +1128,41 @@ fn the_render_button_turns_the_workspace_into_this_scene_s_render_place_and_back
 }
 
 #[test]
+fn a_running_background_render_asks_for_a_timer_not_a_full_rate_repaint() {
+    // Y64: with a render run in flight, the shell's poll must not ask for an immediate frame every
+    // frame. The poll timer (~30 ms) is the only wake-up until a snapshot or a finished answer
+    // arrives; the old `is_running` OR into `animating` requested a repaint at ~0 ms every frame.
+    let mut harness = Harness::new("frame-render-idle-repaint");
+    harness.settle();
+    harness.app.handle_header_action(crate::header::HeaderAction::Render, &harness.ctx);
+    harness.settle();
+    // Let any workspace animation settle before the measured frames, so only the render's own
+    // poll can ask for a repaint.
+    for _ in 0..12 {
+        harness.frame();
+    }
+    harness.app.tabs.active_mut().render_place.hold_test_job();
+    assert!(harness.app.tabs.active().render_place.is_running());
+    // Causes lag one frame in egui: run one job frame, then one more, and read the job frame's causes.
+    harness.frame();
+    harness.frame();
+    let causes = harness.ctx.repaint_causes();
+    assert!(
+        !causes.iter().any(|cause| cause.file.ends_with("app/src/main.rs")),
+        "the shell must not request an immediate repaint for a running render: {causes:?}"
+    );
+    assert!(
+        causes.iter().any(|cause| cause.file.ends_with("app/src/render_place.rs")),
+        "the running render asks for its own poll timer: {causes:?}"
+    );
+    let ctx = harness.ctx.clone();
+    let document = harness.app.tabs.active_mut();
+    document.render_place.cancel();
+    document.render_place.wait(&ctx, None);
+    assert!(!document.render_place.is_running());
+}
+
+#[test]
 fn the_render_gpu_load_limit_is_in_advanced_and_lives_in_the_workspace() {
     // Y63: the Advanced row starts at 75%, a change reaches the workspace file, every render place
     // and live pane, and it never moves the document revision or undo history.

@@ -339,11 +339,15 @@ pub(crate) struct Uniform {
     /// count including the key light.
     pub(crate) counts: [u32; 4],
     /// `x` the first image row of the strip this dispatch traces, `y` its row count, `z` one when
-    /// early retirement is enabled and zero when every pixel takes every sample (Y39); `w` unused.
+    /// early retirement is enabled and zero when every pixel takes every sample (Y39); `w` one when
+    /// the frame uses the two-level instance layout (Y48).
     /// An image larger than one accumulator buffer is traced strip by strip
     /// (`gpu::MAX_STRIP_PIXELS`), and a strip is traced wider than the rows it owns so the filter's
     /// widest tap has a neighbour.
     pub(crate) strip: [u32; 4],
+    /// `x` the first row of this dispatch inside its strip, for fine-grained GPU pacing (Y64);
+    /// `yzw` unused.
+    pub(crate) batch: [u32; 4],
     /// `x` the fewest samples a pixel takes before it may retire, `y` the relative error a finished
     /// image is held to, `z` the dimmest light a relative error is measured against, `w` the wider
     /// standard-error bar the retirement test compares against. All four come from `crate::denoise`,
@@ -1643,6 +1647,7 @@ pub(crate) fn uniform_quality(
         view: [half_height as f32, aspect as f32, request.width() as f32, request.height() as f32],
         counts: [face_count, node_count, sample, light_count],
         strip: [strip.0, strip.1, u32::from(quality.retire), u32::from(quality.instanced)],
+        batch: [0; 4],
         denoise: [
             quality.min_samples.max(1) as f32,
             crate::denoise::TARGET_RELATIVE_ERROR,

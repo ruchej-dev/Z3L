@@ -503,6 +503,64 @@ cancels a paced run after its first sample and asserts it ends in under 250 ms w
 `app::render_place::tests::the_gpu_load_limit_reaches_the_full_render_and_a_camera_draft` checks both
 settings paths and clamping.
 
+### 1.12 Fine-grained GPU pacing, idle repaint and live-pane settles (Y64)
+
+Measured on the running debug instance (PID 360356, build `f2607f1b`, 2026-12-22): a heavy render
+held one sample at 100% GPU for 2–4 s because Y63's duty-cycle pause sat only between whole samples,
+the `z3l-final-render` thread was recreated while the camera moved and settled, and
+`poll_render_panes`/`animating` treated `is_running()` as a change, so the window and both side
+panels repainted at full frame rate during a background render.
+
+Y64 keeps the band accumulators and the shader's per-pixel index exactly as they were and adds
+`Uniform::batch.x` (a row offset inside the band; the WGSL `main` computes `row = id.y +
+camera.batch.x`). Below 100% (`paced`) one sample is submitted in short row batches: the planner
+starts at 8 rows, aims at `BATCH_TARGET = 50 ms` of active batch time, clamps to
+`BATCH_MIN_ROWS = 1 .. BATCH_MAX_ROWS = 256`, waits for each batch fence and inserts the same
+interruptible `duty_pause` between batches; the final batch of a sample pays the pause before the
+next sample, and checkpoints still publish only after a whole sample. At 100% the old single
+submit per sample is untouched and `duty_pause` is zero. Cancel is checked before each batch and
+during every pause; a cancelled partial sample is dropped without advancing progress, and the
+picture, sample count and checkpoints of a successful paced run are byte-identical to 100%.
+
+Probes and measurements (dev profile, RTX 5060 Ti):
+
+- `final::gpu::tests::the_batch_planner_keeps_each_gpu_slice_near_its_target` — exact planner
+  ratios: 8 rows at 100 ms → 4, at 25 ms → 16; slow row clamps to 1, fast frame clamps to 256.
+- `final::device_tests::a_paced_render_splits_samples_into_short_batches_and_keeps_the_picture_identical`
+  — 64 × 260 × 2 at 50%: 4 row batches, longest 0.37–0.38 ms on the tiny fixture, raw and finished
+  pictures byte-identical to the 100% run; `a_gpu_load_limit_keeps_the_picture_byte_identical_and_a_cancel_stops_the_pause`
+  still passes.
+- `final::device_tests::a_heavy_paced_render_keeps_batches_short_and_the_average_at_the_limit`
+  (ignored) — 960 × 540 × 16 interior at 75%, `without_denoise`: 64 batches, average 0.6 ms,
+  longest 1.5 ms, active 54.2% of the 0.1 s sample loop (the 1.3 s whole run is dominated by the
+  debug host accumulation); the 256-row cap is reached because this fixture is fast.
+- Live CLI check on the owner's kitchen-photo scene (debug binary, 1568 × 863, 4 samples,
+  `--no-denoise`, sampled every ~120 ms): 120 s timeout reached sample 2 of 4; GPU utilization
+  averaged 52.3% over the whole run (mostly 60–80% during the trace), the longest ≥90% streak was
+  5 samples (~0.6 s), and no multi-second 100% burst appeared. The default `render_gpu_load` stays
+  **75%**; no lower default is proposed here.
+- App timing probe `interactive_and_first_render_timings_meet_the_budget` after Y64: warm
+  1727 ms, first 880 × 600 render's first picture 73.3 ms, finished 554.1 ms, interactive draft
+  37.4 ms, preview after moving during a 64-sample render 16.1 ms, worst headless UI frame 0.4 ms
+  during both draft and full run (budgets 150 / 100 / 250 / 33 ms).
+
+Repaint and live pane: `Document::poll_render_panes` and the shell's `animating` loop no longer OR
+`is_running()` into changed, so a running background render wakes the window only through the
+~30 ms poll timer (16 ms while a draft is live) or a new snapshot/finished answer. The frame test
+`app::frame_tests::a_running_background_render_asks_for_a_timer_not_a_full_rate_repaint` asserts
+that a job frame has no `app/src/main.rs` repaint cause and does have the render poll timer;
+`app::document::tests::a_running_render_pane_is_not_a_change_that_asks_for_a_full_rate_repaint`
+asserts the pane poll returns false while only the job is running.
+
+A live pane is now created by `RenderPlace::live_pane()`: its first automatic preview is the cheap
+`start_draft_on` path (480 px, 4 raw samples), camera moves cancel any explicit heavy full run and
+schedule only the light draft, and `settle_camera`/`settle_zoom`/`schedule` never schedule a heavy
+full redraw in a pane — the pane's Render button is the explicit full-render action. Deterministic
+tests `app::render_place::tests::a_live_pane_keeps_a_light_draft_and_never_schedules_a_settled_full_run`
+and `a_live_pane_first_preview_uses_the_draft_path_and_marks_the_pane_started` cover the cancelled
+worker, repeated settles, and the one-shot first preview; the full Render place keeps its Y43
+settle behavior.
+
 ## 2. Memory layout and alignment
 
 ### 2.1 The four mechanisms, and what each is good for

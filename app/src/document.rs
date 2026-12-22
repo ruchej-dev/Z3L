@@ -8335,8 +8335,7 @@ impl Document {
             crate::render_place::RenderSlot::Pane(key) => {
                 let load = self.render_gpu_load;
                 self.render_panes.entry(key).or_insert_with(|| {
-                    let mut place = crate::render_place::RenderPlace::new();
-                    place.set_mode(ui::render_page::PictureMode::Camera);
+                    let mut place = crate::render_place::RenderPlace::live_pane();
                     place.set_gpu_load_limit(load);
                     place
                 })
@@ -8384,8 +8383,9 @@ impl Document {
     ) -> bool {
         let mut changed = false;
         for place in self.render_panes.values_mut() {
+            // Y64: a running pane is not a change; `poll` schedules its own ~30 ms timer and a new
+            // snapshot or finished run returns true for one immediate repaint.
             changed |= place.poll(ctx, render_state);
-            changed |= place.is_running();
         }
         changed
     }
@@ -8524,8 +8524,7 @@ impl Document {
         for (leaf_id, rect, key, preset, content) in panes {
             let load = self.render_gpu_load;
             let place = places.entry(key).or_insert_with(|| {
-                let mut place = crate::render_place::RenderPlace::new();
-                place.set_mode(ui::render_page::PictureMode::Camera);
+                let mut place = crate::render_place::RenderPlace::live_pane();
                 place.set_gpu_load_limit(load);
                 place
             });
@@ -10073,6 +10072,34 @@ mod tests {
         assert!(document.render_pane_slots().is_empty(), "switching back removes the pane from the scene");
         assert_eq!(document.layout.active_leaf().camera(), camera_before, "the scene camera is kept");
         assert_eq!(document.layout.kind(), LayoutKind::TwoColumns, "the split layout is kept");
+    }
+
+    #[test]
+    fn a_running_render_pane_is_not_a_change_that_asks_for_a_full_rate_repaint() {
+        // Y64: polling a pane with a background run in flight returns false when no new picture or
+        // finished answer arrived; the pane's own poll schedules the ~30 ms timer, and is_running
+        // is never reported as changed for an immediate repaint.
+        let session = crate::scene_build::demo_session().expect("the sample scene");
+        let settings = Settings::default();
+        let shell = Shell::default();
+        let mut document =
+            Document::new(None, &settings, &shell, session, PreservedSections::new(), None).expect("a document");
+        document.set_layout(LayoutKind::TwoColumns);
+        let area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let first = document.layout.regions(area).into_iter().next().expect("a leaf").0;
+        document.layout.set_active(first);
+        document.set_active_content(LeafContent::Render);
+        let slot = document.render_pane_slots()[0];
+        document.render_slot_mut(slot).hold_test_job();
+        assert!(document.render_slot(slot).is_some_and(|place| place.is_running()));
+        let ctx = eframe::egui::Context::default();
+        assert!(
+            !document.poll_render_panes(&ctx, None),
+            "a running pane with no new snapshot or finished run is not a change"
+        );
+        document.render_slot_mut(slot).cancel();
+        document.render_slot_mut(slot).wait(&ctx, None);
+        assert!(!document.render_slot_mut(slot).is_running());
     }
 
     #[test]
