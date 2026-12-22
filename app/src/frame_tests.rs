@@ -10036,6 +10036,125 @@ fn escape_rolls_back_a_live_aim_drag_and_keeps_the_camera_view() {
 }
 
 #[test]
+fn camera_card_lens_and_focal_drags_update_the_viewport_mid_gesture_and_commit_one_undo() {
+    // U239: focal length and lens fields on the camera card follow the drag live in the viewport
+    // while the whole gesture remains one undo entry; Escape rolls a live drag back and keeps the
+    // camera view and its selection (U213, U235, U238).
+    let mut project = testkit::sample_project();
+    let root = project.root().id();
+    let projection = model::CameraProjection::DEFAULT;
+    let camera = project.add_camera(root, "Camera", model::Placement::IDENTITY, projection).expect("a camera");
+    let lens = model::CameraLens::with_sensor_height(
+        testkit::millimetres(5),
+        testkit::millimetres(2_000),
+        testkit::millimetres(24),
+    )
+    .expect("a lens");
+    project.set_camera_lens(camera, lens).expect("the lens is set");
+    let session = engine::Session::with_directory(project, testkit::sample_catalog());
+    let mut harness = Harness::with_session("frame-camera-card-live", session);
+    harness.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 1400.0));
+    {
+        let document = harness.app.tabs.active_mut();
+        let active = document.layout.active();
+        document
+            .layout
+            .leaf_mut(active)
+            .expect("the active leaf exists")
+            .set_camera_mode(crate::view_layout::CameraMode::Authored(camera));
+        document.editor.select_nodes(vec![camera]);
+    }
+    harness.settle();
+    for section in [Message::SectionProjection, Message::SectionLens] {
+        let header = harness.face(section.text(Lang::En)).expect("the camera card draws its section header");
+        harness.click(header, egui::PointerButton::Primary);
+        harness.settle();
+    }
+    let inspector = harness.settle().panels.right.expect("the inspector is up");
+
+    // Focal length: the viewport looking through the camera takes the new projection before release.
+    let before_projection = harness.camera().projection();
+    let before_revision = harness.revision();
+    let focal = harness.field_beside(inspector, Message::LensFocalLength.text(Lang::En));
+    let moved = focal + egui::vec2(20.0, 0.0);
+    harness.press_at(focal, egui::PointerButton::Primary);
+    harness.run(vec![egui::Event::PointerMoved(focal + egui::vec2(10.0, 0.0))]);
+    harness.run(vec![egui::Event::PointerMoved(moved)]);
+    assert_ne!(harness.revision(), before_revision, "the live focal drag wrote the projection mid-gesture");
+    harness.frame();
+    assert_ne!(harness.camera().projection(), before_projection, "the viewport projection changes during the drag");
+    assert_eq!(
+        harness.camera().projection(),
+        crate::scene_build::camera_by_id(harness.app.tabs.active().session.project(), camera)
+            .expect("the camera")
+            .projection(),
+        "the viewport draws the document camera's new projection"
+    );
+    harness.release_at(moved, egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.app.tabs.active().session.can_undo(), "the focal gesture made one undo entry");
+    harness.app.tabs.active_mut().session.undo().expect("one undo returns the focal drag");
+    assert!(!harness.app.tabs.active().session.can_undo(), "the focal gesture was exactly one undo entry");
+    assert_eq!(
+        harness.app.tabs.active().session.project().camera(camera).expect("camera").projection(),
+        projection,
+        "the focal undo restores the projection"
+    );
+
+    // Focus: the viewport camera's lens follows the drag before release, and the release is one undo.
+    let before_focus = harness.camera().focus();
+    let before_revision = harness.revision();
+    let focus = harness.field_beside(inspector, Message::LensFocus.text(Lang::En));
+    let nearer = focus + egui::vec2(-20.0, 0.0);
+    harness.press_at(focus, egui::PointerButton::Primary);
+    harness.run(vec![egui::Event::PointerMoved(focus + egui::vec2(-10.0, 0.0))]);
+    harness.run(vec![egui::Event::PointerMoved(nearer)]);
+    assert_ne!(harness.revision(), before_revision, "the live focus drag wrote the lens mid-gesture");
+    harness.frame();
+    assert_ne!(harness.camera().focus(), before_focus, "the viewport lens focus changes during the drag");
+    assert_eq!(
+        harness.camera().focus(),
+        harness.app.tabs.active().session.project().camera(camera).expect("camera").lens().focus().millimetres_f64(),
+        "the viewport draws the document camera's new focus"
+    );
+    harness.release_at(nearer, egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.app.tabs.active().session.can_undo(), "the focus gesture made one undo entry");
+    harness.app.tabs.active_mut().session.undo().expect("one undo returns the focus drag");
+    assert!(!harness.app.tabs.active().session.can_undo(), "the focus gesture was exactly one undo entry");
+    assert_eq!(harness.app.tabs.active().session.project().camera(camera).expect("camera").lens().focus(), {
+        let millimetres = before_focus;
+        Length::from_millimetres_f64(millimetres).expect("the before focus")
+    });
+
+    // Escape during a live focus drag rolls the document back, leaves no undo entry, and keeps the
+    // camera view and its selection.
+    let before_escape = harness.revision();
+    let focus = harness.field_beside(inspector, Message::LensFocus.text(Lang::En));
+    let nearer = focus + egui::vec2(-20.0, 0.0);
+    harness.press_at(focus, egui::PointerButton::Primary);
+    harness.run(vec![egui::Event::PointerMoved(focus + egui::vec2(-10.0, 0.0))]);
+    harness.run(vec![egui::Event::PointerMoved(nearer)]);
+    assert_ne!(harness.revision(), before_escape, "the escaping live drag wrote inside its scope");
+    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+    harness.release_at(nearer, egui::PointerButton::Primary);
+    harness.settle();
+    let document = harness.app.tabs.active();
+    assert!(!document.session.can_undo(), "Escape leaves no undo entry");
+    assert_eq!(
+        document.session.project().camera(camera).expect("camera").lens().focus(),
+        Length::from_millimetres_f64(before_focus).expect("the before focus"),
+        "Escape restores the focus distance"
+    );
+    assert_eq!(
+        document.layout.active_camera_mode(),
+        crate::view_layout::CameraMode::Authored(camera),
+        "the camera view remains"
+    );
+    assert_eq!(harness.selected(), vec![camera], "the camera stays selected");
+}
+
+#[test]
 fn the_ring_stays_at_the_picked_point_and_clears_on_view_change() {
     // U238: a completed ring focus drag keeps the ring at the chosen screen point; leaving the
     // camera view resets the marker, while the focus stays written.
