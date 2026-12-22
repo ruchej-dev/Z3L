@@ -581,6 +581,10 @@ bought from two or three dealers at once and a record holds one number (ADR 0256
 - **two overlays may share a record only from different sources**: two that count one record from the
   same source are refused naming both files, and a quoted source wins nothing without a person's
   choice — the preferred source is the workshop's setting and never the record's;
+- the window edits one quote or stock row at a time: a supplier quote lives in `prices-<source>`
+  (the same overlay a CSV import writes, so a new import replaces that source's list), a stock count
+  in `stock-<source>`, one inline confirmation removes a row and removes the file on its last row,
+  and the overlay's source/date/currency header applies to every row of that source's list (O51);
 - an overlay for an absent record leaves the catalogue complete.
 
 **A linear record also says how it is bought.** `cut-multiple` is the shortest run a bar, a profile or

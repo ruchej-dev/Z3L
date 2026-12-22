@@ -159,6 +159,8 @@ impl Queries {
 /// the button, the key presses it.
 struct CatalogueWindow {
     editor: CatalogueEditor,
+    /// The workspace settings file, where the preferred supplier is persisted (O51).
+    settings_store: SettingsStore,
     /// The system file manager, asked for one price list at a time (ADR 0182).
     picker: Picker,
     /// The query worker, or `None` when the platform refused a thread.
@@ -182,7 +184,7 @@ impl CatalogueWindow {
             }
         };
         editor.set_materials(library);
-        Self { editor, picker: Picker::new(), queries: Queries::start(ctx), closing: false }
+        Self { editor, settings_store: store, picker: Picker::new(), queries: Queries::start(ctx), closing: false }
     }
 
     /// Guards unsaved edits when the OS asks to close the window, and releases the close once the
@@ -342,6 +344,13 @@ impl CatalogueWindow {
     }
 }
 
+/// Writes the preferred supplier into the workspace settings, keeping every other field.
+fn save_preferred_source(store: &SettingsStore, preferred: Option<String>) -> Result<(), String> {
+    let mut loaded = store.load();
+    loaded.settings.catalogue.preferred_source = preferred;
+    store.save(&loaded.settings)
+}
+
 impl eframe::App for CatalogueWindow {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.handle_close(ui.ctx());
@@ -367,6 +376,12 @@ impl eframe::App for CatalogueWindow {
             self.editor.set_answer(answered.query, answered.answer);
         }
         self.editor.show(ui);
+        if let Some(preferred) = self.editor.take_preferred_source_request()
+            && let Err(error) = save_preferred_source(&self.settings_store, preferred)
+        {
+            log::warn!("the preferred supplier could not be saved: {error}");
+            self.editor.set_status(error);
+        }
         self.handle_close(ui.ctx());
         if let Some(query) = self.editor.take_query() {
             self.ask(query);
@@ -431,6 +446,16 @@ mod tests {
         assert_eq!(lang, ui::Lang::En, "the first run answers the default");
         assert!(title(lang).contains("Nomenclature catalogue"), "{}", title(lang));
         assert_ne!(title(ui::Lang::Ru), title(ui::Lang::En), "the title is the message, not one literal");
+    }
+
+    #[test]
+    fn the_preferred_supplier_is_saved_into_the_workspace_settings() {
+        let root = testkit::scratch_dir("catalogue-preferred-save");
+        let store = SettingsStore::at(root.join("settings.json"));
+        save_preferred_source(&store, Some("dealer".to_owned())).expect("the preference saves");
+        assert_eq!(store.load().settings.catalogue.preferred_source.as_deref(), Some("dealer"));
+        save_preferred_source(&store, None).expect("clearing the preference saves");
+        assert_eq!(store.load().settings.catalogue.preferred_source, None);
     }
 
     #[test]
