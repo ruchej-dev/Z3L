@@ -562,26 +562,34 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    both-theme ui-shots, and cargo xtask ci is green.
   `files: crates/mcp/src/chat.rs,crates/mcp/src/openai.rs,crates/mcp/src/acp.rs,app/src/chat.rs,crates/ui/src/settings.rs,app/src/settings_store.rs,crates/text/src/messages.rs,app/src/main.rs,app/src/ui_shots.rs,app/src/frame_tests.rs,plan/notes`
 - `[ ]` **Y72** Volumetric light in final render: fog/haze scattering and light shafts through glazing (spec-first, ADR question in plan/notes/Y72.md)
-  Why: Owner asked whether volumetric light can be added to the final render. Today the final
-   render is a GPU ray tracer (BVH, glass with Fresnel/absorption Y37), but has no
-   participating media/volume — no fog, haze or light shafts through glazing.
-  Shape: SPEC-FIRST: write a short specification/ADR-question in plan/notes/Y72.md and wait for
-   owner approval before code. MVP to specify: a global homogeneous or height-falloff fog/haze
-   (density, colour, Henyey-Greenstein anisotropy, height falloff), single scattering from sun
-   and point lights with shadows and transmittance through glass (Fresnel/absorption, light
-   shafts through windows), with separate quality/noise design (importance/equiangular
-   sampling, deterministic seed, denoise interaction), Render page controls (volume on/off,
-   density/colour/anisotropy/height falloff, preview and final), performance budgets, and how
-   not to break Y70/Y67/Y68/Y69/Y71. Plan GPU opt-in tests plus CPU math tests and UI audit;
-   state questions for the owner: only light shafts through windows or general fog/haze for the
-   whole scene; limited volume box or global; acceptable render-time cost;
-   metadata/schema/compatibility and defaults off.
-  Done: The Y72 specification/ADR-question in plan/notes/Y72.md is presented to the owner
-   before code; it defines the MVP volume model (density/colour/Henyey-Greenstein/height
-   falloff), single-scattering from sun/point lights with shadow and glass transmittance,
-   sampling/noise/denoise approach, Render page controls and budgets, compatibility with
-   Y54–Y71, tests (GPU opt-in + CPU math), UI audit and explicit owner questions; no
-   implementation starts until the owner answers/approves.
+  Why: Owner decision: the first volumetric-light version should be simple and cheap in render
+   time, but structured so it can grow later. The owner wants to use it to see volume with
+   light coming through a window or from a lamp. Today the final render is a GPU ray tracer
+   (BVH, glass Fresnel/absorption Y37) with no participating media/volume. The spec remains
+   spec-first in plan/notes/Y72.md (no code before owner approval).
+  Shape: SPEC-FIRST: write/update the specification in plan/notes/Y72.md and wait for owner
+   approval before code. Owner decision for the MVP: a simple cheap global fog/haze volume with
+   single scattering — direct light from the sun (including light that passed through a
+   window/glass with Fresnel/absorption transmittance) and from point/lamp lights; minimal
+   parameters (on/off, density, colour/brightness, optionally anisotropy) and no heavy
+   multi-scattering. Use cheap deterministic sampling (fixed small number of steps or an
+   analytic/clamped evaluation along the ray, jitter/blue-noise, no noisy expensive fallback).
+   Put the volume in a separate module/parameters struct with extensible points designed for
+   future height falloff, bounded volume box, multiple scattering and denoise, but do not
+   implement those now. Add Render page controls (EN/RU, default OFF so existing scenes are
+   unchanged, preview and final). Measure the time cost and do not break Y70/Y67/Y68/Y69. The
+   spec covers the MVP model, parameter/API structures for future extension, performance
+   budget, compatibility, GPU opt-in and CPU math tests and UI audit; questions for the owner
+   are light shafts vs general fog, bounded vs global (default global), and acceptable
+   render-time cost.
+  Done: The owner-approved Y72 specification in plan/notes/Y72.md defines the simple cheap
+   global fog/haze MVP (single scattering from sun including glass transmittance and point/lamp
+   lights; on/off, density, colour/brightness, optional anisotropy; no heavy multi-scattering),
+   cheap deterministic fixed-step/analytic jittered sampling, a separate volume
+   module/parameter API with documented extension points (height falloff, bounded volume,
+   multiple scattering, denoise) left unimplemented, Render page controls EN/RU default OFF for
+   preview/final, measured cost budget and compatibility with Y70/Y67/Y68/Y69, plus GPU
+   opt-in/CPU math tests and UI audit; no code starts until the owner approves the spec.
   `files: crates/final/src/gpu/mod.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/lib.rs,crates/final/src/job.rs,crates/final/src/device_tests.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,crates/model/src/environment.rs,docs/decisions,plan/notes`
 
 ## Bugs
