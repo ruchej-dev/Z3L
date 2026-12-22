@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- In the camera view dragging the aim cube is damped so the camera turns more gently, the upward vertical dashed guide is removed, a completed focus-ring pick stays at the chosen screen point until the view/camera is reset, and Focus under cursor is available as a camera-card button and the contextual F key in one undo entry (U238).
+
 - Rendering now runs through one persistent worker with a latest-wins queue and generation/revision freshness checks: a live preview opens Interactive (480 px, 4 samples), promotes to Progressive (640 px, 8 samples) after 800 ms of stillness, returns to Interactive on movement, Final Render stays explicit and cancellable, stale snapshots are rejected, and a changed scene marks the preview Out of date without restart storms (Y66).
 
 - The nomenclature window now has a compact two-row toolbar that fits 720 px, a Packages tab with Connect/Disconnect/Open folder and package metadata, one view selector with sort arrows and separate total/matched counts, Registries search with counts and Escape, and window-local Ctrl+N/Ctrl+F/Ctrl+S/Escape shortcuts (O48).

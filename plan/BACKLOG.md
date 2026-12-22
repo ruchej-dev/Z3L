@@ -198,38 +198,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    consistent minor-scale format, EN/RU messages/tests/ui-shots pass, and cargo xtask ci is
    green.
   `files: crates/ui/src/catalogue.rs,app/src/catalogue_app.rs,crates/text/src/messages.rs,crates/catalog/src/money.rs,crates/catalog/src/import.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
-- `[ ]` **U238** Camera-view aim/focus UX: damp cube drag, remove upward dashed guide, keep ring at picked point, add quick focus-under-cursor action
-  Why: Owner feedback on the camera-view aim/focus UX (camera view in
-   crates/ui/src/camera_card.rs, app/src/focus_gizmo.rs, app/src/document.rs,
-   app/src/scene_gizmo.rs, app/src/render_place.rs; follow .pi/skills/ui-design/SKILL.md and
-   .pi/skills/design-operation/SKILL.md): (1) dragging the aim cube feels too sensitive/sudden
-   (currently U237 cursor follow); (2) the vertical dashed line from the reticle upward in the
-   look-through view (focus_gizmo::paint, dashed guide from CAMERA_BADGE to the cube) is
-   unnecessary and confusing; (3) after picking a point with the aim ring, the ring snaps back
-   to the centre/focus cube instead of staying on the chosen screen point; (4) there is no
-   quick way to focus the surface under the cursor in the camera view (button/hotkey/gesture).
-   Also verify U213 camera view still shows the full viewport with the dashed future-render
-   frame.
-  Shape: Implement U238 (P1, code now): (1) damp/reduce the aim-cube drag sensitivity in the
-   camera look-through view (apply a sensible ratio/anchor in aim_edit; keep free-view U237 1:1
-   behavior or use a reasonable factor while keeping the cube stable and responsive); (2)
-   remove the vertical dashed guide line from the reticle upward to CAMERA_BADGE in
-   focus_gizmo::paint for the look-through view, keeping cube/ray/ring/label; (3) retain the
-   aim ring at the chosen screen point after a focus pick (view state in FocusGizmo/Document),
-   not returning to the centre/focus cube, and reset it on reset/camera change/view change; (4)
-   add a quick focus-under-cursor action for the camera view (for example F key and/or a button
-   in the camera overlay/toolbar) that focuses the surface under the pointer through the
-   existing camera.lens.set in one undo entry, with a visible hint/tooltip and reusing the
-   existing pick/ray-cast mechanics; preserve U235/U237 ring/cube behavior and the U213
-   full-viewport dashed render frame. Add RawInput/egui and frame tests for each item and
-   both-theme ui-shots; audit and full ci.
-  Done: U238 delivers: camera-view aim-cube drag is damped/less sensitive (free-view U237 still
-   usable/1:1 or rational), the upward dashed guide from the reticle to the camera badge is
-   gone, a completed ring focus pick stays at the chosen screen point and resets on
-   reset/camera/view change, and a quick focus-under-cursor button/hotkey works in one undo
-   with a hint using the existing pick; U235/U237 and U213 full viewport+dashed render frame
-   remain intact; tests and both-theme ui-shots pass; cargo xtask ci is green.
-  `files: crates/ui/src/camera_card.rs,app/src/focus_gizmo.rs,app/src/document.rs,app/src/scene_gizmo.rs,app/src/render_place.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,crates/text/src/messages.rs`
 - `[ ]` **U239** Camera card lens fields preview live in the viewport during scrub/drag with one undo scope (Focal length, F-stop, Sensor height, Focus)
   Why: Owner feedback on camera lens editing: the Focal length, F-stop, Sensor height and Focus
    fields in crates/ui/src/camera_card.rs use CommitPolicy::OnRelease, so the viewport updates
@@ -406,6 +374,39 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/ui/src/render_page.rs,app/src/render_place.rs,app/src/main.rs,crates/text/src/messages.rs,.pi/skills/ui-design/references/surfaces.md,.pi/skills/ui-design/references/render-screen.md,app/src/ui_shots.rs,app/src/frame_tests.rs,docs/decisions`
 
 ## Done
+
+- `[x]` **U238** Camera-view aim/focus UX: damp cube drag, remove upward dashed guide, keep ring at picked point, add quick focus-under-cursor action
+  Why: Owner feedback on the camera-view aim/focus UX (camera view in
+   crates/ui/src/camera_card.rs, app/src/focus_gizmo.rs, app/src/document.rs,
+   app/src/scene_gizmo.rs, app/src/render_place.rs; follow .pi/skills/ui-design/SKILL.md and
+   .pi/skills/design-operation/SKILL.md): (1) dragging the aim cube feels too sensitive/sudden
+   (currently U237 cursor follow); (2) the vertical dashed line from the reticle upward in the
+   look-through view (focus_gizmo::paint, dashed guide from CAMERA_BADGE to the cube) is
+   unnecessary and confusing; (3) after picking a point with the aim ring, the ring snaps back
+   to the centre/focus cube instead of staying on the chosen screen point; (4) there is no
+   quick way to focus the surface under the cursor in the camera view (button/hotkey/gesture).
+   Also verify U213 camera view still shows the full viewport with the dashed future-render
+   frame.
+  Shape: Implement U238 (P1, code now): (1) damp/reduce the aim-cube drag sensitivity in the
+   camera look-through view (apply a sensible ratio/anchor in aim_edit; keep free-view U237 1:1
+   behavior or use a reasonable factor while keeping the cube stable and responsive); (2)
+   remove the vertical dashed guide line from the reticle upward to CAMERA_BADGE in
+   focus_gizmo::paint for the look-through view, keeping cube/ray/ring/label; (3) retain the
+   aim ring at the chosen screen point after a focus pick (view state in FocusGizmo/Document),
+   not returning to the centre/focus cube, and reset it on reset/camera change/view change; (4)
+   add a quick focus-under-cursor action for the camera view (for example F key and/or a button
+   in the camera overlay/toolbar) that focuses the surface under the pointer through the
+   existing camera.lens.set in one undo entry, with a visible hint/tooltip and reusing the
+   existing pick/ray-cast mechanics; preserve U235/U237 ring/cube behavior and the U213
+   full-viewport dashed render frame. Add RawInput/egui and frame tests for each item and
+   both-theme ui-shots; audit and full ci.
+  Done: U238 delivers: camera-view aim-cube drag is damped/less sensitive (free-view U237 still
+   usable/1:1 or rational), the upward dashed guide from the reticle to the camera badge is
+   gone, a completed ring focus pick stays at the chosen screen point and resets on
+   reset/camera/view change, and a quick focus-under-cursor button/hotkey works in one undo
+   with a hint using the existing pick; U235/U237 and U213 full viewport+dashed render frame
+   remain intact; tests and both-theme ui-shots pass; cargo xtask ci is green.
+  `files: crates/ui/src/camera_card.rs,app/src/focus_gizmo.rs,app/src/document.rs,app/src/scene_gizmo.rs,app/src/render_place.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,crates/text/src/messages.rs` — `9c73765`
 
 - `[x]` **Y66** Persistent Render Worker: latest-wins queue, generation/revision checks, interactive/progressive/final states without restart storm
   Why: Expert analysis docs/research/render-performance-Y64-Y68.md (Y66 P2: Persistent Render
