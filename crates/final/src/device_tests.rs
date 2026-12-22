@@ -1917,6 +1917,152 @@ fn a_window_lights_the_plate_under_it_by_the_irradiance_a_rectangle_gives() {
 }
 
 #[test]
+fn a_sun_and_an_area_light_each_cast_their_own_shadow_beside_the_other() {
+    // Y55: a delta sun and a rectangular softbox light the same floor, and an opaque horizontal
+    // blocker over it throws two shadows at separate places — the sun's straight below at (-250, 0)
+    // and the area light's at (-800, 0), along the line from the softbox through the blocker. With
+    // both lights on, each shadow must keep the other light's contribution and remove its own; the
+    // area light must not lose its shadow because a sun is present (or the sun its shadow because
+    // a rectangle is present). The black blocker and two bounces isolate the direct light: one
+    // bounce carries the area light's BSDF-sampling complement and no light returns from the blocker.
+    let Some((device, queue)) = gpu_device() else {
+        println!("this machine has no GPU adapter to trace a sun and an area light together");
+        return;
+    };
+    let mut base = dark();
+    base.push(Drawable::new(
+        id(1),
+        plate(-1_200.0, -1_200.0, 1_200.0, 1_200.0, 0.0),
+        DMat4::IDENTITY,
+        [0.8, 0.8, 0.8, 1.0],
+    ));
+    base.push(Drawable::new(id(2), plate(-100.0, -100.0, 100.0, 100.0, 500.0), DMat4::IDENTITY, [0.0, 0.0, 0.0, 1.0]));
+    base.lighting.key_direction = DVec3::new(0.5, 0.0, 1.0).try_normalize().unwrap_or(DVec3::Z);
+    base.lighting.key_color = [1.0, 1.0, 1.0];
+    let window = scene::AreaLight {
+        origin: DVec3::new(800.0, 0.0, 1_000.0),
+        half_width: DVec3::new(100.0, 0.0, 0.0),
+        half_height: DVec3::new(0.0, 100.0, 0.0),
+        color: [1.0; 3],
+        power: 1_000.0,
+        portal: None,
+    };
+    let sun_only = base.clone();
+    let mut area_only = base.clone();
+    area_only.lighting.key_color = [0.0; 3];
+    area_only.lighting.areas.push(window);
+    let mut both = base.clone();
+    both.lighting.areas.push(window);
+
+    // Straight-down orthographic view centred between the two shadows: the blocker sits at z = 500
+    // and its shadow points are unobstructed from above.
+    let camera = look_at(DVec3::new(-200.0, 0.0, 3_000.0), DVec3::new(-200.0, 0.0, 0.0), DVec3::Y)
+        .with_projection(scene::Projection::Orthographic { height: 2_200.0 });
+    let request = Request::new(48, 48, 128).expect("a small shadow render");
+    let trace = |frame: &SceneFrame| -> Vec<[f32; 3]> {
+        let mut tracer = Tracer::new(&device).expect("the integrator compiles");
+        tracer.prepare(&device, frame, 97).expect("the frame uploads");
+        let progress = Progress::new(request.samples());
+        let snapshots = Snapshots::new();
+        let mut watch = Watch::new(&progress, &snapshots);
+        watch.bounces = 2;
+        let accumulation =
+            tracer.render(&device, &queue, camera, &frame.lighting, request, watch).expect("the frame renders");
+        linear_of(&accumulation)
+    };
+    let sun = trace(&sun_only);
+    let area = trace(&area_only);
+    let both = trace(&both);
+
+    let patch = |picture: &[[f32; 3]], point: DVec3| -> f64 {
+        let Some((cx, cy)) = pixel_of(camera, point, request) else {
+            panic!("the sample point {point:?} is in the picture");
+        };
+        let mut sum = 0.0f64;
+        let mut count = 0.0f64;
+        for y in (cy.saturating_sub(1))..=(cy + 1).min(request.height() - 1) {
+            for x in (cx.saturating_sub(1))..=(cx + 1).min(request.width() - 1) {
+                if let Some(pixel) = picture.get((y * request.width() + x) as usize) {
+                    sum += f64::from(pixel[0]);
+                    count += 1.0;
+                }
+            }
+        }
+        sum / count.max(1.0)
+    };
+    let open = DVec3::new(400.0, 0.0, 0.0);
+    let sun_shadow = DVec3::new(-250.0, 0.0, 0.0);
+    let area_shadow = DVec3::new(-800.0, 0.0, 0.0);
+    let readings =
+        |picture: &[[f32; 3]]| (patch(picture, open), patch(picture, sun_shadow), patch(picture, area_shadow));
+    let (sun_open, sun_under_sun, sun_under_area) = readings(&sun);
+    let (area_open, area_under_sun, area_under_area) = readings(&area);
+    let (both_open, both_under_sun, both_under_area) = readings(&both);
+    println!(
+        "sun-only open {sun_open:.4} sun-shadow {sun_under_sun:.4} area-shadow {sun_under_area:.4}; \
+         area-only open {area_open:.4} sun-shadow {area_under_sun:.4} area-shadow {area_under_area:.4}; \
+         both open {both_open:.4} sun-shadow {both_under_sun:.4} area-shadow {both_under_area:.4}"
+    );
+
+    // Each light alone lights the open floor and its own shadow is dark while the other shadow is lit.
+    assert!(sun_open > 0.1 && area_open > 0.1, "both lights light the open floor");
+    assert!(sun_under_sun < 0.05 * sun_open, "the sun casts a real shadow on its own: {sun_under_sun} vs {sun_open}");
+    assert!(
+        area_under_area < 0.05 * area_open,
+        "the area light casts a real shadow on its own: {area_under_area} vs {area_open}"
+    );
+    assert!(sun_under_area > 0.5 * sun_open, "the sun still lights the area light's shadow patch");
+    assert!(
+        area_under_sun > 0.2 * area_open && area_under_sun > 0.05,
+        "the area light still lights the sun's shadow patch: {area_under_sun} vs {area_open}"
+    );
+
+    // With both lights on, the sun's shadow keeps the area contribution and the area light's shadow
+    // keeps the sun contribution. If the area light lost its shadow beside a sun, `both` would stay
+    // as bright as `open` at its shadow patch; if the sun lost its shadow, the same at the sun patch.
+    let open_area = both_open - sun_open;
+    let sun_shadow_area = both_under_sun - sun_under_sun;
+    let area_shadow_area = both_under_area - sun_under_area;
+    let open_sun = both_open - area_open;
+    let sun_shadow_sun = both_under_sun - area_under_sun;
+    let area_shadow_sun = both_under_area - area_under_area;
+    println!(
+        "both-minus-sun area contribution: open {open_area:.4} sun-shadow {sun_shadow_area:.4} \
+         area-shadow {area_shadow_area:.4}; both-minus-area sun contribution: open {open_sun:.4} \
+         sun-shadow {sun_shadow_sun:.4} area-shadow {area_shadow_sun:.4}"
+    );
+    assert!(open_area > 0.1, "the area light contributes beside the sun on the open floor: {open_area}");
+    for (name, both_value, sum) in [
+        ("open", both_open, sun_open + area_open),
+        ("sun shadow", both_under_sun, sun_under_sun + area_under_sun),
+        ("area shadow", both_under_area, sun_under_area + area_under_area),
+    ] {
+        let relative = (both_value - sum).abs() / sum.max(f64::MIN_POSITIVE);
+        assert!(
+            relative < 0.02,
+            "{name}: the two lights add without losing a shadowed contribution: both {both_value}, sum {sum}"
+        );
+    }
+    assert!(
+        sun_shadow_area > 0.2 * open_area && sun_shadow_area > 0.05,
+        "the area light still lightens the sun shadow beside the sun: {sun_shadow_area} vs {open_area}"
+    );
+    assert!(
+        area_shadow_area < 0.15 * open_area,
+        "the area light's own shadow stays dark beside the sun: {area_shadow_area} vs {open_area}"
+    );
+    assert!(open_sun > 0.1, "the sun contributes beside the area light on the open floor: {open_sun}");
+    assert!(
+        area_shadow_sun > 0.6 * open_sun,
+        "the sun still lightens the area light's shadow beside the area light: {area_shadow_sun} vs {open_sun}"
+    );
+    assert!(
+        sun_shadow_sun < 0.15 * open_sun,
+        "the sun's own shadow stays dark beside the area light: {sun_shadow_sun} vs {open_sun}"
+    );
+}
+
+#[test]
 fn a_window_is_transparent_when_the_camera_stands_behind_it() {
     // The clause the defect filed after the still life: a window is a hole in the wall, not a dark
     // obstacle. A rectangle that emits upwards and stands between the camera and a lit plate must
