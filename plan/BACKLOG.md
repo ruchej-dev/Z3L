@@ -71,6 +71,33 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    correspondence, and regression tests plus screenshots cover the case; cargo xtask ci is
    green.
   `files: crates/ui/src/render_page.rs,app/src/render_place.rs,app/src/main.rs,app/src/scene_gizmo.rs,app/src/document.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
+- `[ ]` **Y63** Limit GPU load during rendering with an Advanced duty-cycle setting (full render and live draft)
+  Why: Owner request: limit GPU load while rendering so the system does not hang or lag. Today
+   the loop in crates/final/src/gpu/mod.rs submits sample after sample with no pause, keeping
+   the GPU at 100% for the whole render; together with the recent GPU test/driver instability
+   this can freeze the machine.
+  Shape: Add a GPU load limit control (Advanced section of the Render window, e.g. 10–100%,
+   default 75–80%; 100% behaves exactly as today): in the final render worker loop after each
+   sample pause by a duty cycle so the average GPU load does not exceed the chosen percentage
+   (sleep for the remainder of the sample period), without changing samples, the image or the
+   algorithm; progress and Cancel must keep working during the pause and the pause must be
+   interruptible. Apply the limit to both a full render and a live draft; carry it as
+   workspace/render view state, never document data, and reflect it in render
+   metadata/settings. This is a new UI control: follow ui-design skill and either agree the
+   control/spec with the owner before code or record explicitly that it is added on the owner
+   direct request (pre-flight and post-flight audit, EN/RU messages, placements/inventory
+   check, ui-shots). Add tests proving 100% takes no extra pause while a lower percentage
+   sleeps proportionally, cancellation and progress stay responsive, and the rendered picture
+   is byte-identical to 100%; keep Y62 shared-device/serialized GPU test behavior intact.
+   Update docs/performance.md with the mechanism and any measured timing.
+  Done: Rendering (full render and live draft) obeys a configurable GPU load limit stored as
+   workspace/view state and shown in Advanced; 100% keeps the current no-pause behavior, lower
+   values duty-cycle sleep between samples so average GPU load stays under the limit while
+   samples/image are unchanged and progress/Cancel remain responsive; the setting reaches
+   render metadata/settings, has EN/RU labels, UI audit/shots and unit/integration tests
+   (including 100% no pause and image equality), and Y62 shared GPU test device/serialization
+   still works; cargo xtask ci is green.
+  `files: crates/final/src/gpu/mod.rs,crates/final/src/job.rs,crates/final/src/lib.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,crates/ui/src/settings.rs,crates/text/src/messages.rs,app/src/main.rs,docs/performance.md,app/src/ui_shots.rs,app/src/frame_tests.rs`
 
 ## Bugs
 
