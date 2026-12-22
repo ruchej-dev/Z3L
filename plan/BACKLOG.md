@@ -279,6 +279,39 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    handles; tests and both-theme ui-shots pass and cargo xtask ci is green. This task waits for
    owner approval before implementation.
   `files: app/src/render_place.rs,crates/ui/src/render_page.rs,app/src/document.rs,app/src/scene_gizmo.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,crates/text/src/messages.rs,.pi/skills/ui-design/references/surfaces-render.md,crates/final/src/job.rs`
+- `[ ]` **Y71** Research faster final-render math/algorithm approaches: unbiased acceleration candidates and separate opt-in approximate modes, baseline metrics and ADR, no default changes
+  Why: Owner discussion: research faster mathematical/algorithmic approaches to the final
+   render, without breaking the current renderer and without changing its default behaviour.
+   New ideas are allowed only as an opt-in second backend/mode compared against the current
+   reference. This is a research-first task: study and measure candidate exact/unbiased
+   accelerations (QMC/blue-noise/stratification, better light/BSDF sampling and MIS,
+   variance-based adaptive sampling, wavefront path tracing vs megakernel, ray
+   ordering/grouping by material/hit, BVH/stack/data-layout optimisation, early termination,
+   shared geometry/instancing, GPU scene cache coordinated with Y67, ReSTIR DI/GI/reservoir,
+   path guiding/caches) to speed medium/small-sample renders while preserving the
+   integral/converged result; and separately evaluate approximate approaches (guide-aware
+   denoise, lightmap/irradiance cache, screen-space/GI asymptotic, neural radiance cache) that
+   change the image and may only be an opt-in mode checked against a converged reference for
+   PSNR/SSIM/time/artifacts/seams/motion.
+  Shape: Research-first, no changes to the current renderer default: build an experiment plan
+   and baseline metrics (first-frame time, throughput Msample-px/s, p50/p95/p99 GPU batch,
+   image quality at 1/4/16/32 samples vs a high-sample reference, memory) on the reference
+   scene/fixtures; separate exact/unbiased acceleration candidates from image-changing
+   approximate approaches; document methodology, fixtures, seeds, sample counts, metrics and
+   failure/artifact criteria. Prototype a candidate only in a separate opt-in mode/backend
+   (never replacing the current path or default) if measurement justifies it; coordinate
+   scene-cache/BVH work with Y67 and render states with Y66/Y70; record measurable wins/losses
+   and tradeoffs in docs/performance.md, plan/notes and an ADR with a recommendation for the
+   owner; do not change defaults without the owner decision. Preserve Y54–Y70 fixes and the
+   existing render comparison gates.
+  Done: A documented experiment plan and baseline metrics exist on the reference fixtures;
+   exact/unbiased candidates and image-changing approximate approaches are explicitly separated
+   with measured throughput, first-frame, batch timing distributions, memory and quality vs
+   converged reference (PSNR/SSIM/artifacts/seams/motion); any prototype lives only behind an
+   opt-in second mode/backend and leaves the current renderer/default untouched; findings and a
+   clear recommendation/ADR are recorded in docs/performance.md, plan/notes and docs/decisions,
+   with no default change without owner approval.
+  `files: crates/final/src/gpu/mod.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/job.rs,crates/final/src/lib.rs,crates/final/src/device_tests.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,docs/performance.md,docs/decisions,plan/notes`
 
 ## Bugs
 
