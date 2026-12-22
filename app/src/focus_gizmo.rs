@@ -1,22 +1,23 @@
-//! The camera focus overlay and target gizmos (U227, U232).
+//! The camera focus overlay and target gizmos (U227, U232, U235).
 //!
 //! Focus is a camera lens property, so it is read from the document and written through
 //! `camera.lens.set` like every other lens field. The viewport draws the focus target only while a
-//! view looks through an authored camera: a reticle and a cube at the point the lens focuses on,
-//! with the distance printed beside it, and no overlay at all in free view. Dragging the cube up
-//! moves the focus plane away and down brings it nearer, one edit scope and one undo entry per drag;
-//! the drag catches a solid surface the aim ray crosses rather than only bumping a number.
+//! view looks through an authored camera: a reticle and the aim-target cube at the point the lens
+//! focuses on, a visual ray from the eye, and the distance printed beside it; free view draws none.
+//! Dragging the cube pans/tilts that camera around its eye through `camera.aim.set`, and the drag
+//! catches focus on the nearest solid surface along the new aim ray through the same one edit
+//! scope and one undo entry per drag.
 //!
 //! When that camera is selected, a separate aim-target ring is shown around the centre handle. It
-//! is dragged across the camera frame and focuses on the solid surface under it, through the same
-//! `camera.lens.set` scope. Auto-focus and the viewport pick resolve a surface hit with the shared
-//! frame ray cast and clamp the derived depth to the camera lens range before the shell dispatches
-//! the lens command.
+//! is dragged across the camera frame and focuses on the solid surface under the pointer without
+//! rotating the camera, through the same `camera.lens.set` scope. Auto-focus and the viewport pick
+//! resolve a surface hit with the shared frame ray cast and clamp the derived depth to the camera
+//! lens range before the shell dispatches the lens command.
 
 use eframe::egui::{self, FontId, Pos2, Rect, Response, Stroke, Ui, Vec2};
 use egui::StrokeKind;
 use engine::EditScope;
-use geom::DVec3;
+use geom::{DQuat, DVec3};
 use model::{CameraLens, Id, Project};
 use scene::{Camera, Ray, SceneFrame};
 use text::Message;
@@ -25,6 +26,8 @@ use units::Length;
 
 use crate::gizmo_math::{ray_to, screen_point};
 
+/// Bottom edge of the camera badge painted at the top of an authored-camera view, in points.
+const CAMERA_BADGE_BOTTOM: f32 = 30.0;
 /// Half-size of the drawn focus cube, in points.
 const HANDLE_HALF: f32 = 7.0;
 /// Pointer radius that grabs the cube, in points (a 28 pt target with slack).
@@ -41,12 +44,12 @@ const TARGET_TICK_HALF: f32 = 4.0;
 const LABEL_OFFSET: Vec2 = Vec2::new(18.0, 10.0);
 /// Padding inside the distance label, in points.
 const LABEL_PADDING: Vec2 = Vec2::new(5.0, 3.0);
-/// Focus multiplier per point of upward drag: a gentle exponential so zooming out never runs away.
-const DRAG_RATE: f64 = 0.005;
-/// Share of the focus distance within which a drag catches a solid surface along the aim ray.
-const SNAP_CATCH_SHARE: f64 = 0.04;
-/// Smallest catch band in millimetres, so a very near focus still catches a nearby surface.
-const SNAP_CATCH_MIN_MM: f64 = 4.0;
+/// Pan/tilt angle per point of aim-cube drag, in radians.
+const AIM_RADIANS_PER_POINT: f64 = 0.005;
+/// Distance along the new aim ray used as the non-coincident target the aim command names.
+const AIM_TARGET_MM: f64 = 1_000.0;
+/// Closest a tilt may come to looking straight up or down, so the aim keeps a level up vector.
+const MAX_AIM_PITCH: f64 = std::f64::consts::FRAC_PI_2 - 0.02;
 /// Smallest focus distance the model accepts, in millimetres.
 const MIN_FOCUS_MM: f64 = 1.0;
 /// Largest focus distance the model accepts, in millimetres.
@@ -65,6 +68,8 @@ pub(crate) struct FocusOverlay {
     pub(crate) distance: Length,
     /// The screen rectangle of the draggable cube.
     pub(crate) handle: Rect,
+    /// The camera eye the aim ray leaves from, in world millimetres.
+    pub(crate) eye: DVec3,
 }
 
 /// What one frame of the focus gizmo asks the shell to do.
@@ -72,12 +77,10 @@ pub(crate) struct FocusOverlay {
 pub(crate) enum FocusUpdate {
     /// Nothing under the pointer and no drag live.
     Idle,
-    /// A press landed on the centre cube: the shell mints one edit scope and begins a centre drag.
+    /// A press landed on the aim cube: the shell mints one edit scope and begins an aim drag.
     Press {
-        /// The camera whose focus the drag edits.
+        /// The camera whose aim and focus the drag edits.
         camera: Id,
-        /// The distance the drag starts from, in millimetres.
-        focus_mm: f64,
         /// Where the press started, in viewport points.
         pointer: Pos2,
     },
@@ -90,12 +93,14 @@ pub(crate) enum FocusUpdate {
         /// Where the press started, in viewport points.
         pointer: Pos2,
     },
-    /// The live drag asks for this focus distance inside the edit scope.
+    /// The live drag asks for this aim target and/or focus distance inside the edit scope.
     Edit {
-        /// The camera whose focus changes.
+        /// The camera whose aim or focus changes.
         camera: Id,
-        /// The validated focus distance to write.
-        focus: Length,
+        /// The world aim target to write, when the aim cube turned the camera.
+        aim: Option<[Length; 3]>,
+        /// The validated focus distance to write, when the drag caught a surface.
+        focus: Option<Length>,
         /// The drag's one undo scope.
         scope: EditScope,
     },
@@ -106,8 +111,8 @@ pub(crate) enum FocusUpdate {
 /// Which handle the live drag is moving.
 #[derive(Clone, Debug)]
 enum DragKind {
-    /// The centre cube: vertical drag along the aim axis with a surface catch.
-    Centre { start_focus_mm: f64, start_y: f32, last: Option<Length>, surfaces: Vec<f64> },
+    /// The centre cube: pan/tilt around the eye, catching the nearest surface on the new aim ray.
+    Aim { last_pointer: Pos2, last_target: Option<[Length; 3]>, last_focus: Option<Length> },
     /// The aim-target ring: focus on the solid surface under the pointer.
     Target { pointer: Pos2, last: Option<Length> },
 }
@@ -154,7 +159,7 @@ impl FocusGizmo {
     pub(crate) fn target_pointer(&self) -> Option<Pos2> {
         self.drag.as_ref().and_then(|drag| match drag.kind {
             DragKind::Target { pointer, .. } => Some(pointer),
-            DragKind::Centre { .. } => None,
+            DragKind::Aim { .. } => None,
         })
     }
 
@@ -163,12 +168,12 @@ impl FocusGizmo {
         self.consumed_click
     }
 
-    /// Starts a drag on the centre cube inside the scope the press minted.
-    pub(crate) fn begin(&mut self, camera: Id, scope: EditScope, focus_mm: f64, pointer: Pos2, surfaces: Vec<f64>) {
+    /// Starts a drag on the aim cube inside the scope the press minted.
+    pub(crate) fn begin_aim(&mut self, camera: Id, scope: EditScope, pointer: Pos2) {
         self.drag = Some(FocusDrag {
             camera,
             scope,
-            kind: DragKind::Centre { start_focus_mm: focus_mm, start_y: pointer.y, last: None, surfaces },
+            kind: DragKind::Aim { last_pointer: pointer, last_target: None, last_focus: None },
         });
     }
 
@@ -217,19 +222,25 @@ impl FocusGizmo {
                 self.drag = Some(drag);
                 return FocusUpdate::Idle;
             };
-            let next = match &mut drag.kind {
-                DragKind::Centre { start_focus_mm, start_y, last, surfaces } => {
-                    let Some(raw) = focus_from_drag(*start_focus_mm, *start_y, pointer.y) else {
-                        self.drag = Some(drag);
-                        return FocusUpdate::Idle;
-                    };
-                    let focus = snap_focus_to_surface(raw, surfaces).unwrap_or(raw);
-                    if *last == Some(focus) {
+            let (aim, focus) = match &mut drag.kind {
+                DragKind::Aim { last_pointer: last, last_target, last_focus } => {
+                    let delta = pointer - *last;
+                    if !delta.x.is_finite() || !delta.y.is_finite() || (delta.x == 0.0 && delta.y == 0.0) {
                         self.drag = Some(drag);
                         return FocusUpdate::Idle;
                     }
-                    *last = Some(focus);
-                    Some(focus)
+                    *last = pointer;
+                    let Some(edit) = aim_edit(camera, delta.x, delta.y, frame) else {
+                        self.drag = Some(drag);
+                        return FocusUpdate::Idle;
+                    };
+                    if *last_target == Some(edit.target) && *last_focus == edit.focus {
+                        self.drag = Some(drag);
+                        return FocusUpdate::Idle;
+                    }
+                    *last_target = Some(edit.target);
+                    *last_focus = edit.focus;
+                    (Some(edit.target), edit.focus)
                 }
                 DragKind::Target { pointer: marker, last } => {
                     *marker = pointer;
@@ -242,16 +253,12 @@ impl FocusGizmo {
                         return FocusUpdate::Idle;
                     }
                     *last = Some(focus);
-                    Some(focus)
+                    (None, Some(focus))
                 }
-            };
-            let Some(focus) = next else {
-                self.drag = Some(drag);
-                return FocusUpdate::Idle;
             };
             let (camera, scope) = (drag.camera, drag.scope);
             self.drag = Some(drag);
-            return FocusUpdate::Edit { camera, focus, scope };
+            return FocusUpdate::Edit { camera, aim, focus, scope };
         }
         if pointer_over_widget {
             return FocusUpdate::Idle;
@@ -269,11 +276,7 @@ impl FocusGizmo {
                 return FocusUpdate::Idle;
             }
             self.consumed_click = true;
-            return FocusUpdate::Press {
-                camera: overlay.camera,
-                focus_mm: overlay.distance.millimetres_f64(),
-                pointer,
-            };
+            return FocusUpdate::Press { camera: overlay.camera, pointer };
         }
         if camera_selected && distance <= TARGET_HIT_RADIUS {
             self.target_hover = true;
@@ -329,7 +332,7 @@ pub(crate) fn overlay(
     let target = camera.eye() + camera.forward() * distance.millimetres_f64();
     let target_screen = screen_point(camera, viewport, target)?;
     let handle = Rect::from_center_size(target_screen, Vec2::splat(HANDLE_HALF * 2.0));
-    Some(FocusOverlay { camera: id, target, target_screen, distance, handle })
+    Some(FocusOverlay { camera: id, target, target_screen, distance, handle, eye: camera.eye() })
 }
 
 /// Paints the focus marker, the optional aim-target ring and its readable distance.
@@ -353,6 +356,24 @@ pub(crate) fn paint(
     let accent = theme::accent(ui);
     let stroke = Stroke::new(if hovered { 2.0 } else { 1.5 }, accent);
     let at = overlay.target_screen;
+    // The aim ray runs from the camera eye to the target cube. In a look-through view the eye is
+    // the viewer, so the world ray collapses to the reticle point; draw the same ray as a quiet
+    // dashed guide from the camera badge at the top of the view down to the cube, and use the
+    // projected eye origin whenever another view ever paints the overlay.
+    let ray_ink = Stroke::new(1.0, theme::at_opacity(accent, 120));
+    if let Some(eye) = crate::gizmo_math::screen_point(camera, viewport, overlay.eye)
+        && (eye - at).length() > 1.0
+    {
+        for (start, end) in crate::scene_gizmo::dashed(eye, at) {
+            painter.line_segment([start, end], ray_ink);
+        }
+    } else if at.y > viewport.top() + CAMERA_BADGE_BOTTOM + 4.0 {
+        let start = egui::pos2(at.x, viewport.top() + CAMERA_BADGE_BOTTOM + 2.0);
+        let end = egui::pos2(at.x, at.y - HANDLE_HALF - 3.0);
+        for (dash_start, dash_end) in crate::scene_gizmo::dashed(start, end) {
+            painter.line_segment([dash_start, dash_end], ray_ink);
+        }
+    }
     painter.line_segment([egui::pos2(at.x - RETICLE_HALF, at.y), egui::pos2(at.x - HANDLE_HALF - 2.0, at.y)], stroke);
     painter.line_segment([egui::pos2(at.x + HANDLE_HALF + 2.0, at.y), egui::pos2(at.x + RETICLE_HALF, at.y)], stroke);
     painter.line_segment([egui::pos2(at.x, at.y - RETICLE_HALF), egui::pos2(at.x, at.y - HANDLE_HALF - 2.0)], stroke);
@@ -390,14 +411,6 @@ pub(crate) fn nearest_focus(camera: Camera, frame: &SceneFrame) -> Option<Length
     focus_from_depth(distance)
 }
 
-/// Every solid surface crossing the camera's aim ray, nearest first, in millimetres from the eye.
-pub(crate) fn surface_depths(camera: Camera, frame: &SceneFrame) -> Vec<f64> {
-    let Some(ray) = Ray::new(camera.eye(), camera.forward()) else {
-        return Vec::new();
-    };
-    frame.solid_hit_depths(ray)
-}
-
 /// The focus depth of a picked world point: its distance along the camera's aim axis.
 pub(crate) fn focus_from_point(camera: Camera, point: DVec3) -> Option<Length> {
     focus_from_depth((point - camera.eye()).dot(camera.forward()))
@@ -423,26 +436,6 @@ pub(crate) fn target_focus_from_pointer(
     focus_from_ray_hit(camera, ray, frame)
 }
 
-/// Catches the focus on a solid surface the aim ray crosses when the drag is close to it.
-///
-/// A drag within [`SNAP_CATCH_SHARE`] of its own distance keeps the surface's exact depth, so
-/// passing over an object catches it instead of only changing a number (U232). Moving beyond the
-/// band leaves the surface again.
-pub(crate) fn snap_focus_to_surface(focus: Length, surfaces: &[f64]) -> Option<Length> {
-    let value = focus.millimetres_f64();
-    if !value.is_finite() || value <= 0.0 {
-        return None;
-    }
-    let band = (value * SNAP_CATCH_SHARE).max(SNAP_CATCH_MIN_MM);
-    let candidate = surfaces
-        .iter()
-        .copied()
-        .filter(|hit| hit.is_finite() && *hit > 0.0)
-        .filter(|hit| (*hit - value).abs() <= band)
-        .min_by(|a, b| (*a - value).abs().total_cmp(&(*b - value).abs()))?;
-    focus_from_depth(candidate)
-}
-
 /// Clamps a positive depth in millimetres to the model's lens range and stores it as a length.
 pub(crate) fn focus_from_depth(depth_mm: f64) -> Option<Length> {
     if !depth_mm.is_finite() || depth_mm <= 0.0 {
@@ -451,21 +444,41 @@ pub(crate) fn focus_from_depth(depth_mm: f64) -> Option<Length> {
     Length::from_millimetres_f64(depth_mm.clamp(MIN_FOCUS_MM, MAX_FOCUS_MM))
 }
 
-/// The focus distance a vertical cube drag asks for, clamped to the lens range.
-pub(crate) fn focus_from_drag(start_focus_mm: f64, start_y: f32, current_y: f32) -> Option<Length> {
-    if !start_focus_mm.is_finite() || start_focus_mm <= 0.0 || !start_y.is_finite() || !current_y.is_finite() {
+/// One aim-cube drag step: the new world target and the focus caught on the surface it points at.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct AimEdit {
+    target: [Length; 3],
+    focus: Option<Length>,
+}
+
+/// Pans/tilts `camera` around its eye by `(dx, dy)` points and catches the aimed surface.
+///
+/// Horizontal drag turns about world up; vertical drag tilts about the camera's right axis,
+/// clamped short of the poles. The aim target sits [`AIM_TARGET_MM`] along the new forward ray.
+/// Focus is the nearest solid crossing that new ray, or `None` when the ray meets nothing (the
+/// focus distance stays where it was).
+fn aim_edit(camera: Camera, dx: f32, dy: f32, frame: &SceneFrame) -> Option<AimEdit> {
+    if !dx.is_finite() || !dy.is_finite() || !camera.eye().is_finite() {
         return None;
     }
-    let value = start_focus_mm * (f64::from(start_y - current_y) * DRAG_RATE).exp();
-    if value.is_nan() {
-        return None;
-    }
-    let millimetres = if value.is_infinite() {
-        if value > 0.0 { MAX_FOCUS_MM } else { MIN_FOCUS_MM }
-    } else {
-        value.clamp(MIN_FOCUS_MM, MAX_FOCUS_MM)
-    };
-    Length::from_millimetres_f64(millimetres)
+    let eye = camera.eye();
+    let pan = DQuat::from_axis_angle(DVec3::Z, -f64::from(dx) * AIM_RADIANS_PER_POINT);
+    let panned = pan * camera.forward();
+    let panned = panned.try_normalize()?;
+    let pitch = panned.z.clamp(-1.0, 1.0).asin();
+    let next_pitch = (pitch - f64::from(dy) * AIM_RADIANS_PER_POINT).clamp(-MAX_AIM_PITCH, MAX_AIM_PITCH);
+    let right = panned.cross(DVec3::Z).try_normalize().or_else(|| camera.right().try_normalize())?;
+    let tilt = DQuat::from_axis_angle(right, next_pitch - pitch);
+    let forward = (tilt * panned).try_normalize()?;
+    let point = eye + forward * AIM_TARGET_MM;
+    let target = [
+        Length::from_millimetres_f64(point.x)?,
+        Length::from_millimetres_f64(point.y)?,
+        Length::from_millimetres_f64(point.z)?,
+    ];
+    let ray = Ray::new(eye, forward)?;
+    let focus = frame.solid_hit_distance(ray).and_then(focus_from_depth);
+    Some(AimEdit { target, focus })
 }
 
 /// The same lens with its focus distance replaced, keeping aperture and film height.
@@ -584,47 +597,39 @@ mod tests {
     }
 
     #[test]
-    fn the_drag_pushes_focus_farther_up_and_clamps_to_the_lens_range() {
-        let start = 1_200.0;
-        let up = focus_from_drag(start, 300.0, 200.0).expect("upward drag");
-        let down = focus_from_drag(start, 200.0, 300.0).expect("downward drag");
-        assert!(up.millimetres_f64() > start, "dragging up moves the focus away");
-        assert!(down.millimetres_f64() < start, "dragging down brings it nearer");
-        assert_eq!(
-            focus_from_drag(start, 200.0, 200.0).expect("still"),
-            Length::from_millimetres(1_200).expect("1200")
-        );
+    fn the_aim_cube_pans_and_tilts_around_the_eye_and_clamps_pitch() {
+        let eye = DVec3::new(0.0, -1_000.0, 0.0);
+        let placement = Placement::looking_at(eye, DVec3::ZERO).expect("a level camera looking +Y");
+        let camera = scene_camera_at(eye, placement.rotation());
+        let frame = focus_scene().3;
+        let right = aim_edit(camera, 4.0, 0.0, &frame).expect("a right drag aims right");
+        let up = aim_edit(camera, 0.0, -4.0, &frame).expect("an upward drag tilts up");
+        assert!(target_dir(camera, right.target).x > 0.01, "dragging right turns toward camera right");
+        assert!(target_dir(camera, up.target).z > 0.01, "dragging up raises the aim toward camera up");
+        let near = |focus: Option<Length>| focus.map(|value| (value.millimetres_f64() - 950.0).abs() < 2.0);
+        assert_eq!(near(right.focus), Some(true), "the small turn still catches the cube face");
+        assert_eq!(near(up.focus), Some(true), "and the tilt catches it too");
 
-        let far = focus_from_drag(start, 100_000.0, -100_000.0).expect("far drag");
-        assert_eq!(far.millimetres_f64(), MAX_FOCUS_MM, "the far end clamps to one kilometre");
-        let near = focus_from_drag(start, -100_000.0, 100_000.0).expect("near drag");
-        assert_eq!(near.millimetres_f64(), MIN_FOCUS_MM, "the near end clamps to one millimetre");
-        assert!(focus_from_drag(f64::NAN, 0.0, 1.0).is_none());
-        assert!(focus_from_drag(start, f32::NAN, 1.0).is_none());
+        // A drag that turns past the cube keeps the aim but has no surface to catch.
+        let miss = aim_edit(camera, 100.0, 0.0, &frame).expect("the aim still turns");
+        assert!(miss.focus.is_none(), "no solid on the new aim ray leaves focus alone");
+        assert!((target_dir(camera, miss.target) - camera.eye()).length() > 1.0, "the target stays a usable point");
+
+        // Repeated upward tilt stops short of the pole instead of flipping the up vector.
+        let mut tilted = camera;
+        for _ in 0..200 {
+            let step = aim_edit(tilted, 0.0, -40.0, &frame).expect("a tilt step");
+            let dir = target_dir(tilted, step.target);
+            tilted = scene_camera_at(
+                camera.eye(),
+                Placement::looking_at(camera.eye(), camera.eye() + dir).expect("aim").rotation(),
+            );
+        }
+        let pole = tilted.forward();
+        assert!(pole.z <= MAX_AIM_PITCH.sin() + 1.0e-6, "the pitch clamps short of straight up: {pole:?}");
+        assert!(aim_edit(camera, f32::NAN, 1.0, &frame).is_none());
+        assert!(aim_edit(camera, 1.0, f32::INFINITY, &frame).is_none());
         assert!(focus_from_depth(0.0).is_none() && focus_from_depth(f64::NAN).is_none());
-    }
-
-    #[test]
-    fn the_centre_drag_catches_a_surface_the_aim_ray_crosses() {
-        let raw = Length::from_millimetres(1_850).expect("raw focus");
-        let surfaces = [950.0, 1_900.0];
-        assert_eq!(
-            snap_focus_to_surface(raw, &surfaces),
-            Some(Length::from_millimetres(1_900).expect("the surface")),
-            "within the catch band the drag lands on the surface's exact depth"
-        );
-        assert_eq!(
-            snap_focus_to_surface(Length::from_millimetres(1_400).expect("raw"), &surfaces),
-            None,
-            "well away from every surface the drag stays continuous"
-        );
-        assert_eq!(snap_focus_to_surface(raw, &[f64::NAN, 0.0, -4.0]), None);
-
-        let (_, _, camera, frame) = focus_scene();
-        let depths = surface_depths(camera, &frame);
-        assert_eq!(depths.len(), 2, "the aim ray crosses the cube's near and far faces: {depths:?}");
-        assert!((depths[0] - 950.0).abs() < 0.01, "the near face is 950 mm from the eye at z=1000");
-        assert!((depths[1] - 1_050.0).abs() < 0.01, "the far face is 1050 mm away");
     }
 
     #[test]
@@ -658,19 +663,60 @@ mod tests {
         .expect("lens")
     }
 
-    #[test]
-    fn a_drag_on_the_cube_edits_focus_inside_one_scope_until_release() {
-        use engine::Session;
-        use engine::scene_cmds::CAMERA_LENS_SET_ID;
+    fn scene_camera_at(eye: DVec3, rotation: DQuat) -> Camera {
+        scene::Camera::default().looked_from(eye, rotation * DVec3::X, rotation * DVec3::Y, rotation * -DVec3::Z)
+    }
 
-        let (project, camera_id, camera, frame) = focus_scene();
+    fn target_dir(camera: Camera, target: [Length; 3]) -> DVec3 {
+        let point = DVec3::new(target[0].millimetres_f64(), target[1].millimetres_f64(), target[2].millimetres_f64());
+        (point - camera.eye()).normalize()
+    }
+
+    /// A level camera 1 m south of the cube, looking +Y at its near face.
+    fn aim_scene() -> (Project, Id, SceneFrame) {
+        let root = Container::new(Id::new(1).expect("root id"), "Root", Placement::IDENTITY, Vec::new());
+        let mut project = Project::new(root).expect("a project");
+        let root = project.root().id();
+        project
+            .add_object(
+                root,
+                "Cube",
+                Placement::IDENTITY,
+                Geometry::mesh(testkit::cube_mesh(testkit::millimetres(100))),
+            )
+            .expect("cube");
+        let eye = DVec3::new(0.0, -1_000.0, 0.0);
+        let placed = Placement::looking_at(eye, DVec3::ZERO).expect("a level camera looking +Y");
+        let camera = project.add_camera(root, "Camera", placed, CameraProjection::DEFAULT).expect("camera");
+        let lens = CameraLens::new(
+            Length::from_millimetres(45).expect("aperture"),
+            Length::from_millimetres(1_200).expect("focus"),
+        )
+        .expect("lens");
+        project.set_camera_lens(camera, lens).expect("lens set");
+        let session = engine::Session::with_directory(project.clone(), testkit::sample_catalog());
+        let mut cache = mesh::EvaluationCache::new();
+        let mut kernel = kernel_truck::TruckKernel::new();
+        let frame = crate::scene_build::evaluate(&mut cache, &mut kernel, &session, &ui::ViewFlags::default(), None)
+            .expect("the scene evaluates")
+            .frame;
+        (project, camera, frame)
+    }
+
+    #[test]
+    fn a_drag_on_the_aim_cube_turns_the_camera_and_catches_focus_in_one_scope() {
+        use engine::Session;
+        use engine::scene_cmds::{CAMERA_AIM_SET_ID, CAMERA_LENS_SET_ID};
+
+        let (project, camera_id, frame) = aim_scene();
         let mut session = Session::with_directory(project.clone(), testkit::sample_catalog());
         let ctx = egui::Context::default();
         ctx.all_styles_mut(|style| style.animation_time = 0.0);
         let view = viewport();
         let centre = view.center();
         let mut gizmo = FocusGizmo::default();
-        let frame_of = |events: Vec<egui::Event>, gizmo: &mut FocusGizmo| {
+        let frame_of = |events: Vec<egui::Event>, gizmo: &mut FocusGizmo, session: &Session| {
+            let current = crate::scene_build::camera_by_id(session.project(), camera_id).expect("camera");
             let mut update = FocusUpdate::Idle;
             let mut output = ctx.run_ui(RawInput { screen_rect: Some(view), events, ..Default::default() }, |ui| {
                 let (_, response) = ui.allocate_exact_size(view.size(), egui::Sense::click_and_drag());
@@ -678,12 +724,12 @@ mod tests {
                     ui,
                     response: &response,
                     viewport: view,
-                    camera,
-                    project: &project,
+                    camera: current,
+                    project: session.project(),
                     look_through: Some(camera_id),
                     pointer_over_widget: false,
                     frame: &frame,
-                    camera_selected: true,
+                    camera_selected: false,
                 });
             });
             output.textures_delta.clear();
@@ -695,45 +741,52 @@ mod tests {
             pressed,
             modifiers: egui::Modifiers::NONE,
         };
-        assert_eq!(frame_of(Vec::new(), &mut gizmo), FocusUpdate::Idle, "the first frame registers the viewport");
-        assert_eq!(frame_of(vec![egui::Event::PointerMoved(centre)], &mut gizmo), FocusUpdate::Idle);
-        assert!(gizmo.hovered(), "the pointer rests on the cube");
-        let started = frame_of(vec![egui::Event::PointerMoved(centre), press(centre, true)], &mut gizmo);
-        let FocusUpdate::Press { camera: pressed_camera, focus_mm, pointer } = started else {
-            panic!("a press on the cube must start a drag: {started:?}");
+        let before_eye = crate::scene_build::camera_by_id(session.project(), camera_id).expect("camera").eye();
+        let before_forward = crate::scene_build::camera_by_id(session.project(), camera_id).expect("camera").forward();
+        assert_eq!(frame_of(Vec::new(), &mut gizmo, &session), FocusUpdate::Idle, "first frame registers viewport");
+        assert_eq!(frame_of(vec![egui::Event::PointerMoved(centre)], &mut gizmo, &session), FocusUpdate::Idle);
+        assert!(gizmo.hovered(), "the pointer rests on the aim cube even without camera selection");
+        let started = frame_of(vec![egui::Event::PointerMoved(centre), press(centre, true)], &mut gizmo, &session);
+        let FocusUpdate::Press { camera: pressed_camera, pointer } = started else {
+            panic!("a press on the aim cube must start a drag: {started:?}");
         };
-        assert_eq!((pressed_camera, focus_mm), (camera_id, 1_200.0));
+        assert_eq!(pressed_camera, camera_id);
         let scope = session.edit_scope();
-        gizmo.begin(camera_id, scope, focus_mm, pointer, surface_depths(camera, &frame));
-        // Dragging down 40 pt asks for 982 mm raw, within the catch band of the cube's near face at
-        // 950 mm, so the drag lands on the surface's exact depth.
-        let down = centre + Vec2::new(0.0, 40.0);
-        let update = frame_of(vec![egui::Event::PointerMoved(down)], &mut gizmo);
-        let FocusUpdate::Edit { camera: edited, focus, scope: edited_scope } = update else {
-            panic!("a live drag must ask for a new focus: {update:?}");
+        gizmo.begin_aim(camera_id, scope, pointer);
+
+        let moved = centre + Vec2::new(4.0, 0.0);
+        let update = frame_of(vec![egui::Event::PointerMoved(moved)], &mut gizmo, &session);
+        let FocusUpdate::Edit { camera: edited, aim, focus, scope: edited_scope } = update else {
+            panic!("a live aim drag must ask for aim and focus: {update:?}");
         };
-        assert_eq!(edited, camera_id);
-        assert_eq!(edited_scope, scope, "every frame writes inside the press's one scope");
-        assert_eq!(focus.millimetres_f64(), 950.0, "the drag catches the cube's near face");
+        assert_eq!((edited, edited_scope), (camera_id, scope));
+        let target = aim.expect("the cube drag turns the camera");
+        let focus = focus.expect("the new aim ray catches the cube face");
+        assert!(
+            (focus.millimetres_f64() - 950.0).abs() < 2.0,
+            "the cube face is about 950 mm along the turned aim ray: {focus:?}"
+        );
+        let aim_params = serde_json::to_value(engine::CameraAimSet { camera: camera_id, target }).expect("params");
+        session.dispatch_in(scope, CAMERA_AIM_SET_ID, &aim_params).expect("the aim writes");
         let lens = lens_with_focus(camera_lens(), focus).expect("a valid lens");
-        let params = serde_json::to_value(engine::CameraLensSet { camera: camera_id, lens }).expect("params");
-        session.dispatch_in(scope, CAMERA_LENS_SET_ID, &params).expect("the drag writes");
-        // Moving well beyond the catch band stays continuous and pushes the focus farther away.
-        let up = centre - Vec2::new(0.0, 120.0);
-        let update = frame_of(vec![egui::Event::PointerMoved(up)], &mut gizmo);
-        let FocusUpdate::Edit { focus, scope: edited_scope, .. } = update else {
-            panic!("a live drag must ask for a new focus: {update:?}");
-        };
-        assert_eq!(edited_scope, scope);
-        assert!(focus.millimetres_f64() > 1_500.0, "lifting the cube pushes the focus away: {focus:?}");
-        let lens = lens_with_focus(camera_lens(), focus).expect("a valid lens");
-        let params = serde_json::to_value(engine::CameraLensSet { camera: camera_id, lens }).expect("params");
-        session.dispatch_in(scope, CAMERA_LENS_SET_ID, &params).expect("the drag writes");
-        let release = frame_of(vec![press(up, false)], &mut gizmo);
+        let lens_params = serde_json::to_value(engine::CameraLensSet { camera: camera_id, lens }).expect("params");
+        session.dispatch_in(scope, CAMERA_LENS_SET_ID, &lens_params).expect("the focus writes");
+        let turned = crate::scene_build::camera_by_id(session.project(), camera_id).expect("camera");
+        assert_eq!(turned.eye(), before_eye, "pan/tilt keeps the eye fixed");
+        assert!(turned.forward().x > before_forward.x + 0.01, "dragging right turned the camera right");
+        assert!(
+            (session.project().camera(camera_id).expect("camera").lens().focus().millimetres_f64()
+                - focus.millimetres_f64())
+            .abs()
+                < 1.0e-6
+        );
+
+        let release = frame_of(vec![press(moved, false)], &mut gizmo, &session);
         assert_eq!(release, FocusUpdate::Release, "the release closes the drag");
         session.end_edit();
-        assert!(session.project().camera(camera_id).expect("camera").lens().focus().millimetres_f64() > 1_500.0);
-        session.undo().expect("one undo returns the whole drag");
+        session.undo().expect("one undo returns the whole aim drag");
+        let restored = crate::scene_build::camera_by_id(session.project(), camera_id).expect("camera");
+        assert!((restored.forward() - before_forward).length() < 1.0e-6, "undo restores the aim");
         assert_eq!(
             session.project().camera(camera_id).expect("camera").lens().focus(),
             Length::from_millimetres(1_200).expect("the original focus is back")
@@ -795,10 +848,12 @@ mod tests {
         // Move the marker off centre over the cube face at z=50, 950 mm down the aim axis.
         let off_centre = centre + Vec2::new(20.0, -10.0);
         let update = frame_of(vec![egui::Event::PointerMoved(off_centre)], true, &mut gizmo);
-        let FocusUpdate::Edit { camera: edited, focus, scope: edited_scope } = update else {
+        let FocusUpdate::Edit { camera: edited, aim, focus, scope: edited_scope } = update else {
             panic!("a target drag over the cube must write its depth: {update:?}");
         };
         assert_eq!((edited, edited_scope), (camera_id, scope));
+        assert!(aim.is_none(), "the focus ring never rotates the camera");
+        let focus = focus.expect("the pointer surface gives a focus");
         assert_eq!(focus, Length::from_millimetres(950).expect("the cube face depth"));
         let lens = lens_with_focus(camera_lens(), focus).expect("a valid lens");
         let params = serde_json::to_value(engine::CameraLensSet { camera: camera_id, lens }).expect("params");

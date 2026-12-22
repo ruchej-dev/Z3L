@@ -29,7 +29,7 @@ use engine::node_cmds::{
     NODE_CONTACT_PLACE_ID, NODE_CONTACT_PLANE_SET_ID, NODE_DELETE_MANY_ID, NODE_MATERIAL_SET_ID,
     NODE_PLACEMENT_SET_MANY_ID,
 };
-use engine::scene_cmds::CAMERA_LENS_SET_ID;
+use engine::scene_cmds::{CAMERA_AIM_SET_ID, CAMERA_LENS_SET_ID};
 use engine::{
     CATALOGUE_INSERT_ID, CameraLensSet, CatalogueInsert, MeshVertexMove, MeshVerticesMove, NODE_ARRAY_BAKE_ID,
     NODE_ARRAY_CREATE_ID, NODE_ARRAY_SET_ID, NodeArrayBake, NodeArrayCreate, NodeArraySet, NodeContactPlaneSet,
@@ -732,6 +732,9 @@ pub(crate) struct Document {
     cutaway_nodes: Vec<Id>,
     /// The cutaway nodes the current frame omits for the active view's eye (U184).
     scene_cutaway_omitted: Vec<Id>,
+    /// The authored camera the frame was built looking through, whose own figure the frame omits
+    /// (U235). Changing the view mode or camera must rebuild so the camera figure appears or hides.
+    scene_look_through: Option<Id>,
     /// The decor pictures this tab decoded, one per material, so a board pays one decode and every
     /// panel cut from the same record shares the texels (Y8, Y7).
     decors: Decors,
@@ -1155,6 +1158,7 @@ impl Document {
             scene_cutaway_omitted: render_eye(session.project())
                 .map(|eye| cutaway_omitted(session.project(), &cutaway_nodes(session.project()), eye))
                 .unwrap_or_default(),
+            scene_look_through: None,
             decors,
             rebuild: Rebuild::default(),
             osd: osd::Meter::default(),
@@ -3066,6 +3070,22 @@ impl Document {
         }
     }
 
+    /// Aims one camera at a world target through `camera.aim.set`, keeping its eye fixed.
+    fn write_camera_aim(
+        &mut self,
+        camera: Id,
+        target: [Length; 3],
+        scope: Option<engine::EditScope>,
+    ) -> Result<(), String> {
+        let params = serde_json::to_value(engine::CameraAimSet { camera, target })
+            .map_err(|error| format!("could not encode the camera aim: {error}"))?;
+        let outcome = match scope {
+            Some(scope) => self.session.dispatch_in(scope, CAMERA_AIM_SET_ID, &params),
+            None => self.session.dispatch(CAMERA_AIM_SET_ID, &params),
+        };
+        outcome.map(|_| ()).map_err(|error| error.to_string())
+    }
+
     /// Writes one camera's focus distance through `camera.lens.set`, keeping its other lens fields.
     fn write_camera_focus(
         &mut self,
@@ -3119,7 +3139,7 @@ impl Document {
     /// Applies a view-camera request from the camera card to the active leaf (U184).
     ///
     /// View state only: no document revision, no undo entry.
-    fn apply_view_camera_request(&mut self, request: ViewCameraRequest) {
+    pub(crate) fn apply_view_camera_request(&mut self, request: ViewCameraRequest) {
         let active = self.layout.active();
         let mode = match request {
             ViewCameraRequest::Free => CameraMode::Free,
@@ -3251,6 +3271,7 @@ impl Document {
             || self.session.materials_version() != self.scene_materials
             || self.session.interior_version() != self.scene_interior
             || self.cutaway_omitted_now() != self.scene_cutaway_omitted
+            || self.layout.active_camera_mode().camera() != self.scene_look_through
     }
 
     /// Installs a newer snapshot of the workshop's directory in this tab's session.
@@ -3424,6 +3445,7 @@ impl Document {
             || self.extrude_gizmo.is_dragging()
             || self.box_grips.is_dragging()
             || self.contour_gizmo.is_dragging()
+            || self.focus_gizmo.is_dragging()
             || self.gizmo.is_dragging()
             || self.layout.dragging_axis().is_some()
     }
@@ -3475,6 +3497,7 @@ impl Document {
             && materials == self.scene_materials
             && interior == self.scene_interior
             && self.cutaway_omitted_now() == self.scene_cutaway_omitted
+            && self.layout.active_camera_mode().camera() == self.scene_look_through
         {
             return Ok(());
         }
@@ -3532,6 +3555,7 @@ impl Document {
         self.scene_directory = directory;
         self.scene_materials = materials;
         self.scene_interior = interior;
+        self.scene_look_through = look_through;
         let uploaded = self.upload_scene();
         let elapsed = started.elapsed();
         self.rebuild.record(elapsed);
@@ -6828,12 +6852,11 @@ impl Document {
             && !tool_owns_pointer
             && mesh_object.is_none()
             && navigation.is_none();
-        let focus_editable = interactive
-            && !focus_picking
-            && !material_picking
-            && !tool_owns_pointer
-            && mesh_object.is_none()
-            && navigation.is_none();
+        // A focus handle owns its press even while a navigation mode is armed: pressing the aim
+        // cube or ring is an explicit handle, not an empty-space orbit, and must not fall out of
+        // the authored camera view.
+        let focus_editable =
+            interactive && !focus_picking && !material_picking && !tool_owns_pointer && mesh_object.is_none();
         let focus_camera = look_through_camera.filter(|id| self.session.project().camera(*id).is_some());
         let camera_selected = focus_camera.is_some_and(|id| self.editor.selected_nodes().contains(&id));
         let focus_update = if focus_editable || self.focus_gizmo.is_dragging() {
@@ -6853,18 +6876,24 @@ impl Document {
         };
         match focus_update {
             FocusUpdate::Idle => {}
-            FocusUpdate::Press { camera, focus_mm, pointer } => {
+            FocusUpdate::Press { camera, pointer } => {
                 let scope = self.session.edit_scope();
-                let surfaces = focus_gizmo::surface_depths(target_camera, &self.scene);
-                self.focus_gizmo.begin(camera, scope, focus_mm, pointer, surfaces);
+                self.focus_gizmo.begin_aim(camera, scope, pointer);
             }
             FocusUpdate::PressTarget { camera, pointer, .. } => {
                 let scope = self.session.edit_scope();
                 self.focus_gizmo.begin_target(camera, scope, pointer);
             }
-            FocusUpdate::Edit { camera, focus, scope } => {
+            FocusUpdate::Edit { camera, aim, focus, scope } => {
                 let lang = ui::language(ui.ctx());
-                if let Err(error) = self.write_camera_focus(camera, focus, Some(scope), lang) {
+                if let Some(target) = aim
+                    && let Err(error) = self.write_camera_aim(camera, target, Some(scope))
+                {
+                    self.last_error = Some(error);
+                }
+                if let Some(focus) = focus
+                    && let Err(error) = self.write_camera_focus(camera, focus, Some(scope), lang)
+                {
                     self.last_error = Some(error);
                 }
             }
@@ -7314,7 +7343,12 @@ impl Document {
         } else if mesh_object.is_some() {
             self.vertex_gizmo.is_dragging()
         } else {
-            focus_dragging || self.translate_gizmo.is_held() || self.rotate_gizmo.is_dragging()
+            // The focus handle's release frame still reports the drag in egui; keep navigation
+            // off it so releasing the handle cannot turn an authored camera view back to Free.
+            focus_dragging
+                || self.focus_gizmo.consumed_click()
+                || self.translate_gizmo.is_held()
+                || self.rotate_gizmo.is_dragging()
         };
         let consumed_click = if contour_editing
             || drawing
@@ -11254,29 +11288,34 @@ mod tests {
     }
 
     #[test]
-    fn a_focus_drag_writes_inside_one_scope_and_clamps_to_the_lens_range() {
+    fn a_camera_aim_and_focus_drag_is_one_scope_and_one_undo_entry() {
         let (mut document, camera, _) = focus_fixture();
-        let before = document.session.project().revision();
+        let before_revision = document.session.project().revision();
+        let before = document.session.project().world_placement(camera).expect("the camera world placement");
         let scope = document.session.edit_scope();
-        for delta_up in [40.0_f32, 90.0_f32, 150.0_f32] {
-            let focus = focus_gizmo::focus_from_drag(1_200.0, 300.0, 300.0 - delta_up).expect("a drag value");
-            document.write_camera_focus(camera, focus, Some(scope), Lang::En).expect("the drag writes");
-        }
+        let target = [testkit::millimetres(20), testkit::millimetres(10), testkit::millimetres(950)];
+        document.write_camera_aim(camera, target, Some(scope)).expect("the aim writes");
+        document
+            .write_camera_focus(camera, testkit::millimetres(950), Some(scope), Lang::En)
+            .expect("the focus writes");
         document.session.end_edit();
-        let lens = document.session.project().camera(camera).expect("camera").lens();
-        assert!(lens.focus().millimetres_f64() > 1_200.0, "dragging upward pushed the focus away");
-        assert!(document.session.project().revision().get() > before.get(), "the scope wrote commands");
+        let after = document.session.project().world_placement(camera).expect("the aimed placement");
+        assert_eq!(after.translation(), before.translation(), "aiming keeps the eye fixed");
+        let forward = |p: model::Placement| p.transform_vector(-geom::DVec3::Z);
+        assert!(forward(after).dot(forward(before)) < 0.999, "the drag turned the camera");
+        assert_eq!(
+            document.session.project().camera(camera).expect("camera").lens().focus(),
+            testkit::millimetres(950)
+        );
+        assert!(document.session.project().revision().get() > before_revision.get(), "the scope wrote commands");
         document.session.undo().expect("one undo returns the whole drag");
         assert_eq!(
             document.session.project().camera(camera).expect("camera").lens().focus(),
             testkit::millimetres(1_200),
             "the whole drag is one undo entry"
         );
-        // The same drag arithmetic never leaves the lens range, however far the hand travels.
-        let far = focus_gizmo::focus_from_drag(1_200.0, 100.0, -100_000.0).expect("a far drag");
-        assert_eq!(far, model::CameraNode::MAX_FOCUS, "the far end clamps to 1 km");
-        let near = focus_gizmo::focus_from_drag(1_200.0, -100_000.0, 100_000.0).expect("a near drag");
-        assert_eq!(near, model::CameraNode::MIN_FOCUS, "the near end clamps to 1 mm");
+        let restored = document.session.project().world_placement(camera).expect("the restored placement");
+        assert!(forward(restored).dot(forward(before)) > 1.0 - 1.0e-9, "and restores the aim");
     }
 
     #[test]

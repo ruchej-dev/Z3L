@@ -9738,6 +9738,110 @@ fn focusing_the_still_life_spheres_reaches_its_lens_and_a_free_render_camera() {
     assert_ne!(rendered.eye(), camera_after_brass.eye(), "while keeping the orbit the person gave it");
 }
 
+/// The still-life scene with its authored camera selected and the active view looking through it.
+fn still_life_camera_harness(name: &str) -> (Harness, Id) {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("recipes")
+        .join("studio")
+        .join("studio-still-life.z3l");
+    let scene = project::SceneFile::read(&path).expect("the still life reads");
+    let project = scene.into_document();
+    let camera = project.camera_ids().into_iter().next().expect("the still life camera");
+    let session = engine::Session::with_directory(project, testkit::sample_catalog());
+    let mut harness = Harness::with_session(name, session);
+    {
+        let document = harness.app.tabs.active_mut();
+        let active = document.layout.active();
+        document
+            .layout
+            .leaf_mut(active)
+            .expect("the active leaf exists")
+            .set_camera_mode(crate::view_layout::CameraMode::Authored(camera));
+        document.editor.select_nodes(vec![camera]);
+    }
+    harness.settle();
+    (harness, camera)
+}
+
+#[test]
+fn dragging_the_aim_cube_turns_the_camera_and_keeps_its_view_and_selection() {
+    // U235: in the camera view the centre cube turns the camera around its eye and catches focus
+    // on the surface under the reticle. Releasing it must not fall back to the free view or drop
+    // the selected camera, even when a navigation mode is armed.
+    let (mut harness, camera) = still_life_camera_harness("frame-camera-aim-drag");
+    let centre = harness.scene().center();
+    let before_revision = harness.revision();
+    let before_camera =
+        crate::scene_build::camera_by_id(harness.app.tabs.active().session.project(), camera).expect("the camera");
+    let before_focus = before_camera.focus();
+    harness.app.shell.cluster.navigation = Some(crate::view_cluster::NavigationMode::Orbit);
+
+    harness.press_at(centre, egui::PointerButton::Primary);
+    harness.run(vec![egui::Event::PointerMoved(centre + egui::vec2(18.0, 0.0))]);
+    harness.release_at(centre + egui::vec2(18.0, 0.0), egui::PointerButton::Primary);
+    harness.settle();
+
+    let document = harness.app.tabs.active();
+    assert_eq!(
+        document.layout.active_camera_mode(),
+        crate::view_layout::CameraMode::Authored(camera),
+        "the camera view stays the authored camera view after the drag"
+    );
+    assert_eq!(harness.selected(), vec![camera], "the selected camera stays selected");
+    assert!(harness.revision().get() > before_revision.get(), "the aim drag wrote the camera");
+    let after_camera = crate::scene_build::camera_by_id(document.session.project(), camera).expect("the camera");
+    assert_eq!(after_camera.eye(), before_camera.eye(), "the camera turned about its eye");
+    assert!(after_camera.forward().dot(before_camera.forward()) < 0.999, "dragging the cube turned the aim");
+    assert_ne!(after_camera.focus(), before_focus, "the aim caught the surface under the reticle");
+    // Leave the armed navigation mode; the camera card and viewport stay usable.
+    harness.app.shell.cluster.navigation = None;
+
+    // In the free view the selected camera still draws its figure and halo after the drag.
+    harness.app.tabs.active_mut().apply_view_camera_request(ui::ViewCameraRequest::Free);
+    harness.settle();
+    let document = harness.app.tabs.active();
+    let drawn = document.drawn_frame().polylines().iter().filter(|line| line.id == camera).count();
+    assert_eq!(drawn, 6, "the camera figure is still drawn in the free view");
+    assert_eq!(document.highlighted_chains().len(), 6, "and its selection halo remains");
+
+    // The whole drag is one undo entry restoring both aim and focus.
+    harness.app.tabs.active_mut().session.undo().expect("one undo returns the aim drag");
+    let restored =
+        crate::scene_build::camera_by_id(harness.app.tabs.active().session.project(), camera).expect("the camera");
+    assert!((restored.forward() - before_camera.forward()).length() < 1.0e-6, "undo restores the camera aim");
+    assert_eq!(restored.focus(), before_focus, "and the focus distance");
+}
+
+#[test]
+fn escape_rolls_back_a_live_aim_drag_and_keeps_the_camera_view() {
+    let (mut harness, camera) = still_life_camera_harness("frame-camera-aim-escape");
+    let centre = harness.scene().center();
+    let before_camera =
+        crate::scene_build::camera_by_id(harness.app.tabs.active().session.project(), camera).expect("the camera");
+    let before_focus = before_camera.focus();
+    assert!(!harness.app.tabs.active().session.can_undo(), "the scene starts with no edit history");
+
+    harness.press_at(centre, egui::PointerButton::Primary);
+    harness.run(vec![egui::Event::PointerMoved(centre + egui::vec2(18.0, 0.0))]);
+    assert!(harness.revision().get() > 0, "the live drag wrote inside its scope");
+    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+    harness.release_at(centre + egui::vec2(18.0, 0.0), egui::PointerButton::Primary);
+    harness.settle();
+
+    let document = harness.app.tabs.active();
+    assert!(!document.session.can_undo(), "Escape leaves no undo entry");
+    let restored = crate::scene_build::camera_by_id(document.session.project(), camera).expect("the camera");
+    assert!((restored.forward() - before_camera.forward()).length() < 1.0e-6, "Escape restores the camera aim");
+    assert_eq!(restored.focus(), before_focus, "Escape restores the focus distance");
+    assert_eq!(
+        document.layout.active_camera_mode(),
+        crate::view_layout::CameraMode::Authored(camera),
+        "the camera view remains"
+    );
+    assert_eq!(harness.selected(), vec![camera], "the camera stays selected");
+}
+
 #[test]
 fn the_workspace_settings_reach_every_open_tab() {
     // The backend is the tab's, so a settings change is applied to every tab and not only to the one
