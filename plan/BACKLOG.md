@@ -586,6 +586,40 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    status-bar/Findings presentation instead of a modal refusal. No code is written in U248, the
    owner decides next, and the report proposes the implementation task to file after approval.
   `files: crates/geom/src,crates/model/src,crates/engine/src/inspect.rs,crates/engine/src/diagnostics.rs,crates/engine/src/session.rs,crates/mesh/src,crates/kernel/src,app/src/chat.rs,crates/mcp/src/reads.rs,crates/text/src/messages.rs,docs/domain,plan/notes`
+- `[ ]` **I12** GPU tests out of ordinary test runs: run them only when render/graphics code changed
+  Why: Owner: GPU tests currently run inside ordinary cargo test --workspace and cargo xtask ci
+   and occupy the GPU for a long time or wait on the lock; they must be removed from ordinary
+   test runs and run only when render/graphics-related code changed. Run this task only after
+   I11 completes (I11 removes the GPU lock from the product app; the lock remains for test GPU
+   runs and ci).
+  Shape: (1) Mark or convert ALL tests that create a wgpu device or draw GPU frames into opt-in
+   #[ignore] (or a feature/env gate): crates/final/src/device_tests.rs including fast
+   correctness GPU tests, crates/render device tests, app/src/ui_shots.rs, GPU-dependent
+   app/src/preview.rs/frame_tests, CLI render tests and similar; find every one through device
+   creation/gpu_lock/testkit render_state. Ordinary cargo test -p ... and cargo xtask ci must
+   not open a GPU device; CPU/BVH/math/parser tests stay ordinary. (2) In cargo xtask ci add a
+   separate gpu step: detect changed files relative to the base/HEAD/merge-base (handle stream
+   worktrees and the merge center, plan base; git diff --name-only plus uncommitted changes)
+   and run GPU tests (for example cargo test -p final --lib -- --ignored and the matching GPU
+   suites) ONLY when changes touch render/graphics paths: crates/final/, crates/render/,
+   crates/scene/ (when it affects the frame), crates/materials/ (textures/decals),
+   crates/ui/src/render_page.rs, app/src/render_place.rs, app/src/preview.rs,
+   app/src/scene_build.rs, app/src/ui_shots.rs, crates/ui/src/camera_card.rs/scene_gizmo and
+   similar — define the exact path list in the spec/ADR and cover it with xtask tests
+   (docs/plan-only change skips the gpu step; shader/final/render change runs it). Provide an
+   explicit manual flag (cargo xtask ci --gpu or cargo xtask test-gpu) and print a clear line:
+   'GPU tests: skipped (no render/graphics changes)' or 'running'. (3) Update
+   docs/performance.md §1.10 (two tiers, main ci without GPU now), AGENTS.md/test-strategy
+   skill if needed, and an ADR. (4) Add xtask tests for path detection, no wgpu device opened
+   in the ordinary ci run, and the manual flag. Keep the inter-process ci lock and test GPU
+   lock for explicit test runs.
+  Done: Ordinary cargo test and cargo xtask ci open no GPU device; every GPU test is opt-in
+   behind ignore/feature/env and still runs in the dedicated GPU step; cargo xtask ci runs the
+   GPU step only when render/graphics paths changed (at the merge center and in a stream
+   worktree), prints skipped or running, offers an explicit --gpu/test-gpu flag, and updates
+   docs/performance.md §1.10, test-strategy/AGENTS and ADR; xtask tests cover path detection,
+   no wgpu device in ordinary ci and manual gpu runs; cargo xtask ci is green.
+  `files: crates/final/src/device_tests.rs,crates/final/src/lib.rs,crates/render/src/lib.rs,app/src/ui_shots.rs,app/src/preview.rs,app/src/frame_tests.rs,app/src/cli/render.rs,crates/testkit/src/lib.rs,xtask/src/main.rs,.pi/skills/test-strategy/SKILL.md,AGENTS.md,docs/performance.md,docs/decisions,plan/notes`
 
 ## Bugs
 
