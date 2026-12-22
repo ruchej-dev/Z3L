@@ -47,6 +47,92 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
+- `[ ]` **Y58** Wheel zoom changes the render camera in the full Render window and live pane without being overwritten by document lens sync
+  Why: Urgent bug: the mouse wheel does not change the render camera zoom in either the full
+   Render window or the live render pane. Cause found: RenderPlace::camera_for (U232) rebuilds
+   the camera on every call with camera.with_projection(document.projection()) plus the
+   document lens, overwriting the fov_y/ortho height that zoom_render changed, so zoom plus
+   settle_zoom has no visible effect on the render camera.
+  Shape: Fix RenderPlace::camera_for so the free camera manual zoom is preserved when pulling
+   the document lens/projection: still apply document projection/lens changes when the document
+   changes, but do not overwrite the free camera own zoom (fov_y or orthographic height) on
+   every call; make sure the wheel zoom path (zoom + settle_zoom) updates the effective render
+   camera in Camera mode of the full Render window and in a live render pane. Add regression
+   tests that a wheel event changes the camera fov/orthographic height, that the new value
+   reaches camera_for and the render frame, that settle requests a redraw, and that a document
+   projection/lens change is still applied without being lost; verify both the full window and
+   live pane paths.
+  Done: In Camera mode of the full Render window and in a live render pane the mouse wheel
+   changes the rendered camera zoom (fov or ortho height) and settle redraws the picture, while
+   document projection/lens edits still apply and do not overwrite manual zoom; regression
+   tests cover wheel-to-fov/height-to-camera_for/render and settle redraw; cargo xtask ci is
+   green.
+  `files: app/src/render_place.rs,app/src/main.rs,crates/scene/src/camera.rs,crates/ui/src/render_page.rs,app/src/frame_tests.rs`
+- `[ ]` **Y59** Fix urgent render-window defects: clipped status/Cancel, duplicate free-camera text, Frame region without a picture, and stale-picture detection
+  Why: Urgent render-window interface defects from the audit (render-place-rendering.png and
+   controls review): (a) while rendering, the progress bar, status row and Cancel button drift
+   or get clipped at the bottom edge of the window — the status and Cancel are cut off; (b)
+   camera_section prints RenderCameraFree twice during free orbit; (c) area_control enables the
+   Frame region button with no picture, entering Region mode with no target; (d)
+   Run::is_current checks only width/height/samples, so after a finished render a
+   camera/light/environment/quality change does not mark the picture out of date.
+  Shape: Fix the four urgent render-window defects: (a) anchor a fixed bottom
+   status/progress/Cancel strip inside the window area and reserve its height so the status row
+   and Cancel are never clipped; verify at 1280x840 and 640x480 in both themes. (b) remove the
+   duplicated RenderCameraFree line in camera_section during free orbit. (c) disable the Frame
+   region button in area_control when there is no picture yet, with the readable reason "Render
+   first" (localized Message), and prevent entering Region mode without a target. (d) widen
+   Run::is_current to cover all pre-render parameters (camera, lens/projection, lights,
+   environment, quality, size, samples, pre-render switches such as light_mix, etc.) so any
+   change after a finished render marks the picture out of date — if this conflicts with the
+   planned Adjust split, keep it in this task for setup parameters or coordinate with the next
+   rework task; add RawInput/egui tests for clicks and states (disabled Frame region with
+   reason, stale after camera/light/environment/quality change, duplicate line gone, bottom
+   strip visible/unclipped) and update ui-shots for rendering/empty/done in both themes and
+   both window sizes.
+  Done: All four urgent defects are fixed: bottom status/progress/Cancel strip stays visible
+   and unclipped at 1280x840 and 640x480 in both themes; RenderCameraFree appears once; Frame
+   region is disabled with a localized "Render first" reason without a picture; any pre-render
+   setting change marks a finished picture out of date; RawInput/egui tests and updated
+   both-theme ui-shots cover every case; cargo xtask ci is green.
+  `files: crates/ui/src/render_page.rs,crates/text/src/messages.rs,app/src/render_place.rs,app/src/main.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
+- `[ ]` **Y60** Rework the Render window and live pane per render-screen.md: Setup and Adjust tabs, one preset system, approved UI specification first
+  Why: Owner decision after the render-window audit: rework the Render window and live render
+   pane following the new ui-design/render-screen.md. The current screen mixes pre-render setup
+   and post-render adjustment in one long rail, duplicates preset selection
+   (Draft/Preview/Final cards plus a combo with the same values), puts engineering controls
+   (samples/bounces/time budget) in the main flow, hides Save in the middle of the scroll,
+   shows HDRI as a text path/ComboBox without a preview swatch, has no consistent out-of-date
+   state for pre-render changes, and makes the live pane scrub Samples. This rework needs an
+   owner-approved UI specification before any code is written.
+  Shape: FIRST write and show the owner a UI specification in this task using the
+   render-screen.md sections — TASK, BEFORE, NEXT, FREQUENCY, SUBJECT, EXISTS, PLACE, CONTROLS,
+   LAYOUT, STATES, KEYS, FEEDBACK, UNDO, REMOVED, CHECK — and WAIT for the owner
+   answer/approval before changing code (this is a window rework, not an incremental fix).
+   Shape to specify: two tabs — Setup (camera, frame/size/region, light/environment + HDRI
+   picker with preview/swatch, scene lights, quality presets Draft/Good/Final, Advanced with
+   samples/time budget/bounces/clamp/neural; light_mix toggle stays pre-render) and Adjust
+   (exposure, curve/temperature/tint/contrast/saturation, denoise switch+strength, per-light
+   light-mix rows when a mix is kept, collapsed Effects with glare/vignette/aberration, Reset
+   adjustments); Adjust is disabled with the localized reason "Render first" when there is no
+   picture; remove the duplicate preset system (Draft/Preview/Final cards plus combo) into one
+   choice; move engineering samples/bounces/time budget into Advanced; keep Save always
+   reachable beside the picture or at the end of Adjust, not in the middle of a scroll; show an
+   out-of-date badge/state for any pre-render setting change; order the flow by scenario view
+   -> frame -> light -> try -> final -> adjust -> save; the live pane uses a compact quality
+   preset instead of Samples scrubbing; HDRI environment is a picker with preview/swatch
+   instead of a plain text ComboBox; update EN/RU messages,
+   inventory/.pi/skills/ui-design/references/surfaces.md, ui-shots and tests; follow ui-design
+   skill and record any non-reversible decisions in an ADR.
+  Done: The UI specification covering
+   TASK/BEFORE/NEXT/FREQUENCY/SUBJECT/EXISTS/PLACE/CONTROLS/LAYOUT/STATES/KEYS/FEEDBACK/UNDO/REMOVED/CHECK
+   is presented in the task and explicitly approved by the owner before code starts; after
+   approval the Render window and live pane implement the approved Setup/Adjust split with one
+   preset system, Advanced engineering controls, always-reachable Save, disabled Adjust with
+   Render first, pre-render out-of-date badge, scenario order, compact live-pane quality
+   preset, HDRI picker with preview, EN/RU messages, updated surfaces.md/ui-shots/tests and any
+   ADR; cargo xtask ci is green.
+  `files: crates/ui/src/render_page.rs,app/src/render_place.rs,app/src/main.rs,crates/text/src/messages.rs,.pi/skills/ui-design/references/surfaces.md,.pi/skills/ui-design/references/render-screen.md,app/src/ui_shots.rs,app/src/frame_tests.rs,docs/decisions`
 
 ## Bugs
 
