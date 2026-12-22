@@ -1106,6 +1106,7 @@ fn watch(progress: &Progress, stop: &AtomicBool) {
 
 /// A device and a queue with no surface behind them, or a sentence that says why there is none.
 fn device() -> Result<(wgpu::Device, wgpu::Queue), CliError> {
+    crate::gpu_lock::gpu_lock().map_err(CliError::Render)?;
     let instance = wgpu::Instance::default();
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
         .map_err(|error| CliError::Render(format!("this machine has no device to render with: {error}")))?;

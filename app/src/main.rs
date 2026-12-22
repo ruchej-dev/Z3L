@@ -53,6 +53,8 @@ mod focus_gizmo;
 mod frame_tests;
 mod gizmo;
 mod gizmo_math;
+/// The shell's process-lifetime inter-process GPU lock (I10).
+mod gpu_lock;
 mod hardware_set;
 mod header;
 mod insert_gizmo;
@@ -4486,9 +4488,18 @@ fn main() -> eframe::Result {
     match cli::run(&command) {
         Some(code) => exit_with(code),
         None => match command {
-            cli::Command::Scene(path) => run_window(Some(path)),
-            cli::Command::Catalogue(folder) => catalogue_app::run(folder),
-            _ => run_window(None),
+            cli::Command::Scene(path) => {
+                acquire_gpu_lock();
+                run_window(Some(path))
+            }
+            cli::Command::Catalogue(folder) => {
+                acquire_gpu_lock();
+                catalogue_app::run(folder)
+            }
+            _ => {
+                acquire_gpu_lock();
+                run_window(None)
+            }
         },
     }
 }
@@ -4496,6 +4507,17 @@ fn main() -> eframe::Result {
 /// Ends the process with `code`, so the tail of `main` — the window — never runs after a command.
 fn exit_with(code: i32) -> ! {
     std::process::exit(code)
+}
+
+/// Takes the shared inter-process GPU lock before a window creates its wgpu device (I10).
+///
+/// A lock file that cannot be opened is a readable refusal rather than a window without protection;
+/// contention waits in the helper with one printed sentence naming the lock file.
+fn acquire_gpu_lock() {
+    if let Err(error) = gpu_lock::gpu_lock() {
+        eprintln!("z3l: {error}");
+        exit_with(cli::EXIT_FAILED);
+    }
 }
 
 /// Opens the window and runs the editor, on `startup`'s scene when the command line named one.

@@ -39,6 +39,7 @@ use crate::scene_build::{FrameMaterials, evaluate_with, home_camera, scene_camer
 /// One place in the shell creates a windowless device: the interface shots borrow it, the upload
 /// probe in `scene_build` borrows it, and a headless preview draws with it.
 fn create_render_state() -> Result<egui_wgpu::RenderState, String> {
+    crate::gpu_lock::gpu_lock()?;
     let configuration = egui_wgpu::WgpuConfiguration::default();
     let instance = wgpu::Instance::default();
     pollster::block_on(egui_wgpu::RenderState::create(
