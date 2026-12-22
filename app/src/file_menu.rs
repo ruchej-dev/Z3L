@@ -306,6 +306,7 @@ impl FileMenu {
                 | PickMode::Picture
                 | PickMode::Model
                 | PickMode::PreviewModel
+                | PickMode::ChatImage
                 | PickMode::CatalogueModel
                 | PickMode::CatalogueSet
                 | PickMode::MaterialLibrary

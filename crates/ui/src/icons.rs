@@ -483,6 +483,7 @@ icons!(Actions, "actions", View, actions {
     RENAME => "rename": Modify,
     COPY => "copy": Modify,
     PASTE => "paste": Modify,
+    ATTACH => "attach": Modify,
     FILE_NEW => "file-new",
     FILE_OPEN => "file-open",
     FILE_SAVE => "file-save",
@@ -1366,7 +1367,7 @@ mod tests {
                 assert!(seen.insert(icon.uri()), "duplicate icon uri {}", icon.uri());
             }
         }
-        assert_eq!(seen.len(), 163);
+        assert_eq!(seen.len(), 164);
     }
 
     #[test]

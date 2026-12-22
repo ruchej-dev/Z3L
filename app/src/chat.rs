@@ -85,6 +85,8 @@ pub(crate) enum ChatAction {
     DenyEndpoint,
     /// Put the session in this mode.
     Mode(AgentMode),
+    /// Ask the shell for an image file to attach to the next message (J38).
+    AttachImage,
     /// Close the panel.
     Close,
 }
@@ -142,6 +144,10 @@ pub(crate) struct Chat {
     last_field_rect: Option<egui::Rect>,
     /// The last assistant UI action this tab's panel names while the highlight is live (J37).
     activity: Option<String>,
+    /// Images attached to the next message, kept in chat state and never in the document (J38).
+    attachments: Vec<mcp::ImageAttachment>,
+    /// The last refusal while attaching an image, shown under the chips until the next attach.
+    attachment_notice: Option<String>,
 }
 
 impl Default for Chat {
@@ -174,6 +180,8 @@ impl Chat {
             last_window_rect: None,
             last_field_rect: None,
             activity: None,
+            attachments: Vec::new(),
+            attachment_notice: None,
         }
     }
 
@@ -321,6 +329,33 @@ impl Chat {
         self.input = text;
     }
 
+    /// Attaches one image to the next message, enforcing the per-message count (J38).
+    pub(crate) fn attach(&mut self, image: mcp::ImageAttachment) -> Result<(), mcp::AttachmentError> {
+        if self.attachments.len() >= mcp::MAX_ATTACHMENTS {
+            return Err(mcp::AttachmentError::TooMany);
+        }
+        self.attachments.push(image);
+        self.attachment_notice = None;
+        Ok(())
+    }
+
+    /// Shows the sentence that refused the last attach under the attachment chips (J38).
+    pub(crate) fn refuse_attachment(&mut self, sentence: String) {
+        self.attachment_notice = Some(sentence);
+    }
+
+    /// The images waiting to be sent with the next message.
+    #[cfg(test)]
+    pub(crate) fn attachments(&self) -> &[mcp::ImageAttachment] {
+        &self.attachments
+    }
+
+    /// Clears the attachment chips and notice, which closing the panel or a sent message does.
+    pub(crate) fn forget_attachments(&mut self) {
+        self.attachments.clear();
+        self.attachment_notice = None;
+    }
+
     /// Names the assistant's last UI action in the panel while its highlight is live (J37).
     pub(crate) fn set_activity(&mut self, activity: Option<String>) {
         self.activity = activity;
@@ -356,11 +391,17 @@ impl Chat {
     /// field and no answer, and one turn at a time keeps the conversation and the history readable.
     pub(crate) fn begin(&mut self, session: &mut Session, text: String, lang: Lang) {
         let text = text.trim().to_owned();
-        if text.is_empty() || self.turn.is_some() {
+        if (text.is_empty() && self.attachments.is_empty()) || self.turn.is_some() {
+            return;
+        }
+        let images = std::mem::take(&mut self.attachments);
+        self.attachment_notice = None;
+        if let Err(error) = self.conversation.push_with_images(Speaker::Person, text, &images) {
+            self.attachments = images;
+            self.attachment_notice = Some(error.to_string());
             return;
         }
         self.input.clear();
-        self.conversation.push(Speaker::Person, text);
         if self.backend.is_none() {
             let sentence = match self.problem {
                 Some(problem) => Message::AssistantProblemFix.with(lang, [problem.sentence(lang)]),
@@ -532,7 +573,48 @@ impl Chat {
         if let Some(endpoint) = self.consent_pending() {
             self.consent_card(ui, endpoint, lang, action);
         }
+        self.attachment_strip(ui, lang);
         self.field(ui, lang, held, action);
+    }
+
+    /// The attached-image chips above the field: each names its file and pixel size and has a remove
+    /// button; a refusal from the last pick sits under them (J38).
+    fn attachment_strip(&mut self, ui: &mut Ui, lang: Lang) {
+        if self.attachments.is_empty() && self.attachment_notice.is_none() {
+            return;
+        }
+        let mut remove = None;
+        if !self.attachments.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                for (index, image) in self.attachments.iter().enumerate() {
+                    let chip = egui::Frame::new()
+                        .fill(theme::control(ui))
+                        .corner_radius(egui::CornerRadius::same(theme::RADIUS))
+                        .inner_margin(egui::Margin::symmetric(6, 2))
+                        .show(ui, |ui| {
+                            ui.horizontal_centered(|ui| {
+                                ui.label(RichText::new(image.summary()).small());
+                                let remove_label = Message::AssistantAttachmentRemove.text(lang);
+                                if ui.small_button("×").on_hover_text(remove_label).clicked() {
+                                    remove = Some(index);
+                                }
+                            });
+                        });
+                    let _ = chip;
+                }
+            });
+        }
+        if let Some(index) = remove
+            && let Some(_) = self.attachments.get(index)
+        {
+            self.attachments.remove(index);
+            if self.attachments.is_empty() {
+                self.attachment_notice = None;
+            }
+        }
+        if let Some(notice) = &self.attachment_notice {
+            ui.label(RichText::new(notice.as_str()).small().color(theme::warn(ui)));
+        }
     }
 
     /// The one question a message to a new endpoint asks, in the panel the person is already reading.
@@ -670,7 +752,7 @@ impl Chat {
     fn field(&mut self, ui: &mut Ui, lang: Lang, held: bool, action: &mut ChatAction) {
         let working = self.is_busy();
         let enabled = self.backend.is_some() && !held;
-        let ready = enabled && !working && !self.input.trim().is_empty();
+        let ready = enabled && !working && (!self.input.trim().is_empty() || !self.attachments.is_empty());
         // The caret is spent here, and only a field that takes keys takes it: a disabled field would
         // hold the keyboard while nothing could be typed into it, and the shell stops reading its own
         // shortcuts for a frame a focused text edit owns (X122).
@@ -709,6 +791,30 @@ impl Chat {
                         let text = self.transcript_text(lang);
                         ui.ctx().copy_text(text);
                     }
+                    // The attach control sits beside the field as a quiet glyph; a full list keeps
+                    // it visible but disabled with the count's own sentence (J38).
+                    let attach_enabled = enabled && self.attachments.len() < mcp::MAX_ATTACHMENTS;
+                    let attach = ui.add_enabled_ui(attach_enabled, |ui| {
+                        ui::icons::flat_icon_button(
+                            ui,
+                            ui::icons::actions::ATTACH,
+                            20.0,
+                            ui::icons::ICON_POINT_SIZE,
+                            Message::AssistantAttach.text(lang),
+                            attach_enabled,
+                        )
+                    });
+                    let attach = attach.inner;
+                    let attach = if self.attachments.len() >= mcp::MAX_ATTACHMENTS {
+                        attach.on_disabled_hover_text(
+                            Message::AssistantAttachmentLimit.with(lang, [mcp::MAX_ATTACHMENTS.to_string()]),
+                        )
+                    } else {
+                        attach.on_hover_text(Message::AssistantAttachHint.text(lang))
+                    };
+                    if attach.clicked() {
+                        *action = ChatAction::AttachImage;
+                    }
                     let response = ui.add_enabled(
                         enabled,
                         egui::TextEdit::singleline(&mut self.input)
@@ -737,6 +843,41 @@ impl Chat {
             *action = ChatAction::Send;
         }
     }
+}
+
+/// Reads a picked image file into an attachment, enforcing the file-size cap before reading (J38).
+///
+/// The bytes stay in the chat turn and the wire request; nothing writes them into the document, the
+/// undo history, the repository or the log.
+pub(crate) fn load_attachment(path: &std::path::Path) -> Result<mcp::ImageAttachment, String> {
+    let metadata =
+        std::fs::metadata(path).map_err(|error| format!("the image {} could not be read: {error}", path.display()))?;
+    if metadata.len() > mcp::MAX_ATTACHMENT_BYTES as u64 {
+        return Err(format!(
+            "the image {} is {} bytes; an attachment may be at most {} bytes",
+            path.display(),
+            metadata.len(),
+            mcp::MAX_ATTACHMENT_BYTES
+        ));
+    }
+    let file = std::fs::File::open(path)
+        .map_err(|error| format!("the image {} could not be opened: {error}", path.display()))?;
+    let mut bytes = Vec::new();
+    {
+        use std::io::Read as _;
+        std::io::Read::take(file, mcp::MAX_ATTACHMENT_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|error| format!("the image {} could not be read: {error}", path.display()))?;
+    }
+    if bytes.len() > mcp::MAX_ATTACHMENT_BYTES {
+        return Err(format!(
+            "the image {} is larger than the {} byte attachment limit",
+            path.display(),
+            mcp::MAX_ATTACHMENT_BYTES
+        ));
+    }
+    let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("image").to_owned();
+    mcp::ImageAttachment::from_bytes(name, bytes).map_err(|error| error.to_string())
 }
 
 #[cfg(test)]

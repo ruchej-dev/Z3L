@@ -603,6 +603,9 @@ fn system_message() -> String {
          A placement is `{{\"translation\": [x, y, z], \"rotation\": [x, y, z, w]}}` with the identity \
          rotation `[0, 0, 0, 1]`, never a bare array; a box is one `object.cuboid.create` with all \
          three sides, never one body per face.\n\n\
+         A person may attach up to four PNG, JPEG or WebP images to a message; they arrive beside the \
+         text as image content parts. Read what they show when you can, and if the endpoint or model \
+         refuses images say so plainly and ask for a text description instead of guessing.\n\n\
          You can open the program's own surfaces as view state with `{TOOL_OPEN}`: `materials` \
          opens the Render place's Materials window, `render` shows the Render place, `settings` \
          opens Settings and `assistant` opens the assistant panel. It writes no document data and \
@@ -1088,6 +1091,55 @@ mod tests {
             "the turn reports what it did: {:?}",
             conversation.lines()
         );
+    }
+
+    fn sample_image() -> crate::ImageAttachment {
+        let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+        bytes.extend_from_slice(&13u32.to_be_bytes());
+        bytes.extend_from_slice(b"IHDR");
+        bytes.extend_from_slice(&640u32.to_be_bytes());
+        bytes.extend_from_slice(&480u32.to_be_bytes());
+        bytes.extend_from_slice(&[8, 6, 0, 0, 0]);
+        crate::ImageAttachment::from_bytes("cabinet.png", bytes).expect("a PNG")
+    }
+
+    #[test]
+    fn an_attached_image_reaches_the_wire_as_a_multimodal_user_message() {
+        let mut transcript = Conversation::new();
+        transcript.push_with_images(Speaker::Person, "look at this", &[sample_image()]).expect("an image attaches");
+        let body = request_body(&Endpoint::new("https://api.example.com/v1", "m"), &transcript);
+        let message = body["messages"].as_array().and_then(|messages| messages.last()).expect("the user message");
+        assert_eq!(message["role"], "user");
+        let parts = message["content"].as_array().expect("multimodal content parts");
+        assert_eq!(parts[0]["type"], "text");
+        assert_eq!(parts[0]["text"], "look at this");
+        assert_eq!(parts[1]["type"], "image_url");
+        let url = parts[1]["image_url"]["url"].as_str().expect("a data URL");
+        assert!(url.starts_with("data:image/png;base64,iVBORw0KGgo"), "{url}");
+        assert!(!url.contains('\u{89}'), "the bytes are carried as base64, never raw");
+    }
+
+    #[test]
+    fn a_stub_endpoint_receives_the_attached_image_in_the_request_body() {
+        let (url, requests) = testkit::stub_endpoint(Reply::saying("I see the cabinet").into_wire());
+        let mut backend = OpenAi::new(Endpoint::new(url, "stub-model"), Some(keyed("openai-attach")));
+        let mut transcript = Conversation::new();
+        transcript.push_with_images(Speaker::Person, "what is this?", &[sample_image()]).expect("an image attaches");
+        backend.ask(&transcript);
+        let request = requests.recv_timeout(Duration::from_secs(5)).expect("the stub was asked");
+        let message = request["messages"].as_array().and_then(|messages| messages.last()).expect("the user message");
+        let parts = message["content"].as_array().expect("multimodal parts");
+        assert_eq!(
+            parts[1]["image_url"]["url"].as_str().map(|url| url.starts_with("data:image/png;base64,")),
+            Some(true)
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut answer = None;
+        while Instant::now() < deadline && answer.is_none() {
+            answer = backend.take();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(answer.expect("an answer").expect("spoken").text, "I see the cabinet");
     }
 
     #[test]

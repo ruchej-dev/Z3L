@@ -1772,6 +1772,33 @@ impl App {
             }
             return;
         }
+        // A chat image belongs to the tab that asked for it, and never to a document (J38).
+        if order.mode == PickMode::ChatImage {
+            let asking = self.pick_tab.take().unwrap_or_else(|| self.tabs.active_id());
+            if let Some(path) = answer {
+                match crate::chat::load_attachment(&path) {
+                    Ok(image) => {
+                        if let Some(document) = self.tabs.document_mut(asking)
+                            && let Err(error) = document.chat.attach(image)
+                        {
+                            let lang = self.settings.appearance.language.lang();
+                            let sentence = if error == mcp::AttachmentError::TooMany {
+                                text::Message::AssistantAttachmentLimit.with(lang, [mcp::MAX_ATTACHMENTS.to_string()])
+                            } else {
+                                error.to_string()
+                            };
+                            document.chat.refuse_attachment(sentence);
+                        }
+                    }
+                    Err(sentence) => {
+                        if let Some(document) = self.tabs.document_mut(asking) {
+                            document.chat.refuse_attachment(sentence);
+                        }
+                    }
+                }
+            }
+            return;
+        }
         // A decor picture belongs to the material window, which is the shell's and not a tab's.
         if order.mode == PickMode::Picture {
             if let Some(path) = answer {
@@ -1847,6 +1874,7 @@ impl App {
             | PickMode::Environment
             | PickMode::ViewportImage
             | PickMode::Picture
+            | PickMode::ChatImage
             | PickMode::CatalogueModel
             | PickMode::CatalogueSet
             | PickMode::MaterialLibrary
@@ -2819,7 +2847,42 @@ impl App {
                 self.chat_mut().stop();
                 self.tabs.active_mut().session.set_agent_mode(mode);
             }
-            ChatAction::Close => self.assistant_open = false,
+            ChatAction::AttachImage => self.ask_chat_image(ctx),
+            ChatAction::Close => {
+                self.assistant_open = false;
+                self.chat_mut().forget_attachments();
+            }
+        }
+    }
+
+    /// Asks the file manager for an image to attach to the active tab's next message (J38).
+    fn ask_chat_image(&mut self, ctx: &egui::Context) {
+        let lang = ui::language(ctx);
+        let document = self.tabs.active();
+        let folder = file_picker::folder_of(document.path());
+        let order = file_picker::Order { mode: PickMode::ChatImage, folder, name: None, lang };
+        self.pick_tab = Some(self.tabs.active_id());
+        if let Err(error) = self.picker.start(ctx, order) {
+            self.chat_mut().refuse_attachment(error);
+        }
+    }
+
+    /// Reads one image path and attaches it to the active tab's chat, refusing readably on failure.
+    fn attach_chat_path(&mut self, path: &Path) {
+        match crate::chat::load_attachment(path) {
+            Ok(image) => {
+                let document = self.tabs.active_mut();
+                if let Err(error) = document.chat.attach(image) {
+                    let lang = self.settings.appearance.language.lang();
+                    let sentence = if error == mcp::AttachmentError::TooMany {
+                        text::Message::AssistantAttachmentLimit.with(lang, [mcp::MAX_ATTACHMENTS.to_string()])
+                    } else {
+                        error.to_string()
+                    };
+                    document.chat.refuse_attachment(sentence);
+                }
+            }
+            Err(sentence) => self.chat_mut().refuse_attachment(sentence),
         }
     }
 
@@ -3950,6 +4013,14 @@ impl App {
         // panel's own state and not a failure.
         self.apply_assistant();
         self.serve_chat(lang);
+        // An image dropped on the window attaches to the open assistant's next message (J38).
+        if self.assistant_open {
+            let dropped: Vec<std::path::PathBuf> =
+                ui.ctx().input(|input| input.raw.dropped_files.iter().map(|file| file.path().to_path_buf()).collect());
+            for path in dropped {
+                self.attach_chat_path(&path);
+            }
+        }
         // A directory another application finished writing is swapped in here, at the frame
         // boundary, before anything this frame derives from it: the tree, the cards, the meshes and
         // the diagnostics all read the one snapshot, and the undo history never sees it (O5).
