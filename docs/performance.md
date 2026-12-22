@@ -360,6 +360,103 @@ the settle debounce from 1000 ms to `FULL_REDRAW_DELAY = 300 ms`; the draft now 
 the full run's first clean checkpoint replaces it, and a new camera move cancels the stale draft at
 its next sample. The Y43 budgets above still hold; the ignored probe prints the per-step numbers.
 
+
+### 1.10 The final render's GPU tests (Y56)
+
+`crates/final/src/device_tests.rs` has two tiers. The fast correctness tests — small frames and short
+sample counts — stay in the ordinary `cargo xtask ci` / `cargo test -p final --lib` run. The heavy
+tests carry `#[ignore]` and run only on demand:
+
+```sh
+# fast correctness tier (also what cargo xtask ci runs)
+cargo test -p final --lib device_tests
+# heavy opt-in tier, all of it (add --nocapture for the printed measurements)
+cargo test -p final --lib -- --ignored --nocapture
+```
+
+Measured 2026-12-22 in the dev profile on this machine: the fast run finished 213 tests with 27
+ignored in 13 s at `--test-threads=8`; the heavy opt-in run finished 27 tests in 24 s at
+`--test-threads=4`.
+
+**Fast tier (50, run by the gate):** `the_integrator_parses_as_wgsl_before_any_device_sees_it`,
+`a_checkpoint_shows_the_whole_frame_and_the_last_picture_is_the_written_file`,
+`a_hidden_shell_passes_camera_rays_and_still_casts_its_shadow`,
+`a_render_twice_at_one_revision_builds_one_tree`,
+`instanced_array_members_render_the_same_pixels_as_expanded_members`,
+`a_pixel_is_lit_where_the_viewport_projects_the_panel_it_sees`,
+`the_entry_point_hands_back_the_image_and_the_save_writes_it`,
+`a_cancelled_render_writes_nothing_and_leaves_the_old_file`,
+`the_entry_point_names_itself_and_a_mismatched_counter_is_a_sentence`,
+`the_pixel_scramble_is_constant_across_its_samples`,
+`the_shader_reads_its_bounce_limit_and_sample_clamp_from_the_uniform`,
+`a_bounce_limit_changes_the_picture_and_a_clamp_bounds_every_sample`,
+`a_white_sphere_in_a_white_room_disappears`, `a_boards_grain_reaches_the_filtered_picture`,
+`a_decor_shows_the_board_and_a_turn_runs_its_grain_the_other_way`,
+`a_pane_displaces_the_floor_it_covers_by_the_angle_it_refracts`,
+`a_pane_darkens_what_is_behind_it_by_the_tint_and_the_path_it_travels_inside`,
+`the_radiance_clamp_is_out_of_reach_and_measurably_biased_when_it_is_not`,
+`the_studio_is_the_render_settings_and_not_the_frames`,
+`global_light_is_the_builtin_key_and_the_studio_and_never_an_authored_sun`,
+`a_converged_pixel_stops_at_the_floor_and_the_picture_is_still_the_room`,
+`a_no_retire_render_traces_every_pixel_to_the_full_requested_count`,
+`a_sun_and_an_area_light_each_cast_their_own_shadow_beside_the_other`,
+`a_window_is_transparent_when_the_camera_stands_behind_it`,
+`a_scene_without_a_portal_renders_the_same_bytes`,
+`a_render_through_a_pinhole_is_the_render_it_always_was`,
+`an_emitting_surface_adds_its_own_radiance_to_the_picture`,
+`a_normal_map_tilts_the_shading_normal_toward_the_light`,
+`a_texture_direction_turns_a_decor_in_the_traced_picture`,
+`a_directional_light_narrows_its_beam_and_keeps_its_power`,
+`a_two_sided_light_emits_from_the_back_of_its_face`,
+`an_emission_mask_scales_the_emission_white_lets_it_and_black_hides_it`,
+`a_near_fade_removes_the_close_hot_spot_and_keeps_the_far_falloff`,
+`a_closed_emitting_sphere_emits_outward_in_every_direction_single_sided`,
+`a_picture_is_srgb_colour_in_a_decor_slot_and_linear_data_in_a_normal_map_slot`,
+`the_learned_pass_on_the_device_matches_the_host_forward`,
+`the_learned_denoiser_leaves_every_stripe_edge_column_where_the_wavelet_filter_leaves_it`,
+`a_tile_past_the_cap_is_a_named_refusal_on_the_device`,
+`a_time_budget_stops_the_run_on_the_samples_it_has`,
+`an_hdri_environment_lights_the_plate_and_samples_bright_texels_with_bounded_variance`,
+`a_physical_sky_lights_the_plate_and_matches_its_analytic_irradiance`,
+`an_ies_profile_matches_its_analytic_intensity_and_the_uniform_profile_is_the_bare_lamp`,
+`a_render_without_an_environment_map_or_sky_is_the_old_picture_byte_for_byte`,
+`a_light_mix_refuses_its_caps_and_incompatible_settings_by_name`,
+`subsurface_scattering_matches_the_bounded_diffusion_furnace`,
+`an_anisotropic_metal_stretches_its_highlight_along_the_decor_direction`,
+`a_grazing_shadow_ray_does_not_leak_through_a_bumped_panel`,
+`the_secondary_ray_offset_is_the_floor_scaled_and_clamped_below_a_thirtysecond`,
+`metrics_refuse_a_mismatched_or_empty_pair_and_report_infinite_psnr_for_exact_pictures`,
+`the_aov_channels_read_back_within_rounding_and_zero_levels_is_the_raw_samples`.
+
+**Heavy tier (27, opt-in):** `intermediate_checkpoints_are_the_scene_across_bands_and_downscaled_blocks`,
+`a_lacquered_sphere_sheens_where_the_matte_one_turns_away`,
+`a_two_hundred_sample_image_agrees_with_a_converged_reference`,
+`a_shadow_ray_crosses_a_pane_with_fresnel_and_beer_lambert`,
+`a_frosted_pane_spreads_the_bar_behind_it_and_the_clear_one_does_not`,
+`a_hundred_and_twenty_eight_samples_stay_close_to_a_converged_reference`,
+`at_four_thousand_samples_the_filter_moves_the_picture_by_under_a_code_value`,
+`a_window_lights_the_plate_under_it_by_the_irradiance_a_rectangle_gives`,
+`a_portal_cleans_a_window_behind_its_opening_and_keeps_the_mean_brightness`,
+`a_wide_aperture_blurs_a_point_by_the_thin_lens_circle`,
+`a_shallow_focus_reaches_the_reference_noise_level_at_its_own_sample_count`,
+`the_learned_denoiser_beats_the_wavelet_filter_on_the_board_fixture`,
+`the_split_filter_beats_the_single_wavelet_at_one_accumulation_on_the_board_fixture`,
+`a_photon_map_cleans_the_glass_caustic_at_thirty_two_samples`,
+`a_photon_map_that_is_off_is_the_same_picture_and_its_settings_do_not_leak`,
+`a_normal_aware_photon_kernel_keeps_a_floor_and_a_wall_apart`,
+`a_photon_map_emits_from_emitting_faces_and_an_hdr_environment`,
+`a_light_mix_recombines_a_switched_light_without_tracing_and_keeps_the_all_on_picture`,
+`a_reservoir_cleans_many_lights_and_a_partly_hidden_window_at_thirty_two_samples`,
+`a_reservoir_that_is_off_is_the_same_picture_and_its_light_count_is_refused_by_name`,
+`dispersion_spreads_a_bright_edge_into_an_ordered_spectrum`,
+`spectral_mode_agrees_with_rgb_on_a_neutral_fixture_within_stated_tolerance`,
+`spectral_dispersion_produces_ordered_fringes_that_without_dispersion_or_in_rgb_do_not`,
+`a_bumped_panel_at_16_mm_shows_no_leak_or_dot_against_the_no_bump_render`,
+`the_reference_bench_prints_per_fixture_error_and_passes_its_thresholds`,
+`the_reference_bench_responds_to_denoise_off_one_light_off_and_the_photon_map`, and
+`refresh_bench_reference_images` (writes the stored references only when `Z3L_BENCH_REFRESH=1` is
+set: `Z3L_BENCH_REFRESH=1 cargo test -p final --lib refresh_bench_reference_images -- --ignored --nocapture`).
+
 ## 2. Memory layout and alignment
 
 ### 2.1 The four mechanisms, and what each is good for

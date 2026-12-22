@@ -121,6 +121,22 @@ and camera (`z3l viewport <scene.z3l> --out view.png --size 800x550` and `z3l re
 - A speckled or black patch present in both paths is geometry or material noise, not parity; follow
   the noise and coplanar checks above.
 
+## Final-render GPU tests: fast gate and heavy opt-in
+
+`crates/final/src/device_tests.rs` splits into two tiers (Y56). Fast correctness tests (small frames,
+short sample counts) run in `cargo xtask ci` and `cargo test -p final --lib device_tests`. Heavy tests —
+reference benches, converged 512/4096-sample checks, large frames, photon maps, reservoirs, spectral
+and dispersion probes — are `#[ignore]`d and run only through the documented opt-in command:
+
+```sh
+cargo test -p final --lib -- --ignored --nocapture
+```
+
+Run the heavy tier when you touch the tracer, shader, photon map, reservoir, denoiser, spectral mode,
+bench thresholds or before changing a stored reference; `docs/performance.md` §1.10 names every test
+in both tiers and records the timings. A machine with no GPU adapter prints a skip sentence — read the
+output, since a skipped test is not a pass.
+
 ## Inspect a suspect area without rewriting the scene
 
 Crop and high-sample checks while the batch/crop render (U192) is not built: render a small
