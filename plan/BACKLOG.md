@@ -47,35 +47,6 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[ ]` **Y56** Split device_tests GPU tests into fast tests that stay in ci and heavy opt-in tests that run on demand
-  Why: Owner decision: the GPU tests in crates/final/src/device_tests.rs split into fast
-   correctness tests and heavy opt-in tests. Today there are 77 GPU tests in device_tests (76
-   without an ignore attribute) and every cargo xtask ci / cargo test run executes them,
-   loading the GPU at 100% in parallel and slowing development for every session; the heavy
-   reference benches and convergence checks are needed rarely, not on every gate run.
-  Shape: Split the GPU tests into two tiers without deleting any test. Fast correctness GPU
-   tests stay in the normal cargo xtask ci / cargo test run: small frames such as 16×16, 32×24
-   and 48×32 and short sample counts around 4–16 spp. Heavy tests — reference benches,
-   convergence at 4096 spp or 512 spp, large frames, and the expensive probes such as
-   the_reference_bench_prints_per_fixture_error_and_passes_its_thresholds,
-   the_reference_bench_responds_to_denoise_off_one_light_off_and_the_photon_map,
-   a_hundred_and_twenty_eight_samples_stay_close_to_a_converged_reference,
-   at_four_thousand_samples_…, a_shadow_ray_crosses_a_pane…, a_window_lights_the_plate…,
-   a_light_mix_recombines…, dispersion_spreads…, a_lacquered_sphere_sheens…, a_reservoir_… and
-   similar — get #[ignore = "<reason and how to run>"] (or an equivalent opt-in env/flag such
-   as Z3L_GPU_HEAVY=1). Both tiers stay runnable: cargo test -- --ignored or the documented
-   opt-in command runs the heavy set (with the needed GPU feature/device), and neither a heavy
-   test is lost nor skipped silently when explicitly requested. Record the fast and heavy lists
-   and the run commands in the task note and the relevant doc/skill (docs/performance.md and/or
-   visual-render-check), and prove that the ordinary cargo xtask ci no longer executes the
-   heavy tests.
-  Done: cargo xtask ci passes without running the heavy GPU tests and is noticeably faster; the
-   fast correctness GPU tests still run in the ordinary gate and cover the small correctness
-   cases; every heavy test is preserved and launches only through the documented opt-in command
-   (e.g. cargo test -p final -- --ignored or the documented env-flag command); the fast/heavy
-   split and commands are documented in the note and docs/skill; no test was deleted and cargo
-   xtask ci is green.
-  `files: crates/final/src/device_tests.rs,crates/final/src/lib.rs,crates/final/src/gpu/mod.rs,xtask/src/main.rs,docs/performance.md,.pi/skills/visual-render-check/SKILL.md`
 
 ## Bugs
 
@@ -134,6 +105,36 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
 
 ## Done
+
+- `[x]` **Y56** Split device_tests GPU tests into fast tests that stay in ci and heavy opt-in tests that run on demand
+  Why: Owner decision: the GPU tests in crates/final/src/device_tests.rs split into fast
+   correctness tests and heavy opt-in tests. Today there are 77 GPU tests in device_tests (76
+   without an ignore attribute) and every cargo xtask ci / cargo test run executes them,
+   loading the GPU at 100% in parallel and slowing development for every session; the heavy
+   reference benches and convergence checks are needed rarely, not on every gate run.
+  Shape: Split the GPU tests into two tiers without deleting any test. Fast correctness GPU
+   tests stay in the normal cargo xtask ci / cargo test run: small frames such as 16×16, 32×24
+   and 48×32 and short sample counts around 4–16 spp. Heavy tests — reference benches,
+   convergence at 4096 spp or 512 spp, large frames, and the expensive probes such as
+   the_reference_bench_prints_per_fixture_error_and_passes_its_thresholds,
+   the_reference_bench_responds_to_denoise_off_one_light_off_and_the_photon_map,
+   a_hundred_and_twenty_eight_samples_stay_close_to_a_converged_reference,
+   at_four_thousand_samples_…, a_shadow_ray_crosses_a_pane…, a_window_lights_the_plate…,
+   a_light_mix_recombines…, dispersion_spreads…, a_lacquered_sphere_sheens…, a_reservoir_… and
+   similar — get #[ignore = "<reason and how to run>"] (or an equivalent opt-in env/flag such
+   as Z3L_GPU_HEAVY=1). Both tiers stay runnable: cargo test -- --ignored or the documented
+   opt-in command runs the heavy set (with the needed GPU feature/device), and neither a heavy
+   test is lost nor skipped silently when explicitly requested. Record the fast and heavy lists
+   and the run commands in the task note and the relevant doc/skill (docs/performance.md and/or
+   visual-render-check), and prove that the ordinary cargo xtask ci no longer executes the
+   heavy tests.
+  Done: cargo xtask ci passes without running the heavy GPU tests and is noticeably faster; the
+   fast correctness GPU tests still run in the ordinary gate and cover the small correctness
+   cases; every heavy test is preserved and launches only through the documented opt-in command
+   (e.g. cargo test -p final -- --ignored or the documented env-flag command); the fast/heavy
+   split and commands are documented in the note and docs/skill; no test was deleted and cargo
+   xtask ci is green.
+  `files: crates/final/src/device_tests.rs,crates/final/src/lib.rs,crates/final/src/gpu/mod.rs,xtask/src/main.rs,docs/performance.md,.pi/skills/visual-render-check/SKILL.md` — `f2838d3`
 
 - `[x]` **U233** A render window keeps the view switcher and a way back to the scene view and other layouts
   Why: Owner report: when a viewport leaf is switched to the render window
