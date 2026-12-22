@@ -58,33 +58,30 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    frame rate during a background render; and the live pane restarts a full render on every
    camera move/settle instead of showing a light draft and running the full render only when
    the hand stops or Render is pressed.
-  Shape: Owner decision: no pauses or throttling between samples/renders. (1) Remove the Y63
-   GPU load pause completely: duty_pause/sleep_unless_cancelled must not delay a render;
-   restore the continuous fast sample loop. Set render_gpu_load default to 100 and/or remove
-   the Advanced GPU load field so there is no pause; keep metadata/workspace compatibility
-   without breaking already-recorded files (the field may stay in the structures, but must not
-   slow rendering; if the UI control is removed, update messages and ui-shots). Do not add
-   fine-grained pauses/throttling; if a sample is split into batches, only so
-   cancellation/checkpoints work, with no artificial sleep and no slowdown, and preserve the
-   image/samples/checkpoints. (2) Remove the constant full-FPS repaint during a background
-   render: poll_render_panes/poll must not report is_running() as changed for immediate
-   request_repaint(); repaint on a ~30 ms timer or only on a new snapshot/checkpoint, so the
-   scene/second viewport and panels do not spin at 60 fps because a render runs. (3) Remove the
-   full-render restart storm in the live pane on every camera movement/settle: show a light
-   draft during motion and run/settle the full render only when the hand stops or the Render
-   button is pressed (no new default without owner agreement beyond this instruction). (4) Add
-   perf probe/tests for no artificial pacing delay (continuous samples at full speed) and no
-   idle full-FPS repaint during a background render; measure timings and update
-   docs/performance.md and the task note.
-  Done: Rendering runs continuously with no artificial duty-cycle pauses or throttling
-   (duty_pause/sleep_unless_cancelled gone or bypassed, render_gpu_load defaults to 100 and/or
-   the Advanced GPU load control removed with messages/ui-shots updated, metadata/workspace
-   files remain compatible and recorded files do not break); the window and side panels do not
-   repaint at full frame rate because a background render runs (repaint ~30 ms or only on new
-   snapshot/checkpoint); the live pane shows a light draft while moving and does not restart a
-   full render on every move/settle (full render on stop or button); tests/probes and measured
-   numbers cover continuous pacing and absent idle repaint, docs/performance.md and the note
-   are updated; cargo xtask ci is green.
+  Shape: Owner decision: remove the pauses between samples and renders completely. (a) Remove
+   the Y63 pause: duty_pause and sleep_unless_cancelled must not sleep or delay any render;
+   restore the continuous full-speed sample loop. Set render_gpu_load default to 100 and remove
+   the Advanced "GPU load" control (update messages and ui-shots); keep metadata/workspace
+   compatibility without breaking already-recorded files (the field may stay in the structures,
+   but it must not slow rendering). (b) Remove the constant full-FPS repaint during a
+   background render: poll_render_panes/animating must not report is_running() as changed for
+   an immediate request_repaint(); repaint on a ~30 ms timer or only when a new
+   snapshot/checkpoint arrives, so the scene and second viewport do not spin at 60 fps because
+   a render runs. (c) Remove the full-render restart storm in the live pane on every camera
+   movement/settle: show a light draft while moving and run/settle the full render only when
+   the hand stops or the Render button is pressed. (d) Add tests/perf probes proving there is
+   no artificial delay (samples run continuously at full speed) and no idle full-FPS repaint
+   during a background render; measure timings and update docs/performance.md and the task
+   note.
+  Done: Rendering runs continuously at full speed with no pauses or throttling (Y63
+   duty_pause/sleep_unless_cancelled removed or bypassed; render_gpu_load defaults to 100 and
+   the Advanced GPU load control is removed with messages/ui-shots updated; metadata/workspace
+   remain compatible and recorded files still load); a running background render no longer
+   causes full-FPS repaint of the window and side panels (repaint ~30 ms or only on a new
+   snapshot/checkpoint); the live pane shows a light draft during motion and does not restart
+   the full render on every move/settle (full render only on stop or button); tests/probes and
+   measured numbers cover continuous full-speed rendering and absent idle repaint,
+   docs/performance.md and the note are updated; cargo xtask ci is green.
   `files: crates/final/src/gpu/mod.rs,crates/final/src/job.rs,crates/final/src/lib.rs,app/src/render_place.rs,app/src/main.rs,app/src/document.rs,crates/ui/src/render_page.rs,docs/performance.md,app/src/frame_tests.rs,app/src/ui_shots.rs`
 
 ## Bugs
