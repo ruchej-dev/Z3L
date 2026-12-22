@@ -3179,6 +3179,53 @@ fn the_floor_at_full_and_at_forty_percent_shows_what_stands_under_it() {
 
 /// Draws the Settings › Scene factory material page in both themes (U225), with the longest real
 /// record names selected on the three rows.
+/// Draws the header's build marker and Settings › About in both themes (U234).
+///
+/// The rectangle tests prove the strings are drawn; these pictures prove the marker fits beside the
+/// wordmark and the full build line reads in the fixed Settings rectangle in both variants.
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/build-header-{dark,light}.png and build-about-{dark,light}.png"]
+fn the_build_marker_and_about_page_are_painted_offscreen_in_both_themes() {
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+    for (name, variant) in [("dark", ThemeChoice::Dark), ("light", ThemeChoice::Light)] {
+        let ctx = egui::Context::default();
+        let workspace = testkit::scratch_dir("ui-shots").join(format!("build-info-{name}.json"));
+        let mut settings = Settings::default();
+        settings.appearance.theme = variant;
+        let session = crate::scene_build::demo_session().expect("the sample session builds");
+        let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, settings, session)
+            .expect("the application builds");
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+        let write = |app: &mut App, suffix: &str| {
+            let jobs = run_frame(app, &ctx, &render_state, screen, Vec::new());
+            let pixels_per_point = ctx.pixels_per_point();
+            let size = [
+                (WINDOW.x * pixels_per_point).round().max(1.0) as u32,
+                (WINDOW.y * pixels_per_point).round().max(1.0) as u32,
+            ];
+            let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the frame paints");
+            let path = directory.join(format!("build-{suffix}-{name}.png"));
+            testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+            assert!(!Picture { width: size[0], height: size[1], rgba }.is_flat(), "{} draws pixels", path.display());
+            println!("the {name} {suffix} shot is in {}", path.display());
+        };
+        write(&mut app, "header");
+        app.settings_open = true;
+        app.settings_section = ui::settings::SettingsSection::About;
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+        write(&mut app, "about");
+        app.tabs.active_mut().release_target();
+    }
+}
+
 #[test]
 #[ignore = "needs a GPU adapter; writes target/ui-shots/settings-scene-{dark,light}.png"]
 fn the_settings_scene_page_is_painted_offscreen_in_both_themes() {

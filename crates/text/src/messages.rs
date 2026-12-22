@@ -2805,6 +2805,12 @@ messages! {
     ResetFiles = ["Reset file import", "Сбросить импорт файлов"],
     SectionShortcuts = ["Shortcuts", "Горячие клавиши"],
     SectionAssistant = ["Assistant", "Ассистент"],
+    SectionAbout = ["About", "О программе"],
+    AboutBuild = ["Build", "Сборка"],
+    AboutBuildHint = [
+        "Version, commit and scene file format of the running program.",
+        "Версия, коммит и формат файла сцены запущенной программы."
+    ],
     AttachChannel = ["Let a local agent reach this window", "Разрешить локальному агенту доступ к окну"],
     AgentCommand = ["Agent process", "Процесс агента"],
     AgentCommandHint = [
