@@ -47,6 +47,46 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
+- `[ ]` **U247** Chat layout: fixed visible input zone and clearly separated Person/Agent/Tool/Note/Reasoning blocks, respecting U243/U246
+  Why: Owner complaint: the chat window is inconvenient — blocks merge together and the input
+   field is hard to see. Audit: app/src/chat.rs draws all dialogue_block styles almost
+   identically (theme::chat_* fills/edges close, gap only ui.add_space(theme::STEP) = 4pt), so
+   Assistant/Reasoning/Tool/Note merge; the bottom footer Panel::bottom("assistant_footer")
+   holds Findings (up to 6 lines + more, scheduled to move to header by U243), checklist,
+   working/activity, consent, attachments and the input field, and long content stretches it,
+   pushing/squeezing the input; the TextEdit has weak contrast and small height and gets lost.
+   Must respect U243 (Findings in header) and U246 (bounded reasoning scroll/autoscroll).
+  Shape: Fix the chat layout/visual hierarchy: (1) make the input a permanently visible pinned
+   bottom zone with a clear border/background, padding, min-height 1–6 lines, clear
+   placeholder/contrast and Send/Stop/Attach/Copy in one understandable row; it must never move
+   or be squeezed by Findings/checklist/status/consent/attachments (bound the footer or make
+   the middle content scroll, keep input fixed); add a manual vertical resize handle/draggable
+   top edge (or an egui resizable area) on the input with clamped bounds (for example 1–12
+   lines / 60–320 pt) so the user can enlarge it for long text; the chosen height is stored as
+   session/window view state (never document data), coexists with line auto-growth without
+   fighting it, respects the U246/U243 layout limits and keeps the input pinned and visible;
+   give the handle a resize cursor, tooltip and accessible label; (2) clearly separate
+   conversation blocks: distinct fill/edge and 8–12pt gaps for Person vs Agent vs Tool/Note vs
+   Reasoning, a visible role caption/stamp, compact secondary tool-call cards, Reasoning as its
+   own collapsible block (U246), never merging adjacent blocks; (3) preserve/coordinate U243
+   (Findings in header) and U246 (bounded reasoning scroll/autoscroll) rather than duplicating
+   them; (4) verify at 420×520 and smaller, EN/RU, both themes; before/after ui-shots and
+   RawInput/egui tests proving the input stays visible with long
+   checklist/findings/consent/attachments, blocks have distinct gap/styles, the field can be
+   focused, and the input height handle drags within min/max and persists across frames; audit
+   and cargo xtask ci green.
+  Done: The chat input is a fixed visible bottom zone with distinct border/background/padding,
+   1–6 line min-height, clear placeholder and Send/Stop/Attach/Copy row that never moves or
+   shrinks under long checklist/findings/status/consent/attachments; its top edge has a resize
+   handle clamped (1–12 lines / 60–320 pt) with cursor/tooltip/accessibility, storing height as
+   session/window view state across frames and coexisting with line auto-growth;
+   Person/Agent/Tool/Note/Reasoning blocks are visibly distinct with role captions and 8–12pt
+   separation, tool calls compact, Reasoning collapsible/bounded per U246 and Findings in
+   header per U243; verified at 420×520 and smaller in EN/RU both themes with before/after
+   ui-shots, RawInput/egui/frame tests (including drag resize and height persistence) and cargo
+   xtask ci green.
+  `files: app/src/chat.rs,crates/ui/src/theme.rs,crates/text/src/messages.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
+
 - `[ ]` **U246** Reasoning stream must not force-scroll: chat follows only at bottom, bounded inner reasoning ScrollArea with pinned collapse/copy header and Jump to latest
   Why: Owner complaint: opening the agent reasoning block while it streams makes the text
    continuously run away — the user cannot collapse it, cannot scroll up, and it keeps
@@ -152,43 +192,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    ≤16 ms and 0 spontaneous full-render restarts where measurable; docs/performance.md and note
    updated; cargo xtask ci is green.
   `files: crates/final/src/gpu/mod.rs,crates/final/src/job.rs,crates/final/src/lib.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,crates/ui/src/settings.rs,crates/text/src/messages.rs,app/src/main.rs,app/src/ui_shots.rs,app/src/frame_tests.rs,docs/performance.md,docs/research/render-performance-Y64-Y68.md`
-- `[ ]` **O49** Nomenclature table/card P1 domain rework: kind-specific columns and swatches, clear board vs render material, grouped card with inline errors and ellipsis (spec first)
-  Why: P1 nomenclature table/card domain rework from the application audit
-   (crates/ui/src/catalogue.rs, app/src/catalogue_app.rs; UI skills
-   .pi/skills/ui-design/SKILL.md with references/controls.md, layout.md, audit.md,
-   checklist.md, furniture-workflows.md, .pi/skills/workshop-output/SKILL.md; domain prior art
-   docs/research/k3/NOMENCLATURE_DB.md and the K3-Mebel wiki: nomenclature is separate from
-   material types/properties, the type defines which properties are required, and fields differ
-   by kind). Today the table shows empty Decor/Thickness for hardware, lacks swatches/pictures
-   for sheet goods/edge bands/materials, confuses cutting board with render material, and the
-   card mixes fields without semantic groups, required markers or kind-specific fields (sheet
-   goods vs hardware vs tools).
-  Shape: FIRST present a UI specification to the owner following the UI skills and domain prior
-   art (docs/research/k3/NOMENCLATURE_DB.md and K3/wiki: nomenclature separate from material
-   types/properties, type drives required properties, fields differ by kind) and WAIT for
-   approval before code. Then redesign the table and card by kind/traits: sheet goods
-   (LDSP/MDF/HDF/plywood/glass) card has Name, Kind, Decor/material with swatch and picker (one
-   visual entity instead of a text Decor field plus a separate Render appearance), Thickness,
-   Sheet size, Price with unit (RUB/sheet), Supplier/availability/freshness, Folder;
-   collapse/hide Slug, ID, Archived and irrelevant Made of/Model (a sheet has no model), empty
-   properties shown as "—"; hardware has article, dimensions, price/piece,
-   supplier/availability, model only for a part, no decor/thickness/render; tools have
-   kerf/diameter/length/angle/price with no model/decor; card sections are
-   Basic/Dimensions/Price and purchase/Render appearance/Advanced, required fields marked,
-   controls chosen as picker/combo/scrub/swatch, price is not duplicated with "Where to buy".
-   The table uses columns per kind/navigator: sheet goods show
-   swatch+name/decor/thickness/sheet size/price/unit/supplier/availability and hardware has no
-   empty columns. Keep O48/O50/O51 spec-first with owner approval, add tests and both-theme
-   ui-shots; audit and full ci.
-  Done: Owner-approved UI specification (with K3/domain references) is recorded before code;
-   by-kind table columns show no empty decor/thickness for hardware and sheet goods carry
-   swatch+key fields; card is split into Basic/Dimensions/Price and purchase/Render
-   appearance/Advanced with kind-appropriate fields, required markers, swatch+picker for
-   decor/material, human price units, empty properties "—", technical fields hidden/Advanced,
-   and price/Where-to-buy not duplicated; hardware and tool cards show only their fields (model
-   only where relevant); RawInput/egui tests and both-theme ui-shots pass; cargo xtask ci is
-   green.
-  `files: crates/ui/src/catalogue.rs,app/src/catalogue_app.rs,crates/text/src/messages.rs,crates/catalog/src/money.rs,crates/catalog/src/import.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
 - `[ ]` **O50** Nomenclature Registries P2 simplification: human labels and localized types, pickers/chips instead of CSV codes, technical registries out of the way, read-only creation hidden (spec first)
   Why: P2 Registries simplification findings from the nomenclature application audit
    (crates/ui/src/catalogue.rs, app/src/catalogue_app.rs; see .pi/skills/ui-design/SKILL.md
@@ -229,26 +232,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    consistent minor-scale format, EN/RU messages/tests/ui-shots pass, and cargo xtask ci is
    green.
   `files: crates/ui/src/catalogue.rs,app/src/catalogue_app.rs,crates/text/src/messages.rs,crates/catalog/src/money.rs,crates/catalog/src/import.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
-- `[ ]` **U239** Camera card lens fields preview live in the viewport during scrub/drag with one undo scope (Focal length, F-stop, Sensor height, Focus)
-  Why: Owner feedback on camera lens editing: the Focal length, F-stop, Sensor height and Focus
-   fields in crates/ui/src/camera_card.rs use CommitPolicy::OnRelease, so the viewport updates
-   only after the drag/scrub is released. The maker wants to see the live framing/depth
-   response while scrubbing, with the drag still one undo entry. See
-   .pi/skills/ui-design/SKILL.md and .pi/skills/design-operation/SKILL.md.
-  Shape: Implement U239 (P1): make Focal length, F-stop, Sensor height and Focus in camera_card
-   preview live while scrubbing/dragging (write through the existing camera projection/lens
-   commands inside one EditScope per gesture) while keeping a single undo entry for the
-   drag/release and Escape rollback; the viewport must update during the gesture, not only on
-   release, and the card field text must remain stable while dragging. Preserve U235/U237/U238
-   camera aim/focus interactions and U213 camera view frame. Add RawInput/egui tests that the
-   viewport/settings update during the gesture and one undo restores the previous value, and
-   Escape cancels; update both-theme ui-shots and audit the fields; cargo xtask ci green.
-  Done: Focal length, F-stop, Sensor height and Focus show live viewport feedback while
-   scrubbing/dragging with one undo scope per gesture and Escape rollback, the release commits
-   the same single entry, card dragging remains stable; RawInput/frame tests prove mid-gesture
-   viewport updates and one-undo rollback/Escape; both-theme ui-shots and audit pass; cargo
-   xtask ci is green.
-  `files: crates/ui/src/camera_card.rs,app/src/focus_gizmo.rs,app/src/document.rs,app/src/scene_gizmo.rs,app/src/render_place.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,crates/text/src/messages.rs`
 - `[ ]` **U240** Viewport depth-of-field/focus preview for the camera view (spec-first, ADR and frame-cost measurements before code)
   Why: Owner proposal (P2): preview depth of field / focus in the viewport so aperture, sensor
    height, focus distance and focal length show their effect live through a CoC/depth blur.
@@ -652,6 +635,65 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/ui/src/render_page.rs,app/src/render_place.rs,app/src/main.rs,crates/text/src/messages.rs,.pi/skills/ui-design/references/surfaces.md,.pi/skills/ui-design/references/render-screen.md,app/src/ui_shots.rs,app/src/frame_tests.rs,docs/decisions`
 
 ## Done
+
+- `[x]` **U239** Camera card lens fields preview live in the viewport during scrub/drag with one undo scope (Focal length, F-stop, Sensor height, Focus)
+  Why: Owner feedback on camera lens editing: the Focal length, F-stop, Sensor height and Focus
+   fields in crates/ui/src/camera_card.rs use CommitPolicy::OnRelease, so the viewport updates
+   only after the drag/scrub is released. The maker wants to see the live framing/depth
+   response while scrubbing, with the drag still one undo entry. See
+   .pi/skills/ui-design/SKILL.md and .pi/skills/design-operation/SKILL.md.
+  Shape: Implement U239 (P1): make Focal length, F-stop, Sensor height and Focus in camera_card
+   preview live while scrubbing/dragging (write through the existing camera projection/lens
+   commands inside one EditScope per gesture) while keeping a single undo entry for the
+   drag/release and Escape rollback; the viewport must update during the gesture, not only on
+   release, and the card field text must remain stable while dragging. Preserve U235/U237/U238
+   camera aim/focus interactions and U213 camera view frame. Add RawInput/egui tests that the
+   viewport/settings update during the gesture and one undo restores the previous value, and
+   Escape cancels; update both-theme ui-shots and audit the fields; cargo xtask ci green.
+  Done: Focal length, F-stop, Sensor height and Focus show live viewport feedback while
+   scrubbing/dragging with one undo scope per gesture and Escape rollback, the release commits
+   the same single entry, card dragging remains stable; RawInput/frame tests prove mid-gesture
+   viewport updates and one-undo rollback/Escape; both-theme ui-shots and audit pass; cargo
+   xtask ci is green.
+  `files: crates/ui/src/camera_card.rs,app/src/focus_gizmo.rs,app/src/document.rs,app/src/scene_gizmo.rs,app/src/render_place.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,crates/text/src/messages.rs` — `a26fef7`
+
+- `[x]` **O49** Nomenclature table/card P1 domain rework: kind-specific columns and swatches, clear board vs render material, grouped card with inline errors and ellipsis (spec first)
+  Why: P1 nomenclature table/card domain rework from the application audit
+   (crates/ui/src/catalogue.rs, app/src/catalogue_app.rs; UI skills
+   .pi/skills/ui-design/SKILL.md with references/controls.md, layout.md, audit.md,
+   checklist.md, furniture-workflows.md, .pi/skills/workshop-output/SKILL.md; domain prior art
+   docs/research/k3/NOMENCLATURE_DB.md and the K3-Mebel wiki: nomenclature is separate from
+   material types/properties, the type defines which properties are required, and fields differ
+   by kind). Today the table shows empty Decor/Thickness for hardware, lacks swatches/pictures
+   for sheet goods/edge bands/materials, confuses cutting board with render material, and the
+   card mixes fields without semantic groups, required markers or kind-specific fields (sheet
+   goods vs hardware vs tools).
+  Shape: FIRST present a UI specification to the owner following the UI skills and domain prior
+   art (docs/research/k3/NOMENCLATURE_DB.md and K3/wiki: nomenclature separate from material
+   types/properties, type drives required properties, fields differ by kind) and WAIT for
+   approval before code. Then redesign the table and card by kind/traits: sheet goods
+   (LDSP/MDF/HDF/plywood/glass) card has Name, Kind, Decor/material with swatch and picker (one
+   visual entity instead of a text Decor field plus a separate Render appearance), Thickness,
+   Sheet size, Price with unit (RUB/sheet), Supplier/availability/freshness, Folder;
+   collapse/hide Slug, ID, Archived and irrelevant Made of/Model (a sheet has no model), empty
+   properties shown as "—"; hardware has article, dimensions, price/piece,
+   supplier/availability, model only for a part, no decor/thickness/render; tools have
+   kerf/diameter/length/angle/price with no model/decor; card sections are
+   Basic/Dimensions/Price and purchase/Render appearance/Advanced, required fields marked,
+   controls chosen as picker/combo/scrub/swatch, price is not duplicated with "Where to buy".
+   The table uses columns per kind/navigator: sheet goods show
+   swatch+name/decor/thickness/sheet size/price/unit/supplier/availability and hardware has no
+   empty columns. Keep O48/O50/O51 spec-first with owner approval, add tests and both-theme
+   ui-shots; audit and full ci.
+  Done: Owner-approved UI specification (with K3/domain references) is recorded before code;
+   by-kind table columns show no empty decor/thickness for hardware and sheet goods carry
+   swatch+key fields; card is split into Basic/Dimensions/Price and purchase/Render
+   appearance/Advanced with kind-appropriate fields, required markers, swatch+picker for
+   decor/material, human price units, empty properties "—", technical fields hidden/Advanced,
+   and price/Where-to-buy not duplicated; hardware and tool cards show only their fields (model
+   only where relevant); RawInput/egui tests and both-theme ui-shots pass; cargo xtask ci is
+   green.
+  `files: crates/ui/src/catalogue.rs,app/src/catalogue_app.rs,crates/text/src/messages.rs,crates/catalog/src/money.rs,crates/catalog/src/import.rs,app/src/ui_shots.rs,app/src/frame_tests.rs` — `477433b`
 
 - `[x]` **U238** Camera-view aim/focus UX: damp cube drag, remove upward dashed guide, keep ring at picked point, add quick focus-under-cursor action
   Why: Owner feedback on the camera-view aim/focus UX (camera view in
