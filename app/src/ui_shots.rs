@@ -4445,6 +4445,146 @@ fn the_camera_focus_overlay_is_painted_offscreen_in_both_themes() {
     }
 }
 
+/// Draws the camera aim cube and focus ring after live drags in both themes, then leaves the
+/// camera view for the free view to show the selected camera figure and halo remain (U235).
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/camera-aim-{drag,ring,free}-{dark,light}.png"]
+fn the_camera_aim_drag_and_post_release_camera_are_painted_in_both_themes() {
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    use geom::{DQuat, DVec3};
+    use model::{CameraProjection, Placement};
+
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    for variant in VARIANTS {
+        let name = if variant == ThemeChoice::Dark { "dark" } else { "light" };
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let workspace = testkit::scratch_dir("ui-shots").join(format!("camera-aim-workspace-{name}.json"));
+        let mut session = engine::Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
+        let root = session.project().root().id();
+        let target = [testkit::millimetres(450), testkit::millimetres(100), testkit::millimetres(400)];
+        let create = serde_json::to_value(engine::CameraCreate {
+            parent: root,
+            name: "Camera".to_owned(),
+            placement: Placement::new(DVec3::new(450.0, 900.0, 1_000.0), DQuat::IDENTITY).expect("placement"),
+            projection: CameraProjection::DEFAULT,
+            look_at: Some(target),
+        })
+        .expect("camera parameters");
+        let camera = session
+            .dispatch(engine::scene_cmds::CAMERA_CREATE_ID, &create)
+            .expect("the camera is created")
+            .created_id()
+            .expect("a camera id");
+        let lens = model::CameraLens::with_sensor_height(
+            testkit::millimetres(45),
+            testkit::millimetres(1_000),
+            testkit::millimetres(24),
+        )
+        .expect("a lens");
+        session
+            .dispatch(
+                engine::scene_cmds::CAMERA_LENS_SET_ID,
+                &serde_json::to_value(engine::CameraLensSet { camera, lens }).expect("lens parameters"),
+            )
+            .expect("the lens is set");
+        let mut settings = Settings::default();
+        settings.appearance.theme = variant;
+        settings.appearance.panel_opacity = 0;
+        let mut app =
+            App::test_app(&ctx, Some(render_state.clone()), workspace, settings, session).expect("the app builds");
+        app.tabs.active_mut().editor.select_nodes(vec![camera]);
+        let active = app.tabs.active_mut().layout.active();
+        app.tabs
+            .active_mut()
+            .layout
+            .leaf_mut(active)
+            .expect("the active leaf exists")
+            .set_camera_mode(crate::view_layout::CameraMode::Authored(camera));
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+        let centre = app.tabs.active().scene_rect().expect("a scene rectangle").center();
+        let press = |pos: egui::Pos2, pressed: bool| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let pixels_per_point = ctx.pixels_per_point();
+        let size = [
+            (WINDOW.x * pixels_per_point).round().max(1.0) as u32,
+            (WINDOW.y * pixels_per_point).round().max(1.0) as u32,
+        ];
+        let shot = |jobs: &[egui::ClippedPrimitive], kind: &str| {
+            let rgba = paint(&render_state, jobs, size, pixels_per_point).expect("the camera aim paints");
+            let path = directory.join(format!("camera-aim-{kind}-{name}.png"));
+            testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+            let picture = Picture { width: size[0], height: size[1], rgba };
+            assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+            println!("the camera aim shot is in {}", path.display());
+        };
+        // Drag the aim cube toward the panel so the new aim ray catches its focus, then paint the
+        // settled camera view.
+        let moved = centre + egui::vec2(24.0, 64.0);
+        let focus_before_aim = app.tabs.active().session.project().camera(camera).expect("camera").lens().focus();
+        let _ = run_frame(&mut app, &ctx, &render_state, screen, vec![egui::Event::PointerMoved(centre)]);
+        let _ = run_frame(&mut app, &ctx, &render_state, screen, vec![press(centre, true)]);
+        let _ = run_frame(&mut app, &ctx, &render_state, screen, vec![egui::Event::PointerMoved(moved)]);
+        let _ = run_frame(&mut app, &ctx, &render_state, screen, vec![press(moved, false)]);
+        let jobs = settle(&mut app, &ctx, &render_state, screen);
+        assert_eq!(
+            app.tabs.active().layout.active_camera_mode(),
+            crate::view_layout::CameraMode::Authored(camera),
+            "the aim drag keeps the authored camera view"
+        );
+        assert_ne!(
+            app.tabs.active().session.project().camera(camera).expect("camera").lens().focus(),
+            focus_before_aim,
+            "the aim drag caught the surface under the reticle"
+        );
+        shot(&jobs, "drag");
+        // Drag the U232 focus ring onto a solid panel so the picked focus visibly changes.
+        let ring = centre + egui::vec2(0.0, 30.0);
+        let focus_before = app.tabs.active().session.project().camera(camera).expect("camera").lens().focus();
+        let panel_at = {
+            let document = app.tabs.active();
+            let project = document.session.project();
+            let panel = project
+                .query(&model::NodeQuery::any().with_kind(model::StructuralKind::Panel))
+                .into_iter()
+                .next()
+                .expect("the sample scene has a panel");
+            let (min, max) = project.bounds_world(panel).expect("the panel has a world box");
+            let scene_camera = crate::scene_build::camera_by_id(project, camera).expect("the camera");
+            let rect = document.scene_rect().expect("a scene rectangle");
+            crate::gizmo_math::screen_point(scene_camera, rect, (min + max) * 0.5).expect("the panel is on screen")
+        };
+        let _ = run_frame(&mut app, &ctx, &render_state, screen, vec![egui::Event::PointerMoved(ring)]);
+        let _ = run_frame(&mut app, &ctx, &render_state, screen, vec![press(ring, true)]);
+        let _ = run_frame(&mut app, &ctx, &render_state, screen, vec![egui::Event::PointerMoved(panel_at)]);
+        let _ = run_frame(&mut app, &ctx, &render_state, screen, vec![press(panel_at, false)]);
+        let jobs = settle(&mut app, &ctx, &render_state, screen);
+        assert_ne!(
+            app.tabs.active().session.project().camera(camera).expect("camera").lens().focus(),
+            focus_before,
+            "the ring picked the panel's focus"
+        );
+        shot(&jobs, "ring");
+        // Leave for the free view: the selected camera figure and halo remain after the drags.
+        app.tabs.active_mut().apply_view_camera_request(ui::ViewCameraRequest::Free);
+        let jobs = settle(&mut app, &ctx, &render_state, screen);
+        assert_eq!(app.tabs.active().editor.selected_nodes(), &[camera]);
+        shot(&jobs, "free");
+        app.tabs.active_mut().release_target();
+    }
+}
+
 /// Draws an object carry over a host face with the contact attachment previewed: the host face is
 /// highlighted live, the ghost shows the landing, the step sentence names the drop, and the ribbon
 /// shows the Furniture tab's contact cells (U214, ADR 0378).
