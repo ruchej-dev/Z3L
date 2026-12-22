@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- In ordinary/free scene views a selected or active camera now shows its aim-target cube on the view axis with a ray from the camera apex, and dragging the cube turns that camera around its eye and catches focus on the surface it points at (one undo entry, Escape cancels); the camera look-through view keeps its existing U235 overlay without duplicating the marker (U236).
+
 - The mouse wheel zooms the render camera again in the full Render window and in a live render pane, and document projection/lens changes keep that manual zoom instead of resetting it (Y58).
 
 - In the camera view the focus-aiming ring still picks the focus surface under the cursor without turning the camera, while the central aim cube now turns the camera around its eye toward the dragged target and catches focus on the surface it points at with a live distance label; after the drag the camera figure, selection halo and camera view stay intact (U235).

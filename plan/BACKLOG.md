@@ -75,32 +75,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    setting change marks a finished picture out of date; RawInput/egui tests and updated
    both-theme ui-shots cover every case; cargo xtask ci is green.
   `files: crates/ui/src/render_page.rs,crates/text/src/messages.rs,app/src/render_place.rs,app/src/main.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
-- `[ ]` **U236** Camera aim-target cube and ray are drawn in free/ordinary scene views for the selected camera and drag turns it
-  Why: Owner screenshots /home/alx/Pictures/Screenshots/Screenshot from 2026-12-22 14-23-02.png
-   (and 14-23-42.png): in the ordinary/free scene view the blue Camera 1 wireframe is visible
-   on the right, but the camera aim-target cube and the ray from the camera to it are missing
-   (the owner drew the expected pink line and square on the screenshot). After U235 the
-   aim-target cube/ray is drawn only in the camera look-through overlay, not in a free/ordinary
-   view of a selected or active camera.
-  Shape: Draw the camera aim target in the ordinary/free scene view and in any view where the
-   camera is not the look-through camera: for the selected/active camera show an aim-target
-   cube on its view axis (at the focus distance or the specified target distance) plus a
-   visible ray/line from the camera position/apex to the cube; dragging that cube turns the
-   camera (pan/tilt around its eye, changing the view-axis direction) and catches focus on the
-   surface it points at through the same camera.aim.set + camera.lens.set in one undo scope,
-   with Escape cancelling; in the camera look-through view keep the current U235
-   overlay/ring/cube without duplicating the marker; show the marker only for the
-   selected/active camera and coordinate cleanly with U235 focus_gizmo and scene_gizmo (no
-   double draw, no stray marker for unselected cameras or lights). Add headless/egui tests for
-   free-view drawing, drag aim/focus rotation and undo, camera-view no-duplication, and
-   both-theme ui-shots covering free view with selected camera, the drag and the camera view.
-  Done: In a free/ordinary scene view the selected/active camera shows its aim-target cube and
-   the ray from the camera to it, and dragging the cube turns the camera and catches focus on
-   the aimed surface with a live label in one undo entry (Esc cancels); the camera look-through
-   view keeps its existing U235 overlay without duplication, the marker appears only for the
-   selected/active camera, and tests plus both-theme ui-shots cover free view, drag and camera
-   view; cargo xtask ci is green.
-  `files: app/src/focus_gizmo.rs,app/src/scene_gizmo.rs,app/src/document.rs,app/src/scene_build.rs,crates/ui/src/camera_card.rs,app/src/frame_tests.rs,app/src/ui_shots.rs`
 - `[ ]` **Y61** Camera-mode rendering uses the camera field/aspect (passepartout frame), not the window aspect, in full window and live pane
   Why: Owner bug from /home/alx/Pictures/Screenshots/Screenshot from 2026-12-22 14-23-42.png:
    rendering in camera mode renders the view window instead of the camera field (the inner
@@ -220,6 +194,33 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/ui/src/render_page.rs,app/src/render_place.rs,app/src/main.rs,crates/text/src/messages.rs,.pi/skills/ui-design/references/surfaces.md,.pi/skills/ui-design/references/render-screen.md,app/src/ui_shots.rs,app/src/frame_tests.rs,docs/decisions`
 
 ## Done
+
+- `[x]` **U236** Camera aim-target cube and ray are drawn in free/ordinary scene views for the selected camera and drag turns it
+  Why: Owner screenshots /home/alx/Pictures/Screenshots/Screenshot from 2026-12-22 14-23-02.png
+   (and 14-23-42.png): in the ordinary/free scene view the blue Camera 1 wireframe is visible
+   on the right, but the camera aim-target cube and the ray from the camera to it are missing
+   (the owner drew the expected pink line and square on the screenshot). After U235 the
+   aim-target cube/ray is drawn only in the camera look-through overlay, not in a free/ordinary
+   view of a selected or active camera.
+  Shape: Draw the camera aim target in the ordinary/free scene view and in any view where the
+   camera is not the look-through camera: for the selected/active camera show an aim-target
+   cube on its view axis (at the focus distance or the specified target distance) plus a
+   visible ray/line from the camera position/apex to the cube; dragging that cube turns the
+   camera (pan/tilt around its eye, changing the view-axis direction) and catches focus on the
+   surface it points at through the same camera.aim.set + camera.lens.set in one undo scope,
+   with Escape cancelling; in the camera look-through view keep the current U235
+   overlay/ring/cube without duplicating the marker; show the marker only for the
+   selected/active camera and coordinate cleanly with U235 focus_gizmo and scene_gizmo (no
+   double draw, no stray marker for unselected cameras or lights). Add headless/egui tests for
+   free-view drawing, drag aim/focus rotation and undo, camera-view no-duplication, and
+   both-theme ui-shots covering free view with selected camera, the drag and the camera view.
+  Done: In a free/ordinary scene view the selected/active camera shows its aim-target cube and
+   the ray from the camera to it, and dragging the cube turns the camera and catches focus on
+   the aimed surface with a live label in one undo entry (Esc cancels); the camera look-through
+   view keeps its existing U235 overlay without duplication, the marker appears only for the
+   selected/active camera, and tests plus both-theme ui-shots cover free view, drag and camera
+   view; cargo xtask ci is green.
+  `files: app/src/focus_gizmo.rs,app/src/scene_gizmo.rs,app/src/document.rs,app/src/scene_build.rs,crates/ui/src/camera_card.rs,app/src/frame_tests.rs,app/src/ui_shots.rs` — `a3aef72`
 
 - `[x]` **Y58** Wheel zoom changes the render camera in the full Render window and live pane without being overwritten by document lens sync
   Why: Urgent bug: the mouse wheel does not change the render camera zoom in either the full
