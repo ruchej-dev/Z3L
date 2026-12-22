@@ -47,27 +47,6 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[ ]` **Y58** Wheel zoom changes the render camera in the full Render window and live pane without being overwritten by document lens sync
-  Why: Urgent bug: the mouse wheel does not change the render camera zoom in either the full
-   Render window or the live render pane. Cause found: RenderPlace::camera_for (U232) rebuilds
-   the camera on every call with camera.with_projection(document.projection()) plus the
-   document lens, overwriting the fov_y/ortho height that zoom_render changed, so zoom plus
-   settle_zoom has no visible effect on the render camera.
-  Shape: Fix RenderPlace::camera_for so the free camera manual zoom is preserved when pulling
-   the document lens/projection: still apply document projection/lens changes when the document
-   changes, but do not overwrite the free camera own zoom (fov_y or orthographic height) on
-   every call; make sure the wheel zoom path (zoom + settle_zoom) updates the effective render
-   camera in Camera mode of the full Render window and in a live render pane. Add regression
-   tests that a wheel event changes the camera fov/orthographic height, that the new value
-   reaches camera_for and the render frame, that settle requests a redraw, and that a document
-   projection/lens change is still applied without being lost; verify both the full window and
-   live pane paths.
-  Done: In Camera mode of the full Render window and in a live render pane the mouse wheel
-   changes the rendered camera zoom (fov or ortho height) and settle redraws the picture, while
-   document projection/lens edits still apply and do not overwrite manual zoom; regression
-   tests cover wheel-to-fov/height-to-camera_for/render and settle redraw; cargo xtask ci is
-   green.
-  `files: app/src/render_place.rs,app/src/main.rs,crates/scene/src/camera.rs,crates/ui/src/render_page.rs,app/src/frame_tests.rs`
 - `[ ]` **Y59** Fix urgent render-window defects: clipped status/Cancel, duplicate free-camera text, Frame region without a picture, and stale-picture detection
   Why: Urgent render-window interface defects from the audit (render-place-rendering.png and
    controls review): (a) while rendering, the progress bar, status row and Cancel button drift
@@ -241,6 +220,28 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/ui/src/render_page.rs,app/src/render_place.rs,app/src/main.rs,crates/text/src/messages.rs,.pi/skills/ui-design/references/surfaces.md,.pi/skills/ui-design/references/render-screen.md,app/src/ui_shots.rs,app/src/frame_tests.rs,docs/decisions`
 
 ## Done
+
+- `[x]` **Y58** Wheel zoom changes the render camera in the full Render window and live pane without being overwritten by document lens sync
+  Why: Urgent bug: the mouse wheel does not change the render camera zoom in either the full
+   Render window or the live render pane. Cause found: RenderPlace::camera_for (U232) rebuilds
+   the camera on every call with camera.with_projection(document.projection()) plus the
+   document lens, overwriting the fov_y/ortho height that zoom_render changed, so zoom plus
+   settle_zoom has no visible effect on the render camera.
+  Shape: Fix RenderPlace::camera_for so the free camera manual zoom is preserved when pulling
+   the document lens/projection: still apply document projection/lens changes when the document
+   changes, but do not overwrite the free camera own zoom (fov_y or orthographic height) on
+   every call; make sure the wheel zoom path (zoom + settle_zoom) updates the effective render
+   camera in Camera mode of the full Render window and in a live render pane. Add regression
+   tests that a wheel event changes the camera fov/orthographic height, that the new value
+   reaches camera_for and the render frame, that settle requests a redraw, and that a document
+   projection/lens change is still applied without being lost; verify both the full window and
+   live pane paths.
+  Done: In Camera mode of the full Render window and in a live render pane the mouse wheel
+   changes the rendered camera zoom (fov or ortho height) and settle redraws the picture, while
+   document projection/lens edits still apply and do not overwrite manual zoom; regression
+   tests cover wheel-to-fov/height-to-camera_for/render and settle redraw; cargo xtask ci is
+   green.
+  `files: app/src/render_place.rs,app/src/main.rs,crates/scene/src/camera.rs,crates/ui/src/render_page.rs,app/src/frame_tests.rs` — `4ce60cd`
 
 - `[x]` **U235** Camera icon stays visible after dragging the focus aim reticle in the camera view, and the reticle follows the cursor onto the pointed surface
   Why: Owner bug found after U232 and re-clarified by the owner: in the view from an authored

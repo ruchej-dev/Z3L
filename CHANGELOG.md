@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- The mouse wheel zooms the render camera again in the full Render window and in a live render pane, and document projection/lens changes keep that manual zoom instead of resetting it (Y58).
+
 - In the camera view the focus-aiming ring still picks the focus surface under the cursor without turning the camera, while the central aim cube now turns the camera around its eye toward the dragged target and catches focus on the surface it points at with a live distance label; after the drag the camera figure, selection halo and camera view stay intact (U235).
 
 - The live render stays responsive during continuous orbit, pan and wheel zoom, showing intermediate draft frames while the hand moves and settling to the full picture after a short pause (Y57, ADR 0395).
