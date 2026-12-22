@@ -47,6 +47,37 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
+- `[ ]` **U247** Chat layout: fixed visible input zone and clearly separated Person/Agent/Tool/Note/Reasoning blocks, respecting U243/U246
+  Why: Owner complaint: the chat window is inconvenient — blocks merge together and the input
+   field is hard to see. Audit: app/src/chat.rs draws all dialogue_block styles almost
+   identically (theme::chat_* fills/edges close, gap only ui.add_space(theme::STEP) = 4pt), so
+   Assistant/Reasoning/Tool/Note merge; the bottom footer Panel::bottom("assistant_footer")
+   holds Findings (up to 6 lines + more, scheduled to move to header by U243), checklist,
+   working/activity, consent, attachments and the input field, and long content stretches it,
+   pushing/squeezing the input; the TextEdit has weak contrast and small height and gets lost.
+   Must respect U243 (Findings in header) and U246 (bounded reasoning scroll/autoscroll).
+  Shape: Fix the chat layout/visual hierarchy: (1) make the input a permanently visible pinned
+   bottom zone with a clear border/background, padding, min-height 1–6 lines, clear
+   placeholder/contrast and Send/Stop/Attach/Copy in one understandable row; it must never move
+   or be squeezed by Findings/checklist/status/consent/attachments (bound the footer or make
+   the middle content scroll, keep input fixed); (2) clearly separate conversation blocks:
+   distinct fill/edge and 8–12pt gaps for Person vs Agent vs Tool/Note vs Reasoning, a visible
+   role caption/stamp, compact secondary tool-call cards, Reasoning as its own collapsible
+   block (U246), never merging adjacent blocks; (3) preserve/coordinate U243 (Findings in
+   header) and U246 (bounded reasoning scroll/autoscroll) rather than duplicating them; (4)
+   verify at 420×520 and smaller, EN/RU, both themes; before/after ui-shots and RawInput/egui
+   tests proving the input stays visible with long checklist/findings/consent/attachments,
+   blocks have distinct gap/styles and the field can be focused; audit and cargo xtask ci
+   green.
+  Done: The chat input is a fixed visible bottom zone with distinct border/background/padding,
+   1–6 line min-height, clear placeholder and Send/Stop/Attach/Copy row that never moves or
+   shrinks under long checklist/findings/status/consent/attachments;
+   Person/Agent/Tool/Note/Reasoning blocks are visibly distinct with role captions and 8–12pt
+   separation, tool calls compact, Reasoning collapsible/bounded per U246 and Findings in
+   header per U243; verified at 420×520 and smaller in EN/RU both themes with before/after
+   ui-shots, RawInput/egui/frame tests and cargo xtask ci green.
+  `files: app/src/chat.rs,crates/ui/src/theme.rs,crates/text/src/messages.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
+
 - `[ ]` **U246** Reasoning stream must not force-scroll: chat follows only at bottom, bounded inner reasoning ScrollArea with pinned collapse/copy header and Jump to latest
   Why: Owner complaint: opening the agent reasoning block while it streams makes the text
    continuously run away — the user cannot collapse it, cannot scroll up, and it keeps
