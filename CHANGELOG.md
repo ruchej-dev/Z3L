@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- The live render's intermediate frames stay clean during camera orbit, pan and zoom, the previous draft stays visible until a clean full frame replaces it, and the full render settles after a short pause instead of a second (Y54, ADR 0394).
+
 - The assistant now opens, closes, navigates and operates the window's own surfaces and controls as view state — surfaces, tabs, side panels, node selection and tree find, field focus and typing, and named controls — with each action named in the status line and assistant panel and its target briefly highlighted on screen; plan mode permits all of it because it changes no document, while every document-mutating command stays refused (J37).
 
 - The Settings window keeps one fixed size across every section, language and scrollbar, groups its controls into collapsible frequent-open and rare-collapsed sections under five navigation entries, and uses icon buttons with tooltips for Done, resets and remembered-endpoint actions (U231).
