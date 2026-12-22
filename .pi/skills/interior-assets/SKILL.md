@@ -10,6 +10,14 @@ metadata:
 
 # An interior asset is one origin-zero model and a link
 
+## Execution contract — read before saving an asset
+
+1. Confirm the intended result: reusable interior-library asset, catalogue commodity, or ordinary scene node. These are different records and must not be conflated.
+2. Inspect the current selection, ownership, geometry and class. Never include cameras/lights or silently change the source scene while extracting an asset.
+3. Read the live asset schema and validation path before creating or editing records. Do not invent folder fields, ids, package links or promotion behavior.
+4. Verify the saved part, library record, thumbnail and instance resolution independently. A successful file write alone does not prove the asset can be placed or counted in an order.
+5. Ask before promotion, relinking existing instances, deleting/replacing an asset, or changing a shared catalogue item.
+
 An interior asset is a prop or a fixture the workshop *places*, not a record the workshop buys:
 the library lives beside `settings.json` and `nomenclature/`, in `interior/` (N45, ADR 0367). Its
 geometry is one part document under the same contract a catalogue part obeys

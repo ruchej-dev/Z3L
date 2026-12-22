@@ -7,9 +7,14 @@ metadata:
   audience: agents
   workflow: material-authoring
 ---
-
 # Author a realistic material
+## Execution contract — read before tuning values
 
+1. First decide whether this task authors one material's appearance or manages library assets; use `material-library` for lifecycle, folders, packages and texture operations.
+2. Read the record's kind and current channels. Surface and Light have different schemas; never write a channel to the wrong kind.
+3. Treat numeric ranges in references as starting points, not truth for every material. Change one physically meaningful variable at a time and explain the expected visual effect.
+4. Do not invent texture provenance or assume a vendor image is licensed. Prefer supplied/licensed scans or the documented procedural generator.
+5. Dry-run mutations, save through the shared operation layer, re-read the record and render a real scene preview before declaring the look correct.
 Realism comes from plausible numbers before a texture, and from a texture at the right physical scale
 before a coat. A material record is the renderer's surface (`crates/materials/src/material.rs`):
 a **base** (colour, optional decor picture, roughness, metallic, IOR, transmission, absorption,
@@ -17,14 +22,12 @@ specular, emission, sheen, bump, normal map, roughness noise) and at most one **
 IOR, tint). The workshop library is `~/.config/z3l/library.json` with its pictures under
 `textures/`; the embedded standard set is `crates/materials/assets/standard/library.json` and is
 edited through workspace overrides in the material window (`crates/ui/src/material_window.rs`).
-
 **Units:** every colour channel (`colour`, `absorption`, `emission`, `sheen_tint`, `coat_tint`,
 palette stops) is **linear RGB 0..1**, never sRGB hex or 0..255; a white scan is `[1, 1, 1]` and a
 mid-grey paint is about `0.21`. Every physical size is `units::Length` (integer micrometres in
 JSON/MCP fields; CLI `-mm` flags take millimetres). Tile width and height are the real sheet size,
 not a resolution: a 1300 x 2800 mm scan is `1300000` x `2800000` in JSON or
 `--decor-width-mm 1300 --decor-height-mm 2800` on the CLI.
-
 Use this skill with `.pi/skills/render-photo-staging/references/material-finish.md` for staging the
 picture around the material. The numbers here are physical starting points, not a license to copy a
 vendor's texture or a CAD program's UI (AGENTS.md §4.6).
@@ -33,7 +36,6 @@ vendor's texture or a CAD program's UI (AGENTS.md §4.6).
 
 Read the family row before touching a field. The full tables are in `references/values.md` and
 worked starting points are in `references/recipes.md`.
-
 | Family | First channels | Decor | Usual pitfalls |
 |---|---|---|---|
 | Metal | `metallic = 1`, `colour` is F0 reflectance, `roughness` 0.12–0.45 | brushed/pitted normal or roughness noise `brushed` | metallic 0.5 looks like grey plastic; colour is not a diffuse paint |
@@ -115,7 +117,6 @@ window, the CLI and the MCP `materials` tool — writes through the same operati
 (`crates/materials/src/ops.rs`): it validates the whole library before touching a file, keeps the
 replaced file byte for byte as `library.json.bak` (then `.2.bak`, …), logs the write and returns the
 same JSON body. Never edit `library.json`, `libraries.json` or `textures/` directly.
-
 1. Look at the 3D preview: orbit by dragging, zoom with the wheel, Reset view for the starting
    three-quarter view. Check the sphere (grazing reflection), cube (box projection) and plane (tile
    scale and grain).
@@ -165,7 +166,6 @@ Edge banding is a catalogue record of kind `edge-banding`, with `thickness` and 
 render library**, base plus optional finish — never a colour or picture written into the catalogue
 (`docs/domain/nomenclature.md` §7). Author or edit it through the same validated writer as the
 window card (`crates/catalog/src/author.rs`), never by editing package JSON:
-
 ```sh
 z3l catalogue list --kind edge-banding
 z3l catalogue read <item-id>

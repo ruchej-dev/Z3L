@@ -10,6 +10,15 @@ metadata:
 
 # A body family is one entity through every layer
 
+## Execution contract — read before editing
+
+1. Start with `project-knowledge`; read `AGENTS.md`, the matching map row, class and ADR. Treat code and schemas in the checkout as authority, not this skill's examples.
+2. Decide whether this is a new document entity or an operation on an existing family. If unclear, stop and ask; do not create a new kind by default.
+3. Trace one field end to end: model → param/kernel → mesh key → project/engine command → UI → wire/import/export. Do not skip a layer because a similar feature exists.
+4. Before broad edits, implement the smallest model/kernel proof and run its focused test. Propagate only after it passes.
+5. Never invent a field, limit, class, command id or path. Search the current registry/source and copy a neighbouring implementation only after confirming its semantics.
+6. Finish with focused tests, `cargo xtask ci`, plan/map and changelog updates required by the repository. Report commands actually run and any unverified layer.
+
 A body family is document data first and geometry second: the model owns the record and its
 validation, `param` turns it into a mesh through the one kernel port, the mesh cache keys every field
 that changes the shape, `engine` exposes one-command-per-edit undo, the interface creates and edits

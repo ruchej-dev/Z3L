@@ -10,6 +10,14 @@ metadata:
 
 # An asset sticks to its contact plane
 
+## Execution contract — read before placing or moving
+
+1. Read the target class row and the actual `ContactPlane` record before choosing a host. Class rules are constraints, not suggestions.
+2. Inspect candidate host faces and world/local transforms. Do not guess a face id, normal, contact point, yaw or tolerance.
+3. Use the placement query/command path already implemented; do not write document fields directly or emulate placement with free translation.
+4. Prove the opposing normals, allowed host class, stored face binding and 2D contact coordinates. Test host movement and undo/redo.
+5. If no valid host exists or the intended surface is ambiguous, stop and ask; do not relax class or tolerance rules to force placement.
+
 An interior asset is not placed by free coordinates alone: its class names the surfaces and host
 classes it may use, and its `ContactPlane` record names the local point and outward normal that
 touch the host. One gesture picks the host face whose outward normal opposes the asset's plane
@@ -44,7 +52,6 @@ a `ContactPlane`:
 | `normal` | local outward unit normal pointing from the asset into the host |
 | `support` | optional 2D support outline in the local contact plane (`Length` pairs) |
 | `cutline` | optional closed `Path` cutline contour in the local contact plane |
-
 Write one plane with `node.contact_plane.add` (`{"node": id, "plane": { "id", "origin", "normal", "u", ... }}`),
 replace it with `node.contact_plane.set`, remove it with `node.contact_plane.remove`, flag it with
 `node.contact_plane.primary`, and clear the whole set with `node.contact_plane.clear`; removing or
@@ -64,7 +71,6 @@ the plane so a catalogue asset brings its contact geometry with it.
 A host face is valid only when its outward normal opposes the asset's contact normal within 15°
 (`MAX_CONTACT_TILT_MILLIDEGREES`), the host class passes the class `host` rule, and the host is not
 the asset or inside it. The placement is then derived:
-
 - the asset's contact normal is aligned to the opposite of the host face normal by the shortest turn,
   so its yaw around the normal is kept;
 - the contact point lands at the host face point, with the asset origin offset by its local plane
@@ -72,7 +78,6 @@ the asset or inside it. The placement is then derived:
 - the host binding stores the host node id, the host-local face normal, the signed face offset from
   the host origin, the 2D local coordinates `u`/`v` on the face and the item rotation in the host's
   frame.
-
 The one attach command is `node.contact.place`:
 
 ```json

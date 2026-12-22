@@ -10,6 +10,15 @@ metadata:
 
 # A recipe is a checked edit, not a script
 
+## Execution contract — read before running a recipe
+
+1. Protect the source: copy it, record the input path, and never use the owner's file as `--out`.
+2. Discover the live command schema with `z3l commands --json`, `z3l command <id> --example` and `z3l guide`. This skill's examples are starting points, not a substitute for the current schema.
+3. For every physical field, verify its unit from the live schema. Do not infer units from a neighbouring field or convert all values uniformly.
+4. Make one small, coherent JSONL batch. Dry-run it; if any step refuses, change nothing and fix the named step on the copy.
+5. Apply to a new output, capture stdout, stderr and exit code, then validate, diff and inspect a render. Never claim success from file existence alone.
+6. Preserve intermediate files and exact recipe/settings. Ask before destructive cleanup, overwriting, or changing uncertain domain semantics.
+
 `z3l run` reads a scene, dispatches every line as one batch and one undo entry, and writes the
 result once. A failed line writes nothing. Work on a copy, prove every recipe with a dry run and
 the geometry check, and never leave the owner's original changed.

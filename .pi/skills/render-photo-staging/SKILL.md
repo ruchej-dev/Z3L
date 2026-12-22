@@ -10,6 +10,14 @@ metadata:
 
 # Stage the picture, then render it
 
+## Execution contract — read before staging
+
+1. Separate a visual defect from an artistic choice. If geometry, missing light transport, black patches or noise is wrong, route to `visual-render-check` before tuning the look.
+2. Validate the scene and inspect its geometry/materials before staging. Work on a copy and preserve the original.
+3. Change one variable per comparison (camera, light, exposure, material or denoiser). Keep a low-cost contact render until composition is approved.
+4. Do not compensate for a broken material, blocked light or bad geometry by raising samples or exposure. Record the observed cause and evidence.
+5. Save exact camera, lights, render settings, output path and final scene path. Inspect the final image; a zero exit code is not visual approval.
+
 A photographic result comes from staging, light ratios, exposure and lens choice, not from raising
 the sample count. Build the picture in layers on a copy, compare one variable at a time, and only
 then spend samples on the final frame. This skill stages the look; use

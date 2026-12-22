@@ -10,13 +10,21 @@ metadata:
 
 # Work a material library
 
+## Execution contract — read before library mutation
+
+1. Decide whether the task changes appearance values (`material-authoring`) or library lifecycle/assets (this skill). Avoid duplicating the other workflow.
+2. Inspect the target record, kind, library ownership and read-only status before mutation. Never edit JSON or texture files directly.
+3. Use the narrowest supported operation and `dry_run` for every mutation. Do not assume ids, names, folder paths or CLI flags from examples.
+4. After mutation, re-read the record and verify the referenced texture/base/finish exists. For package import/export, verify the resulting package and library listing.
+5. Ask before deleting an in-use texture/material, replacing shared content, disconnecting a library or changing ownership.
+
 The workshop library is `library.json` beside `settings.json`, with its pictures under `textures/`;
 the material window, the CLI and the MCP `materials` tool share one operation layer
 (`crates/materials/src/ops.rs`). Never edit `library.json`, `libraries.json` or `textures/` directly:
 every write validates the whole library, keeps the replaced file byte for byte as a backup, logs the
 write and returns the same JSON report on every door. For the physical numbers and look tuning see
 `.pi/skills/material-authoring/SKILL.md` and its
-`.pi/skills/material-authoring/references/values.md` and `references/recipes.md` references.
+`.pi/skills/material-authoring/references/values.md` and `.pi/skills/material-authoring/references/recipes.md`.
 
 ## 1. Pick the door
 

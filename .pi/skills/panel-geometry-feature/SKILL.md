@@ -10,6 +10,14 @@ metadata:
 
 # A panel feature is a derivation through every layer
 
+## Execution contract — read before changing geometry
+
+1. Read `project-knowledge`, the current panel model, command registry, map row and relevant ADR. This skill's paths and limits may drift.
+2. Define the feature's target, units, conflicts and refusal behavior before coding. If the shop meaning is ambiguous, ask the owner and leave the tree unchanged.
+3. Prove the smallest kernel/param case with a real kernel before wiring project, cache, command and UI layers.
+4. Add every shape-changing input to the cache key; test both changed-field rebuild and unchanged reuse.
+5. Validate success, invalid input, undo/redo, export/wire and visible UI behavior. Do not mark a feature complete from a mesh screenshot alone.
+
 A panel geometry feature travels one way: `model` stores and validates the record, `param` compiles
 it into a cutter/solid plan, `mesh` caches by the record's inputs, `engine` dispatches one undo
 entry, `ui` edits it, and the order/wire layers carry it. Skipping a layer leaves a field that

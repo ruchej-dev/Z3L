@@ -10,6 +10,14 @@ metadata:
 
 # Clean an imported scene and give it materials and a room
 
+## Execution contract — read before cleaning
+
+1. Work on a copy. First inventory and validate the scene; never classify or delete nodes by name alone.
+2. Build a candidate table from geometry, dimensions, bounds, node kind and relationships. Treat every threshold in this skill as a review heuristic, not an automatic deletion rule.
+3. Keep uncertain or useful-looking props. Ask before deleting ambiguous geometry, connected nodes, or anything that may be manufacturing data.
+4. Separate cleanup, material assignment and room staging into distinct recipes so each batch is reversible and diagnosable.
+5. Dry-run each batch; then validate, diff and render the complete scene. Do not use a filtered render or `--only` as the sole proof.
+
 A scene that comes from an importer can contain thousands of nodes that are not furniture: path
 segments, one-triangle shards, zero-thickness planes and degenerate extrusions. The editor must keep
 the useful objects (appliances, chairs, tableware, handles, plants) and give every visible surface a

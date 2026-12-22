@@ -10,6 +10,14 @@ metadata:
 
 # Enforce Z3L's architecture
 
+## Execution contract — read before changing dependencies
+
+1. Inspect `AGENTS.md`, `PROJECT.md`, root `Cargo.toml` and `xtask/src/main.rs` in the current checkout first. If they disagree with this skill, do not guess which snapshot is current.
+2. Run `cargo xtask layers` before and after the change; use its result as evidence, not this prose alone.
+3. Classify every new dependency edge by crate layer and normal/dev/build scope. Do not hide a violation with a feature flag, `allow`, or checker weakening.
+4. If the requested design crosses a forbidden boundary, propose the smallest data-in/data-out refactor. Ask before changing the constitution or dependency policy.
+5. Report checker coverage gaps separately from verified passes. An empty grep is not proof for rules the grep cannot detect.
+
 The crate map is not a suggestion: a crate may depend only on **lower** layers, the document never touches the GPU, and the engine never touches the UI. This skill is the procedure for checking those boundaries before a task is called done.
 
 ## When to use
@@ -35,7 +43,6 @@ cargo xtask layers
 ```
 
 What it verifies today:
-
 1. Every workspace crate (except `xtask`) is registered in `CRATES`; an unregistered crate fails the check.
 2. Normal dependencies point only to **strictly lower** layers. Dev- and build-dependencies are skipped by design.
 3. Domain crates (`units`, `geom`, `model`, `param`, `mesh`, `scene`, `engine`) do not depend on `egui`, `eframe`, `egui-wgpu`, `wgpu` or `winit`.
@@ -43,7 +50,6 @@ What it verifies today:
 5. `ui` does not depend on `wgpu`, `egui-wgpu` or `winit`.
 6. `testkit` appears only under `[dev-dependencies]` (`DEV_ONLY`).
 7. No crate declares `mod <name>;` for a crate it depends on: the module would hide it (`plan/rename.md` §6).
-
 What it does **not** verify (see "Known gaps"): file I/O inside `model`, document mutations performed by `ui`, window creation inside `render`, the general dev/build-dependency policy beyond `testkit`, and dependency licenses. Those need the manual checklist below.
 
 ## Manual checklist by crate
@@ -124,7 +130,6 @@ What it does **not** verify (see "Known gaps"): file I/O inside `model`, documen
 ## Dependency hygiene
 
 Before adding an external crate:
-
 1. Justify it in one sentence in the change description; prefer the standard library and existing crates.
 2. License must be MIT, Apache-2.0, BSD-2/3, ISC, Zlib, Unicode-3.0 or MPL-2.0. GPL/AGPL or anything needing an account or a paid tier: stop and ask the owner.
 3. Add it to `[workspace.dependencies]` in the root `Cargo.toml`; crates reference it with `{ workspace = true }`.
@@ -135,7 +140,6 @@ Before adding an external crate:
 ## Fast audit
 
 `cargo xtask layers` is the gate; the rest are spot checks for what the checker cannot see, and a quick way to locate a violation it reports.
-
 ```sh
 # 1. Layers, registration, per-crate forbidden deps and dev-only crates.
 cargo xtask layers
@@ -160,9 +164,7 @@ grep -rn 'testkit' --include=Cargo.toml .
 ```
 
 Reading the results: for commands 2–6 an **empty** result is a pass; any line is a violation to investigate. In command 7, hits in the root `Cargo.toml` (`[workspace.dependencies]`) and in `crates/testkit/Cargo.toml` itself are normal; every other hit must be a `[dev-dependencies]` entry, and `cargo tree -e normal` will not show a dev-only helper.
-
 Also inspect the change itself, because no command catches these:
-
 - `app`: does it contain geometry or command logic? It must not.
 - `model`: does it import anything from a higher layer, even behind a feature flag? It must not.
 
@@ -182,7 +184,6 @@ Also inspect the change itself, because no command catches these:
 ## If a violation is found
 
 Do not silence it. Pick the smallest honest fix:
-
 1. **Move the type down.** If a lower crate needs a value from above, define the value (or a trait over data) in the lower crate and let the upper crate implement/convert it.
 2. **Invert the dependency.** Pass data in, return data out: the renderer takes a scene, it does not ask the engine for one.
 3. **Move the code up.** Rendering code that needs `egui` belongs in the app, not in `render`.
@@ -192,7 +193,6 @@ Do not silence it. Pick the smallest honest fix:
 ## Known gaps
 
 The checker covers layering, per-crate forbidden dependencies and `testkit`'s dev-only policy. Still manual:
-
 - General dev- and build-dependency policy beyond `testkit` (they are skipped by design: they do not ship).
 - File/network/process access in `model`, document mutation in `ui`, window creation in `render`.
 - Licenses and justification of dependencies; source-level imports that `cargo metadata` cannot see.

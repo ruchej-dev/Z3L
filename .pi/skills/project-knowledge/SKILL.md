@@ -10,6 +10,14 @@ metadata:
 
 # Consult the project knowledge base before building
 
+## Execution contract — use the index as a locator, not an oracle
+
+1. Search with the user's domain words, then open the cited source files. The generated index locates evidence; it does not replace the source of truth.
+2. Verify command ids in the live registry, classes in the model registry, and feature ownership in `plan/map.md` before reusing a name.
+3. If the index and source disagree, trust neither silently: identify the stale artifact and regenerate the index through its documented command.
+4. Do not invent a missing command, class, field or path from a search result snippet. Search source and ask if the domain meaning remains unclear.
+5. After structural changes, regenerate and check the index; distinguish that from ordinary prose edits that do not alter indexed anchors.
+
 The tree already records what exists in six registers: the engine command registry, the semantic
 class table, `plan/map.md`, the ADRs, the domain chapters and the skills. The generated index at
 `docs/knowledge/index.md` joins them with stable anchors and source paths, and `cargo xtask kb`
