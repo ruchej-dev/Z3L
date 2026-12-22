@@ -47,31 +47,34 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[ ]` **Y66** Persistent Render Worker: latest-wins queue, generation/revision checks, interactive/progressive/final states without restart storm
-  Why: Expert analysis docs/research/render-performance-Y64-Y68.md (Y66 P2: Persistent Render
-   Worker): live rendering currently recreates worker threads/jobs on camera movement or
-   settle, so a heavy full render restarts and old tasks can accumulate or publish stale
-   snapshots. A persistent worker with latest-wins scheduling and generation checks removes the
-   restart storm and keeps stale results out of the UI.
-  Shape: Per docs/research/render-performance-Y64-Y68.md Y66: replace recreated render worker
-   threads with one persistent render worker; use a latest-wins queue with
-   generation_id/scene_revision, check freshness at each batch boundary and again before
-   publishing a snapshot, and never accumulate stale tasks. States: opening the panel shows a
-   saved preview or Interactive Preview; after 600–1000 ms of stillness enter Progressive
-   Preview; new movement returns to Interactive Preview; Final Render is explicit and
-   cancelable; a scene/document change marks the picture Out of date. Define draft vs
-   explicitly requested final priority without starving either. Add tests for no restart storm,
-   stale-snapshot rejection and state transitions; preserve Y54–Y62 fixes and Y64/Y65 behavior;
-   record timings in docs/performance.md and the task note.
-  Done: One persistent render worker handles preview/draft/final work with
-   latest-wins/generation checks, no thread churn or stale snapshot publication; opening shows
-   preview/Interactive Preview, 600–1000 ms stillness enters Progressive Preview, movement
-   returns to Interactive Preview, final render is explicit/cancelable, scene changes mark Out
-   of date, and priorities do not starve draft or final; tests cover no restart storm and stale
-   snapshots; measured cancel ≤50 ms, 0 spontaneous full-render restarts, viewport interaction
-   ≥30/60 FPS and UI frame p95 ≤33 ms where measurable; docs/performance.md and note updated;
-   cargo xtask ci is green.
-  `files: app/src/render_place.rs,app/src/main.rs,app/src/document.rs,crates/final/src/job.rs,crates/final/src/gpu/mod.rs,crates/ui/src/render_page.rs,crates/ui/src/settings.rs,app/src/frame_tests.rs,docs/performance.md,docs/research/render-performance-Y64-Y68.md`
+- `[ ]` **Y70** Restore first-frame latency and render throughput after Y65 adaptive tiling (revisit batch target/modes, multi-inflight/larger tiles, keep p95 ≤16 ms and no pauses)
+  Why: Urgent performance regression after Y65: the adaptive tiling scheduler default batch
+   target of 8 ms dropped throughput by ~54% (balanced tile occupancy floor) and the old
+   880×600 first-frame probe grew to 1485.7 ms against its 150 ms budget (measured and recorded
+   in plan/notes/Y66.md and docs/performance.md). Y64 removed pauses and Y66 added a persistent
+   worker, but the first interactive frame and full render throughput must be restored without
+   reintroducing pauses or 60 fps idle repaint.
+  Shape: Restore first-frame latency and render throughput without bringing back
+   pauses/throttling or full-FPS idle repaint: revisit the Default batch target and separate
+   interactive vs progressive vs final batch modes; evaluate multi-inflight (2+) or larger
+   tiles/adaptive size/more work per submit while keeping p95 Balanced ≤16 ms, per-batch
+   cancellation, no partial-sample publication, no pauses, correct accumulation/seams and Y66
+   latest-wins/worker semantics. Measure the 4/8/16/32/64 ms targets and first-frame/full
+   throughput against the 1.58 Msample-px/s baseline (and the 150 ms first-picture budget) on
+   the same scene, returning p95 Balanced ≤16 ms and the first-frame budget; if no single
+   default satisfies both, justify and select the optimal targets/modes with measured data.
+   Add/update perf tests and docs/performance.md; record an ADR if the scheduling decision
+   changes; keep Y54–Y66 fixes intact and cargo xtask ci green.
+  Done: First-frame latency and full throughput are restored (first 880×600 picture within its
+   150 ms budget where physically feasible and throughput close to the 1.58 Msample-px/s
+   baseline) with no pauses, no 60 fps idle repaint, p95 Balanced GPU batch ≤16 ms, per-batch
+   cancellation ≤50 ms, unchanged image/seams/sample counts and Y66
+   persistent-worker/latest-wins behavior; target experiments 4/8/16/32/64 ms,
+   multi-inflight/larger-tile findings and the chosen default are measured and documented in
+   docs/performance.md (and an ADR if a scheduling decision changes) with tests; cargo xtask ci
+   is green.
+  `files: crates/final/src/gpu/mod.rs,crates/final/src/job.rs,crates/final/src/lib.rs,crates/final/src/device_tests.rs,app/src/render_place.rs,app/src/frame_tests.rs,docs/performance.md,docs/research/render-performance-Y64-Y68.md`
+
 - `[ ]` **Y67** GPU Scene Cache: profile reloads, cache by geometry/material/light/camera revisions with selective invalidation and zero BVH rebuild on camera rotation
   Why: Expert analysis docs/research/render-performance-Y64-Y68.md (Y67 P2: GPU Scene Cache):
    repeated geometry/BVH/pipeline/bind-group/texture uploads may be happening during live
@@ -403,6 +406,32 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/ui/src/render_page.rs,app/src/render_place.rs,app/src/main.rs,crates/text/src/messages.rs,.pi/skills/ui-design/references/surfaces.md,.pi/skills/ui-design/references/render-screen.md,app/src/ui_shots.rs,app/src/frame_tests.rs,docs/decisions`
 
 ## Done
+
+- `[x]` **Y66** Persistent Render Worker: latest-wins queue, generation/revision checks, interactive/progressive/final states without restart storm
+  Why: Expert analysis docs/research/render-performance-Y64-Y68.md (Y66 P2: Persistent Render
+   Worker): live rendering currently recreates worker threads/jobs on camera movement or
+   settle, so a heavy full render restarts and old tasks can accumulate or publish stale
+   snapshots. A persistent worker with latest-wins scheduling and generation checks removes the
+   restart storm and keeps stale results out of the UI.
+  Shape: Per docs/research/render-performance-Y64-Y68.md Y66: replace recreated render worker
+   threads with one persistent render worker; use a latest-wins queue with
+   generation_id/scene_revision, check freshness at each batch boundary and again before
+   publishing a snapshot, and never accumulate stale tasks. States: opening the panel shows a
+   saved preview or Interactive Preview; after 600–1000 ms of stillness enter Progressive
+   Preview; new movement returns to Interactive Preview; Final Render is explicit and
+   cancelable; a scene/document change marks the picture Out of date. Define draft vs
+   explicitly requested final priority without starving either. Add tests for no restart storm,
+   stale-snapshot rejection and state transitions; preserve Y54–Y62 fixes and Y64/Y65 behavior;
+   record timings in docs/performance.md and the task note.
+  Done: One persistent render worker handles preview/draft/final work with
+   latest-wins/generation checks, no thread churn or stale snapshot publication; opening shows
+   preview/Interactive Preview, 600–1000 ms stillness enters Progressive Preview, movement
+   returns to Interactive Preview, final render is explicit/cancelable, scene changes mark Out
+   of date, and priorities do not starve draft or final; tests cover no restart storm and stale
+   snapshots; measured cancel ≤50 ms, 0 spontaneous full-render restarts, viewport interaction
+   ≥30/60 FPS and UI frame p95 ≤33 ms where measurable; docs/performance.md and note updated;
+   cargo xtask ci is green.
+  `files: app/src/render_place.rs,app/src/main.rs,app/src/document.rs,crates/final/src/job.rs,crates/final/src/gpu/mod.rs,crates/ui/src/render_page.rs,crates/ui/src/settings.rs,app/src/frame_tests.rs,docs/performance.md,docs/research/render-performance-Y64-Y68.md` — `6540d83`
 
 - `[x]` **O48** Nomenclature window P1 layout rework: compact 720px toolbar, Packages management, single view selector, sort arrow, filtered counts, Registries search and shortcuts (spec first)
   Why: P1 layout/structure findings from the nomenclature application audit

@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- Rendering now runs through one persistent worker with a latest-wins queue and generation/revision freshness checks: a live preview opens Interactive (480 px, 4 samples), promotes to Progressive (640 px, 8 samples) after 800 ms of stillness, returns to Interactive on movement, Final Render stays explicit and cancellable, stale snapshots are rejected, and a changed scene marks the preview Out of date without restart storms (Y66).
+
 - The nomenclature window now has a compact two-row toolbar that fits 720 px, a Packages tab with Connect/Disconnect/Open folder and package metadata, one view selector with sort arrows and separate total/matched counts, Registries search with counts and Escape, and window-local Ctrl+N/Ctrl+F/Ctrl+S/Escape shortcuts (O48).
 
 - Rendering now splits each sample into adaptive bounded tiles/batches (default 8 ms target, in-flight 1, cancellation between batches, no pauses or throttling), keeping heavy renders interruptible; the throughput/occupancy tradeoff and measured p50/p95/p99 timings are recorded in docs/performance.md (Y65).
