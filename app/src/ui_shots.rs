@@ -650,7 +650,7 @@ fn the_camera_card_is_painted_offscreen_in_both_themes() {
                     return None;
                 }
                 let label = node.label()?;
-                if !matches!(label, "Camera presets" | "Projection" | "Lens" | "Frame size" | "Aim" | "Render view")
+                if !matches!(label, "Projection" | "Lens" | "Frame size" | "Aim" | "Render view")
                     || pressed.iter().any(|done| done == label)
                 {
                     return None;
@@ -4864,5 +4864,55 @@ fn the_chat_dialogue_blocks_are_painted_offscreen_in_both_themes() {
         app.tabs.active_mut().release_target();
         let picture = Picture { width: size[0], height: size[1], rgba };
         assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+    }
+}
+
+/// Draws the studio still life with its authored camera selected in the free viewport, in both
+/// themes: the camera wireframe stays visible and takes the selection halo (U232).
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/still-life-camera-{dark,light}.png"]
+fn the_still_life_camera_selection_halo_is_painted_offscreen_in_both_themes() {
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    let scene_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("recipes")
+        .join("studio")
+        .join("studio-still-life.z3l");
+    for variant in VARIANTS {
+        let name = if variant == ThemeChoice::Dark { "dark" } else { "light" };
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let workspace = testkit::scratch_dir("ui-shots").join(format!("still-life-camera-workspace-{name}.json"));
+        let scene = project::SceneFile::read(&scene_path).expect("the still life reads");
+        let project = scene.into_document();
+        let camera = project.camera_ids().into_iter().next().expect("the still life camera");
+        let session = engine::Session::with_directory(project, testkit::sample_catalog());
+        let mut settings = Settings::default();
+        settings.appearance.theme = variant;
+        let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, settings, session)
+            .expect("the application builds");
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+        app.tabs.active_mut().editor.select_nodes(vec![camera]);
+        let jobs = settle(&mut app, &ctx, &render_state, screen);
+        let pixels_per_point = ctx.pixels_per_point();
+        let size = [
+            (WINDOW.x * pixels_per_point).round().max(1.0) as u32,
+            (WINDOW.y * pixels_per_point).round().max(1.0) as u32,
+        ];
+        let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the still life paints");
+        let path = directory.join(format!("still-life-camera-{name}.png"));
+        testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+        app.tabs.active_mut().release_target();
+        let picture = Picture { width: size[0], height: size[1], rgba };
+        assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+        println!("the still life camera shot is in {}", path.display());
     }
 }

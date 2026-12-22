@@ -376,6 +376,33 @@ pub(crate) fn ray_hit_drawable(ray: Ray, drawable: &Drawable, limit: f64) -> Opt
     nearest.is_finite().then_some(nearest)
 }
 
+/// Every distance along `ray` where it crosses a triangle of `drawable`, appended to `out`.
+///
+/// Unlike [`ray_hit_drawable`], which stops at the nearest crossing, this answers all of them so a
+/// focus drag can catch any solid surface the aim ray passes through (U232). The world box is still
+/// the first rejection; malformed vertices, indices and transforms are skipped.
+pub(crate) fn ray_collect_drawable_hits(ray: Ray, drawable: &Drawable, out: &mut Vec<f64>) {
+    if let Some(bounds) = drawable.world_bounds()
+        && ray_hit_box(ray, bounds).is_none()
+    {
+        return;
+    }
+    let mesh = &drawable.mesh;
+    for triangle in mesh.indices.as_chunks::<3>().0 {
+        let [i0, i1, i2] = *triangle;
+        let (Some(v0), Some(v1), Some(v2)) = (
+            world_vertex(mesh, i0, drawable.world_transform),
+            world_vertex(mesh, i1, drawable.world_transform),
+            world_vertex(mesh, i2, drawable.world_transform),
+        ) else {
+            continue;
+        };
+        if let Some(distance) = ray_triangle(ray, v0, v1, v2) {
+            out.push(distance);
+        }
+    }
+}
+
 /// How many triangles the casts on this thread have tested since the counter was last reset.
 #[cfg(test)]
 pub(crate) fn triangles_tested() -> usize {

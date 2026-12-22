@@ -620,8 +620,19 @@ impl RenderPlace {
     }
 
     /// The camera a run would use: the place's free one when it has one, the scene's own otherwise.
+    ///
+    /// A free orbit keeps the turn, pan and zoom the person gave it, but its projection and lens
+    /// stay the document camera's: lowering the focus distance or changing the f-stop in the camera
+    /// card must reach the next render even after the picture was orbited (U232).
     pub(crate) fn camera_for(&self, document: scene::Camera) -> scene::Camera {
-        self.free_camera.unwrap_or(document)
+        let Some(mut camera) = self.free_camera else {
+            return document;
+        };
+        camera = camera.with_projection(document.projection());
+        if let Ok(lensed) = camera.with_lens(document.aperture(), document.focus()) {
+            camera = lensed;
+        }
+        camera
     }
 
     /// Detaches the place's camera from the scene's, starting from the camera the scene shows.
@@ -2492,6 +2503,12 @@ mod tests {
         let turned = place.camera_for(pinned);
         assert_ne!(turned.eye(), pinned.eye(), "the free camera turned about the same target");
         assert_eq!(turned.aperture(), pinned.aperture(), "and kept the lens");
+        // A later lens edit in the camera card reaches the free camera too: the next render
+        // follows the document's focus instead of keeping the lens the orbit started with (U232).
+        let lensed = pinned.with_lens(30.0, 500.0).expect("a new lens");
+        let updated = place.camera_for(lensed);
+        assert_eq!((updated.aperture(), updated.focus()), (30.0, 500.0), "the free camera follows the lens");
+        assert_eq!(updated.eye(), turned.eye(), "without losing its own orientation");
         place.settle_camera();
         assert!(!place.has_pending_re_render(), "nothing to redraw before the first run");
 

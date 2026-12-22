@@ -232,32 +232,51 @@ impl CameraCard {
             CAMERA_PRESETS.iter().find(|preset| preset_matches_values(preset, project.0, project.1, project.2));
         let mut preset_choice = None;
         ui.separator();
-        section(ui, "camera.presets", Message::SectionPresets.text(lang), false, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(Message::PresetSearch.text(lang));
-                ui.add(egui::TextEdit::singleline(&mut self.preset_search).desired_width(120.0));
-            });
+        ui.horizontal(|ui| {
+            ui.label(Message::SectionPresets.text(lang));
             let current_name = current_preset
                 .map_or_else(|| Message::PresetCustom.text(lang).to_owned(), |preset| preset.name.to_owned());
-            ui.label(Message::PresetCurrent.with(lang, [current_name]));
-            let matched: Vec<&CameraPreset> =
-                CAMERA_PRESETS.iter().filter(|preset| preset_matches_query(preset, &self.preset_search)).collect();
-            if matched.is_empty() {
-                ui.label(Message::PresetEmpty.text(lang));
-            } else {
-                egui::ScrollArea::vertical().max_height(140.0).auto_shrink([false, true]).show(ui, |ui| {
-                    for preset in matched {
-                        let selected = current_preset.is_some_and(|current| current.id == preset.id);
-                        let focal = preset.focal_length.millimetres_f64().round() as i64;
-                        let sensor = preset.sensor_height.millimetres_f64().round() as i64;
-                        let fstop = format_fstop(preset.fstop);
-                        let summary = Message::PresetSummary.with(lang, [focal.to_string(), fstop, sensor.to_string()]);
-                        if ui.selectable_label(selected, preset.name).on_hover_text(summary).clicked() {
-                            preset_choice = Some(*preset);
-                        }
+            egui::ComboBox::from_id_salt("camera.presets")
+                .selected_text(egui::RichText::new(current_name).color(theme::text(ui)))
+                .width(180.0)
+                .show_ui(ui, |ui| {
+                    ui.set_min_width(260.0);
+                    if ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+                        self.preset_search.clear();
+                    }
+                    let search = ui.add(
+                        egui::TextEdit::singleline(&mut self.preset_search)
+                            .hint_text(Message::PresetSearch.text(lang))
+                            .desired_width(f32::INFINITY),
+                    );
+                    // The search field takes the keyboard when the dropdown opens, so a maker can
+                    // type a camera name straight away without a second click (U232).
+                    if !search.has_focus() && !ui.ctx().text_edit_focused() {
+                        search.request_focus();
+                    }
+                    let matched: Vec<&CameraPreset> = CAMERA_PRESETS
+                        .iter()
+                        .filter(|preset| preset_matches_query(preset, &self.preset_search))
+                        .collect();
+                    if matched.is_empty() {
+                        ui.label(Message::PresetEmpty.text(lang));
+                    } else {
+                        egui::ScrollArea::vertical().max_height(160.0).auto_shrink([false, true]).show(ui, |ui| {
+                            for preset in matched {
+                                let selected = current_preset.is_some_and(|current| current.id == preset.id);
+                                let focal = preset.focal_length.millimetres_f64().round() as i64;
+                                let sensor = preset.sensor_height.millimetres_f64().round() as i64;
+                                let fstop = format_fstop(preset.fstop);
+                                let summary =
+                                    Message::PresetSummary.with(lang, [focal.to_string(), fstop, sensor.to_string()]);
+                                if ui.selectable_label(selected, preset.name).on_hover_text(summary).clicked() {
+                                    preset_choice = Some(*preset);
+                                    ui.close();
+                                }
+                            }
+                        });
                     }
                 });
-            }
         });
         if let Some(preset) = preset_choice {
             match apply_preset(session, camera_id, &preset, lang) {
@@ -1338,6 +1357,27 @@ mod tests {
             let _ = outcome;
             output
         }
+        fn click(
+            ctx: &egui::Context,
+            session: &mut Session,
+            card: &mut CameraCard,
+            camera: Id,
+            screen: Rect,
+            at: egui::Pos2,
+        ) {
+            let press = |pressed| Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            let output = frame(ctx, session, card, camera, screen, Vec::new());
+            output.drop_without_applying_deltas();
+            for events in [vec![Event::PointerMoved(at)], vec![press(true)], vec![press(false)]] {
+                let out = frame(ctx, session, card, camera, screen, events);
+                out.drop_without_applying_deltas();
+            }
+        }
         fn label_center(output: &egui::FullOutput, label: &str) -> Option<egui::Pos2> {
             let update = output.platform_output.accesskit_update.as_ref()?;
             update.nodes.iter().find_map(|(_, node)| {
@@ -1348,10 +1388,10 @@ mod tests {
                 Some(egui::pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32))
             })
         }
-        fn input_center(output: &egui::FullOutput) -> Option<egui::Pos2> {
+        fn combo_center(output: &egui::FullOutput) -> Option<egui::Pos2> {
             let update = output.platform_output.accesskit_update.as_ref()?;
             update.nodes.iter().find_map(|(_, node)| {
-                if node.role() != egui::accesskit::Role::TextInput {
+                if node.role() != egui::accesskit::Role::ComboBox {
                     return None;
                 }
                 let bounds = node.bounds()?;
@@ -1373,19 +1413,14 @@ mod tests {
         });
         opened.drop_without_applying_deltas();
         let output = frame(&ctx, &mut session, &mut card, camera, screen, Vec::new());
-        let first = CAMERA_PRESETS.first().expect("a preset");
-        let at = label_center(&output, first.name).expect("the card lists the first preset");
+        let combo = combo_center(&output).expect("the card draws the presets dropdown");
         output.drop_without_applying_deltas();
-        let press = |pressed| Event::PointerButton {
-            pos: at,
-            button: PointerButton::Primary,
-            pressed,
-            modifiers: Modifiers::NONE,
-        };
-        for events in [vec![Event::PointerMoved(at)], vec![press(true)], vec![press(false)]] {
-            let output = frame(&ctx, &mut session, &mut card, camera, screen, events);
-            output.drop_without_applying_deltas();
-        }
+        click(&ctx, &mut session, &mut card, camera, screen, combo);
+        let output = frame(&ctx, &mut session, &mut card, camera, screen, Vec::new());
+        let first = CAMERA_PRESETS.first().expect("a preset");
+        let at = label_center(&output, first.name).expect("the open dropdown lists the first preset");
+        output.drop_without_applying_deltas();
+        click(&ctx, &mut session, &mut card, camera, screen, at);
         let after = session.project().camera(camera).expect("camera").clone();
         assert_eq!(Some(after.lens()), first.lens().ok(), "the clicked preset applied its lens");
         assert_eq!(Some(after.projection()), first.projection().ok());
@@ -1393,20 +1428,14 @@ mod tests {
         session.undo().expect("one undo returns the preset");
         assert_eq!(session.project().camera(camera).expect("camera").lens(), before.lens());
 
-        // A query that matches nothing shows the empty sentence and leaves the camera untouched.
+        // Opening the dropdown and typing a query that matches nothing shows the empty sentence
+        // inside the dropdown and leaves the camera untouched.
         let output = frame(&ctx, &mut session, &mut card, camera, screen, Vec::new());
-        let field = input_center(&output).expect("the card draws the preset search field");
+        let combo = combo_center(&output).expect("the closed dropdown shows the Custom readout");
         output.drop_without_applying_deltas();
-        let press_field = |pressed| Event::PointerButton {
-            pos: field,
-            button: PointerButton::Primary,
-            pressed,
-            modifiers: Modifiers::NONE,
-        };
-        for events in [vec![Event::PointerMoved(field)], vec![press_field(true)], vec![press_field(false)]] {
-            let output = frame(&ctx, &mut session, &mut card, camera, screen, events);
-            output.drop_without_applying_deltas();
-        }
+        click(&ctx, &mut session, &mut card, camera, screen, combo);
+        let output = frame(&ctx, &mut session, &mut card, camera, screen, Vec::new());
+        output.drop_without_applying_deltas();
         let output = frame(&ctx, &mut session, &mut card, camera, screen, vec![Event::Text("no-such-lens".to_owned())]);
         output.drop_without_applying_deltas();
         let output = frame(&ctx, &mut session, &mut card, camera, screen, Vec::new());
@@ -1428,7 +1457,11 @@ mod tests {
         output.drop_without_applying_deltas();
         assert!(
             texts.iter().any(|text| text == Message::PresetEmpty.text(crate::Lang::En)),
-            "an unknown query shows the empty sentence: {texts:?}"
+            "an unknown query shows the empty sentence inside the dropdown: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|text| text == Message::PresetCustom.text(crate::Lang::En)),
+            "the closed/opened dropdown still reads the current values: {texts:?}"
         );
     }
 }

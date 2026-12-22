@@ -3495,6 +3495,7 @@ impl Document {
         self.session.resolve_instances();
         self.layout.forget_missing_cameras(self.session.project());
         let view_eye = self.active_view_camera().eye();
+        let look_through = self.layout.active_camera_mode().camera();
         let source: &dyn materials::PictureSource = self.session.materials();
         let materials_source =
             crate::scene_build::FrameMaterials::new(self.session.materials(), Some(source), &mut self.decors);
@@ -3505,6 +3506,7 @@ impl Document {
             self.editor.flags(),
             product,
             view_eye,
+            look_through,
             materials_source,
             Some(self.camera_size_mm),
         )?;
@@ -3583,6 +3585,11 @@ impl Document {
             // product still selects everything below it as one object.
             if open_product == Some(node) {
                 continue;
+            }
+            // A camera draws as a line chain, not a solid, so geometry_ids_under leaves it out; the
+            // selection still marks its wireframe and adds its chains to the screen-space halo (U232).
+            if self.session.project().camera(node).is_some() {
+                geometry.push(node);
             }
             geometry.extend(self.session.project().geometry_ids_under(node).unwrap_or_default());
         }
@@ -6828,6 +6835,7 @@ impl Document {
             && mesh_object.is_none()
             && navigation.is_none();
         let focus_camera = look_through_camera.filter(|id| self.session.project().camera(*id).is_some());
+        let camera_selected = focus_camera.is_some_and(|id| self.editor.selected_nodes().contains(&id));
         let focus_update = if focus_editable || self.focus_gizmo.is_dragging() {
             self.focus_gizmo.update(focus_gizmo::FocusInput {
                 ui,
@@ -6837,6 +6845,8 @@ impl Document {
                 project: self.session.project(),
                 look_through: focus_camera,
                 pointer_over_widget,
+                frame: &self.scene,
+                camera_selected,
             })
         } else {
             FocusUpdate::Idle
@@ -6845,7 +6855,12 @@ impl Document {
             FocusUpdate::Idle => {}
             FocusUpdate::Press { camera, focus_mm, pointer } => {
                 let scope = self.session.edit_scope();
-                self.focus_gizmo.begin(camera, scope, focus_mm, pointer);
+                let surfaces = focus_gizmo::surface_depths(target_camera, &self.scene);
+                self.focus_gizmo.begin(camera, scope, focus_mm, pointer, surfaces);
+            }
+            FocusUpdate::PressTarget { camera, pointer, .. } => {
+                let scope = self.session.edit_scope();
+                self.focus_gizmo.begin_target(camera, scope, pointer);
             }
             FocusUpdate::Edit { camera, focus, scope } => {
                 let lang = ui::language(ui.ctx());
@@ -7807,6 +7822,7 @@ impl Document {
                 self.editor.flags(),
                 scene_gizmo::GizmoView { viewport: *view_rect, camera, look_through },
             );
+            let selected_camera = look_through.is_some_and(|id| self.editor.selected_nodes().contains(&id));
             let _ = focus_gizmo::paint(
                 ui,
                 self.session.project(),
@@ -7814,6 +7830,9 @@ impl Document {
                 camera,
                 *view_rect,
                 active && self.focus_gizmo.hovered(),
+                active && selected_camera,
+                active && self.focus_gizmo.target_hovered(),
+                active.then(|| self.focus_gizmo.target_pointer()).flatten(),
             );
             // A drilling's picture is the frame's own: its axis and its bores are chains of the
             // depth-tested line pass, built with the scene and drawn in one call, so the shell paints

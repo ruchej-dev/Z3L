@@ -502,7 +502,7 @@ pub fn check_geometry(session: &Session) -> Result<GeometryCheck, String> {
     let materials = FrameMaterials::new(session.materials(), None, &mut decors);
     let flags = ViewFlags::default();
     let mut evaluation =
-        Evaluation::new(&mut cache, &mut kernel, session, &flags, None, Cutaway::view(None), materials, None);
+        Evaluation::new(&mut cache, &mut kernel, session, &flags, None, Cutaway::view(None, None), materials, None);
     let root_world = Placement::compose(Placement::IDENTITY, session.project().root().placement()).map_err(describe)?;
     let mut checked = 0_usize;
     for child in session.project().root().children() {
@@ -696,8 +696,18 @@ pub fn evaluate_with(
     materials: FrameMaterials<'_>,
     camera_size_mm: Option<f32>,
 ) -> Result<EvaluatedScene, String> {
-    let eye = active_camera_eye(session.project());
-    evaluate_eye(cache, kernel, session, flags, open_product, Cutaway::view(eye), materials, camera_size_mm)
+    let project = session.project();
+    let eye = active_camera_eye(project);
+    evaluate_eye(
+        cache,
+        kernel,
+        session,
+        flags,
+        open_product,
+        Cutaway::view(eye, project.active_camera()),
+        materials,
+        camera_size_mm,
+    )
 }
 
 /// Evaluates the first frame of a document before any view has chosen its camera (U212).
@@ -731,10 +741,20 @@ pub fn evaluate_view_with(
     flags: &ViewFlags,
     open_product: Option<Id>,
     eye: DVec3,
+    look_through: Option<Id>,
     materials: FrameMaterials<'_>,
     camera_size_mm: Option<f32>,
 ) -> Result<EvaluatedScene, String> {
-    evaluate_eye(cache, kernel, session, flags, open_product, Cutaway::view(Some(eye)), materials, camera_size_mm)
+    evaluate_eye(
+        cache,
+        kernel,
+        session,
+        flags,
+        open_product,
+        Cutaway::view(Some(eye), look_through),
+        materials,
+        camera_size_mm,
+    )
 }
 
 /// Evaluates the frame the final render traces (U211).
@@ -1631,26 +1651,27 @@ enum CutawayRule {
 struct Cutaway {
     rule: CutawayRule,
     eye: Option<DVec3>,
-    /// Whether an authored camera standing exactly at `eye` is the view looking through it and is
-    /// omitted from the frame, so its figure never stands in front of its own lens (U212).
-    omit_eye_camera: bool,
+    /// The authored camera this view looks through, whose own figure is omitted because it would
+    /// stand in front of its lens; `None` when the view is free or fitted, so every authored camera
+    /// figure is drawn (U232).
+    omit_camera: Option<Id>,
 }
 
 impl Cutaway {
-    /// The viewport rule read at `eye`, or no cutaway while there is no camera.
-    const fn view(eye: Option<DVec3>) -> Self {
-        Self { rule: CutawayRule::View, eye, omit_eye_camera: true }
+    /// The viewport rule read at `eye`, omitting only the camera the view really looks through.
+    const fn view(eye: Option<DVec3>, look_through: Option<Id>) -> Self {
+        Self { rule: CutawayRule::View, eye, omit_camera: look_through }
     }
 
     /// The first frame before any view has chosen its camera: the same viewport cutaway rule, with
     /// every authored camera figure drawn.
     const fn initial(eye: Option<DVec3>) -> Self {
-        Self { rule: CutawayRule::View, eye, omit_eye_camera: false }
+        Self { rule: CutawayRule::View, eye, omit_camera: None }
     }
 
     /// The final render's mark rule read at the active camera `eye`.
     const fn render(eye: Option<DVec3>) -> Self {
-        Self { rule: CutawayRule::Render, eye, omit_eye_camera: true }
+        Self { rule: CutawayRule::Render, eye, omit_camera: None }
     }
 
     /// Whether `id` is a saved cutaway node this eye stands outside of.
@@ -2174,11 +2195,10 @@ impl<'a> Evaluation<'a> {
             return Ok(Bounds::empty());
         }
         let world = Placement::compose(parent, camera.placement()).map_err(describe)?;
-        // A camera whose origin is the eye the frame looks through is omitted: its own figure would
-        // otherwise stand in front of its lens and fill the picture (U212).
-        if self.cutaway.omit_eye_camera
-            && self.cutaway.eye.is_some_and(|eye| (world.translation() - eye).length_squared() < 1.0e-6)
-        {
+        // The camera this view looks through is omitted: its own figure would otherwise stand in
+        // front of its lens and fill the picture (U212). It is compared by id, never by eye
+        // position, so a free view that happens to stand at the camera's eye still draws it (U232).
+        if self.cutaway.omit_camera == Some(camera.id()) {
             return Ok(Bounds::empty());
         }
         let transform = DMat4::from_rotation_translation(world.rotation(), world.translation());
@@ -3369,6 +3389,44 @@ mod tests {
         assert!(
             initial.frame.polylines().iter().any(|line| line.id == camera),
             "the initial free viewport still draws the authored camera"
+        );
+        // A free view standing exactly at the camera's eye still draws that camera: hiding it is
+        // decided by which camera the view looks through, never by a coincident eye (U232).
+        let mut decors = Decors::new();
+        let materials = FrameMaterials::new(session.materials(), None, &mut decors);
+        let same_eye = evaluate_view_with(
+            &mut cache,
+            &mut kernel,
+            &session,
+            &ViewFlags::default(),
+            None,
+            DVec3::ZERO,
+            None,
+            materials,
+            Some(200.0),
+        )
+        .expect("the free view at the camera's origin");
+        assert!(
+            same_eye.frame.polylines().iter().any(|line| line.id == camera),
+            "a free view at the same eye position still draws the camera figure"
+        );
+        let mut decors = Decors::new();
+        let materials = FrameMaterials::new(session.materials(), None, &mut decors);
+        let through = evaluate_view_with(
+            &mut cache,
+            &mut kernel,
+            &session,
+            &ViewFlags::default(),
+            None,
+            DVec3::ZERO,
+            Some(camera),
+            materials,
+            Some(200.0),
+        )
+        .expect("the view looking through the camera");
+        assert!(
+            through.frame.polylines().iter().all(|line| line.id != camera),
+            "only the camera the view looks through omits its own figure"
         );
     }
 
@@ -5582,6 +5640,7 @@ mod tests {
             &ViewFlags::default(),
             None,
             outside_eye,
+            None,
             materials,
             Some(DEFAULT_CAMERA_SIZE_MM),
         )
@@ -5598,6 +5657,7 @@ mod tests {
             &ViewFlags::default(),
             None,
             inside_eye,
+            None,
             materials,
             Some(DEFAULT_CAMERA_SIZE_MM),
         )
@@ -6325,6 +6385,7 @@ mod tests {
                 &ViewFlags::default(),
                 None,
                 eye,
+                None,
                 materials,
                 Some(DEFAULT_CAMERA_SIZE_MM),
             )

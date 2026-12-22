@@ -1775,6 +1775,78 @@ mod tests {
         println!("the studio still life is in {}", out.display());
     }
 
+    /// Renders the still life at two focus distances and checks that the picture moves: the glass
+    /// ball (sphere 2) at its focus against the nearer brass ball (sphere 1), U232.
+    #[test]
+    #[ignore = "needs a GPU adapter; writes target/final/still-life-focus-{glass,brass}.png"]
+    fn the_still_life_focus_changes_the_picture() {
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("recipes").join("studio");
+        let scene = project::SceneFile::read(&folder.join("studio-still-life.z3l")).expect("the still life reads");
+        let store = Store::at(&folder);
+        let camera_id = scene
+            .document()
+            .camera_ids()
+            .into_iter()
+            .find(|id| scene.document().camera(*id).is_some_and(|camera| camera.name() == "Still life"))
+            .expect("the still life camera");
+        let (device, queue) = device().expect("a device");
+        let mut tracer = Tracer::new(&device).expect("the tracer");
+        let mut pictures = Vec::new();
+        for (name, focus_mm) in [("glass", 1_850.0), ("brass", 1_650.0)] {
+            let mut document = scene.document().clone();
+            let lens = model::CameraLens::with_sensor_height(
+                testkit::millimetres(120),
+                testkit::millimetres(focus_mm as i64),
+                testkit::millimetres(24),
+            )
+            .expect("a still life lens");
+            document.set_camera_lens(camera_id, lens).expect("the lens is set");
+            let (session, evaluated, refusal) = frame_of(document, Some(&store), None).expect("a frame");
+            assert!(refusal.is_none(), "the still life's library reads: {refusal:?}");
+            let fallback = crate::scene_build::home_camera(evaluated.bounds).expect("a fitted view");
+            let camera = crate::scene_build::scene_camera(session.project(), fallback);
+            let request = Request::new(480, 360, 48).expect("a small plate");
+            let settings = Settings::new(request, 1.0)
+                .and_then(|settings| settings.with_environment(0.3))
+                .expect("a render setting");
+            let progress = Progress::new(request.samples());
+            let snapshots = Snapshots::new();
+            let rendered = run(
+                &mut tracer,
+                &device,
+                &queue,
+                Input {
+                    frame: &evaluated.frame,
+                    camera,
+                    revision: session.project().revision().get(),
+                    light_ids: &r#final::LightIds::default(),
+                },
+                &settings,
+                &progress,
+                &snapshots,
+            )
+            .expect("the still life renders");
+            let image = rendered.finished(&settings).expect("the pair blends");
+            let out = testkit::scratch_dir("final").join(format!("still-life-focus-{name}.png"));
+            r#final::save_with(&image, 1.0, &r#final::Look::new(), &out).expect("the picture is written");
+            let (_, _, pixels) = decode_rgba(&out);
+            pictures.push((out, pixels));
+        }
+        let (first_path, first) = &pictures[0];
+        let (second_path, second) = &pictures[1];
+        assert_eq!(first.len(), second.len());
+        let changed = first.iter().zip(second.iter()).filter(|(a, b)| (**a as i32 - **b as i32).abs() > 8).count();
+        let share = changed as f64 / first.len() as f64;
+        assert!(
+            share > 0.01,
+            "moving the focus from the glass ball to the brass ball changes the picture: {:.1}% of code values moved ({} vs {})",
+            share * 100.0,
+            first_path.display(),
+            second_path.display()
+        );
+        println!("the still life focus pair is in {} and {}", first_path.display(), second_path.display());
+    }
+
     #[test]
     fn the_defaults_are_a_plate_a_screen_shows_and_a_draft_that_renders_in_seconds() {
         let (width, height) = DEFAULT_SIZE;
