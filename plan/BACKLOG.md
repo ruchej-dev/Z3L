@@ -103,7 +103,10 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    end numbers with no refusal counted; an unrepresentable bend is still refused naming its
    object; cargo xtask ci is green.
   `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
-- `[ ]` **J42** Chat workflow polish: message actions, retry, timestamps and quick context
+
+## Done
+
+- `[x]` **J42** Chat workflow polish: message actions, retry, timestamps and quick context
   Why: Beyond the explicitly requested items the owner asks the session to think through what a
    comfortable agent workflow needs; the current panel lacks per-message actions,
    retry/regenerate, timestamps, quick viewport context and other standard chat conveniences.
@@ -118,9 +121,7 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   Done: The note lists the added conveniences and deferrals; per-message copy/retry,
    timestamps, scroll affordance and clear error recovery work and are tested; shortcuts and
    focus do not steal typing; visual checks pass; cargo xtask ci is green.
-  `files: app/src/chat.rs,crates/mcp/src/chat.rs,crates/mcp/src/openai.rs,app/src/file_picker.rs,crates/text/src/messages.rs`
-
-## Done
+  `files: app/src/chat.rs,crates/mcp/src/chat.rs,crates/mcp/src/openai.rs,app/src/file_picker.rs,crates/text/src/messages.rs` — `7169d3b`
 
 - `[x]` **J41** Chat presentation: coloured dialogue blocks and multi-line input
   Why: The chat window shows only plain text lines for assistant and user answers with no

@@ -63,6 +63,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- The assistant chat adds per-message copy, a Retry button that safely resends the last prompt after a refusal or answer, UTC timestamps on each block, a `↓ Latest` affordance when scrolled away from the newest message, error/refusal notes with recovery, and a quick model/process badge that opens Settings › Assistant (J42).
+
 - The assistant chat now draws each speaker and work block as a distinct theme-coloured, wrapped dialogue block (person, agent, tool, note, reasoning) and replaces the single-line field with an auto-growing multiline input capped at six rows with internal scrolling, Enter to send, Shift+Enter for a newline, a visible keyboard hint and a draft that stays while a turn runs (J41).
 
 - The assistant chat now shows a model's reported reasoning/thinking in a separate per-turn collapsible block (`▸ Thinking`), streamed live from OpenAI-compatible and ACP thought updates, kept out of the spoken answer, wire history, document and logs, and clearly reports when a backend provides none (J40).
