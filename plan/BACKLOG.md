@@ -378,6 +378,65 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    messages, icon (if added), RawInput/egui tests and both-theme ui-shots with 30+ findings
    pass and the chat/input remain readable; cargo xtask ci is green.
   `files: app/src/chat.rs,crates/text/src/messages.rs,app/src/main.rs,crates/ui/src/icons.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
+- `[ ]` **U244** MaterialWindow view-state API for agent: open on tab, reveal/select material by id or name, scroll/highlight via AssistantUi and expose inspect state
+  Why: From a real owner/agent dialogue: the agent created render material "Procedural Oak
+   Demo" and used ui_action open materials, the window opened, but the agent could not select
+   the Wood folder or row #17 and answered that it has no action on the material list and asked
+   the owner to open Wood and click #17 manually. Today MaterialWindow has no external
+   view-state API to choose a tab/folder/material, scroll and highlight a row, and ui_inspect
+   does not report the Materials window tab/selection/visible rows. Contract to coordinate with
+   J43: UiRequest action `show_material` (flat JSON with optional stable id or exact name and
+   optional materials_tab materials/textures/procedural), MaterialWindow view-state methods
+   `show_tab`, `reveal_material`/`selected_material`/`visible_rows`, UiInspect state
+   `materials` with open/tab/selected/visible list.
+  Shape: Implement the shell/UI side of U244 (view state only, no document or library edit):
+   add MaterialWindow external view-state API to open the window on a chosen Tab
+   (Materials/Textures/Procedural), reveal/expand the folder containing a material and select
+   it by stable MaterialId or exact name (works for read-only standard and workspace records;
+   missing material returns a readable refusal), scroll the selected row into view, and
+   highlight its row/card/preview through the existing AssistantUi target rect mechanism like
+   other ui_action feedback; expose `selected_material`/visible rows and active tab state for
+   ui_inspect. Coordinate exact action/field names with J43: `UiRequest::ShowMaterial`
+   (`show_material` with optional id/name and `materials_tab`), inspect state `materials`
+   (open, tab, selected, visible rows). Add EN/RU messages, RawInput/egui tests for selecting
+   by id/name, standard/workspace, missing-material refusal, tab switching, scrolling/highlight
+   rect and no document/library mutation; both-theme ui-shot with selected material
+   highlighted; audit and full ci. Never change the document or material library on these
+   actions.
+  Done: U244 provides the view-state MaterialWindow API (show_tab, reveal/select by MaterialId
+   or exact name, scroll into view, highlight via AssistantUi, selected/visible state for
+   ui_inspect) for standard/workspace records with readable missing-material refusal; actions
+   only change view state and never edit the document/library; EN/RU messages,
+   RawInput/egui/frame tests and both-theme ui-shots with selected material and highlight pass;
+   coordinate names with J43 (`show_material`, optional id/name, materials_tab, inspect
+   materials state); cargo xtask ci is green.
+  `files: crates/ui/src/material_window.rs,app/src/main.rs,app/src/assistant_ui.rs,crates/text/src/messages.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
+- `[ ]` **J43** Agent contract: ui_action show_material (id/name, materials tab) and ui_inspect Materials window state; system prompt makes the agent select/highlight materials itself
+  Why: From a real owner/agent dialogue: after creating the "Procedural Oak Demo" material and
+   calling ui_action open materials, the agent said it cannot select a material list row and
+   asked the owner to open Wood and click #17 manually. The MCP ui_action contract and system
+   prompt only know open/close for Surface::Materials; they lack a material selection/tab
+   action and ui_inspect does not report the Materials window selection/visible state.
+   Coordinated with U244 (`show_material` optional id/name, materials_tab, inspect materials
+   state).
+  Shape: Extend the MCP/agent contract (coordinated with U244): add `UiRequest::ShowMaterial` /
+   action `show_material` with optional stable `id` or exact `name` and optional
+   `materials_tab` (materials/textures/procedural), added carefully under deny_unknown_fields
+   so old clients keep working (optional fields, backward-compatible old actions); extend
+   `ui_inspect` to return the Materials window state (open, active tab, selected material
+   id/name and visible rows) from the app; describe the new action and inspect fields in the
+   tool schema and system message so that after `materials` create/edit the agent itself opens
+   the window, switches the tab, selects/highlights the material and does not ask the owner to
+   click manually; update parsing/description/response tests and compatibility tests; messages
+   EN/RU; full ci green. Must be coordinated with U244 and work together with its
+   MaterialWindow view-state API.
+  Done: J43 extends ui_action with show_material (optional id/name, optional materials_tab
+   materials/textures/procedural), ui_inspect reports the Materials window
+   open/tab/selected/visible state, schemas/system prompt teach the agent to
+   open/select/highlight without asking the owner, old clients and existing action parsing
+   remain compatible (deny_unknown_fields handled carefully), EN/RU messages and tests for
+   parsing/description/response pass with U244, and cargo xtask ci is green.
+  `files: crates/mcp/src/tools.rs,crates/mcp/src/openai.rs,crates/mcp/src/server.rs,crates/mcp/src/lib.rs,app/src/main.rs,crates/text/src/messages.rs`
 
 ## Bugs
 
