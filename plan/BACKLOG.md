@@ -47,6 +47,27 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
+- `[ ]` **U234** Show the program build version and commit in the window header and full build line in Settings About
+  Why: Owner request: the interface should show the program build number/version so a person
+   can see whether the running binary is fresh. Today build_info::line() (`Z3L 0.1.0 (<commit>,
+   file format 62)`) is printed only by `z3l --version` and as the first line of the log, while
+   the window shows only PRODUCT_NAME.
+  Shape: Use the existing build_info module (VERSION, COMMIT, FORMAT, line()) and invent no new
+   version format — the commit from build.rs already exists and dirty stays. Show the build
+   line in the window: a short version/commit marker in the window title/header/status and the
+   full build string in Settings (an About / О программе section or row beside the existing
+   settings pages), keeping it readable in both themes. Route every new label/prefix through
+   text::Message in EN/RU; add headless tests that the formatted build string appears in the UI
+   (header/status short form and full Settings string), keep build_info formatting tests, and
+   update the offscreen ui-shots with the new header/about display; follow ui-design skill
+   (audit, placement/inventory check, both-theme shots).
+  Done: The running window visibly shows the build/version identifier (short commit/version in
+   the header/status and the full build_info::line() string in Settings About/О программе),
+   values come from the existing build_info constants with dirty preserved, all strings are
+   localized Message entries in EN/RU, headless UI tests and build_info tests cover the
+   presence/format, and ui-shots show the header and About row in both themes; cargo xtask ci
+   is green.
+  `files: app/src/build_info.rs,app/src/main.rs,crates/ui/src/settings.rs,crates/ui/src/home.rs,crates/text/src/messages.rs,app/src/header.rs,app/src/ui_shots.rs`
 
 ## Bugs
 
