@@ -195,6 +195,136 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    ≤16 ms and 0 spontaneous full-render restarts where measurable; docs/performance.md and note
    updated; cargo xtask ci is green.
   `files: crates/final/src/gpu/mod.rs,crates/final/src/job.rs,crates/final/src/lib.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,crates/ui/src/settings.rs,crates/text/src/messages.rs,app/src/main.rs,app/src/ui_shots.rs,app/src/frame_tests.rs,docs/performance.md,docs/research/render-performance-Y64-Y68.md`
+- `[ ]` **O47** Fix P0 nomenclature audit defects: registry save routing, bulk values confirmation, currency minor-scale display, dirty drafts, folder delete confirm, read-only gating
+  Why: P0 bugfixes from the nomenclature application audit (crates/ui/src/catalogue.rs,
+   app/src/catalogue_app.rs; see .pi/skills/ui-design/SKILL.md, references/audit.md,
+   references/checklist.md, references/controls.md, references/layout.md,
+   references/furniture-workflows.md and .pi/skills/workshop-output/SKILL.md): (1) save_active
+   on the Registries tab saves via save_rule instead of save_registry_edit, so an open registry
+   row is not saved and Ctrl+S/Save disagree when a rule is open; (2) bulk_bar
+   BulkConfirm::Values shows the archive text instead of an edit-fields confirmation with a
+   count; (3) prices show raw minor units in the table cell(Price), PropertyType::Money card
+   and "Where to buy" block instead of human units using Currency::minor_scale (RUB 100 ->
+   1234.50 RUB, JPY scale 1 -> integer), with lossless major<->minor conversion and untouch
+   price preserving provenance; (4) unsaved draft edits are lost when selecting another record,
+   New item, Reload or closing the window — show the dirty card and confirm/keep edits via an
+   explicit Save/Discard; (5) deleting a folder has no confirmation; (6) the read-only starter
+   package only refuses after a click instead of disabling New item/Save/New*/editors with a
+   reason/tooltip.
+  Shape: Fix the six audited defects in crates/ui/src/catalogue.rs and
+   app/src/catalogue_app.rs, following the UI skills (.pi/skills/ui-design/SKILL.md with
+   references/controls.md, layout.md, audit.md, checklist.md, furniture-workflows.md and
+   .pi/skills/workshop-output/SKILL.md): save_active must route an open registry row to
+   save_registry_edit and an open rule to save_rule, with Ctrl+S and Save button using the same
+   path; give BulkConfirm::Values its own localized confirmation message with record count
+   (separate from archive text); format and parse prices through Currency::minor_scale in the
+   table cell, Money property card and Where-to-buy block, losslessly major<->minor and
+   preserving untouch provenance; implement dirty-draft tracking with explicit Save/Discard
+   confirmation when switching records/New item/Reload/closing the window and show which card
+   is dirty; add a confirmation dialog before folder deletion; disable creation/editing
+   controls (New item, Save, New catalog/registry/etc, editors) for a read-only starter package
+   with a visible reason/tooltip instead of a late refusal; update EN/RU messages, add
+   RawInput/egui tests for every path and both-theme ui-shots of the card/window; run
+   audit/checklist and full ci.
+  Done: All six P0 defects are fixed with RawInput/egui regression tests and both-theme
+   ui-shots: Registries Save/Ctrl+S save the open registry row (or rule when a rule is open),
+   BulkConfirm::Values shows its own count message, prices display/edit human currency units
+   with minor_scale losslessly and untouch keeps provenance, dirty drafts are shown and never
+   silently lost (Save/Discard confirmation), folder deletion asks confirmation, and a
+   read-only starter package disables creation/editing with an explained reason; EN/RU messages
+   updated, UI audit recorded, cargo xtask ci is green.
+  `files: crates/ui/src/catalogue.rs,app/src/catalogue_app.rs,crates/text/src/messages.rs,crates/catalog/src/money.rs,crates/catalog/src/import.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
+- `[ ]` **O48** Nomenclature window P1 layout rework: compact 720px toolbar, Packages management, single view selector, sort arrow, filtered counts, Registries search and shortcuts (spec first)
+  Why: P1 layout/structure findings from the nomenclature application audit
+   (crates/ui/src/catalogue.rs, app/src/catalogue_app.rs; see .pi/skills/ui-design/SKILL.md and
+   references/layout.md, controls.md, audit.md, checklist.md, furniture-workflows.md plus
+   .pi/skills/workshop-output/SKILL.md): the toolbar is overloaded and overflows; Packages is a
+   dead end with no package management; view selection is duplicated between ComboBox and By
+   kind; sort has no direction arrow; total/found counters confuse filtered results; Registries
+   directory has no search/filter; and the standard keyboard shortcuts are missing.
+  Shape: FIRST present a UI specification to the owner following the UI skills and WAIT for
+   approval before code (window/surface rework). Then rebuild the nomenclature window: compact
+   toolbar (document title/folder with ellipsis+tooltip, Reload, dirty status; actions:
+   labelled package selector, New item, primary Save; price/set import moved into an
+   overflow/secondary row with an ellipsis), fitting 720 px; fill Packages with real package
+   management (connect/import a set, disconnect/delete with protection, open folder, Reload,
+   manifest/revision/date/counts of records/rules, read-only state) or remove the dead end;
+   remove or explicitly synchronize the duplicated view selector (ComboBox vs By kind); add a
+   sort direction arrow; distinguish "All" from "Found"/filtered counts; add search/filter to
+   the Registries directory with count, empty state and Escape; wire
+   Ctrl+N/Ctrl+F/Ctrl+S/Escape per the layout skill; add headless/egui tests and both-theme
+   ui-shots; audit and full ci.
+  Done: Owner-approved UI specification is recorded before code; the rebuilt toolbar fits 720
+   px with document/dirty/package/New/Save/overflow actions, Packages offers real management or
+   is removed, view selection is single/synchronized, sort direction is visible, counts
+   distinguish total vs filtered, Registries has search/filter with empty state and Escape,
+   shortcuts Ctrl+N/F/S/Escape work per layout skill, RawInput/egui tests and both-theme
+   ui-shots pass, and cargo xtask ci is green.
+  `files: crates/ui/src/catalogue.rs,app/src/catalogue_app.rs,crates/text/src/messages.rs,crates/catalog/src/money.rs,crates/catalog/src/import.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
+- `[ ]` **O49** Nomenclature table/card P1 domain rework: kind-specific columns and swatches, clear board vs render material, grouped card with inline errors and ellipsis (spec first)
+  Why: P1 domain table/card findings from the nomenclature application audit
+   (crates/ui/src/catalogue.rs, app/src/catalogue_app.rs; see .pi/skills/ui-design/SKILL.md
+   with references/controls.md, layout.md, audit.md, checklist.md, furniture-workflows.md and
+   .pi/skills/workshop-output/SKILL.md): the table shows empty Decor/Thickness cells for
+   hardware instead of key fields by kind, has no swatch/picture for boards/edge
+   bands/materials, and confuses the cutting board with the render material; the card does not
+   group fields semantically, show inline required/errors, ellipsis+tooltip for long values, or
+   surface model/prices/stock.
+  Shape: FIRST present a UI specification to the owner following the UI skills and WAIT for
+   approval before code. Then redesign the catalogue table and record card: show a
+   swatch/picture for boards, edge bands and materials and kind-specific key columns (article,
+   supplier, availability/stock, price/freshness, model) instead of irrelevant empty
+   Decor/Thickness cells for hardware; make the distinction between cutting board (panel blank)
+   and render material explicit with clear labels and a swatch; group card fields by meaning,
+   mark required fields/errors inline, truncate long values with ellipsis+tooltip, and show
+   model, prices and stock where relevant; add headless/egui tests and both-theme ui-shots;
+   audit and full ci.
+  Done: Owner-approved UI specification is recorded before code; the table shows
+   kind-appropriate columns and swatches/pictures (no empty Decor/Thickness for hardware),
+   cutting board vs render material is explicitly labelled with swatches, the card has semantic
+   field groups, inline required/error states, ellipsis+tooltips and model/price/stock display;
+   RawInput/egui tests and both-theme ui-shots pass; cargo xtask ci is green.
+  `files: crates/ui/src/catalogue.rs,app/src/catalogue_app.rs,crates/text/src/messages.rs,crates/catalog/src/money.rs,crates/catalog/src/import.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
+- `[ ]` **O50** Nomenclature Registries P2 simplification: human labels and localized types, pickers/chips instead of CSV codes, technical registries out of the way, read-only creation hidden (spec first)
+  Why: P2 Registries simplification findings from the nomenclature application audit
+   (crates/ui/src/catalogue.rs, app/src/catalogue_app.rs; see .pi/skills/ui-design/SKILL.md
+   with references/controls.md, layout.md, audit.md, checklist.md, furniture-workflows.md and
+   .pi/skills/workshop-output/SKILL.md): the Registries surface exposes developer language
+   (Slug/Code/Properties/Required/Sets/Traits/Params and English type names), asks users to
+   type comma-separated CSV codes instead of pickers/chips, mixes technical registries into the
+   main flow, and read-only packages still show creation affordances.
+  Shape: FIRST present a UI specification to the owner following the UI skills and WAIT for
+   approval before code. Then simplify the Registries surface: replace developer wording
+   (Slug/Code/Properties/Required/Sets/Traits/Params and raw English types) with human
+   localized labels through Message EN/RU; replace comma-separated CSV code fields with
+   pickers/chips and validation plus hints; move/hide technical registries under an
+   Advanced/Standards area or give them a clear order; hide/disable creation affordances for a
+   read-only package; add tests and both-theme screenshots; audit and full ci.
+  Done: Owner-approved UI specification is recorded before code; Registries shows human EN/RU
+   labels and localized type names, code lists use pickers/chips with validation/hints,
+   technical registries are moved to a clear Advanced/Standards place or ordered clearly,
+   read-only hides/disables creation, tests and both-theme screenshots pass, and cargo xtask ci
+   is green.
+  `files: crates/ui/src/catalogue.rs,app/src/catalogue_app.rs,crates/text/src/messages.rs,crates/catalog/src/money.rs,crates/catalog/src/import.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
+- `[ ]` **O51** Nomenclature prices/suppliers P2: manual quote and on-hand editing, expiry/removal, preferred source picker and freshness with consistent currency format (spec first)
+  Why: P2 prices/suppliers findings from the nomenclature application audit
+   (crates/ui/src/catalogue.rs, app/src/catalogue_app.rs; see .pi/skills/ui-design/SKILL.md
+   with references/controls.md, layout.md, audit.md, checklist.md, furniture-workflows.md and
+   .pi/skills/workshop-output/SKILL.md): supplier quotes and on-hand stock can only come from
+   CSV import, cannot be added/edited/removed/aged or chosen as a preferred source from the
+   window, and currency presentation is inconsistent.
+  Shape: FIRST present a UI specification to the owner following the UI skills and WAIT for
+   approval before code. Then add window editing for prices/suppliers: add/edit a supplier
+   quote and on-hand quantity manually, remove or expire a quote, choose the preferred source
+   in the window, show freshness/age, keep CSV import working, use one consistent currency
+   format through Currency::minor_scale, and update EN/RU messages, tests and ui-shots; audit
+   and full ci.
+  Done: Owner-approved UI specification is recorded before code; the window supports
+   adding/editing supplier quotes and on-hand stock, removing/expiring quotes, choosing the
+   preferred source, and showing freshness while CSV import still works; currency uses one
+   consistent minor-scale format, EN/RU messages/tests/ui-shots pass, and cargo xtask ci is
+   green.
+  `files: crates/ui/src/catalogue.rs,app/src/catalogue_app.rs,crates/text/src/messages.rs,crates/catalog/src/money.rs,crates/catalog/src/import.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
 
 ## Bugs
 
