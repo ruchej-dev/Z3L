@@ -5,9 +5,11 @@
 //! the focus target for that camera: a reticle and the aim-target cube at the point the lens focuses
 //! on, a visual ray from the eye, and the distance printed beside it. A free/ordinary view draws the
 //! same aim-target cube and ray for the selected camera (or the active render camera when none is
-//! selected), projected into the view's own camera. Dragging the cube pans/tilts that camera around
-//! its eye through `camera.aim.set`, and the drag catches focus on the nearest solid surface along
-//! the new aim ray through the same one edit scope and one undo entry per drag.
+//! selected), projected into the view's own camera. Dragging the cube makes its target follow the
+//! cursor 1:1 on the solid under the pointer or the current target's screen plane; the camera aims
+//! from its eye through that point through `camera.aim.set`, and the focus distance follows the
+//! target along the new aim ray through `camera.lens.set`, all in the same one edit scope and one
+//! undo entry per drag.
 //!
 //! In the camera view, a separate aim-target ring is shown around the centre handle when that
 //! camera is selected. It is dragged across the camera frame and focuses on the solid surface under
@@ -18,14 +20,14 @@
 use eframe::egui::{self, FontId, Pos2, Rect, Response, Stroke, Ui, Vec2};
 use egui::StrokeKind;
 use engine::EditScope;
-use geom::{DQuat, DVec3};
+use geom::DVec3;
 use model::{CameraLens, Id, Project};
 use scene::{Camera, Ray, SceneFrame};
 use text::Message;
 use ui::{language, theme};
 use units::Length;
 
-use crate::gizmo_math::{ray_to, screen_point};
+use crate::gizmo_math::{plane_point, ray_to, screen_point};
 
 /// Bottom edge of the camera badge painted at the top of an authored-camera view, in points.
 const CAMERA_BADGE_BOTTOM: f32 = 30.0;
@@ -45,12 +47,12 @@ const TARGET_TICK_HALF: f32 = 4.0;
 const LABEL_OFFSET: Vec2 = Vec2::new(18.0, 10.0);
 /// Padding inside the distance label, in points.
 const LABEL_PADDING: Vec2 = Vec2::new(5.0, 3.0);
-/// Pan/tilt angle per point of aim-cube drag, in radians.
-const AIM_RADIANS_PER_POINT: f64 = 0.005;
-/// Distance along the new aim ray used as the non-coincident target the aim command names.
-const AIM_TARGET_MM: f64 = 1_000.0;
-/// Closest a tilt may come to looking straight up or down, so the aim keeps a level up vector.
-const MAX_AIM_PITCH: f64 = std::f64::consts::FRAC_PI_2 - 0.02;
+/// Closest a cursor target may sit to the authored camera eye, in millimetres.
+const MIN_AIM_RANGE_MM: f64 = 1.0;
+/// Farthest a cursor target may sit from the authored camera eye, in millimetres.
+const MAX_AIM_RANGE_MM: f64 = 1_000_000.0;
+/// Largest world coordinate a cursor target may take, matching the placement ceiling, in millimetres.
+const MAX_AIM_COORDINATE_MM: f64 = 1_000_000.0;
 /// Smallest focus distance the model accepts, in millimetres.
 const MIN_FOCUS_MM: f64 = 1.0;
 /// Largest focus distance the model accepts, in millimetres.
@@ -109,7 +111,7 @@ pub(crate) enum FocusUpdate {
         camera: Id,
         /// The world aim target to write, when the aim cube turned the camera.
         aim: Option<[Length; 3]>,
-        /// The validated focus distance to write, when the drag caught a surface.
+        /// The validated focus distance to write, when the drag followed a target.
         focus: Option<Length>,
         /// The drag's one undo scope.
         scope: EditScope,
@@ -121,8 +123,8 @@ pub(crate) enum FocusUpdate {
 /// Which handle the live drag is moving.
 #[derive(Clone, Debug)]
 enum DragKind {
-    /// The centre cube: pan/tilt around the eye, catching the nearest surface on the new aim ray.
-    Aim { last_pointer: Pos2, last_target: Option<[Length; 3]>, last_focus: Option<Length> },
+    /// The centre cube: the target follows the cursor on a solid or the current target's plane.
+    Aim { anchor: Option<DVec3>, last_target: Option<[Length; 3]>, last_focus: Option<Length> },
     /// The aim-target ring: focus on the solid surface under the pointer.
     Target { pointer: Pos2, last: Option<Length> },
 }
@@ -179,11 +181,11 @@ impl FocusGizmo {
     }
 
     /// Starts a drag on the aim cube inside the scope the press minted.
-    pub(crate) fn begin_aim(&mut self, camera: Id, scope: EditScope, pointer: Pos2) {
+    pub(crate) fn begin_aim(&mut self, camera: Id, scope: EditScope, _pointer: Pos2) {
         self.drag = Some(FocusDrag {
             camera,
             scope,
-            kind: DragKind::Aim { last_pointer: pointer, last_target: None, last_focus: None },
+            kind: DragKind::Aim { anchor: None, last_target: None, last_focus: None },
         });
     }
 
@@ -199,11 +201,10 @@ impl FocusGizmo {
         self.target_hover = false;
     }
 
-    /// Reads the pointer over the focus handles in a camera view.
+    /// Reads the pointer over the focus handles of the view's target camera.
     ///
-    /// The overlay and hit tests exist only when `look_through` names an authored camera that the
-    /// project still holds; free view answers [`FocusUpdate::Idle`] and draws nothing. The target
-    /// ring is offered only while that camera is selected.
+    /// Both a free view and a look-through view offer the aim cube; the target ring is offered only
+    /// while the look-through camera is selected.
     pub(crate) fn update(&mut self, input: FocusInput<'_>) -> FocusUpdate {
         let FocusInput { ui, response, viewport, camera, project, target, pointer_over_widget, frame, camera_selected } =
             input;
@@ -215,7 +216,8 @@ impl FocusGizmo {
             let Some(view_target) = target else {
                 return FocusUpdate::Release;
             };
-            let Some(aim_camera) = aim_camera(project, view_target, camera) else {
+            let view_camera = camera;
+            let Some(aim_camera) = aim_camera(project, view_target, view_camera) else {
                 return FocusUpdate::Release;
             };
             if view_target.camera != drag.camera {
@@ -230,17 +232,23 @@ impl FocusGizmo {
                 return FocusUpdate::Idle;
             };
             let (aim, focus) = match &mut drag.kind {
-                DragKind::Aim { last_pointer: last, last_target, last_focus } => {
-                    let delta = pointer - *last;
-                    if !delta.x.is_finite() || !delta.y.is_finite() || (delta.x == 0.0 && delta.y == 0.0) {
-                        self.drag = Some(drag);
-                        return FocusUpdate::Idle;
-                    }
-                    *last = pointer;
-                    let Some(edit) = aim_edit(aim_camera, delta.x, delta.y, frame) else {
+                DragKind::Aim { anchor, last_target, last_focus } => {
+                    let anchor_point = match *anchor {
+                        Some(point) => point,
+                        None => {
+                            let Some(shown) = overlay(project, Some(view_target), view_camera, viewport) else {
+                                self.drag = Some(drag);
+                                return FocusUpdate::Idle;
+                            };
+                            *anchor = Some(shown.target);
+                            shown.target
+                        }
+                    };
+                    let Some(edit) = aim_edit(aim_camera, view_camera, viewport, pointer, anchor_point, frame) else {
                         self.drag = Some(drag);
                         return FocusUpdate::Idle;
                     };
+                    *anchor = Some(aim_target_point(edit.target));
                     if *last_target == Some(edit.target) && *last_focus == edit.focus {
                         self.drag = Some(drag);
                         return FocusUpdate::Idle;
@@ -474,33 +482,59 @@ struct AimEdit {
     focus: Option<Length>,
 }
 
-/// Pans/tilts `camera` around its eye by `(dx, dy)` points and catches the aimed surface.
+/// The world point encoded by a stored aim target, in millimetres.
+fn aim_target_point(target: [Length; 3]) -> DVec3 {
+    DVec3::new(target[0].millimetres_f64(), target[1].millimetres_f64(), target[2].millimetres_f64())
+}
+
+/// Moves the aim target under `pointer` on the current target's screen plane (U237).
 ///
-/// Horizontal drag turns about world up; vertical drag tilts about the camera's right axis,
-/// clamped short of the poles. The aim target sits [`AIM_TARGET_MM`] along the new forward ray.
-/// Focus is the nearest solid crossing that new ray, or `None` when the ray meets nothing (the
-/// focus distance stays where it was).
-fn aim_edit(camera: Camera, dx: f32, dy: f32, frame: &SceneFrame) -> Option<AimEdit> {
-    if !dx.is_finite() || !dy.is_finite() || !camera.eye().is_finite() {
+/// The view camera's cursor ray first meets a solid surface under the pointer, or the
+/// screen-parallel plane through `anchor` on empty space, at one world point; `camera` aims from
+/// its own eye through that point and focus takes that target's distance along the new aim ray, so
+/// the cube stays under the pointer 1:1. A non-finite, near-coincident, behind-view or out-of-range
+/// target is ignored instead of flying away.
+fn aim_edit(
+    camera: Camera,
+    view_camera: Camera,
+    viewport: Rect,
+    pointer: Pos2,
+    anchor: DVec3,
+    frame: &SceneFrame,
+) -> Option<AimEdit> {
+    let eye = camera.eye();
+    if !viewport.is_positive()
+        || !eye.is_finite()
+        || !anchor.is_finite()
+        || !pointer.x.is_finite()
+        || !pointer.y.is_finite()
+    {
         return None;
     }
-    let eye = camera.eye();
-    let pan = DQuat::from_axis_angle(DVec3::Z, -f64::from(dx) * AIM_RADIANS_PER_POINT);
-    let panned = pan * camera.forward();
-    let panned = panned.try_normalize()?;
-    let pitch = panned.z.clamp(-1.0, 1.0).asin();
-    let next_pitch = (pitch - f64::from(dy) * AIM_RADIANS_PER_POINT).clamp(-MAX_AIM_PITCH, MAX_AIM_PITCH);
-    let right = panned.cross(DVec3::Z).try_normalize().or_else(|| camera.right().try_normalize())?;
-    let tilt = DQuat::from_axis_angle(right, next_pitch - pitch);
-    let forward = (tilt * panned).try_normalize()?;
-    let point = eye + forward * AIM_TARGET_MM;
+    let view_ray = ray_to(pointer, viewport, view_camera);
+    let point = match frame.solid_hit_distance(view_ray) {
+        Some(depth) => view_ray.origin() + view_ray.direction() * depth,
+        None => plane_point(pointer, viewport, view_camera, anchor, view_camera.forward())?,
+    };
+    if !point.is_finite()
+        || point.x.abs() > MAX_AIM_COORDINATE_MM
+        || point.y.abs() > MAX_AIM_COORDINATE_MM
+        || point.z.abs() > MAX_AIM_COORDINATE_MM
+    {
+        return None;
+    }
+    let distance = (point - eye).length();
+    if !distance.is_finite() || !(MIN_AIM_RANGE_MM..=MAX_AIM_RANGE_MM).contains(&distance) {
+        return None;
+    }
     let target = [
         Length::from_millimetres_f64(point.x)?,
         Length::from_millimetres_f64(point.y)?,
         Length::from_millimetres_f64(point.z)?,
     ];
-    let ray = Ray::new(eye, forward)?;
-    let focus = frame.solid_hit_distance(ray).and_then(focus_from_depth);
+    // The cube sits at the aim target on the new eye ray, so the focus distance is that target's
+    // distance: the surface under the cursor when there is one, else its plane depth.
+    let focus = focus_from_depth(distance);
     Some(AimEdit { target, focus })
 }
 
@@ -662,38 +696,66 @@ mod tests {
     }
 
     #[test]
-    fn the_aim_cube_pans_and_tilts_around_the_eye_and_clamps_pitch() {
-        let eye = DVec3::new(0.0, -1_000.0, 0.0);
-        let placement = Placement::looking_at(eye, DVec3::ZERO).expect("a level camera looking +Y");
-        let camera = scene_camera_at(eye, placement.rotation());
-        let frame = focus_scene().3;
-        let right = aim_edit(camera, 4.0, 0.0, &frame).expect("a right drag aims right");
-        let up = aim_edit(camera, 0.0, -4.0, &frame).expect("an upward drag tilts up");
-        assert!(target_dir(camera, right.target).x > 0.01, "dragging right turns toward camera right");
-        assert!(target_dir(camera, up.target).z > 0.01, "dragging up raises the aim toward camera up");
-        let near = |focus: Option<Length>| focus.map(|value| (value.millimetres_f64() - 950.0).abs() < 2.0);
-        assert_eq!(near(right.focus), Some(true), "the small turn still catches the cube face");
-        assert_eq!(near(up.focus), Some(true), "and the tilt catches it too");
-
-        // A drag that turns past the cube keeps the aim but has no surface to catch.
-        let miss = aim_edit(camera, 100.0, 0.0, &frame).expect("the aim still turns");
-        assert!(miss.focus.is_none(), "no solid on the new aim ray leaves focus alone");
-        assert!((target_dir(camera, miss.target) - camera.eye()).length() > 1.0, "the target stays a usable point");
-
-        // Repeated upward tilt stops short of the pole instead of flipping the up vector.
-        let mut tilted = camera;
-        for _ in 0..200 {
-            let step = aim_edit(tilted, 0.0, -40.0, &frame).expect("a tilt step");
-            let dir = target_dir(tilted, step.target);
-            tilted = scene_camera_at(
-                camera.eye(),
-                Placement::looking_at(camera.eye(), camera.eye() + dir).expect("aim").rotation(),
+    fn the_aim_cube_follows_the_cursor_and_aims_the_camera_through_the_pointer_target() {
+        let (project, camera_id, frame) = aim_scene();
+        let authored = crate::scene_build::camera_by_id(&project, camera_id).expect("camera");
+        let view_camera = free_view_camera();
+        let view = viewport();
+        let start_point = authored.eye() + authored.forward() * authored.focus();
+        let start_screen = screen_point(view_camera, view, start_point).expect("the aim cube projects");
+        let mut anchor = start_point;
+        let mut aimed = authored;
+        let mut focus = Length::from_millimetres_f64(authored.focus()).expect("authored focus");
+        // Several cursor positions across the viewport all keep the cube under the pointer and the
+        // camera eye looking through the pointer's world target.
+        for offset in [Vec2::new(60.0, 0.0), Vec2::new(-45.0, 40.0), Vec2::new(20.0, -70.0), Vec2::new(110.0, 85.0)] {
+            let pointer = start_screen + offset;
+            let edit = aim_edit(aimed, view_camera, view, pointer, anchor, &frame).expect("a cursor target");
+            anchor = aim_target_point(edit.target);
+            let placement = Placement::looking_at(aimed.eye(), anchor).expect("the camera aims");
+            aimed = scene_camera_at(aimed.eye(), placement.rotation());
+            if let Some(caught) = edit.focus {
+                focus = caught;
+            }
+            let cube = aimed.eye() + aimed.forward() * focus.millimetres_f64();
+            let screen = screen_point(view_camera, view, cube).expect("the moved cube projects");
+            assert!(
+                screen.distance(pointer) < 1.0e-3,
+                "the cube follows the cursor 1:1 at {pointer:?}, got {screen:?} (offset {offset:?})"
+            );
+            assert!(
+                (target_dir(aimed, edit.target) - aimed.forward()).length() < 1.0e-6,
+                "the new aim target lies on the camera eye ray"
             );
         }
-        let pole = tilted.forward();
-        assert!(pole.z <= MAX_AIM_PITCH.sin() + 1.0e-6, "the pitch clamps short of straight up: {pole:?}");
-        assert!(aim_edit(camera, f32::NAN, 1.0, &frame).is_none());
-        assert!(aim_edit(camera, 1.0, f32::INFINITY, &frame).is_none());
+        // A pointer over the cube face catches the face just behind the original focus.
+        let on_cube = screen_point(view_camera, view, DVec3::new(0.0, -50.0, 0.0)).expect("cube face projects");
+        let hit = aim_edit(
+            authored,
+            view_camera,
+            view,
+            on_cube,
+            authored.eye() + authored.forward() * authored.focus(),
+            &frame,
+        )
+        .expect("the face target");
+        assert!(
+            hit.focus.is_some_and(|distance| (distance.millimetres_f64() - 950.0).abs() < 2.0),
+            "the cursor over the cube face catches its depth: {:?}",
+            hit.focus
+        );
+
+        // A pointer whose plane target leaves the sane range is ignored rather than flying away.
+        let far_anchor = DVec3::new(0.0, 2_000_000.0, 0.0);
+        assert!(aim_edit(authored, view_camera, view, start_screen, far_anchor, &frame).is_none());
+        let behind = view_camera.eye() - view_camera.forward() * 1_000.0;
+        assert!(aim_edit(authored, view_camera, view, start_screen, behind, &frame).is_none());
+        let at_eye = screen_point(view_camera, view, authored.eye()).expect("the eye projects");
+        assert!(
+            aim_edit(authored, view_camera, view, at_eye, authored.eye(), &frame).is_none(),
+            "a coincident target is ignored"
+        );
+        assert!(aim_edit(authored, view_camera, view, Pos2::new(f32::NAN, 1.0), start_point, &frame).is_none());
         assert!(focus_from_depth(0.0).is_none() && focus_from_depth(f64::NAN).is_none());
     }
 
@@ -838,7 +900,7 @@ mod tests {
         session.dispatch_in(scope, CAMERA_LENS_SET_ID, &lens_params).expect("the focus writes");
         let turned = crate::scene_build::camera_by_id(session.project(), camera_id).expect("camera");
         assert_eq!(turned.eye(), before_eye, "pan/tilt keeps the eye fixed");
-        assert!(turned.forward().x > before_forward.x + 0.01, "dragging right turned the camera right");
+        assert!(turned.forward().x > before_forward.x + 1.0e-3, "dragging right turned the camera right");
         assert!(
             (session.project().camera(camera_id).expect("camera").lens().focus().millimetres_f64()
                 - focus.millimetres_f64())
@@ -859,7 +921,7 @@ mod tests {
     }
 
     #[test]
-    fn a_free_view_drag_on_the_aim_cube_turns_the_camera_and_catches_focus_in_one_scope() {
+    fn a_free_view_drag_on_the_aim_cube_follows_the_cursor_and_catches_focus_in_one_scope() {
         use engine::Session;
         use engine::scene_cmds::{CAMERA_AIM_SET_ID, CAMERA_LENS_SET_ID};
 
@@ -914,29 +976,43 @@ mod tests {
         let scope = session.edit_scope();
         gizmo.begin_aim(camera_id, scope, pointer);
 
-        let moved = cube + Vec2::new(4.0, 0.0);
-        let update = frame_of(vec![egui::Event::PointerMoved(moved)], &mut gizmo, &session);
-        let FocusUpdate::Edit { camera: edited, aim, focus, scope: edited_scope } = update else {
-            panic!("a live free-view aim drag must ask for aim and focus: {update:?}");
-        };
-        assert_eq!((edited, edited_scope), (camera_id, scope));
-        let target = aim.expect("the cube drag turns the selected camera");
-        let focus = focus.expect("the new aim ray catches the cube face");
-        assert!(
-            (focus.millimetres_f64() - 950.0).abs() < 2.0,
-            "the cube face is about 950 mm along the turned aim ray: {focus:?}"
-        );
-        let aim_params = serde_json::to_value(engine::CameraAimSet { camera: camera_id, target }).expect("params");
-        session.dispatch_in(scope, CAMERA_AIM_SET_ID, &aim_params).expect("the aim writes");
-        let lens = lens_with_focus(camera_lens(), focus).expect("a valid lens");
-        let lens_params = serde_json::to_value(engine::CameraLensSet { camera: camera_id, lens }).expect("params");
-        session.dispatch_in(scope, CAMERA_LENS_SET_ID, &lens_params).expect("the focus writes");
-        let turned = crate::scene_build::camera_by_id(session.project(), camera_id).expect("camera");
-        assert_eq!(turned.eye(), before.eye(), "pan/tilt keeps the authored camera eye fixed");
-        assert!(turned.forward().x > before.forward().x + 0.01, "dragging right turned the camera right");
+        let face = screen_point(view_camera, view, DVec3::new(0.0, -50.0, 0.0)).expect("the cube face projects");
+        let mut caught_face = false;
+        for moved in [cube + Vec2::new(4.0, 0.0), face, cube + Vec2::new(-36.0, 24.0), cube + Vec2::new(52.0, -40.0)] {
+            let update = frame_of(vec![egui::Event::PointerMoved(moved)], &mut gizmo, &session);
+            let FocusUpdate::Edit { camera: edited, aim, focus, scope: edited_scope } = update else {
+                panic!("a live free-view aim drag must ask for aim and focus: {update:?}");
+            };
+            assert_eq!((edited, edited_scope), (camera_id, scope));
+            let target = aim.expect("the cube drag turns the selected camera");
+            let aim_params = serde_json::to_value(engine::CameraAimSet { camera: camera_id, target }).expect("params");
+            session.dispatch_in(scope, CAMERA_AIM_SET_ID, &aim_params).expect("the aim writes");
+            if let Some(focus) = focus {
+                let lens = lens_with_focus(camera_lens(), focus).expect("a valid lens");
+                let lens_params =
+                    serde_json::to_value(engine::CameraLensSet { camera: camera_id, lens }).expect("params");
+                session.dispatch_in(scope, CAMERA_LENS_SET_ID, &lens_params).expect("the focus writes");
+                if (focus.millimetres_f64() - 950.0).abs() < 2.0 {
+                    caught_face = true;
+                }
+            }
+            let turned = crate::scene_build::camera_by_id(session.project(), camera_id).expect("camera");
+            assert_eq!(turned.eye(), before.eye(), "aiming keeps the authored camera eye fixed");
+            assert!(
+                (target_dir(turned, target) - turned.forward()).length() < 1.0e-4,
+                "the camera looks at the target"
+            );
+            let now = turned.eye() + turned.forward() * turned.focus();
+            let on_screen = screen_point(view_camera, view, now).expect("the dragged cube projects");
+            assert!(on_screen.distance(moved) < 0.05, "the cube follows the cursor at {moved:?}, got {on_screen:?}");
+        }
+        assert!(caught_face, "one of the pointer positions caught the cube face about 950 mm away");
+        let moved = cube + Vec2::new(52.0, -40.0);
         let release = frame_of(vec![press(moved, false)], &mut gizmo, &session);
         assert_eq!(release, FocusUpdate::Release);
         session.end_edit();
+        let turned = crate::scene_build::camera_by_id(session.project(), camera_id).expect("camera");
+        assert!(turned.forward().dot(before.forward()) < 0.999, "the drag turned the camera");
         session.undo().expect("one undo returns the whole free-view aim drag");
         let restored = crate::scene_build::camera_by_id(session.project(), camera_id).expect("camera");
         assert!((restored.forward() - before.forward()).length() < 1.0e-6, "undo restores the aim");
