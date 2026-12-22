@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- The authored camera stays visible in the viewport and a selected camera draws the selection halo; lowering the focus distance or using Auto-focus/Pick focus now reaches the final render, the focus-centre handle drags continuously and snaps to the surface in front, a separate aim-target handle appears only for a selected camera in its camera view, and camera presets are an ordinary dropdown with search inside the popup (U232).
+
 - The live render's intermediate frames stay clean during camera orbit, pan and zoom, the previous draft stays visible until a clean full frame replaces it, and the full render settles after a short pause instead of a second (Y54, ADR 0394).
 
 - The assistant now opens, closes, navigates and operates the window's own surfaces and controls as view state — surfaces, tabs, side panels, node selection and tree find, field focus and typing, and named controls — with each action named in the status line and assistant panel and its target briefly highlighted on screen; plan mode permits all of it because it changes no document, while every document-mutating command stays refused (J37).

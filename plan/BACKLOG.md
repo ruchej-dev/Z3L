@@ -47,44 +47,6 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[ ]` **U232** Camera visibility, selection halo, focus/render and focus target gizmo work on the still life, and camera presets are a dropdown
-  Why: Owner report after U227/U228, reproduced on
-   app/tests/recipes/studio/studio-still-life.z3l: the authored camera icon sometimes
-   disappears from the viewport or turns invisible; selecting a camera draws no selection halo;
-   focus is confusing and wrong — lowering the focus distance changes nothing, Pick focus
-   writes the card value but the final render still uses the old focus, and on the studio still
-   life sphere 2 cannot be brought into focus (rendered blurred while sphere 1 stays sharp);
-   the camera focus-centre marker only changes the distance number when dragged instead of
-   moving and catching the object in front, and there is no separate draggable target marker
-   shown only while a camera is selected; camera presets are a folded section with a search
-   table rather than an ordinary dropdown list.
-  Shape: Fix the camera object and focus end to end, driven by reproduction on
-   studio-still-life.z3l: (1) make the authored camera draw reliably in the viewport — never
-   missing or invisible — and give a selected camera the same selection outline/halo as other
-   selected objects, with picking still hitting the solid camera mesh; (2) trace focus from
-   CameraLens::focus through scene_build lens packing, the render frame/cache and the shader
-   focal plane, so lowering the distance changes the rendered focus, Pick focus/Auto-focus
-   updates the render (no stale cached lens or focus), and a chosen still-life sphere (sphere
-   2) can be focused sharply; cover the pick depth and focal-plane geometry with a regression
-   test; (3) make the camera view focus-centre marker drag move continuously along the aim axis
-   and snap/catch onto the solid surface in front of it (not just bump a number), and add a
-   separate draggable aim-target marker (handle) that appears only when a camera is selected
-   (and in its camera view) and can be dragged to focus on the object under/in front of it
-   through the existing camera.lens.set one-undo path, with live distance label and both-theme
-   visual check; (4) replace the folded Camera presets section/table with a normal
-   dropdown/combo list of the presets placed in the camera card, keeping search only if it
-   lives inside the dropdown, apply-in-one-undo and Custom readout; update messages and tests;
-   follow ui-design skill (audit, inventory/place check, both-theme shots).
-  Done: On studio-still-life.z3l the camera icon stays visible in the viewport and a selected
-   camera shows its selection halo; lowering focus distance visibly moves the focal plane and
-   changes the final render, Pick focus and Auto-focus update the render without stale focus,
-   and sphere 2 can be focused sharply while sphere 1 is outside the plane; the focus-centre
-   marker drags continuously, catches the object in front and a separate target marker appears
-   only with a selected camera and drags focus in one undo entry; camera presets are a normal
-   dropdown list in the camera card (no folded preset section/table), applying in one undo
-   entry with Custom readout; headless and visual tests cover every case and cargo xtask ci is
-   green.
-  `files: app/src/scene_build.rs,app/src/scene_gizmo.rs,app/src/focus_gizmo.rs,app/src/document.rs,crates/ui/src/camera_card.rs,crates/model/src/camera.rs,crates/engine/src/scene_cmds.rs,crates/scene/src/camera.rs,crates/final/src/gpu/shader.wgsl,app/src/ui_shots.rs,app/tests/recipes/studio/studio-still-life.z3l`
 - `[ ]` **U233** A render window keeps the view switcher and a way back to the scene view and other layouts
   Why: Owner report: when a viewport leaf is switched to the render window
    (LeafContent::Render), the window offers no buttons to switch that leaf back to another view
@@ -191,6 +153,45 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
 
 ## Done
+
+- `[x]` **U232** Camera visibility, selection halo, focus/render and focus target gizmo work on the still life, and camera presets are a dropdown
+  Why: Owner report after U227/U228, reproduced on
+   app/tests/recipes/studio/studio-still-life.z3l: the authored camera icon sometimes
+   disappears from the viewport or turns invisible; selecting a camera draws no selection halo;
+   focus is confusing and wrong — lowering the focus distance changes nothing, Pick focus
+   writes the card value but the final render still uses the old focus, and on the studio still
+   life sphere 2 cannot be brought into focus (rendered blurred while sphere 1 stays sharp);
+   the camera focus-centre marker only changes the distance number when dragged instead of
+   moving and catching the object in front, and there is no separate draggable target marker
+   shown only while a camera is selected; camera presets are a folded section with a search
+   table rather than an ordinary dropdown list.
+  Shape: Fix the camera object and focus end to end, driven by reproduction on
+   studio-still-life.z3l: (1) make the authored camera draw reliably in the viewport — never
+   missing or invisible — and give a selected camera the same selection outline/halo as other
+   selected objects, with picking still hitting the solid camera mesh; (2) trace focus from
+   CameraLens::focus through scene_build lens packing, the render frame/cache and the shader
+   focal plane, so lowering the distance changes the rendered focus, Pick focus/Auto-focus
+   updates the render (no stale cached lens or focus), and a chosen still-life sphere (sphere
+   2) can be focused sharply; cover the pick depth and focal-plane geometry with a regression
+   test; (3) make the camera view focus-centre marker drag move continuously along the aim axis
+   and snap/catch onto the solid surface in front of it (not just bump a number), and add a
+   separate draggable aim-target marker (handle) that appears only when a camera is selected
+   (and in its camera view) and can be dragged to focus on the object under/in front of it
+   through the existing camera.lens.set one-undo path, with live distance label and both-theme
+   visual check; (4) replace the folded Camera presets section/table with a normal
+   dropdown/combo list of the presets placed in the camera card, keeping search only if it
+   lives inside the dropdown, apply-in-one-undo and Custom readout; update messages and tests;
+   follow ui-design skill (audit, inventory/place check, both-theme shots).
+  Done: On studio-still-life.z3l the camera icon stays visible in the viewport and a selected
+   camera shows its selection halo; lowering focus distance visibly moves the focal plane and
+   changes the final render, Pick focus and Auto-focus update the render without stale focus,
+   and sphere 2 can be focused sharply while sphere 1 is outside the plane; the focus-centre
+   marker drags continuously, catches the object in front and a separate target marker appears
+   only with a selected camera and drags focus in one undo entry; camera presets are a normal
+   dropdown list in the camera card (no folded preset section/table), applying in one undo
+   entry with Custom readout; headless and visual tests cover every case and cargo xtask ci is
+   green.
+  `files: app/src/scene_build.rs,app/src/scene_gizmo.rs,app/src/focus_gizmo.rs,app/src/document.rs,crates/ui/src/camera_card.rs,crates/model/src/camera.rs,crates/engine/src/scene_cmds.rs,crates/scene/src/camera.rs,crates/final/src/gpu/shader.wgsl,app/src/ui_shots.rs,app/tests/recipes/studio/studio-still-life.z3l` — `5b1af53`
 
 - `[x]` **Y54** The live render updates continuously during camera orbit, pan and zoom with no blank gaps or break-up artifacts
   Why: Owner report on the live render: while orbiting the scene in the live camera the picture
