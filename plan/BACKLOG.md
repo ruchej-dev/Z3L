@@ -227,36 +227,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    compatibility and the material create → open Materials → switch tab → select/show/highlight
    scenario; EN/RU messages and cargo xtask ci are green.
   `files: crates/mcp/src/tools.rs,crates/mcp/src/openai.rs,crates/mcp/src/server.rs,crates/mcp/src/lib.rs,crates/mcp/src/reads.rs,app/src/main.rs,crates/text/src/messages.rs,app/src/frame_tests.rs`
-- `[ ]` **Y72** Volumetric light in final render: fog/haze scattering and light shafts through glazing (spec-first, ADR question in plan/notes/Y72.md)
-  Why: Owner decision: the first volumetric-light version should be simple and cheap in render
-   time, but structured so it can grow later. The owner wants to use it to see volume with
-   light coming through a window or from a lamp. Today the final render is a GPU ray tracer
-   (BVH, glass Fresnel/absorption Y37) with no participating media/volume. The spec remains
-   spec-first in plan/notes/Y72.md (no code before owner approval).
-  Shape: SPEC-FIRST: write/update the specification in plan/notes/Y72.md and wait for owner
-   approval before code. Owner decision for the MVP: a simple cheap global fog/haze volume with
-   single scattering — direct light from the sun (including light that passed through a
-   window/glass with Fresnel/absorption transmittance) and from point/lamp lights; minimal
-   parameters (on/off, density, colour/brightness, optionally anisotropy) and no heavy
-   multi-scattering. Use cheap deterministic sampling (fixed small number of steps or an
-   analytic/clamped evaluation along the ray, jitter/blue-noise, no noisy expensive fallback).
-   Put the volume in a separate module/parameters struct with extensible points designed for
-   future height falloff, bounded volume box, multiple scattering and denoise, but do not
-   implement those now. Add Render page controls (EN/RU, default OFF so existing scenes are
-   unchanged, preview and final). Measure the time cost and do not break Y70/Y67/Y68/Y69. The
-   spec covers the MVP model, parameter/API structures for future extension, performance
-   budget, compatibility, GPU opt-in and CPU math tests and UI audit; questions for the owner
-   are light shafts vs general fog, bounded vs global (default global), and acceptable
-   render-time cost.
-  Done: The owner-approved Y72 specification in plan/notes/Y72.md defines the simple cheap
-   global fog/haze MVP (single scattering from sun including glass transmittance and point/lamp
-   lights; on/off, density, colour/brightness, optional anisotropy; no heavy multi-scattering),
-   cheap deterministic fixed-step/analytic jittered sampling, a separate volume
-   module/parameter API with documented extension points (height falloff, bounded volume,
-   multiple scattering, denoise) left unimplemented, Render page controls EN/RU default OFF for
-   preview/final, measured cost budget and compatibility with Y70/Y67/Y68/Y69, plus GPU
-   opt-in/CPU math tests and UI audit; no code starts until the owner approves the spec.
-  `files: crates/final/src/gpu/mod.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/lib.rs,crates/final/src/job.rs,crates/final/src/device_tests.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,crates/model/src/environment.rs,docs/decisions,plan/notes`
 - `[ ]` **J48** Calculator tool for the assistant: real arithmetic/unit math instead of guessing
   Why: Owner: the assistant must have calculator tools for real computation instead of
    inventing results and wasting tokens; the agent should calculate dimensions and arithmetic
@@ -362,6 +332,71 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    status-bar/Findings presentation instead of a modal refusal. No code is written in U248, the
    owner decides next, and the report proposes the implementation task to file after approval.
   `files: crates/geom/src,crates/model/src,crates/engine/src/inspect.rs,crates/engine/src/diagnostics.rs,crates/engine/src/session.rs,crates/mesh/src,crates/kernel/src,app/src/chat.rs,crates/mcp/src/reads.rs,crates/text/src/messages.rs,docs/domain,plan/notes`
+- `[ ]` **Y73** Y69 UI refinement: camera-icon quick-render button in camera view and icon-only overlay strip controls
+  Why: Owner: after Y69 the UI is disputed — the passive camera icon at the top centre is not
+   functional and has a text button 'Fast render' under it, and after a render there is a whole
+   text bar 'Render again / Hide / Clear render'. Owner guidance: if an action is clear from an
+   icon, make it an icon and put details in a tooltip; the central camera icon must be
+   functional and understandable. Priority render refinement after the current Y71; spec/UI
+   audit required.
+  Shape: SPEC/UI AUDIT REQUIRED (plan/notes/Y73.md plus before/after both-theme shots; wait for
+   owner approval where the spec changes intent). (1) Inspect the current UI:
+   `paint_view_camera_modes` passive camera/pin chip, `render_overlay.rs::show_strip` text
+   buttons and `view_cluster::camera_picker` corner icon. (2) Replace the top-centre passive
+   camera chip in the authored camera view with a clickable quick-render icon button
+   (photo-camera/shutter icon, tooltip EN/RU 'Quick render / Быстрый рендер' plus explanation,
+   keep the compact lock indicator for pinned and the camera-mode clarity); the click runs the
+   same fast render action with no document mutation. Remove the duplicate text 'Fast render'
+   button from the idle strip. (3) Make the running/ready/outdated strip icon-only: Cancel
+   (danger X), Hide/Show (eye/eye-off), Render again (icon), Clear render (bin/eraser), no text
+   labels on buttons — only progress/status/badge/Out of date text remains; tooltips and
+   accessible names, 24–28 px buttons, correct hit rects, Tab/Enter/Space/Escape; preserve
+   existing actions/states/auto-clear/Out-of-date/measurements. (4) Add or reuse icons
+   following assets/icons/STYLE_GUIDE.md and assets/README.md (new SVG only when necessary,
+   theme table row, empty-file fallback test, role ink, 24 grid); update
+   surfaces-render/surfaces and Y69 note/ADR addendum if needed. (5) Tests: frame/ui_shots for
+   icons/tooltips/clicks EN/RU both themes 640×480 and 200% UI scale, and cargo xtask ci
+   --changed. Result: the top-centre camera icon is a working quick-render button and the strip
+   has no text buttons, all controls clear icons with tooltips.
+  Done: The top-centre camera icon in the authored camera view is a working quick-render button
+   with EN/RU tooltip and clear pinned indicator, the idle duplicate text Fast render button is
+   gone, and the running/ready/outdated overlay strip is icon-only (Cancel, Hide/Show, Render
+   again, Clear render) with accessible names/tooltips, 24–28 px targets, keyboard operation,
+   preserved states/auto-clear/Out-of-date and measurements; icons follow the icon style
+   guide/README with fallback tests; surfaces-render/surfaces and ADR addendum updated;
+   frame/ui_shots cover both themes/languages/640×480/200% and cargo xtask ci --changed is
+   green.
+  `files: app/src/render_overlay.rs,app/src/document.rs,app/src/main.rs,app/src/view_cluster.rs,app/src/ui_shots.rs,app/src/frame_tests.rs,crates/ui/src/icons.rs,assets/icons,assets/README.md,assets/icons/STYLE_GUIDE.md,assets/icons/AUDIT.md,crates/text/src/messages.rs,.pi/skills/ui-design/references/surfaces-render.md,.pi/skills/ui-design/references/surfaces.md,docs/decisions/0404-a-fast-render-overlays-the-authored-camera-view-without-leaving-it.md,plan/notes`
+- `[ ]` **Y72** Volumetric light in final render: fog/haze scattering and light shafts through glazing (spec-first, ADR question in plan/notes/Y72.md)
+  Why: Owner decision: the first volumetric-light version should be simple and cheap in render
+   time, but structured so it can grow later. The owner wants to use it to see volume with
+   light coming through a window or from a lamp. Today the final render is a GPU ray tracer
+   (BVH, glass Fresnel/absorption Y37) with no participating media/volume. The spec remains
+   spec-first in plan/notes/Y72.md (no code before owner approval).
+  Shape: SPEC-FIRST: write/update the specification in plan/notes/Y72.md and wait for owner
+   approval before code. Owner decision for the MVP: a simple cheap global fog/haze volume with
+   single scattering — direct light from the sun (including light that passed through a
+   window/glass with Fresnel/absorption transmittance) and from point/lamp lights; minimal
+   parameters (on/off, density, colour/brightness, optionally anisotropy) and no heavy
+   multi-scattering. Use cheap deterministic sampling (fixed small number of steps or an
+   analytic/clamped evaluation along the ray, jitter/blue-noise, no noisy expensive fallback).
+   Put the volume in a separate module/parameters struct with extensible points designed for
+   future height falloff, bounded volume box, multiple scattering and denoise, but do not
+   implement those now. Add Render page controls (EN/RU, default OFF so existing scenes are
+   unchanged, preview and final). Measure the time cost and do not break Y70/Y67/Y68/Y69. The
+   spec covers the MVP model, parameter/API structures for future extension, performance
+   budget, compatibility, GPU opt-in and CPU math tests and UI audit; questions for the owner
+   are light shafts vs general fog, bounded vs global (default global), and acceptable
+   render-time cost.
+  Done: The owner-approved Y72 specification in plan/notes/Y72.md defines the simple cheap
+   global fog/haze MVP (single scattering from sun including glass transmittance and point/lamp
+   lights; on/off, density, colour/brightness, optional anisotropy; no heavy multi-scattering),
+   cheap deterministic fixed-step/analytic jittered sampling, a separate volume
+   module/parameter API with documented extension points (height falloff, bounded volume,
+   multiple scattering, denoise) left unimplemented, Render page controls EN/RU default OFF for
+   preview/final, measured cost budget and compatibility with Y70/Y67/Y68/Y69, plus GPU
+   opt-in/CPU math tests and UI audit; no code starts until the owner approves the spec.
+  `files: crates/final/src/gpu/mod.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/lib.rs,crates/final/src/job.rs,crates/final/src/device_tests.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,crates/model/src/environment.rs,docs/decisions,plan/notes`
 
 ## Bugs
 
