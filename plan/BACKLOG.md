@@ -268,50 +268,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    compatibility and the material create → open Materials → switch tab → select/show/highlight
    scenario; EN/RU messages and cargo xtask ci are green.
   `files: crates/mcp/src/tools.rs,crates/mcp/src/openai.rs,crates/mcp/src/server.rs,crates/mcp/src/lib.rs,crates/mcp/src/reads.rs,app/src/main.rs,crates/text/src/messages.rs,app/src/frame_tests.rs`
-- `[ ]` **J46** Agent limits and live turn control: remove default MAX_CALLS, add always-visible live turn status and optional Settings → Assistant limits off by default (spec-first)
-  Why: Owner decision: improve the agent mechanism — the protection was introduced when tokens
-   were expensive and limited; add a sensible control mechanism that is at hand and makes clear
-   what is happening, and remove restrictions by default. Today MAX_CALLS = 12 in
-   crates/mcp/src/chat.rs cuts a turn off by default, there is no compact always-visible live
-   status of the turn (state, elapsed, model replies, turn/session tokens/cost, current
-   step/checklist, Stop) without opening a hidden info panel, and Settings → Assistant has no
-   explicit optional limits (reply count, soft token/cost warning, idle timeout). Safety
-   confirmations (endpoint/channel consent, dangerous action confirmation, Stop, request
-   cancel) are not token-economy and must stay.
-  Shape: SPEC-FIRST: first write and show the owner a short UI/UX specification in
-   plan/notes/J46.md (surfaces, controls, states, EN/RU strings, interactions with
-   U243/U246/U247 and J45) and WAIT for owner approval before code. Then implement: remove the
-   hard default turn limit — MAX_CALLS = 12 no longer truncates a turn by default (0/None =
-   unlimited replies/calls per turn until Stop; no silent auto-limit), coordinated with J45
-   which removes the global 180s SSE wall-clock (only configurable connect/idle/per-read
-   timeouts as dead-connection protection, not a token budget). Add an always-visible compact
-   live turn-status row above the input/in the chat header showing state (thinking / waiting
-   for model / executing step / stopped), elapsed time, model replies count this turn, turn and
-   session tokens (prompt/completion/total/cached, never inventing absent numbers), current
-   step/checklist and an explicit Stop button, with an expandable detail view of full
-   statistics/activity; visible without opening a hidden info panel, live-updating, not
-   conflicting with U243 Findings/U246 Reasoning/U247 input. In Settings → Assistant add a
-   Limits/Control section (EN/RU) with optional limits OFF by default: a checkbox-enabled turn
-   reply limit (e.g. 12/32/64), an optional soft warning threshold for tokens/cost when backend
-   reports usage/cost, and the configurable idle response timeout (default ~180s); reaching an
-   enabled hard limit shows a clear note and a Continue button preserving unfinished history,
-   approaching the soft threshold warns without stopping. Keep safety confirmations
-   (endpoint/channel consent, dangerous action confirmation, Stop, cancel). Tests: a turn runs
-   beyond 12 steps with default off; an enabled limit stops and Continue keeps history;
-   usage/cost shown and absent values not invented; live status updates; settings serialize
-   with defaults off; RawInput/egui tests and both-theme ui-shots; full ci green.
-  Done: The owner-approved J46 UI/UX specification is recorded in plan/notes/J46.md before
-   code; by default a turn has no artificial MAX_CALLS limit and runs until Stop (no silent
-   auto-limit), J45 timeout behavior has no global wall-clock and keeps configurable
-   connect/idle/per-read timeouts; the chat always shows a compact live turn-status row (state,
-   elapsed, replies, turn/session tokens/cost, current step, Stop) with expandable detail
-   without covering U243/U246/U247; Settings → Assistant has optional Limits disabled by
-   default (turn reply limit, soft token/cost warning, configurable idle timeout) with clear
-   warning/limit and Continue preserving history; usage/cost never invented, safety
-   confirmations preserved; tests cover >12 steps unlimited, enabled limit + Continue, usage
-   display/absence, live status, settings serialization off by default, RawInput/egui +
-   both-theme ui-shots, and cargo xtask ci is green.
-  `files: crates/mcp/src/chat.rs,crates/mcp/src/openai.rs,crates/mcp/src/acp.rs,app/src/chat.rs,crates/ui/src/settings.rs,app/src/settings_store.rs,crates/text/src/messages.rs,app/src/main.rs,app/src/ui_shots.rs,app/src/frame_tests.rs,plan/notes`
 - `[ ]` **Y72** Volumetric light in final render: fog/haze scattering and light shafts through glazing (spec-first, ADR question in plan/notes/Y72.md)
   Why: Owner decision: the first volumetric-light version should be simple and cheap in render
    time, but structured so it can grow later. The owner wants to use it to see volume with
@@ -588,6 +544,51 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/ui/src/render_page.rs,app/src/render_place.rs,app/src/main.rs,crates/text/src/messages.rs,.pi/skills/ui-design/references/surfaces.md,.pi/skills/ui-design/references/render-screen.md,app/src/ui_shots.rs,app/src/frame_tests.rs,docs/decisions`
 
 ## Done
+
+- `[x]` **J46** Agent limits and live turn control: remove default MAX_CALLS, add always-visible live turn status and optional Settings → Assistant limits off by default (spec-first)
+  Why: Owner decision: improve the agent mechanism — the protection was introduced when tokens
+   were expensive and limited; add a sensible control mechanism that is at hand and makes clear
+   what is happening, and remove restrictions by default. Today MAX_CALLS = 12 in
+   crates/mcp/src/chat.rs cuts a turn off by default, there is no compact always-visible live
+   status of the turn (state, elapsed, model replies, turn/session tokens/cost, current
+   step/checklist, Stop) without opening a hidden info panel, and Settings → Assistant has no
+   explicit optional limits (reply count, soft token/cost warning, idle timeout). Safety
+   confirmations (endpoint/channel consent, dangerous action confirmation, Stop, request
+   cancel) are not token-economy and must stay.
+  Shape: SPEC-FIRST: first write and show the owner a short UI/UX specification in
+   plan/notes/J46.md (surfaces, controls, states, EN/RU strings, interactions with
+   U243/U246/U247 and J45) and WAIT for owner approval before code. Then implement: remove the
+   hard default turn limit — MAX_CALLS = 12 no longer truncates a turn by default (0/None =
+   unlimited replies/calls per turn until Stop; no silent auto-limit), coordinated with J45
+   which removes the global 180s SSE wall-clock (only configurable connect/idle/per-read
+   timeouts as dead-connection protection, not a token budget). Add an always-visible compact
+   live turn-status row above the input/in the chat header showing state (thinking / waiting
+   for model / executing step / stopped), elapsed time, model replies count this turn, turn and
+   session tokens (prompt/completion/total/cached, never inventing absent numbers), current
+   step/checklist and an explicit Stop button, with an expandable detail view of full
+   statistics/activity; visible without opening a hidden info panel, live-updating, not
+   conflicting with U243 Findings/U246 Reasoning/U247 input. In Settings → Assistant add a
+   Limits/Control section (EN/RU) with optional limits OFF by default: a checkbox-enabled turn
+   reply limit (e.g. 12/32/64), an optional soft warning threshold for tokens/cost when backend
+   reports usage/cost, and the configurable idle response timeout (default ~180s); reaching an
+   enabled hard limit shows a clear note and a Continue button preserving unfinished history,
+   approaching the soft threshold warns without stopping. Keep safety confirmations
+   (endpoint/channel consent, dangerous action confirmation, Stop, cancel). Tests: a turn runs
+   beyond 12 steps with default off; an enabled limit stops and Continue keeps history;
+   usage/cost shown and absent values not invented; live status updates; settings serialize
+   with defaults off; RawInput/egui tests and both-theme ui-shots; full ci green.
+  Done: The owner-approved J46 UI/UX specification is recorded in plan/notes/J46.md before
+   code; by default a turn has no artificial MAX_CALLS limit and runs until Stop (no silent
+   auto-limit), J45 timeout behavior has no global wall-clock and keeps configurable
+   connect/idle/per-read timeouts; the chat always shows a compact live turn-status row (state,
+   elapsed, replies, turn/session tokens/cost, current step, Stop) with expandable detail
+   without covering U243/U246/U247; Settings → Assistant has optional Limits disabled by
+   default (turn reply limit, soft token/cost warning, configurable idle timeout) with clear
+   warning/limit and Continue preserving history; usage/cost never invented, safety
+   confirmations preserved; tests cover >12 steps unlimited, enabled limit + Continue, usage
+   display/absence, live status, settings serialization off by default, RawInput/egui +
+   both-theme ui-shots, and cargo xtask ci is green.
+  `files: crates/mcp/src/chat.rs,crates/mcp/src/openai.rs,crates/mcp/src/acp.rs,app/src/chat.rs,crates/ui/src/settings.rs,app/src/settings_store.rs,crates/text/src/messages.rs,app/src/main.rs,app/src/ui_shots.rs,app/src/frame_tests.rs,plan/notes` — `3e1fe89`
 
 - `[x]` **Y68** Adaptive Interactive Preview: 320-480 px interactive, 480-960 px progressive and full-quality explicit final, with Interactive/Balanced/Maximum performance modes
   Why: Expert analysis docs/research/render-performance-Y64-Y68.md (Y68 P3: Adaptive
