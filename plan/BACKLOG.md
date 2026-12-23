@@ -216,6 +216,31 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    cargo xtask ci --changed green; ADR/docs/domain/plan/map/kb updated as needed; committed in
    stream/render.
   `files: crates/final/src/gpu/mod.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/job.rs,crates/final/src/lib.rs,app/src/render_place.rs,app/src/render_overlay.rs,crates/ui/src/render_page.rs,crates/text/src/messages.rs,docs/decisions`
+- `[ ]` **Y75** Fix the global volume's unit mismatch: extinction is per metre and distances are millimetres, so fog is opaque and floods the picture
+  Why: Owner turned the Y72 Volume on in the kitchen scene and the whole picture became a flat
+   solid colour. The shader uses camera.volume.y (density in 1/m, default 0.05) against
+   millimetre path lengths: exp(-0.05 × 3000 mm) = exp(-150) ≈ 0, so `through` kills the traced
+   scene and the constant in-scatter fills the whole frame. The CPU helpers in
+   crates/final/src/volume.rs have the same inconsistent unit contract and their
+   abstract-number tests did not catch a room-scale case.
+  Shape: Fix the units in the shader volume block (crates/final/src/gpu/shader.wgsl):
+   transmittance, step weight and in-scatter must use one unit system (convert extinction 1/m
+   to 1/mm at the boundary or distances to metres), and fix crates/final/src/volume.rs
+   (transmittance, step_weight, inscatter and their doc comments) so the API states millimetres
+   and 1/mm consistently or converts extinction centrally. Keep the off/zero-density path
+   byte-identical and the validation ranges unchanged; at room scale (0.05 1/m over 3000 mm)
+   transmittance must be ≈0.8607 and in-scatter a subtle haze, not an opaque wall; keep glass
+   attenuation and the existing single-scattering model. Update ADR 0408/docs/performance
+   numbers as needed. Owner instruction: do NOT run any GPU/ignored render tests or real
+   renders during this fix (app is using the GPU); write the regression tests CPU-side and
+   leave any GPU opt-in test written but unexecuted.
+  Done: CPU regression tests assert room-scale millimetre maths with extinction in 1/m (0.05
+   1/m over 3000 mm → transmittance ≈ 0.8607, integral weight consistent, in-scatter
+   proportional to the physical optical depth and ~14% single-scatter contribution over 3 m),
+   plus off/zero-density identity and existing validation/phase tests; fmt, clippy and cargo
+   test -p final --lib --tests (non-ignored, no GPU) and relevant meta gates green; note
+   records the owner's GPU-test constraint; committed in stream/render.
+  `files: crates/final/src/gpu/shader.wgsl,crates/final/src/volume.rs,crates/final/src/device_tests.rs,docs/decisions/0408-volumetric-light-is-a-render-setting-single-scattering-global-fog.md,docs/performance.md,plan/map.md`
 
 ## Done
 
