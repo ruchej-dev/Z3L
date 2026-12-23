@@ -16,8 +16,8 @@ use std::sync::{Arc, Mutex};
 
 use engine::Session;
 use mcp::{
-    CommandServer, PreviewSize, Previewer, SceneSink, TOOL_ACTION, TOOL_BATCH, TOOL_FINDINGS, TOOL_LIST,
-    TOOL_MATERIALS, TOOL_OPEN, TOOL_PREVIEW, TOOL_QUERY, TOOL_RUN, TOOL_SESSIONS, TOOL_UNDO,
+    CommandServer, PreviewSize, Previewer, SceneSink, TOOL_ACTION, TOOL_BATCH, TOOL_CALCULATE, TOOL_FINDINGS,
+    TOOL_LIST, TOOL_MATERIALS, TOOL_OPEN, TOOL_PREVIEW, TOOL_QUERY, TOOL_RUN, TOOL_SESSIONS, TOOL_UNDO,
 };
 use model::{ClassCode, Envelope, Id, Placement, Project};
 use rmcp::ServiceExt;
@@ -163,6 +163,7 @@ async fn a_foreign_client_lists_the_commands_and_batches_two_steps_into_one_undo
             mcp::TOOL_MATERIALS,
             TOOL_OPEN,
             TOOL_ACTION,
+            TOOL_CALCULATE,
             TOOL_SESSIONS,
         ]
     );
@@ -1199,4 +1200,33 @@ async fn assistant_sessions_reads_and_exports_local_sidecars_without_touching_th
     let _ = client.close().await;
     let _ = task.await.expect("the server task never panics");
     let _ = revision;
+}
+
+#[tokio::test]
+async fn calculate_serves_the_shared_evaluator_over_mcp_with_units_and_languages() {
+    let (session, _products) = session_with(0);
+    let server = CommandServer::new(Arc::new(Mutex::new(session)), None, None);
+    let (mut client, task) = connect(server).await;
+
+    let answer = call(
+        &mut client,
+        TOOL_CALCULATE,
+        json!({
+            "expression": "a = 1.2 m; b = 600 mm; a * b to cm2",
+            "lang": "ru",
+        }),
+    )
+    .await;
+    let answer = body(&answer);
+    assert_eq!(answer["result"]["formatted"], "7200 cm²", "{answer}");
+    assert_eq!(answer["steps"][0], "a = 1.2 m", "{answer}");
+
+    let refused = call(&mut client, TOOL_CALCULATE, json!({ "expression": "3/0", "lang": "ru" })).await;
+    assert!(refused.is_error.unwrap_or(false), "a division by zero is a failed tool answer");
+    let refused = body(&refused);
+    assert_eq!(refused["error"], "деление на ноль невозможно", "{refused}");
+    assert_eq!(refused["code"], "divide_by_zero", "{refused}");
+
+    let _ = client.close().await;
+    let _ = task.await.expect("the server task never panics");
 }

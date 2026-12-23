@@ -11,6 +11,8 @@
     clippy::unreachable
 )]
 
+pub mod expression;
+
 use std::fmt;
 
 use schemars::JsonSchema;

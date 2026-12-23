@@ -2429,6 +2429,7 @@ impl App {
             mcp::Call::Open(request) => self.open_surface(request.surface),
             mcp::Call::Ui(request) => self.apply_ui_action(request.clone()),
             mcp::Call::Sessions(request) => mcp::session_request(&self.session_store, request),
+            mcp::Call::Calculate(request) => mcp::calculate_answer(request),
             mcp::Call::Dispatch(request) => {
                 // A batch that arrives while a chat turn is open lands in the turn's own edit scope,
                 // so a process that edits in several calls of one message leaves one undo entry

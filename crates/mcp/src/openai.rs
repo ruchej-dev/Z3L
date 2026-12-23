@@ -37,8 +37,8 @@ use text::Lang;
 
 use crate::chat::{BATCH_TOOL, BackendError, CHECKLIST_TOOL, ChatBackend, Conversation, Reply, ToolCall, Usage};
 use crate::tools::{
-    CommandListRequest, FindingsRequest, OpenRequest, StepRequest, TOOL_ACTION, TOOL_FINDINGS, TOOL_LIST,
-    TOOL_MATERIALS, TOOL_OPEN, TOOL_QUERY, UiRequest,
+    CalculateRequest, CommandListRequest, FindingsRequest, OpenRequest, StepRequest, TOOL_ACTION, TOOL_CALCULATE,
+    TOOL_FINDINGS, TOOL_LIST, TOOL_MATERIALS, TOOL_OPEN, TOOL_QUERY, UiRequest,
 };
 
 /// The environment variable a key is read from first.
@@ -667,6 +667,24 @@ fn tools() -> Value {
                 "parameters": schema::<UiRequest>(),
             }
         },
+        {
+            "type": "function",
+            "function": {
+                "name": TOOL_CALCULATE,
+                "description": "Evaluate arithmetic and unit math with the same bounded calculator \
+                                numeric fields use; never compute dimensions, cutting layouts, \
+                                areas, angles or percentages in your head. Supports + - * / ^, \
+                                parentheses, unary minus, decimal comma, exponent notation, postfix \
+                                % (50% = 0.5), sqrt/abs/min/max/floor/ceil/round/pow, sin/cos/tan \
+                                with an explicit angle (`sin(90 deg)`, `sin((pi/2) rad)`), pi, units \
+                                mm/cm/m, mm2/cm2/m2, deg/rad with `to` conversions (`1 m to cm`). \
+                                Pass one `expression` or several `expressions` in one call; `variables` \
+                                binds named inputs (numbers or strings with units); `;` separates \
+                                assignments and expressions. The answer carries formatted results, \
+                                variables and intermediate steps. This tool writes nothing.",
+                "parameters": schema::<CalculateRequest>(),
+            }
+        },
     ])
 }
 
@@ -713,6 +731,13 @@ fn system_message() -> String {
          A person may attach up to four PNG, JPEG or WebP images to a message; they arrive beside the \
          text as image content parts. Read what they show when you can, and if the endpoint or model \
          refuses images say so plainly and ask for a text description instead of guessing.\n\n\
+         Use `{TOOL_CALCULATE}` for every calculation instead of doing arithmetic in your head: any \
+         dimension arithmetic, cutting layout, sheet area, angle, percentage or unit conversion. \
+         It is mandatory for sizes, layouts, areas, angles and percentages — call it, read its \
+         formatted result and quote that number. Pass units explicitly (`1200 mm`, `mm2`, `deg` or \
+         `rad`), use `to` for conversions (`1 m to cm`), and put a list of expressions or named \
+         variables in one call instead of many. If it refuses an expression, fix the field it names \
+         rather than estimating.\n\n\
          You can open the program's own surfaces as view state with `{TOOL_OPEN}`: `materials` \
          opens the Render place's Materials window, `render` shows the Render place, `settings` \
          opens Settings and `assistant` opens the assistant panel. It writes no document data and \
@@ -1332,7 +1357,8 @@ mod tests {
                 TOOL_FINDINGS,
                 TOOL_MATERIALS,
                 TOOL_OPEN,
-                TOOL_ACTION
+                TOOL_ACTION,
+                TOOL_CALCULATE
             ],
             "one write, one checklist, the three reads, the materials tool and the view operation"
         );
@@ -1506,6 +1532,9 @@ mod tests {
         assert!(names.contains(&TOOL_MATERIALS), "the wire exposes the materials tool: {names:?}");
         assert!(names.contains(&TOOL_OPEN), "the wire exposes the view open tool: {names:?}");
         assert!(names.contains(&TOOL_ACTION), "and the view action tool: {names:?}");
+        assert!(names.contains(&TOOL_CALCULATE), "and the shared calculator: {names:?}");
+        assert!(message.contains(TOOL_CALCULATE), "the prompt names the calculator");
+        assert!(message.contains("mandatory"), "the prompt makes it mandatory for arithmetic");
     }
 
     #[test]

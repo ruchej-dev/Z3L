@@ -49,9 +49,10 @@ use tokio::time::timeout;
 use crate::ServeError;
 use crate::server::{result, tool_error};
 use crate::tools::{
-    Answer, BatchRequest, CommandListRequest, FindingsRequest, OpenRequest, PreviewRequest, RunRequest,
-    SessionsRequest, TOOL_ACTION, TOOL_BATCH, TOOL_FINDINGS, TOOL_INSPECT, TOOL_LIST, TOOL_MATERIALS, TOOL_OPEN,
-    TOOL_PREVIEW, TOOL_QUERY, TOOL_RUN, TOOL_SESSIONS, TOOL_UNDO, UiRequest, UndoRequest, attached_definitions, parse,
+    Answer, BatchRequest, CalculateRequest, CommandListRequest, FindingsRequest, OpenRequest, PreviewRequest,
+    RunRequest, SessionsRequest, TOOL_ACTION, TOOL_BATCH, TOOL_CALCULATE, TOOL_FINDINGS, TOOL_INSPECT, TOOL_LIST,
+    TOOL_MATERIALS, TOOL_OPEN, TOOL_PREVIEW, TOOL_QUERY, TOOL_RUN, TOOL_SESSIONS, TOOL_UNDO, UiRequest, UndoRequest,
+    attached_definitions, parse,
 };
 
 /// The file the channel publishes its port and token in, inside the settings folder.
@@ -126,6 +127,8 @@ pub enum Call {
     Ui(UiRequest),
     /// `assistant_sessions`: read-only list/search/show/export of local assistant chats (J47).
     Sessions(SessionsRequest),
+    /// `calculate`: the shared expression calculator, read-only and document-free (J48).
+    Calculate(CalculateRequest),
 }
 
 impl Call {
@@ -143,6 +146,7 @@ impl Call {
             Self::Open(_) => "open surface",
             Self::Ui(_) => "ui action",
             Self::Sessions(_) => "assistant sessions",
+            Self::Calculate(_) => "calculation",
         }
     }
 }
@@ -764,6 +768,8 @@ impl AttachedServer {
 const INSTRUCTIONS: &str = "\
 These tools drive a running Z3L window: the document a person is looking at, not a file. Call \
 `ui_inspect` first to learn which scenes are open, which one is in front and what is selected; \
+`calculate` evaluates arithmetic, percentages, functions and unit conversions with the same \
+bounded evaluator numeric fields use; \
 `command_list` names every command this build dispatches and answers the JSON Schema of the one \
 whose id you name; \
 `query` reads the scene and never writes; `render_preview` answers the picture the window draws; \
@@ -840,12 +846,13 @@ fn intent(name: &str, arguments: Option<Map<String, Value>>) -> Result<Call, Err
         TOOL_OPEN => Call::Open(parse::<OpenRequest>(TOOL_OPEN, arguments).map_err(tool_error)?),
         TOOL_ACTION => Call::Ui(parse::<UiRequest>(TOOL_ACTION, arguments).map_err(tool_error)?),
         TOOL_SESSIONS => Call::Sessions(parse::<SessionsRequest>(TOOL_SESSIONS, arguments).map_err(tool_error)?),
+        TOOL_CALCULATE => Call::Calculate(parse::<CalculateRequest>(TOOL_CALCULATE, arguments).map_err(tool_error)?),
         other => {
             return Err(ErrorData::invalid_params(
                 format!(
                     "no tool is named `{other}`; a window offers {TOOL_INSPECT}, {TOOL_LIST}, {TOOL_RUN}, \
                      {TOOL_BATCH}, {TOOL_UNDO}, {TOOL_QUERY}, {TOOL_FINDINGS}, {TOOL_PREVIEW}, {TOOL_MATERIALS}, \
-                     {TOOL_OPEN}, {TOOL_ACTION}, {TOOL_SESSIONS}"
+                     {TOOL_OPEN}, {TOOL_ACTION}, {TOOL_CALCULATE}, {TOOL_SESSIONS}"
                 ),
                 None,
             ));
@@ -872,6 +879,16 @@ mod tests {
         assert!(
             matches!(call, Call::Open(request) if request.surface == crate::tools::Surface::Render),
             "the surface reaches the host as the view call"
+        );
+    }
+
+    #[test]
+    fn the_calculate_tool_parses_into_the_document_free_call() {
+        let arguments =
+            serde_json::from_value(json!({ "expression": "1 m + 500 mm to cm" })).expect("an arguments object");
+        let call = intent(TOOL_CALCULATE, Some(arguments)).expect("calculate parses");
+        assert!(
+            matches!(call, Call::Calculate(request) if request.expression.as_deref() == Some("1 m + 500 mm to cm"))
         );
     }
 
