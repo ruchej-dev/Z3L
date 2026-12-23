@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- The assistant now checks the chat mode as the first step of every turn: in Plan mode it never calls `command_batch`/`undo` or any document-changing command and does not try to bypass the refusal, instead it studies the task, prepares the plan with reads/view actions, presents it and asks the person to switch the chat to Build in the assistant panel (Ctrl+J); in Build it works as before (J50).
+
 - The assistant now carries a built-in `image-brief` skill: it reads attached images into a structured furniture brief before any build (image kinds, products/views, blocks/parts/fronts, dimensions marked read/assumed/asked, materials, construction facts, recipe-owned implied assemblies, blocking questions and a JSON brief), growing the system prompt by about 12.2 KiB (J49).
 
 - The in-panel assistant now gets the same `ui_inspect` target-registry snapshot and generalized `ui_action` operations (`open_target`, `press`, `focus_target`, `type_target`, `select_target`, `reveal`, `highlight`) on its chat wire, so it opens windows/tabs, presses, fills, selects and highlights across the interface with readable EN/RU refusals while old actions and `show_material` stay compatible (J44).
