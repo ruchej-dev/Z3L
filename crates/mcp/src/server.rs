@@ -25,17 +25,18 @@ use rmcp::model::{
 };
 use rmcp::service::{MaybeSendFuture, RequestContext};
 use serde_json::{Map, Value, json};
-use text::Lang;
+use text::{Lang, Message};
+use units::expression::{self, ExpressionError};
 
 use crate::SceneSink;
 use crate::preview::{MAX_BYTES, PreviewSize, Previewer, base64};
 use crate::report::{self, Write};
 use crate::sessions::{ExportFormat, SessionStore, signals};
 use crate::tools::{
-    Answer, BatchRequest, CommandListRequest, FindingsRequest, NO_WINDOW_ACTION, NO_WINDOW_OPEN, OpenRequest,
-    PreviewRequest, RunRequest, SessionsRequest, StepRequest, TOOL_ACTION, TOOL_BATCH, TOOL_FINDINGS, TOOL_LIST,
-    TOOL_MATERIALS, TOOL_OPEN, TOOL_PREVIEW, TOOL_QUERY, TOOL_RUN, TOOL_SESSIONS, TOOL_UNDO, UiRequest, UndoRequest,
-    parse,
+    Answer, BatchRequest, CalculateRequest, CommandListRequest, FindingsRequest, NO_WINDOW_ACTION, NO_WINDOW_OPEN,
+    OpenRequest, PreviewRequest, RunRequest, SessionsRequest, StepRequest, TOOL_ACTION, TOOL_BATCH, TOOL_CALCULATE,
+    TOOL_FINDINGS, TOOL_LIST, TOOL_MATERIALS, TOOL_OPEN, TOOL_PREVIEW, TOOL_QUERY, TOOL_RUN, TOOL_SESSIONS, TOOL_UNDO,
+    UiRequest, UndoRequest, parse,
 };
 
 /// What the server tells a client about the vocabulary it is about to use.
@@ -76,7 +77,11 @@ micrometres on the wire, its angles integer millidegrees, and its colour channel
 0..=1. `ui_open` opens the Materials window, the Render place, Settings or the assistant panel in \
 a running window as view state, and `ui_action` switches tabs, shows or hides panels, selects and \
 reveals nodes, focuses or fills fields and presses named controls — all view state, allowed in plan \
-mode and visible on screen; a process with no window refuses both and names the reason. The read-only \
+mode and visible on screen; a process with no window refuses both and names the reason. The `calculate` tool is the shared expression calculator numeric fields also use: \
+call it for every dimension calculation, cutting layout, area, angle or percentage instead of \
+computing in your head — it handles arithmetic, parentheses, percentages, sqrt/abs/min/max/floor/ceil/round/pow, \
+sin/cos/tan with explicit deg/rad, pi, units mm/cm/m and mm2/cm2/m2 with `to` conversions, and \
+lists/variables in one call. The read-only \
 `assistant_sessions` tool lists, searches, shows and exports saved local assistant chats for analysis \
 of errors and train of thought; it writes nothing, moves no document revision and never sends data \
 anywhere.";
@@ -297,11 +302,15 @@ impl CommandServer {
                 let request = parse::<SessionsRequest>(TOOL_SESSIONS, arguments).map_err(tool_error)?;
                 Ok(self.assistant_sessions(&request))
             }
+            TOOL_CALCULATE => {
+                let request = parse::<CalculateRequest>(TOOL_CALCULATE, arguments).map_err(tool_error)?;
+                Ok(calculate_answer(&request))
+            }
             other => Err(ErrorData::invalid_params(
                 format!(
                     "no tool is named `{other}`; this server offers {TOOL_LIST}, {TOOL_RUN}, {TOOL_BATCH}, \
                      {TOOL_UNDO}, {TOOL_QUERY}, {TOOL_FINDINGS}, {TOOL_PREVIEW}, {TOOL_MATERIALS}, {TOOL_OPEN}, \
-                     {TOOL_ACTION}, {TOOL_SESSIONS}"
+                     {TOOL_ACTION}, {TOOL_CALCULATE}, {TOOL_SESSIONS}"
                 ),
                 None,
             )),
@@ -449,6 +458,92 @@ fn unknown_command(id: &str) -> String {
     let registry = CommandRegistry::new();
     let ids: Vec<&str> = registry.specs().iter().map(|spec| spec.id()).collect();
     format!("unknown command `{id}`: this build dispatches {} commands — {}", ids.len(), ids.join(", "))
+}
+
+/// The sentence the interface shows for a calculator refusal, in both languages.
+fn calculate_message(error: &ExpressionError) -> Message {
+    match error {
+        ExpressionError::Invalid => Message::NumberInvalid,
+        ExpressionError::DivideByZero => Message::NumberDivideByZero,
+        ExpressionError::Overflow => Message::NumberOverflow,
+        ExpressionError::NonFinite => Message::NumberNonFinite,
+        ExpressionError::UnknownFunction(_) => Message::ExpressionUnknownFunction,
+        ExpressionError::UnknownVariable(_) => Message::ExpressionUnknownVariable,
+        ExpressionError::UnknownUnit(_) => Message::ExpressionUnknownUnit,
+        ExpressionError::UnitMismatch => Message::ExpressionUnitMismatch,
+        ExpressionError::Arguments => Message::ExpressionArguments,
+        ExpressionError::TooLong => Message::ExpressionTooLong,
+        ExpressionError::TooDeep => Message::ExpressionTooDeep,
+        ExpressionError::TooMany => Message::ExpressionTooMany,
+        ExpressionError::Domain => Message::ExpressionDomain,
+        ExpressionError::AngleUnitRequired => Message::ExpressionAngleUnit,
+    }
+}
+
+fn calculate_error(error: &ExpressionError, lang: Lang, detail: Option<String>) -> Answer {
+    let mut body = json!({
+        "error": calculate_message(error).text(lang),
+        "code": error.code(),
+    });
+    let detail = detail.or_else(|| match error {
+        ExpressionError::UnknownFunction(name)
+        | ExpressionError::UnknownVariable(name)
+        | ExpressionError::UnknownUnit(name) => Some(name.clone()),
+        _ => None,
+    });
+    if let Some(detail) = detail {
+        body["detail"] = Value::String(detail);
+    }
+    Answer::fail(body)
+}
+
+fn calculate_value_json(value: expression::Value) -> Value {
+    json!({
+        "value": value.number(),
+        "unit": value.unit().word(),
+        "formatted": value.format(),
+    })
+}
+
+/// Answers one `calculate` request with the shared evaluator (J48). It reads no document and
+/// writes nothing, so a model can call it before, during or outside a batch.
+pub fn calculate_answer(request: &CalculateRequest) -> Answer {
+    let lang = match request.lang.as_deref() {
+        None | Some("") => Lang::En,
+        Some(code) if code.eq_ignore_ascii_case("en") => Lang::En,
+        Some(code) if code.eq_ignore_ascii_case("ru") => Lang::Ru,
+        Some(other) => return Answer::refused(format!("`calculate` `lang` must be `en` or `ru`, not `{other}`")),
+    };
+    let source = match (&request.expression, request.expressions.is_empty()) {
+        (Some(_), false) => {
+            return Answer::refused("`calculate` takes `expression` or `expressions`, not both");
+        }
+        (Some(expression), true) => expression.clone(),
+        (None, false) => request.expressions.join(";"),
+        (None, true) => return Answer::refused("`calculate` needs an `expression` or `expressions`"),
+    };
+    let mut inputs = Vec::with_capacity(request.variables.len());
+    for (name, text) in &request.variables {
+        match expression::evaluate_value(text) {
+            Ok(value) => inputs.push((name.clone(), value)),
+            Err(error) => return calculate_error(&error, lang, Some(format!("variable `{name}`"))),
+        }
+    }
+    match expression::evaluate_with(&source, &inputs) {
+        Ok(evaluation) => {
+            let results: Vec<Value> = evaluation.results.iter().copied().map(calculate_value_json).collect();
+            let result = evaluation.result().map_or(Value::Null, calculate_value_json);
+            let variables: Map<String, Value> =
+                evaluation.variables.iter().map(|(name, value)| (name.clone(), calculate_value_json(*value))).collect();
+            Answer::ok(json!({
+                "result": result,
+                "results": results,
+                "variables": Value::Object(variables),
+                "steps": evaluation.steps,
+            }))
+        }
+        Err(error) => calculate_error(&error, lang, None),
+    }
 }
 
 /// Answers one `assistant_sessions` request without touching the document (J47).

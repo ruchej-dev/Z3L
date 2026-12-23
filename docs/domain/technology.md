@@ -172,6 +172,8 @@ Placement, selection and supplier data are closed templates and tables. Arithmet
 template's parameters, not in a program inside a package. The one place where arithmetic over
 parameters is genuinely open is the prototype's formula surface (`prototypes.md` §11); if it is
 granted, one shared evaluator serves prototypes, selection and rules rather than three half-languages.
+The numeric-field and assistant calculator in `units::expression` is a UI/assistant boundary tool
+(ADR 0405), not document data and not an expression language inside a package.
 
 ## 7. What a report, a drawing and a program see
 

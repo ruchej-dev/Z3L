@@ -175,3 +175,25 @@ pub fn degrees_error(error: units::DegreesParseError) -> Message {
         Error::OutOfRange => Message::DegreesErrorOutOfRange,
     }
 }
+
+/// The interface's words for a refused expression, so a numeric field and the assistant
+/// calculator print the same sentence in the same language.
+pub fn expression_error(error: &units::expression::ExpressionError) -> Message {
+    use units::expression::ExpressionError as Error;
+    match error {
+        Error::Invalid => Message::NumberInvalid,
+        Error::DivideByZero => Message::NumberDivideByZero,
+        Error::Overflow => Message::NumberOverflow,
+        Error::NonFinite => Message::NumberNonFinite,
+        Error::UnknownFunction(_) => Message::ExpressionUnknownFunction,
+        Error::UnknownVariable(_) => Message::ExpressionUnknownVariable,
+        Error::UnknownUnit(_) => Message::ExpressionUnknownUnit,
+        Error::UnitMismatch => Message::ExpressionUnitMismatch,
+        Error::Arguments => Message::ExpressionArguments,
+        Error::TooLong => Message::ExpressionTooLong,
+        Error::TooDeep => Message::ExpressionTooDeep,
+        Error::TooMany => Message::ExpressionTooMany,
+        Error::Domain => Message::ExpressionDomain,
+        Error::AngleUnitRequired => Message::ExpressionAngleUnit,
+    }
+}

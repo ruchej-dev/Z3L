@@ -18,10 +18,10 @@ use engine::{BatchOptions, BatchReport, BatchStep, EditScope, Session};
 use materials::{MaterialRequest, Workshop};
 
 use crate::chat::{BATCH_TOOL, CHECKLIST_TOOL, ToolCall, Tools};
-use crate::server::{asking, findings, listing, material_request};
+use crate::server::{asking, calculate_answer, findings, listing, material_request};
 use crate::tools::{
-    Answer, CommandListRequest, FindingsRequest, NO_WINDOW_ACTION, NO_WINDOW_OPEN, OpenRequest, Surface, TOOL_ACTION,
-    TOOL_FINDINGS, TOOL_LIST, TOOL_MATERIALS, TOOL_OPEN, TOOL_QUERY, UiRequest,
+    Answer, CalculateRequest, CommandListRequest, FindingsRequest, NO_WINDOW_ACTION, NO_WINDOW_OPEN, OpenRequest,
+    Surface, TOOL_ACTION, TOOL_CALCULATE, TOOL_FINDINGS, TOOL_LIST, TOOL_MATERIALS, TOOL_OPEN, TOOL_QUERY, UiRequest,
 };
 
 /// The door one chat message is: the session it edits, the scope every batch of it lands in, and
@@ -162,12 +162,16 @@ pub fn answer(session: &Session, call: &ToolCall) -> Answer {
             Ok(_) => Answer::ok(findings(session)),
             Err(error) => Answer::refused(format!("`{}` cannot read its arguments: {error}", call.name)),
         },
+        TOOL_CALCULATE => match serde_json::from_value::<CalculateRequest>(call.arguments.clone()) {
+            Ok(request) => calculate_answer(&request),
+            Err(error) => Answer::refused(format!("`{}` cannot read its arguments: {error}", call.name)),
+        },
         BATCH_TOOL | CHECKLIST_TOOL => {
             Answer::refused(format!("`{}` is the turn's own call and is not read", call.name))
         }
         other => Answer::refused(format!(
-            "`{other}` is not a read the assistant makes: it knows `{TOOL_LIST}`, `{TOOL_QUERY}` and \
-             `{TOOL_FINDINGS}`"
+            "`{other}` is not a read the assistant makes: it knows `{TOOL_LIST}`, `{TOOL_QUERY}`, \
+             `{TOOL_FINDINGS}` and `{TOOL_CALCULATE}`"
         )),
     }
 }
@@ -301,8 +305,56 @@ mod tests {
         let sentence = refused.body().get("error").and_then(serde_json::Value::as_str).unwrap_or_default();
         assert!(sentence.contains(TOOL_LIST), "the refusal names what it may read: {sentence}");
         assert!(sentence.contains(TOOL_QUERY) && sentence.contains(TOOL_FINDINGS), "{sentence}");
+        assert!(sentence.contains(TOOL_CALCULATE), "{sentence}");
 
         let mistyped = answer(&session(), &ToolCall::new("c2", TOOL_QUERY, json!({ "kind": "everythin" })));
         assert!(mistyped.failed(), "a misspelt kind is refused instead of guessed");
+    }
+
+    #[test]
+    fn calculate_uses_the_shared_evaluator_in_a_chat_door_and_in_both_languages() {
+        let session = session();
+        let call = ToolCall::new(
+            "c1",
+            TOOL_CALCULATE,
+            json!({ "expression": "a = 100; b = 2*a; b + 5", "variables": { "unused": 1 } }),
+        );
+        let step = answer(&session, &call);
+        assert!(!step.failed(), "the shared evaluator answers: {:?}", step.body());
+        assert_eq!(step.body()["result"]["formatted"], "205");
+        assert_eq!(step.body()["steps"][0], "a = 100");
+        assert_eq!(step.body()["variables"]["b"]["formatted"], "200");
+
+        let units = answer(
+            &session,
+            &ToolCall::new("c2", TOOL_CALCULATE, json!({ "expression": "1 m + 500 mm to cm", "lang": "ru" })),
+        );
+        assert_eq!(units.body()["result"]["formatted"], "150 cm");
+
+        let en = answer(&session, &ToolCall::new("c3", TOOL_CALCULATE, json!({ "expression": "3/0" })));
+        let ru = answer(&session, &ToolCall::new("c4", TOOL_CALCULATE, json!({ "expression": "3/0", "lang": "ru" })));
+        assert!(en.failed() && ru.failed());
+        assert_eq!(en.body()["error"], text::Message::NumberDivideByZero.text(text::Lang::En));
+        assert_eq!(ru.body()["error"], text::Message::NumberDivideByZero.text(text::Lang::Ru));
+        assert_ne!(en.body()["error"], ru.body()["error"], "the Russian sentence differs");
+        assert_eq!(en.body()["code"], "divide_by_zero");
+
+        let unknown = answer(
+            &session,
+            &ToolCall::new("c5", TOOL_CALCULATE, json!({ "expression": "missing + 1", "lang": "ru" })),
+        );
+        assert_eq!(unknown.body()["error"], text::Message::ExpressionUnknownVariable.text(text::Lang::Ru));
+        assert_eq!(unknown.body()["detail"], "missing");
+
+        let values = answer(
+            &session,
+            &ToolCall::new(
+                "c6",
+                TOOL_CALCULATE,
+                json!({ "expressions": ["w * d", "w * d * 2"], "variables": { "w": "1.2 m", "d": "600 mm" } }),
+            ),
+        );
+        assert_eq!(values.body()["results"][0]["formatted"], "0.72 m²");
+        assert_eq!(values.body()["result"]["formatted"], "1.44 m²");
     }
 }
