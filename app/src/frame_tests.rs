@@ -3077,6 +3077,47 @@ fn a_gap_typed_into_a_scene_field_lands_where_it_was_typed_as_one_undo_entry() {
     );
 }
 
+#[test]
+fn a_typed_zero_gap_carries_the_piece_flush_on_the_floor() {
+    // X171: typing 0 into a carried piece's gap pins the face flush on the floor and the next
+    // click puts the piece down at 0 mm in one undo entry, the same as any other typed gap.
+    let (session, shelf) = a_raised_shelf();
+    let mut harness = Harness::with_session("frame-carry-zero-gap", session);
+    harness.settle();
+    harness.app.tabs.active_mut().frame_all();
+    harness.settle();
+    harness.app.shell.mode = TransformMode::Object;
+    harness.settle();
+    let start = harness.app.tabs.active().session.project().world_placement(shelf).expect("a world frame");
+    let axes = harness.app.tabs.active().session.project().move_axes(&[shelf]);
+    let (_, up) = handle_point_on(&harness, shelf, axes, Some(gizmo_math::Axis::Z))
+        .expect("the direction Z runs in is on screen");
+    let body = harness.node_point(shelf);
+    let gap = |harness: &Harness| {
+        let document = harness.app.tabs.active();
+        let stored = document.session.project().world_box(shelf).expect("a box").0.z;
+        stored + document.carried_delta().z
+    };
+    harness.click(body, egui::PointerButton::Primary);
+    harness.hover(body - up * 10.0);
+    let revision = harness.revision();
+    type_text(&mut harness, "0");
+    harness.press(egui::Key::Enter, egui::Modifiers::NONE);
+    assert!(gap(&harness).abs() < 1.0, "the zero gap puts the face on the floor: {}", gap(&harness));
+    assert_eq!(harness.revision(), revision, "typing writes nothing on its own");
+    harness.click(body - up * 10.0, egui::PointerButton::Primary);
+    assert!(!harness.app.tabs.active().holding_piece(), "the click puts the piece down");
+    assert_eq!(harness.revision().get(), revision.get() + 1, "one carried piece is one undo entry");
+    let landed = harness.app.tabs.active().session.project().world_box(shelf).expect("a box").0.z;
+    assert!(landed.abs() < 1.0, "and the document holds the zero gap: {landed}");
+    harness.press(egui::Key::Z, egui::Modifiers::CTRL);
+    assert_eq!(
+        harness.app.tabs.active().session.project().world_placement(shelf),
+        Some(start),
+        "one undo takes the whole gesture back"
+    );
+}
+
 /// A cabinet holding one shelf raised 100 mm off its floor: a piece with a gap on both sides.
 ///
 /// The shelf's thickness runs along world Z, so the object move offers it that one axis and both
@@ -5424,9 +5465,40 @@ fn both_ends_of_a_row_stay_alive_whichever_was_typed_first() {
     // The near field is still live: a new number there moves the row again.
     let again = type_gap(&mut harness, ui::ToolParam::LowGap, 120.0).expect("two rows");
     assert_eq!(again[0], 120.0, "the near field still acts after the far one was typed: {again:?}");
-    // And a zero in a field gives that end back to the model, which spreads the row out again.
-    let released = type_gap(&mut harness, ui::ToolParam::LowGap, 0.0).expect("two rows");
-    assert_ne!(released[0], 120.0, "a zero releases the pinned end: {released:?}");
+    // A typed zero is an ordinary value: it pins the near end flush on its wall.
+    let zero = type_gap(&mut harness, ui::ToolParam::LowGap, 0.0).expect("two rows");
+    assert_eq!(zero[0], 0.0, "a typed zero pins the near air at 0 mm: {zero:?}");
+    // Releasing that end is a separate act: an empty field or the lock glyph gives it back to hand.
+    harness.app.tabs.active_mut().apply_tool_outcome(
+        &ctx,
+        ui::ToolOutcome { release: Some(ui::ToolParam::LowGap), ..ui::ToolOutcome::default() },
+    );
+    harness.settle();
+    let back = harness.app.tabs.active().gap_rows().expect("two rows");
+    assert_ne!(back[0].value, 0.0, "releasing the end lets the row spread again: {back:?}");
+}
+
+#[test]
+fn a_row_end_typed_zero_pins_and_locks_at_the_wall() {
+    // X171: a row's outer air accepts 0 like any other distance and stops the hand there; Enter
+    // locks that end without moving the row back.
+    let (mut harness, lower, _higher) = evenly_harness("frame-fill-row-zero");
+    harness.hover(lower);
+    let context = harness.context();
+    assert!(
+        harness.app.tabs.active().distance_fields.owns_the_keyboard(&context),
+        "the near air plate takes the keyboard from the pointer"
+    );
+    type_into_field(&mut harness, "0");
+    harness.press(egui::Key::Enter, egui::Modifiers::NONE);
+    harness.settle();
+    let document = harness.app.tabs.active();
+    let rows = document.gap_rows().expect("the row measures two airs");
+    assert_eq!(rows[0].value, 0.0, "the near air is 0 mm at the wall: {rows:?}");
+    let state = document.distances.as_ref().expect("the row measurement");
+    assert_eq!(state.pinned_start(), Some(state.low()), "zero pins the near face");
+    assert!(state.locked(ui::Side::Low), "and Enter locks it");
+    assert!(!state.locked(ui::Side::High), "the other end stays live");
 }
 
 #[test]
@@ -5536,10 +5608,11 @@ fn a_typed_count_spreads_the_live_row() {
 }
 
 #[test]
-fn the_hand_names_the_count_and_a_zero_gives_it_back() {
-    // U128: the count follows the hand — one board at the middle of the void and every board that
-    // fits at its wall — and a twitch of the mouse moves nothing. A typed number wins, and a typed
-    // zero hands the count back to the hand, the rule every field of this editor keeps.
+fn the_hand_names_the_count_and_clearing_it_gives_the_count_back() {
+    // U128, X171: the count follows the hand — one board at the middle of the void and every board
+    // that fits at its wall — and a twitch of the mouse moves nothing. A typed number wins inside
+    // the field's 1..=9999 range (zero clamps to 1, no sentinel), and clearing the field hands the
+    // count back to the hand.
     let (mut harness, middle, _higher) = evenly_harness("frame-fill-row-hand");
     let (product, near_wall, mid) = {
         let document = harness.app.tabs.active();
@@ -5574,7 +5647,7 @@ fn the_hand_names_the_count_and_a_zero_gives_it_back() {
     let nudge = count_at(&mut harness, near_wall + egui::vec2(0.0, 2.0));
     assert_eq!(nudge, steady, "a twitch of the mouse leaves the count alone");
 
-    // A typed number wins, and a zero gives the hand back.
+    // A typed number wins inside the range, zero clamps to one, and clearing returns to the hand.
     let ctx = harness.context();
     let type_count = |harness: &mut Harness, value: f64| {
         harness.app.tabs.active_mut().apply_tool_outcome(
@@ -5588,7 +5661,17 @@ fn the_hand_names_the_count_and_a_zero_gives_it_back() {
         harness.app.tabs.active().fill_gizmo.row().and_then(|row| row.count)
     };
     assert_eq!(type_count(&mut harness, 4.0), Some(4), "a typed count is the row's number");
-    assert_eq!(type_count(&mut harness, 0.0), None, "a zero gives the count back to the hand");
+    assert_eq!(type_count(&mut harness, 0.0), Some(1), "zero is clamped to the count range, not a sentinel");
+    harness.app.tabs.active_mut().apply_tool_outcome(
+        &ctx,
+        ui::ToolOutcome { release: Some(ui::ToolParam::Count), ..ui::ToolOutcome::default() },
+    );
+    harness.settle();
+    assert_eq!(
+        harness.app.tabs.active().fill_gizmo.row().and_then(|row| row.count),
+        None,
+        "clearing the count gives it back to the hand"
+    );
     let back = harness.app.tabs.active().fill_gizmo.row().and_then(|row| row.plan.as_ref().ok()).map(|p| p.count);
     assert_eq!(back, steady, "and the row is the hand's number again");
 }
@@ -5756,6 +5839,129 @@ fn a_typed_distance_places_the_fill_exactly_and_the_click_creates_it() {
     let document = harness.app.tabs.active_mut();
     document.session.undo().expect("one undo step");
     assert!(document.session.project().panel(created).is_none(), "one undo removes the pinned part");
+}
+
+/// An empty frame opened by the product card with the shelf fill armed, the pointer at the middle
+/// of the void and another point off the centre line for a click that creates the part.
+fn empty_fill_harness(name: &str) -> (Harness, Id, egui::Pos2, egui::Pos2) {
+    let mut harness = Harness::with_session(name, crate::scene_build::empty_session().expect("empty"));
+    harness.settle();
+    harness.app.product_card.start();
+    harness.settle();
+    harness.press(egui::Key::Enter, egui::Modifiers::NONE);
+    let (product, pointer, away) = {
+        let document = harness.app.tabs.active_mut();
+        let product = document.session.active_product().expect("the card opens the frame");
+        let project = document.session.project();
+        let envelope = project.container(product).and_then(|product| product.envelope()).expect("an envelope");
+        let size = geom::DVec3::new(
+            envelope.x().millimetres_f64(),
+            envelope.y().millimetres_f64(),
+            envelope.z().millimetres_f64(),
+        );
+        let placement = project.world_placement(product).expect("a frame");
+        let centre = placement.transform_point(size * 0.5);
+        let away = placement.transform_point(geom::DVec3::new(size.x * 0.2, size.y * 0.2, size.z * 0.5));
+        let rect = document.scene_rect().expect("a drawn frame gives the scene a rectangle");
+        let camera = document.camera();
+        let pointer = gizmo_math::screen_point(camera, rect, centre).expect("the frame is on screen");
+        let away = gizmo_math::screen_point(camera, rect, away).expect("the left face is on screen");
+        assert!(rect.contains(pointer) && rect.contains(away), "{away:?} in {rect:?}");
+        document
+            .editor
+            .arm_fill(&document.session, ClassCode::HORIZONTAL_PANEL, model::FillMode::Fit, Lang::En)
+            .expect("the shelf fill arms inside the open frame");
+        (product, pointer, away)
+    };
+    (harness, product, pointer, away)
+}
+
+#[test]
+fn a_typed_zero_fill_gap_places_the_part_flush_and_one_click_creates_it() {
+    // X171: zero is an ordinary distance. A typed 0 gap puts the shelf flush on the floor of the
+    // void (0 mm), pins it as 0 and the next click creates that exact part as one undo entry.
+    let (mut harness, _product, pointer, away) = empty_fill_harness("frame-fill-zero");
+    harness.run(vec![egui::Event::PointerMoved(pointer)]);
+    harness.settle();
+    let low = harness.app.tabs.active().distance_plate_rects()[0].expect("the low gap field drew");
+    assert!(screen().contains_rect(low), "the field is on screen: {low:?}");
+    harness.run(vec![egui::Event::Text("0".to_owned())]);
+    harness.press(egui::Key::Enter, egui::Modifiers::NONE);
+
+    let (before, ghost) = {
+        let document = harness.app.tabs.active();
+        let ghost = document.fill_gizmo.ghost().cloned().expect("the ghost is measured");
+        assert!(ghost.placement.translation().z.abs() < 1.0e-9, "the zero gap puts the face flush: {ghost:?}");
+        assert!(
+            document.distances.as_ref().is_some_and(|state| state.has_number() && state.locked(ui::Side::Low)),
+            "zero is pinned and locked by Enter"
+        );
+        assert_eq!(ghost.placement.translation().z, 0.0);
+        (harness.revision(), ghost)
+    };
+    harness.run(vec![egui::Event::PointerMoved(away)]);
+    let still = harness.app.tabs.active().fill_gizmo.ghost().cloned().expect("the ghost stays");
+    assert_eq!(still.placement, ghost.placement, "the zero pin holds against the pointer");
+
+    harness.click(away, egui::PointerButton::Primary);
+    assert_eq!(harness.revision().get(), before.get() + 1, "one click is one write");
+    let document = harness.app.tabs.active_mut();
+    let created = document.editor.selected_node().expect("the click created a part");
+    let panel = document.session.project().panel(created).expect("it is a panel");
+    assert!(panel.placement().translation().z.abs() < 1.0e-9, "the part lands flush at 0 mm");
+    document.session.undo().expect("one undo step");
+    assert!(document.session.project().panel(created).is_none(), "one undo removes the flush part");
+}
+
+#[test]
+fn clearing_a_gap_field_with_enter_releases_the_pin_to_the_pointer() {
+    let (mut harness, _product, pointer, away) = empty_fill_harness("frame-fill-clear-enter");
+    harness.run(vec![egui::Event::PointerMoved(pointer)]);
+    harness.settle();
+    type_text(&mut harness, "120");
+    harness.press(egui::Key::Enter, egui::Modifiers::NONE);
+    let pinned = {
+        let document = harness.app.tabs.active();
+        assert!(document.distances.as_ref().is_some_and(|state| state.has_number()), "120 pinned the face");
+        document.fill_gizmo.ghost().cloned().expect("a ghost").placement
+    };
+    for _ in 0..4 {
+        harness.press(egui::Key::Backspace, egui::Modifiers::NONE);
+    }
+    harness.press(egui::Key::Enter, egui::Modifiers::NONE);
+    harness.hover(away);
+    let document = harness.app.tabs.active();
+    assert!(
+        document.distances.as_ref().is_some_and(|state| !state.has_number()),
+        "Enter on the emptied field released the pin instead of locking it again"
+    );
+    assert!(document.distance_fields.error().is_none(), "clearing is not an invalid number");
+    let followed = document.fill_gizmo.ghost().cloned().expect("the ghost follows the pointer");
+    assert_ne!(followed.placement, pinned, "the pointer drives the face again");
+}
+
+#[test]
+fn clearing_a_gap_field_by_blur_releases_the_pin_to_the_pointer() {
+    let (mut harness, _product, pointer, _away) = empty_fill_harness("frame-fill-clear-blur");
+    harness.run(vec![egui::Event::PointerMoved(pointer)]);
+    harness.settle();
+    type_text(&mut harness, "120");
+    harness.press(egui::Key::Enter, egui::Modifiers::NONE);
+    assert!(
+        harness.app.tabs.active().distances.as_ref().is_some_and(|state| state.has_number()),
+        "120 pinned the face"
+    );
+    for _ in 0..4 {
+        harness.press(egui::Key::Backspace, egui::Modifiers::NONE);
+    }
+    harness.press(egui::Key::Tab, egui::Modifiers::NONE);
+    harness.settle();
+    let document = harness.app.tabs.active();
+    assert!(
+        document.distances.as_ref().is_some_and(|state| !state.has_number()),
+        "leaving the emptied field released its pin"
+    );
+    assert!(document.distance_fields.error().is_none(), "blur on empty text is a release, not an error");
 }
 
 /// The on-screen display is one switch and one block: the corner names the camera and the scene's
@@ -6733,6 +6939,34 @@ fn a_typed_length_and_angle_place_a_sketch_point_exactly() {
 }
 
 #[test]
+fn a_sketch_point_and_length_lock_a_typed_zero() {
+    // X171: 0 is an ordinary coordinate and length on the sketch plates. X and Y typed 0 place the
+    // start at the plane origin, and a typed 0 length locks the preview at its anchor.
+    let mut harness = Harness::new("frame-sketch-zero");
+    harness.settle();
+    harness.app.tabs.active_mut().editor.start_drawing(ui::DrawTool::LineByAngle);
+    harness.settle();
+    let scene = harness.scene();
+    harness.hover(scene.center());
+    type_text(&mut harness, "0");
+    harness.press(egui::Key::Tab, egui::Modifiers::NONE);
+    type_text(&mut harness, "0");
+    harness.press(egui::Key::Enter, egui::Modifiers::NONE);
+    let start = draft_points(&harness).first().copied().expect("the zero point placed");
+    assert_eq!(start, [Length::ZERO, Length::ZERO], "X and Y typed 0 are the origin, not a release");
+
+    // The second stage measures length and angle from that point: a typed 0 length locks at 0.
+    harness.hover(scene.center() + egui::vec2(80.0, 60.0));
+    type_text(&mut harness, "0");
+    harness.press(egui::Key::Tab, egui::Modifiers::NONE);
+    let previewed = offset(start, placed_point(&harness));
+    assert!(previewed.length() < 0.002, "the zero length is locked, not handed back to the pointer: {previewed:?}");
+    harness.hover(scene.center() - egui::vec2(120.0, 40.0));
+    let moved = offset(start, placed_point(&harness));
+    assert!(moved.length() < 0.002, "the pointer cannot overwrite the typed zero: {moved:?}");
+}
+
+#[test]
 fn the_by_angle_line_is_placed_entirely_from_its_plates() {
     // X53: the line list's second method is the typed pair. No click places anything: X and Y name
     // the start, the length and the angle name the end, and Enter commits the one open line.
@@ -7365,6 +7599,51 @@ fn an_along_contour_drag_grows_the_side_across_frames() {
     );
     assert!(first_frame[0] >= Length::ZERO, "the corner starts at its own end: {first_frame:?}");
     assert!(corners.last().is_some_and(|last| last[0] < Length::ZERO), "the last frame is past the start: {corners:?}");
+}
+
+#[test]
+fn a_typed_zero_along_contour_length_collapses_the_side() {
+    // X171: typing 0 into an along-contour length is the collapse the model records for Apply,
+    // not a release back to the old value.
+    let (mut harness, _object, corner) = sketching("frame-contour-along-zero");
+    let ctx = harness.ctx.clone();
+    harness
+        .app
+        .tabs
+        .active_mut()
+        .apply_tool_outcome(&ctx, ui::ToolOutcome { toggle: true, ..ui::ToolOutcome::default() });
+    let start = node_point_mm(&harness, _object, [0.0, 0.0]);
+    let far = node_point_mm(&harness, _object, [120.0, 0.0]);
+    let outward = (start - far).normalized();
+    let bottom = harness
+        .app
+        .tabs
+        .active()
+        .editor
+        .contour_edit()
+        .and_then(|edit| edit.draft().id_at(0))
+        .expect("the bottom side");
+    harness.press_at(start, egui::PointerButton::Primary);
+    // Start the drag so the along-contour length plate opens beside the corner, and let its focus
+    // request settle before typing into it.
+    harness.run(vec![egui::Event::PointerMoved(start + outward * 30.0)]);
+    for _ in 0..3 {
+        harness.frame();
+    }
+    type_text(&mut harness, "0");
+    harness.press(egui::Key::Enter, egui::Modifiers::NONE);
+    harness.release_at(start + outward * 30.0, egui::PointerButton::Primary);
+    harness.settle();
+    assert_eq!(
+        harness.app.tabs.active().editor.contour_edit().and_then(|edit| edit.collapse()),
+        Some(bottom),
+        "a typed zero along-contour length records the collapse"
+    );
+    assert_ne!(
+        drafted_corner(&harness, corner),
+        [Length::from_micrometres(30_000), Length::ZERO],
+        "the typed zero was not released back to the drag value"
+    );
 }
 
 /// A headless frame in contour edit mode on the open chain, framed so its corners are grabbable.

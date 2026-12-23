@@ -134,6 +134,9 @@ pub(crate) struct FieldOutcome {
     pub scope: Option<EditScope>,
     /// Escape abandoned the edit: the caller restores the document from this scope.
     pub cancelled: Option<EditScope>,
+    /// The field was emptied and committed by Enter or blur, so a releasable field hands its
+    /// value back to the pointer or hand instead of writing a number.
+    pub cleared: bool,
     /// Why typed text was refused, for the card's error line.
     pub error: Option<Message>,
 }
@@ -168,6 +171,8 @@ pub(crate) struct Scrub<'a, N: Numeric> {
     fresh: Option<EditScope>,
     focus: bool,
     width: f32,
+    /// An emptied field released by Enter or blur reports `cleared` rather than an invalid number.
+    release_empty: bool,
 }
 
 impl<'a, N: Numeric> Scrub<'a, N> {
@@ -184,6 +189,7 @@ impl<'a, N: Numeric> Scrub<'a, N> {
             fresh: None,
             focus: false,
             width: FIELD_WIDTH,
+            release_empty: false,
         }
     }
 
@@ -241,6 +247,13 @@ impl<'a, N: Numeric> Scrub<'a, N> {
         self
     }
 
+    /// Whether emptying the field and confirming with Enter or blur releases it back to the live
+    /// pointer or hand instead of reporting an invalid number.
+    pub(crate) fn release_empty(mut self, release_empty: bool) -> Self {
+        self.release_empty = release_empty;
+        self
+    }
+
     /// The width the field's box draws at: the inspector's column by default, a plate's own width in
     /// the scene.
     pub(crate) fn width(mut self, width: f32) -> Self {
@@ -250,7 +263,7 @@ impl<'a, N: Numeric> Scrub<'a, N> {
 
     /// Draws the field and reports whether this frame's number belongs in the document.
     pub(crate) fn show(self, ui: &mut Ui) -> FieldOutcome {
-        let Self { value, speed, range, unit, decimals, policy, parse, fresh, focus, width } = self;
+        let Self { value, speed, range, unit, decimals, policy, parse, fresh, focus, width, release_empty } = self;
         let parse: Parse = parse.unwrap_or(match unit {
             "mm" => parse_millimetres,
             "°" => parse_degrees,
@@ -280,7 +293,15 @@ impl<'a, N: Numeric> Scrub<'a, N> {
                 ui.label(RichText::new(unit).small().color(weak));
             }
             response.widget_info(|| egui::WidgetInfo::drag_value(false, value.to_f64()));
-            return FieldOutcome { response, commit: false, submit: false, scope: None, cancelled: None, error: None };
+            return FieldOutcome {
+                response,
+                commit: false,
+                submit: false,
+                scope: None,
+                cancelled: None,
+                cleared: false,
+                error: None,
+            };
         }
         ui.memory_mut(|memory| memory.interested_in_focus(id, ui.layer_id()));
         if focus {
@@ -315,6 +336,7 @@ impl<'a, N: Numeric> Scrub<'a, N> {
         let mut commit = false;
         let mut cancel = false;
         let mut submit = false;
+        let mut cleared = false;
         let mut report = None;
 
         // The focus can leave a field without this widget seeing the frame that took it — a Tab
@@ -322,20 +344,27 @@ impl<'a, N: Numeric> Scrub<'a, N> {
         // committed here, once, instead of lingering in the buffer.
         if !focused && let Some(mut state) = ui.data(|data| data.get_temp::<Typed>(id)).filter(|state| state.pending) {
             state.pending = false;
-            match parse(&state.text).and_then(|parsed| clamped(parsed, &range).ok_or(Message::NumberInvalid)) {
-                Ok(parsed) => {
-                    state.value = parsed;
-                    state.text = number_text(parsed, decimals);
-                    state.error = None;
-                    commit = parsed != old;
-                    if commit {
-                        *value = N::from_f64(parsed);
+            if release_empty && state.text.trim().is_empty() {
+                state.text = shown.clone();
+                state.value = old;
+                state.error = None;
+                cleared = true;
+            } else {
+                match parse(&state.text).and_then(|parsed| clamped(parsed, &range).ok_or(Message::NumberInvalid)) {
+                    Ok(parsed) => {
+                        state.value = parsed;
+                        state.text = number_text(parsed, decimals);
+                        state.error = None;
+                        commit = parsed != old;
+                        if commit {
+                            *value = N::from_f64(parsed);
+                        }
                     }
-                }
-                Err(message) => {
-                    state.error = Some(message);
-                    state.text = shown.clone();
-                    report = Some(message);
+                    Err(message) => {
+                        state.error = Some(message);
+                        state.text = shown.clone();
+                        report = Some(message);
+                    }
                 }
             }
             ui.data_mut(|data| data.insert_temp(id, state));
@@ -408,6 +437,7 @@ impl<'a, N: Numeric> Scrub<'a, N> {
             // value a gizmo is moving — loses the keyboard with the number already written into
             // `shown` at the field's decimals, and committing that rounded text would freeze a
             // value nobody typed (X54).
+            let empty = release_empty && typed.borrow().text.trim().is_empty();
             if escaped {
                 // Escape abandons the typed text: the number the edit started from comes back.
                 let mut state = typed.borrow_mut();
@@ -415,6 +445,17 @@ impl<'a, N: Numeric> Scrub<'a, N> {
                 state.pending = false;
                 state.error = None;
                 cancel = true;
+            } else if empty {
+                if enter || lost {
+                    // An emptied releasable field is confirmed by Enter or blur: it writes no
+                    // number and asks its owner to give the pin, lock or parameter back.
+                    let mut state = typed.borrow_mut();
+                    state.text = shown.clone();
+                    state.pending = false;
+                    state.error = None;
+                    state.value = old;
+                    cleared = true;
+                }
             } else if enter || due || (lost && pending) {
                 // Enter is the gesture's commit as well as the text's: the Escape above abandoned
                 // the edit, so a field that took Enter reports its number as final.
@@ -450,7 +491,7 @@ impl<'a, N: Numeric> Scrub<'a, N> {
                     }
                 }
             }
-            if due || typed.borrow().pending {
+            if !empty && (due || typed.borrow().pending) {
                 let remaining = DEBOUNCE_SECONDS - (now - typed.borrow().changed_at);
                 ui.ctx().request_repaint_after(Duration::from_secs_f64(remaining.clamp(0.0, DEBOUNCE_SECONDS)));
             }
@@ -547,7 +588,7 @@ impl<'a, N: Numeric> Scrub<'a, N> {
             response.mark_changed();
         }
         response.widget_info(|| egui::WidgetInfo::drag_value(ui.is_enabled(), value.to_f64()));
-        FieldOutcome { response, commit, submit, scope, cancelled, error: report }
+        FieldOutcome { response, commit, submit, scope, cancelled, cleared, error: report }
     }
 }
 
@@ -1108,6 +1149,72 @@ mod tests {
             output.drop_without_applying_deltas();
         }
         assert_eq!(value, 170, "losing the focus commits what was typed");
+    }
+
+    #[test]
+    fn clearing_a_releasable_field_commits_a_release_with_enter_or_blur() {
+        let rect = Rect::from_min_size(pos2(300.0, 280.0), vec2(100.0, 20.0));
+        let centre = rect.center();
+        let elsewhere = pos2(600.0, 500.0);
+        let finishes = [
+            ("Enter", vec![vec![key(Key::Enter)]]),
+            ("blur", vec![moved(elsewhere), vec![button(elsewhere, true)], vec![button(elsewhere, false)], vec![]]),
+        ];
+        for (label, finish) in finishes {
+            let ctx = egui::Context::default();
+            let mut value = 100u32;
+            let mut cleared = false;
+            let mut commits = 0;
+            let mut report = None;
+            let mut frames = vec![moved(centre), vec![button(centre, true)], vec![button(centre, false)], vec![]];
+            frames.push(vec![key(Key::Backspace)]);
+            frames.extend(finish);
+            for events in frames {
+                let output = ctx.run_ui(input(events), |ui| {
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                        let outcome = Scrub::new(&mut value).range(0..=1000).decimals(0).release_empty(true).show(ui);
+                        cleared |= outcome.cleared;
+                        commits += usize::from(outcome.commit);
+                        report = outcome.error;
+                    });
+                });
+                output.drop_without_applying_deltas();
+            }
+            assert!(cleared, "{label}: an emptied releasable field reports its release");
+            assert_eq!(commits, 0, "{label}: clearing writes no number");
+            assert_eq!(value, 100, "{label}: the value stays where it was");
+            assert_eq!(report, None, "{label}: clearing is not an invalid number");
+        }
+    }
+
+    #[test]
+    fn clearing_a_non_releasable_field_still_reports_an_invalid_number() {
+        let rect = Rect::from_min_size(pos2(300.0, 280.0), vec2(100.0, 20.0));
+        let centre = rect.center();
+        let ctx = egui::Context::default();
+        let mut value = 100u32;
+        let mut cleared = false;
+        let mut report = None;
+        for events in [
+            moved(centre),
+            vec![button(centre, true)],
+            vec![button(centre, false)],
+            vec![],
+            vec![key(Key::Backspace)],
+            vec![key(Key::Enter)],
+        ] {
+            let output = ctx.run_ui(input(events), |ui| {
+                ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                    let outcome = Scrub::new(&mut value).range(0..=1000).decimals(0).show(ui);
+                    cleared |= outcome.cleared;
+                    report = outcome.error;
+                });
+            });
+            output.drop_without_applying_deltas();
+        }
+        assert!(!cleared, "a plain field does not treat empty text as a release");
+        assert_eq!(report, Some(Message::NumberInvalid), "and still asks for a number");
+        assert_eq!(value, 100);
     }
 
     #[test]

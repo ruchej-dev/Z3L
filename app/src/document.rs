@@ -4888,7 +4888,8 @@ impl Document {
         let high_wall = anchor.niche.local_max()[axis];
         // The hand names the count: from the middle of the void towards its wall, in the void's own
         // screen extent, one board at the middle and every board that fits at the wall. A count a
-        // field holds wins over the hand, and a zero gives the hand back (U128).
+        // field holds wins over the hand; clearing that field gives the count back to the hand
+        // (U128, X171).
         let most = ((high_wall - low_wall) / anchor.size_mm.z).floor().clamp(1.0, engine::MAX_FILL_ROW as f64) as usize;
         let (pull, reach) = self.row_pull(&anchor, axis, axis_world, rect, pointer);
         // The count moves only once the hand has travelled a real distance since the last change, and
@@ -5018,22 +5019,23 @@ impl Document {
             self.last_error = Some(message.text(ui::language(ui.ctx())).to_owned());
         }
         if let Some(edit) = drawn.edits.iter().find(|edit| edit.param == ui::ToolParam::Count) {
-            // A zero in the count field hands the number back to the hand, as every typed zero in
-            // this editor releases its pin (ADR 0092, ADR 0126).
-            let typed = edit.value.round().clamp(0.0, 9_999.0) as usize;
-            let count = (typed > 0).then_some(typed);
+            // A whole number inside the field's 1..=9999 range is the row's count. Zero is clamped
+            // to 1 like any out-of-range value; clearing the field is the way back to the hand.
+            let typed = edit.value.round().clamp(1.0, 9_999.0) as usize;
             let (start, gap) = (distances.pinned_start(), distances.pinned_gap());
-            self.fill_gizmo.plan_row(axis, start, gap, count, self.fill_gizmo.auto());
+            self.fill_gizmo.plan_row(axis, start, gap, Some(typed), self.fill_gizmo.auto());
+            ui.ctx().request_repaint();
+        }
+        if drawn.release == Some(ui::ToolParam::Count) {
+            let (start, gap) = (distances.pinned_start(), distances.pinned_gap());
+            self.fill_gizmo.plan_row(axis, start, gap, None, self.fill_gizmo.auto());
             ui.ctx().request_repaint();
         }
         if outcome.changed {
             // The typed number moved the plate: plan the row again at that exact coordinate before
-            // the frame paints, so the picture, the stage bar and the field agree.
-            let count = match outcome.count {
-                Some(0) => None,
-                Some(typed) => Some(typed),
-                None => count,
-            };
+            // the frame paints, so the picture, the stage bar and the field agree. Keep whatever
+            // count the field holds now, including one just confirmed this frame.
+            let count = self.fill_gizmo.row().and_then(|row| row.count);
             let (start, gap) = (distances.pinned_start(), distances.pinned_gap());
             self.fill_gizmo.plan_row(axis, start, gap, count, self.fill_gizmo.auto());
             ui.ctx().request_repaint();
@@ -6388,13 +6390,12 @@ impl Document {
             if edit.param == ToolParam::Count
                 && let Some(arm) = self.editor.fill_arm()
             {
-                let typed = edit.value.round().clamp(0.0, 9_999.0) as usize;
-                let count = (typed > 0).then_some(typed);
+                let typed = edit.value.round().clamp(1.0, 9_999.0) as usize;
                 let (start, gap) = self
                     .distances
                     .as_ref()
                     .map_or((None, None), |measured| (measured.pinned_start(), measured.pinned_gap()));
-                self.fill_gizmo.plan_row(model::free_axis(arm.fill), start, gap, count, self.fill_gizmo.auto());
+                self.fill_gizmo.plan_row(model::free_axis(arm.fill), start, gap, Some(typed), self.fill_gizmo.auto());
                 ctx.request_repaint();
                 continue;
             }
@@ -6482,11 +6483,23 @@ impl Document {
         {
             self.last_error = Some(error);
         }
+        // Clearing the row's count field hands the number back to the hand, the same release the
+        // two gap fields do (X171).
+        if reported.release == Some(ToolParam::Count)
+            && let Some(arm) = self.editor.fill_arm()
+        {
+            let (start, gap) = self
+                .distances
+                .as_ref()
+                .map_or((None, None), |measured| (measured.pinned_start(), measured.pinned_gap()));
+            self.fill_gizmo.plan_row(model::free_axis(arm.fill), start, gap, None, self.fill_gizmo.auto());
+            ctx.request_repaint();
+        }
         // A gap belongs to whichever gesture measured it: the niche's void. The move's own gaps are
         // dimensioned in the scene and never mirrored, so the two fields here are the fill's, and
         // one number still has one refusal and one pin (ADR 0278).
         let gaps = reported.edits.iter().any(|edit| matches!(edit.param, ToolParam::LowGap | ToolParam::HighGap))
-            || reported.lock.is_some()
+            || reported.release.and_then(Side::of_param).is_some()
             || reported.centre.is_some();
         if gaps && let Some(distances) = self.distances.as_mut() {
             if self.distance_fields.apply(distances, &reported) {

@@ -852,6 +852,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `adr:0406` | adr | 0406. Camera look profiles are inline, generic and final-render-only | `docs/decisions/0406-camera-look-profiles-are-inline-generic-and-final-render-only.md` |
 | `adr:0407` | adr | 0407. The UI target registry is a bounded per-frame view-state snapshot | `docs/decisions/0407-ui-target-registry-is-a-bounded-per-frame-view-state-snapshot.md` |
 | `adr:0408` | adr | 0408. Volumetric light is a render setting: single-scattering global fog | `docs/decisions/0408-volumetric-light-is-a-render-setting-single-scattering-global-fog.md` |
+| `adr:0409` | adr | 0409. Zero is an ordinary value, and clearing a field releases its fixation | `docs/decisions/0409-zero-is-an-ordinary-value-and-clearing-releases-fixation.md` |
 | `domain:basis-file` | domain | The Basis-Mebelshchik files: container, documents and the objects they carry | `docs/domain/basis-file.md` |
 | `domain:basis-file#contours-and-trajectories` | domain | Contours and trajectories | `docs/domain/basis-file.md` |
 | `domain:basis-file#materials-the-catalogue-and-the-library-set` | domain | Materials, the catalogue and the library set | `docs/domain/basis-file.md` |

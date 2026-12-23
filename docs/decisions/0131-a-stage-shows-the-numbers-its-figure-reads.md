@@ -1,6 +1,6 @@
 # 0131. A stage shows the numbers its figure reads, and a figure's own number is on every stage
 
-- Status: Accepted
+- Status: Accepted; zero-release clause superseded by 0409
 - Date: 2026-11-16
 
 ## Context

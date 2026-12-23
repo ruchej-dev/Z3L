@@ -1,6 +1,6 @@
 # 0169. What the move log said: a typed zero, a lost bond, and a stale hold
 
-- Status: Accepted; fixes what the log of
+- Status: Accepted; zero-release clause superseded by 0409; fixes what the log of
   [0168](0168-the-shell-writes-one-log-and-the-carry-logs-its-frame.md) showed, and carries the zero
   convention of [0092](0092-a-number-is-typed-into-the-scene.md) and
   [0126](0126-a-plate-shows-one-parameter-and-zero-gives-it-back.md) into the carry's distance fields

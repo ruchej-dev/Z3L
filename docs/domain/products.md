@@ -290,11 +290,17 @@ active (0103). The fields are the shared number field with the unit outside, so 
 one the cards already use.
 
 - Typing into a field takes the mouse out of the gesture for that direction; Enter commits the
-  gesture, Escape returns the mouse, Tab moves to the opposite direction.
+  gesture, Escape releases the typed distances first and then returns the mouse, Tab moves to the
+  opposite direction.
+- A typed number, 0 included, pins the face where the number says: a 0 gap is flush on its wall, a
+  row end or move delta of 0 stops at 0, and a zero along-contour length is the collapse (ADR 0409).
 - A field also accepts a semantic value, «По центру» / “Centred”, from its menu: the part is placed in
   the middle of the void and the result is a computed coordinate, not a number.
-- A committed distance shows a lock, and the next one is measured from the locked face rather than
-  from the original reference, so two typed distances cannot drift apart.
+- A pinned or locked face shows the lock glyph; clicking it, or emptying the field and confirming
+  with Enter or blur, gives the face back to the pointer. A rigid part releases both faces together,
+  a row end releases only that end. Enter locks a pinned face so the next distance is measured from
+  the locked face rather than from the original reference, and Enter on an emptied field does not
+  re-lock it. The row's count field keeps 1..=9999 and clearing it returns the count to the hand.
 - A direction with no neighbour disables its field and says why. A value that is negative, larger than
   the void or would overlap a part is refused with a message, and nothing is written.
 - Every value is a whole millimetre, and one gesture is one undo entry.
