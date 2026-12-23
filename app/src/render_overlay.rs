@@ -13,6 +13,7 @@ use eframe::egui_wgpu;
 use egui::{RichText, Ui};
 use model::{CameraSize, Id};
 use text::{Lang, Message};
+use ui::icons;
 use ui::render_page::{FrameStamp, LookCurve, PerformanceMode, Picture, RenderArea, Settings, Stage};
 use ui::theme;
 
@@ -357,7 +358,7 @@ pub(crate) fn paint_plate(
         let badge_size = galley.size() + pad * 2.0;
         // Centred below the strip at the top of the frame: the top-left/top-right corners are where
         // the floating side panels and the orientation widget/camera picker live (Y69).
-        let strip_y = (frame.top() + theme::STEP * 2.0).max(view.top() + 42.0);
+        let strip_y = (frame.top() + theme::STEP * 2.0).max(view.top() + 44.0);
         let wanted_y = strip_y + 72.0;
         let y = wanted_y.min(frame.bottom() - badge_size.y - theme::STEP * 2.0).max(frame.top() + theme::STEP * 2.0);
         let at = egui::pos2(frame.center().x - badge_size.x * 0.5, y);
@@ -371,6 +372,110 @@ pub(crate) fn paint_plate(
         );
         painter.galley(badge_rect.min + pad, galley, ink);
     }
+}
+
+/// Where the quick-render camera badge is drawn for one authored camera view (Y73).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct BadgeArea {
+    /// The leaf viewport rectangle.
+    pub view: egui::Rect,
+    /// The leaf being painted.
+    pub leaf: LeafId,
+    /// The authored camera this leaf looks through.
+    pub camera_id: Id,
+    /// The 28 pt badge cell (wider when the pinned lock rides beside the camera glyph).
+    pub rect: egui::Rect,
+    /// Whether the view is pinned to that camera.
+    pub pinned: bool,
+}
+
+/// What touching the quick-render camera badge did (Y73).
+pub(crate) struct BadgeOutcome {
+    /// The action a click or Enter/Space asked for, if any.
+    pub action: Option<OverlayAction>,
+    /// The rectangle the badge took, for chrome hit-testing next frame.
+    pub rect: egui::Rect,
+}
+
+/// Draws the top-centre quick-render camera badge in an authored camera view (Y73).
+///
+/// The badge replaces the passive U184 camera chip: a camera whose document mode is readable at a
+/// glance (photo-camera glyph, optional compact lock beside it), which also starts the Y69 fast
+/// preview in one click. While a matching overlay target exists the badge is disabled with a
+/// reason, because the strip below owns Cancel/Render again/Clear. It paints no document data and
+/// writes nothing.
+pub(crate) fn quick_render_badge(ui: &mut Ui, area: BadgeArea, overlay: &RenderOverlay, lang: Lang) -> BadgeOutcome {
+    let BadgeArea { view, leaf, camera_id, rect, pinned } = area;
+    if !view.is_positive() || !rect.is_positive() {
+        return BadgeOutcome { action: None, rect: egui::Rect::NOTHING };
+    }
+    let busy = overlay.target().is_some_and(|target| target.leaf == leaf && target.camera_id == camera_id);
+    let enabled = !busy;
+    let label = Message::RenderOverlayQuick.text(lang);
+    let detail = if busy {
+        Message::RenderOverlayQuickBusyHint
+    } else if pinned {
+        Message::RenderOverlayQuickPinnedHint
+    } else {
+        Message::RenderOverlayQuickHint
+    };
+    let tooltip = format!("{label}\n{}", detail.text(lang));
+    let id = ui.scope_id().with(("quick_render_badge", leaf));
+    let response = ui
+        .add_enabled_ui(enabled, |ui| {
+            let response = ui.interact(rect, id, egui::Sense::click());
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, ui.is_enabled(), label));
+            response
+        })
+        .inner;
+    let key = ui.ctx().input(|input| input.key_pressed(egui::Key::Enter) || input.key_pressed(egui::Key::Space));
+    let activated = enabled && (response.clicked() || (response.has_focus() && key));
+    let response = if enabled { response.on_hover_text(&tooltip) } else { response.on_disabled_hover_text(&tooltip) };
+    let hovered = enabled && response.hovered();
+    let pressed = enabled && response.is_pointer_button_down_on();
+    let fill = if pressed {
+        theme::control_active(ui)
+    } else if hovered {
+        theme::control_hover(ui)
+    } else {
+        theme::at_opacity(theme::surface(ui), 85)
+    };
+    let stroke = if response.has_focus() {
+        egui::Stroke::new(1.0, theme::accent(ui))
+    } else {
+        egui::Stroke::new(1.0, theme::line(ui))
+    };
+    let painter = ui.painter().with_clip_rect(view);
+    painter.rect_filled(rect, egui::CornerRadius::same(theme::RADIUS), fill);
+    painter.rect_stroke(rect, egui::CornerRadius::same(theme::RADIUS), stroke, egui::StrokeKind::Inside);
+    let ink = if enabled { theme::text(ui) } else { theme::text_dim(ui) };
+    let glyph = 20.0;
+    let icon_rect = if pinned {
+        egui::Rect::from_center_size(egui::pos2(rect.left() + 15.0, rect.center().y), egui::Vec2::splat(glyph))
+    } else {
+        egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(glyph))
+    };
+    icons::draw_icon_state(
+        ui,
+        icons::actions::QUICK_RENDER,
+        icon_rect,
+        glyph,
+        ink,
+        icons::IconState { enabled, hovered, pressed },
+    );
+    if pinned {
+        let lock_rect =
+            egui::Rect::from_center_size(egui::pos2(rect.right() - 11.0, rect.center().y), egui::Vec2::splat(12.0));
+        icons::draw_icon_state(
+            ui,
+            icons::actions::LOCK,
+            lock_rect,
+            12.0,
+            ink,
+            icons::IconState { enabled, hovered, pressed },
+        );
+    }
+    BadgeOutcome { action: activated.then_some(OverlayAction::Fast), rect }
 }
 
 /// Where the overlay strip is drawn: the leaf view, the U213 frame inside it and the view/camera
@@ -387,11 +492,24 @@ pub(crate) struct StripArea {
     pub camera_id: Id,
 }
 
-/// Draws the in-frame overlay strip and returns the clicked action and its rectangle (Y69).
+/// One 28 pt icon-only strip cell with its short accessible name and longer tooltip (Y73).
+fn strip_button(ui: &mut Ui, icon: icons::Icon, label: Message, hint: Message, lang: Lang) -> bool {
+    let name = label.text(lang);
+    let tooltip = format!("{name}\n{}", hint.text(lang));
+    let response =
+        icons::icon_button_sized_named(ui, icon, 28.0, 16.0, icons::IconLabels { name, hint: &tooltip }, true, false);
+    let key = ui.ctx().input(|input| input.key_pressed(egui::Key::Enter) || input.key_pressed(egui::Key::Space));
+    response.clicked() || (response.has_focus() && key)
+}
+
+/// Draws the in-frame overlay strip and returns the clicked action and its rectangle (Y69, Y73).
 ///
-/// The strip is drawn only in an authored camera view; it is present while idle too, so `Fast
-/// render` is one click away inside the dashed frame. `area` identifies the view being painted so
-/// an overlay of another leaf/camera never shows its controls here.
+/// The strip is drawn only while an overlay target exists for this leaf/camera, or while an error
+/// sentence is waiting; the idle view has no strip because the top-centre camera badge starts the
+/// preview. Running and kept states draw icon-only 28 pt controls (Cancel, Hide/Show, Render again,
+/// Clear) with tooltips and accessible names; only progress, badge, Out of date and the error
+/// sentence remain text. `area` identifies the view being painted so an overlay of another
+/// leaf/camera never shows its controls here.
 pub(crate) fn show_strip(
     ui: &mut Ui,
     area: StripArea,
@@ -404,13 +522,15 @@ pub(crate) fn show_strip(
         return StripOutcome { action: None, rect: egui::Rect::NOTHING };
     }
     let matching = overlay.target().filter(|target| target.leaf == leaf && target.camera_id == camera_id);
+    if matching.is_none() && overlay.error().is_none() {
+        return StripOutcome { action: None, rect: egui::Rect::NOTHING };
+    }
     let max_width = ((view_rect.width() - theme::STEP * 4.0).min((frame_rect.width() - theme::STEP * 4.0).max(180.0)))
         .clamp(120.0, 420.0);
-    // Centred at the frame's top, below the view's own camera chip when the frame starts at the
-    // very top of the view; side panels float over the frame's left and right edges, so a
-    // top-left strip would hide under the scene tree (Y69).
-    let y = (frame_rect.top() + theme::STEP * 2.0).max(view_rect.top() + 42.0);
-    let y = y.min((frame_rect.bottom() - 8.0).max(view_rect.top() + 42.0));
+    // Centred at the frame's top, below the view's own 28 pt camera badge; side panels float over
+    // the frame's left and right edges, so a top-left strip would hide under the scene tree.
+    let y = (frame_rect.top() + theme::STEP * 2.0).max(view_rect.top() + 44.0);
+    let y = y.min((frame_rect.bottom() - 8.0).max(view_rect.top() + 44.0));
     let pos = egui::pos2(frame_rect.center().x, y);
     let mut action = None;
     let drawn = egui::Area::new(egui::Id::unique("render_overlay_strip"))
@@ -428,25 +548,6 @@ pub(crate) fn show_strip(
                     ui.set_max_width(max_width);
                     ui.spacing_mut().item_spacing = egui::vec2(theme::STEP, theme::STEP);
                     ui.horizontal_wrapped(|ui| {
-                        let button =
-                            |ui: &mut Ui, label: Message, hint: Message, primary: bool, danger: bool| -> bool {
-                                let ink = if danger { theme::danger(ui) } else { theme::text(ui) };
-                                let fill = if danger {
-                                    theme::panel(ui)
-                                } else if primary {
-                                    theme::accent_fill(ui)
-                                } else {
-                                    theme::control(ui)
-                                };
-                                let stroke = if danger { theme::danger(ui) } else { theme::line(ui) };
-                                let text = RichText::new(label.text(lang)).color(ink);
-                                let text = if primary { text.strong() } else { text };
-                                let button = egui::Button::new(text)
-                                    .min_size(egui::vec2(0.0, 24.0))
-                                    .fill(fill)
-                                    .stroke(egui::Stroke::new(1.0, stroke));
-                                ui.add(button).on_hover_text(hint.text(lang)).clicked()
-                            };
                         if let Some(target) = matching {
                             let running = overlay.place().overlay_is_running();
                             let picture = overlay.place().picture().is_some();
@@ -471,46 +572,63 @@ pub(crate) fn show_strip(
                                             .corner_radius(theme::RADIUS),
                                     );
                                 }
-                                if button(ui, Message::RenderCancel, Message::RenderCancel, false, true) {
+                                if strip_button(
+                                    ui,
+                                    icons::actions::CANCEL_RENDER,
+                                    Message::RenderCancel,
+                                    Message::RenderOverlayCancelHint,
+                                    lang,
+                                ) {
                                     action = Some(OverlayAction::Cancel);
                                 }
-                                {
-                                    let (label, hint) = if overlay.is_visible() {
-                                        (Message::RenderOverlayHide, Message::RenderOverlayHideHint)
-                                    } else {
-                                        (Message::RenderOverlayShow, Message::RenderOverlayShowHint)
-                                    };
-                                    if button(ui, label, hint, false, false) {
-                                        action = Some(if overlay.is_visible() {
-                                            OverlayAction::Hide
-                                        } else {
-                                            OverlayAction::Show
-                                        });
-                                    }
-                                }
-                            } else if picture {
-                                if button(ui, Message::RenderOverlayAgain, Message::RenderOverlayAgainHint, true, false)
-                                {
-                                    action = Some(OverlayAction::Again);
-                                }
-                                let (label, hint) = if overlay.is_visible() {
-                                    (Message::RenderOverlayHide, Message::RenderOverlayHideHint)
+                                let (label, hint, icon) = if overlay.is_visible() {
+                                    (Message::RenderOverlayHide, Message::RenderOverlayHideHint, icons::actions::HIDDEN)
                                 } else {
-                                    (Message::RenderOverlayShow, Message::RenderOverlayShowHint)
+                                    (
+                                        Message::RenderOverlayShow,
+                                        Message::RenderOverlayShowHint,
+                                        icons::actions::VISIBLE,
+                                    )
                                 };
-                                if button(ui, label, hint, false, false) {
+                                if strip_button(ui, icon, label, hint, lang) {
                                     action = Some(if overlay.is_visible() {
                                         OverlayAction::Hide
                                     } else {
                                         OverlayAction::Show
                                     });
                                 }
-                                if button(
+                            } else if picture {
+                                if strip_button(
                                     ui,
+                                    icons::actions::RENDER_AGAIN,
+                                    Message::RenderOverlayAgain,
+                                    Message::RenderOverlayAgainHint,
+                                    lang,
+                                ) {
+                                    action = Some(OverlayAction::Again);
+                                }
+                                let (label, hint, icon) = if overlay.is_visible() {
+                                    (Message::RenderOverlayHide, Message::RenderOverlayHideHint, icons::actions::HIDDEN)
+                                } else {
+                                    (
+                                        Message::RenderOverlayShow,
+                                        Message::RenderOverlayShowHint,
+                                        icons::actions::VISIBLE,
+                                    )
+                                };
+                                if strip_button(ui, icon, label, hint, lang) {
+                                    action = Some(if overlay.is_visible() {
+                                        OverlayAction::Hide
+                                    } else {
+                                        OverlayAction::Show
+                                    });
+                                }
+                                if strip_button(
+                                    ui,
+                                    icons::actions::DELETE,
                                     Message::RenderOverlayClear,
                                     Message::RenderOverlayClearHint,
-                                    false,
-                                    false,
+                                    lang,
                                 ) {
                                     action = Some(OverlayAction::Clear);
                                 }
@@ -537,32 +655,31 @@ pub(crate) fn show_strip(
                                 } else {
                                     let _ = target;
                                 }
-                                if button(ui, Message::RenderOverlayAgain, Message::RenderOverlayAgainHint, true, false)
-                                {
+                                if strip_button(
+                                    ui,
+                                    icons::actions::RENDER_AGAIN,
+                                    Message::RenderOverlayAgain,
+                                    Message::RenderOverlayAgainHint,
+                                    lang,
+                                ) {
                                     action = Some(OverlayAction::Again);
                                 }
-                                if button(
+                                if strip_button(
                                     ui,
+                                    icons::actions::DELETE,
                                     Message::RenderOverlayClear,
                                     Message::RenderOverlayClearHint,
-                                    false,
-                                    false,
+                                    lang,
                                 ) {
                                     action = Some(OverlayAction::Clear);
                                 }
                             }
-                        } else {
-                            if button(ui, Message::RenderOverlayFast, Message::RenderOverlayFastHint, true, false) {
-                                action = Some(OverlayAction::Fast);
-                            }
-                            if let Some(error) = overlay.error() {
-                                let sentence = Message::RenderOverlayFailed.with(lang, [error.to_owned()]);
-                                ui.add(
-                                    egui::Label::new(RichText::new(sentence.clone()).color(theme::danger(ui)))
-                                        .truncate(),
-                                )
-                                .on_hover_text(sentence);
-                            }
+                        } else if let Some(error) = overlay.error() {
+                            let sentence = Message::RenderOverlayFailed.with(lang, [error.to_owned()]);
+                            ui.add(
+                                egui::Label::new(RichText::new(sentence.clone()).color(theme::danger(ui))).truncate(),
+                            )
+                            .on_hover_text(sentence);
                         }
                     });
                 });

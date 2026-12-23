@@ -966,6 +966,9 @@ pub(crate) struct Document {
     /// The overlay strip rectangle drawn last frame, handed to `Chrome` so its clicks are chrome
     /// and never reach the scene underneath (Y69).
     overlay_rect: Option<egui::Rect>,
+    /// The quick-render camera badge rectangles drawn last frame, one per authored camera view,
+    /// handed to `Chrome` so a badge press never picks or clears the scene underneath (Y73).
+    quick_render_rects: Vec<egui::Rect>,
     /// Whether this tab shows its render place instead of its scene (U161).
     pub(crate) render_open: bool,
     /// Whether the status bar should report the render save path was copied (Y50).
@@ -1284,6 +1287,7 @@ impl Document {
             render_overlay: crate::render_overlay::RenderOverlay::new(),
             render_overlay_action: None,
             overlay_rect: None,
+            quick_render_rects: Vec::new(),
             render_open: false,
             render_copied: false,
             render_performance: settings.render_performance,
@@ -6773,9 +6777,10 @@ impl Document {
         if area.width() < 1.0 || area.height() < 1.0 {
             return;
         }
-        // Y69: the previous frame's overlay strip rect is already in `chrome` for this frame's
-        // input; the strip redraws below and records its new rect or leaves none.
+        // Y69/Y73: the previous frame's overlay strip and quick-render badge rects are already in
+        // `chrome` for this frame's input; they redraw below and record their new rects or none.
         self.overlay_rect = None;
+        self.quick_render_rects.clear();
         let (_, response) = ui.allocate_exact_size(area.size(), egui::Sense::click_and_drag());
         if !ui.is_rect_visible(area) {
             return;
@@ -8047,7 +8052,7 @@ impl Document {
             }
         }
         self.paint_render_panes(ui, &regions, target_leaf, opacity);
-        self.paint_view_camera_modes(ui, &regions);
+        self.paint_view_camera_modes(ui, &regions, ui::language(ui.ctx()));
         // The overlaid feedback is drawn per view, with that view's camera and rectangle, so a
         // camera glyph or a selection outline lands where its own pass drew the model. A piece in
         // hand takes its brackets with it: the overlay reads the drag's preview, as the renderer
@@ -8611,6 +8616,11 @@ impl Document {
         self.overlay_rect
     }
 
+    /// The quick-render camera badge rectangles the last frame drew, handed to `Chrome` (Y73).
+    pub(crate) fn quick_render_rects(&self) -> &[egui::Rect] {
+        &self.quick_render_rects
+    }
+
     /// Takes the overlay action a click asked for this frame (Y69).
     pub(crate) fn take_render_overlay_action(&mut self) -> Option<render_overlay::OverlayAction> {
         self.render_overlay_action.take()
@@ -8685,6 +8695,7 @@ impl Document {
         self.render_overlay.clear(state);
         self.render_overlay_action = None;
         self.overlay_rect = None;
+        self.quick_render_rects.clear();
     }
 
     /// Clears the overlay using this tab's own render state (Y69).
@@ -9277,12 +9288,14 @@ impl Document {
         self.scene.camera = self.active_view_camera();
     }
 
-    /// Paints a small camera chip on every view looking through an authored camera, and a lock
-    /// inside it when the view is pinned to that camera (U184).
+    /// Paints the top-centre quick-render camera badge on every view looking through an authored
+    /// camera, with a compact lock beside the camera glyph when the view is pinned (U184, Y73).
     ///
-    /// The chip is view chrome over the scene and takes no click: the camera card chooses and pins
-    /// the camera, and the picker beside the corner widget names it.
-    fn paint_view_camera_modes(&self, ui: &egui::Ui, regions: &[(LeafId, egui::Rect)]) {
+    /// The badge replaces the passive U184 chip: it shows the camera mode and starts the Y69 fast
+    /// preview in one click, disabled with a reason while this leaf already has an overlay target
+    /// (the strip owns the active preview). It writes only view state and is recorded for `Chrome`
+    /// so a press on it never picks or clears the scene underneath.
+    fn paint_view_camera_modes(&mut self, ui: &mut egui::Ui, regions: &[(LeafId, egui::Rect)], lang: Lang) {
         for (leaf_id, view_rect) in regions {
             let Some(leaf) = self.layout.leaf(*leaf_id) else { continue };
             if leaf.content() == LeafContent::Render {
@@ -9292,32 +9305,29 @@ impl Document {
             if mode.is_free() {
                 continue;
             }
+            let Some(camera_id) = mode.camera() else { continue };
             let pinned = mode.is_pinned();
-            let width = if pinned { 38.0 } else { 24.0 };
+            let width = if pinned { 44.0 } else { 28.0 };
             let rect = egui::Rect::from_min_size(
                 egui::pos2(view_rect.center().x - width * 0.5, view_rect.top() + 8.0),
-                egui::vec2(width, 22.0),
+                egui::vec2(width, 28.0),
             );
-            let painter = ui.painter().with_clip_rect(*view_rect);
-            let fill = ui::theme::at_opacity(ui::theme::surface(ui), 85);
-            painter.rect_filled(rect, egui::CornerRadius::same(ui::theme::RADIUS), fill);
-            painter.rect_stroke(
-                rect,
-                egui::CornerRadius::same(ui::theme::RADIUS),
-                egui::Stroke::new(1.0, ui::theme::line(ui)),
-                egui::StrokeKind::Inside,
+            let outcome = render_overlay::quick_render_badge(
+                ui,
+                render_overlay::BadgeArea { view: *view_rect, leaf: *leaf_id, camera_id, rect, pinned },
+                &self.render_overlay,
+                lang,
             );
-            let icon_rect = egui::Rect::from_center_size(
-                egui::pos2(if pinned { rect.left() + 12.0 } else { rect.center().x }, rect.center().y),
-                egui::Vec2::splat(14.0),
-            );
-            ui::icons::draw_icon(ui, ui::icons::scene::CAMERA, icon_rect, 14.0, ui::theme::text(ui));
-            if pinned {
-                let lock_rect = egui::Rect::from_center_size(
-                    egui::pos2(rect.right() - 11.0, rect.center().y),
-                    egui::Vec2::splat(12.0),
-                );
-                ui::icons::draw_icon(ui, ui::icons::actions::LOCK, lock_rect, 12.0, ui::theme::text(ui));
+            if outcome.rect.is_positive() {
+                self.quick_render_rects.push(outcome.rect);
+            }
+            if outcome.action.is_some() {
+                if *leaf_id != self.layout.active() {
+                    self.clear_overlay_on_view_action();
+                    self.layout.set_active(*leaf_id);
+                    self.scene.camera = self.active_view_camera();
+                }
+                self.render_overlay_action = Some(render_overlay::OverlayAction::Fast);
             }
         }
     }
@@ -11014,6 +11024,7 @@ mod tests {
             picker: None,
             product: None,
             overlay: None,
+            quick_render: [None; 8],
         };
         let mut cluster = ViewCluster::default();
         assert!(cluster.widget_visible(), "the corner widget is on until the switch turns it off");

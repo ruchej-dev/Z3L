@@ -494,6 +494,25 @@ fn click_text(
     ctx.request_repaint();
 }
 
+/// Clicks the accessible button with `label` in an offscreen app frame (Y73).
+///
+/// The quick-render camera badge and the icon-only strip controls draw no text, so a GPU shot
+/// presses the control by the accessible name the shell publishes to assistkit.
+fn click_control(
+    app: &mut App,
+    ctx: &egui::Context,
+    render_state: &egui_wgpu::RenderState,
+    screen: egui::Rect,
+    label: &str,
+) {
+    let at = app_control(app, ctx, render_state, screen, egui::accesskit::Role::Button, label)
+        .unwrap_or_else(|| panic!("the offscreen frame drew no accessible `{label}` button"));
+    for events in [vec![egui::Event::PointerMoved(at)], vec![pointer(at, true)], vec![pointer(at, false)]] {
+        app_frame(app, ctx, render_state, screen, events).drop_without_applying_deltas();
+    }
+    ctx.request_repaint();
+}
+
 /// Draws the Render place's Setup/Adjust tabs, collapsed and open Advanced, HDRI picker and the
 /// Out of date badge in both themes and both languages (Y60).
 #[test]
@@ -5860,18 +5879,22 @@ fn the_viewport_dof_preview_is_painted_offscreen_in_both_themes() {
     }
 }
 
-/// Draws the camera focus overlay — the aim reticle, draggable cube and readable distance — in
-/// camera view in both themes (U227), with the U238 focus-under-cursor button/hint in the card and
-/// no vertical dashed guide above the cube. The card beside it stays on the same camera so the
-/// picture shows the control the overlay answers.
+/// Draws the Y73 quick-render camera badge and icon-only fast-render strip in both themes and both
+/// languages, at 1280 x 840, at the minimum 640 x 480 window and at 200 % UI scale.
+///
+/// The badge is a photo-camera button at the top centre (with a compact lock when pinned), idle
+/// has no duplicate text strip, running/kept states show 28 pt icon-only controls whose accessible
+/// names the shot test presses, and progress/badge/Out of date/failure remain text. The overlay
+/// keeps Y69's frame alignment, Hide/Show, Out of date, Clear/Cancel and no document mutation.
 #[test]
-#[ignore = "needs a GPU adapter; writes target/ui-shots/camera-fast-render-*-{dark,light}-{en,ru}.png"]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/camera-fast-render-*-{dark,light}-{en,ru}.png including 640x480 and scale200"]
 fn the_fast_render_overlay_is_painted_in_both_themes_and_languages() {
     use std::time::{Duration, Instant};
 
     use model::CameraSize;
 
     let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    let role = egui::accesskit::Role::Button;
     for (variant, theme_name) in [(ThemeChoice::Dark, "dark"), (ThemeChoice::Light, "light")] {
         for (language, lang_name) in [(ui::settings::Language::English, "en"), (ui::settings::Language::Russian, "ru")]
         {
@@ -5883,156 +5906,219 @@ fn the_fast_render_overlay_is_painted_in_both_themes_and_languages() {
                 }
             };
             let lang = if matches!(language, ui::settings::Language::Russian) { ui::Lang::Ru } else { ui::Lang::En };
-            let ctx = egui::Context::default();
-            ctx.all_styles_mut(|style| style.animation_time = 0.0);
-            let workspace =
-                testkit::scratch_dir("ui-shots").join(format!("camera-fast-render-{theme_name}-{lang_name}.json"));
-            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("tests")
-                .join("recipes")
-                .join("studio")
-                .join("studio-still-life.z3l");
-            let scene = project::SceneFile::read(&path).expect("the still life reads");
-            let project = scene.into_document();
-            let camera = project.camera_ids().into_iter().next().expect("the still life camera");
-            let mut session = engine::Session::with_directory(project, testkit::sample_catalog());
-            let size = CameraSize::new(4500, 3000).expect("a 3:2 film");
-            session
-                .dispatch(
-                    engine::scene_cmds::CAMERA_SIZE_SET_ID,
-                    &serde_json::to_value(engine::scene_cmds::CameraSizeSet { camera, size }).expect("size params"),
-                )
-                .expect("the camera frame size is set");
-            session
-                .dispatch(
-                    engine::scene_cmds::SCENE_ACTIVE_CAMERA_SET_ID,
-                    &serde_json::to_value(engine::scene_cmds::SceneActiveCameraSet { camera: Some(camera) })
-                        .expect("active camera parameters"),
-                )
-                .expect("the camera is active");
-            let mut settings = Settings::default();
-            settings.appearance.theme = variant;
-            settings.appearance.language = language;
-            settings.appearance.panel_opacity = 100;
-            settings.panels.scene.visible = false;
-            settings.panels.inspector.visible = false;
-            let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, settings, session)
-                .expect("the application builds");
-            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
-            {
-                let document = app.tabs.active_mut();
-                let active = document.layout.active();
-                document
-                    .layout
-                    .leaf_mut(active)
-                    .expect("the active leaf exists")
-                    .set_camera_mode(crate::view_layout::CameraMode::Authored(camera));
-                let (render, _, _, _) = document.render_place.page_parts();
-                render.samples = 4;
-                render.bounces = 4;
-                render.denoise = false;
-                render.global_light = false;
-            }
-            let _ = settle(&mut app, &ctx, &render_state, screen);
-            let write = |app: &mut App, state: &str, directory: &Path, screen: egui::Rect| {
-                let jobs = settle(app, &ctx, &render_state, screen);
-                let ppp = ctx.pixels_per_point();
-                let shot_size =
-                    [(screen.width() * ppp).round().max(1.0) as u32, (screen.height() * ppp).round().max(1.0) as u32];
-                let rgba = paint(&render_state, &jobs, shot_size, ppp).expect("the camera view paints");
-                let name = format!("camera-fast-render-{state}-{theme_name}-{lang_name}.png");
-                let path = directory.join(&name);
-                testkit::write_png(&path, shot_size[0], shot_size[1], &rgba).expect("the picture is written");
-                let picture = Picture { width: shot_size[0], height: shot_size[1], rgba };
-                assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
-                println!("{} is in {}", name, path.display());
-            };
-            assert!(app.tabs.active().render_overlay_rect().is_some(), "the idle strip draws in the camera view");
-            assert!(
-                crate::scene_gizmo::camera_render_frame(app.tabs.active().scene_rect().expect("a scene rect"), size)
-                    .is_some(),
-                "the U213 dashed frame stays"
-            );
-            write(&mut app, "idle", &directory, screen);
-
-            click_text(&mut app, &ctx, &render_state, screen, ui::Message::RenderOverlayFast.text(lang));
-            let deadline = Instant::now() + Duration::from_secs(15);
-            let mut finished = false;
-            while Instant::now() <= deadline {
-                let _ = settle(&mut app, &ctx, &render_state, screen);
-                let document = app.tabs.active();
-                if document.render_overlay.error().is_some() {
-                    break;
-                }
-                if let Some(run) = document.render_overlay.place().overlay_run()
-                    && !document.render_overlay.place().overlay_is_running()
-                    && run.done >= 4
+            let build = |name: &str, screen: egui::Rect, scale: u32| {
+                let ctx = egui::Context::default();
+                ctx.enable_accesskit();
+                ctx.all_styles_mut(|style| style.animation_time = 0.0);
+                let workspace = testkit::scratch_dir("ui-shots")
+                    .join(format!("camera-fast-render-{name}-{theme_name}-{lang_name}.json"));
+                let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("tests")
+                    .join("recipes")
+                    .join("studio")
+                    .join("studio-still-life.z3l");
+                let scene = project::SceneFile::read(&path).expect("the still life reads");
+                let project = scene.into_document();
+                let camera = project.camera_ids().into_iter().next().expect("the still life camera");
+                let mut session = engine::Session::with_directory(project, testkit::sample_catalog());
+                let size = CameraSize::new(4500, 3000).expect("a 3:2 film");
+                session
+                    .dispatch(
+                        engine::scene_cmds::CAMERA_SIZE_SET_ID,
+                        &serde_json::to_value(engine::scene_cmds::CameraSizeSet { camera, size }).expect("size params"),
+                    )
+                    .expect("the camera frame size is set");
+                session
+                    .dispatch(
+                        engine::scene_cmds::SCENE_ACTIVE_CAMERA_SET_ID,
+                        &serde_json::to_value(engine::scene_cmds::SceneActiveCameraSet { camera: Some(camera) })
+                            .expect("active camera parameters"),
+                    )
+                    .expect("the camera is active");
+                let mut settings = Settings::default();
+                settings.appearance.theme = variant;
+                settings.appearance.language = language;
+                settings.appearance.panel_opacity = 100;
+                settings.appearance.ui_scale = scale;
+                settings.panels.scene.visible = false;
+                settings.panels.inspector.visible = false;
+                let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, settings, session)
+                    .expect("the application builds");
                 {
-                    finished = true;
-                    break;
+                    let document = app.tabs.active_mut();
+                    let active = document.layout.active();
+                    document
+                        .layout
+                        .leaf_mut(active)
+                        .expect("the active leaf exists")
+                        .set_camera_mode(crate::view_layout::CameraMode::Authored(camera));
+                    let (render, _, _, _) = document.render_place.page_parts();
+                    render.samples = 4;
+                    render.bounces = 4;
+                    render.denoise = false;
+                    render.global_light = false;
                 }
-                std::thread::sleep(Duration::from_millis(15));
+                (ctx, app, camera, screen)
+            };
+            // The base launch-size shots carry every state (idle, running, done, hidden, outdated,
+            // clear); the minimum window and 200 % scale get the layout/control states.
+            for (layout_name, screen, scale, full) in [
+                ("", egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW), 100_u32, true),
+                ("-640x480", egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 480.0)), 100, false),
+                ("-scale200", egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW), 200, false),
+            ] {
+                let (ctx, mut app, camera, screen) = build(layout_name.trim_start_matches('-'), screen, scale);
+                let _ = settle(&mut app, &ctx, &render_state, screen);
+                let write = |app: &mut App, state: &str, directory: &Path, screen: egui::Rect| {
+                    let jobs = settle(app, &ctx, &render_state, screen);
+                    let ppp = ctx.pixels_per_point();
+                    let shot_size = [
+                        (screen.width() * ppp).round().max(1.0) as u32,
+                        (screen.height() * ppp).round().max(1.0) as u32,
+                    ];
+                    let rgba = paint(&render_state, &jobs, shot_size, ppp).expect("the camera view paints");
+                    let name = format!("camera-fast-render-{state}{layout_name}-{theme_name}-{lang_name}.png");
+                    let path = directory.join(&name);
+                    testkit::write_png(&path, shot_size[0], shot_size[1], &rgba).expect("the picture is written");
+                    let picture = Picture { width: shot_size[0], height: shot_size[1], rgba };
+                    assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+                    println!("{} is in {}", name, path.display());
+                };
+                assert!(app.tabs.active().render_overlay_rect().is_none(), "idle draws no text strip");
+                assert!(
+                    app_control(
+                        &mut app,
+                        &ctx,
+                        &render_state,
+                        screen,
+                        role,
+                        ui::Message::RenderOverlayQuick.text(lang),
+                    )
+                    .is_some(),
+                    "the quick-render camera badge is an accessible button"
+                );
+                assert!(
+                    crate::scene_gizmo::camera_render_frame(
+                        app.tabs.active().scene_rect().expect("a scene rect"),
+                        CameraSize::new(4500, 3000).expect("a 3:2 film"),
+                    )
+                    .is_some(),
+                    "the U213 dashed frame stays"
+                );
+                write(&mut app, "idle", &directory, screen);
+
+                if !full {
+                    // Placeholder running and out-of-date states for the narrow/200 % layout shots.
+                    app.tabs.active_mut().hold_test_render_overlay();
+                    let _ = settle(&mut app, &ctx, &render_state, screen);
+                    assert!(app.tabs.active().render_overlay.place().overlay_is_running());
+                    write(&mut app, "running", &directory, screen);
+                    let rename = serde_json::to_value(engine::NodeRename { node: camera, name: "Camera B".to_owned() })
+                        .expect("rename params");
+                    app.tabs
+                        .active_mut()
+                        .session
+                        .dispatch(engine::node_cmds::NODE_RENAME_ID, &rename)
+                        .expect("the camera renames");
+                    let _ = settle(&mut app, &ctx, &render_state, screen);
+                    assert!(app.tabs.active().render_overlay.is_outdated(), "a document edit marks it out of date");
+                    write(&mut app, "outdated", &directory, screen);
+                    app.tabs.active_mut().clear_render_overlay_with(Some(&render_state));
+                    app.tabs.active_mut().release_target();
+                    drop(app);
+                    continue;
+                }
+
+                click_control(&mut app, &ctx, &render_state, screen, ui::Message::RenderOverlayQuick.text(lang));
+                let deadline = Instant::now() + Duration::from_secs(15);
+                let mut finished = false;
+                while Instant::now() <= deadline {
+                    let _ = settle(&mut app, &ctx, &render_state, screen);
+                    let document = app.tabs.active();
+                    if document.render_overlay.error().is_some() {
+                        break;
+                    }
+                    if let Some(run) = document.render_overlay.place().overlay_run()
+                        && !document.render_overlay.place().overlay_is_running()
+                        && run.done >= 4
+                    {
+                        finished = true;
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(15));
+                }
+                {
+                    let document = app.tabs.active();
+                    assert!(
+                        document.render_overlay.error().is_none(),
+                        "the overlay preview ran: {:?}",
+                        document.render_overlay.error()
+                    );
+                    assert!(
+                        finished,
+                        "the overlay preview accumulated to its chosen 4 samples: run={:?} outdated={} running={}",
+                        document.render_overlay.place().overlay_run(),
+                        document.render_overlay.is_outdated(),
+                        document.render_overlay.place().overlay_is_running()
+                    );
+                    let picture = document.render_overlay.place().picture().expect("the overlay drew a picture");
+                    let aspect = picture.width as f64 / picture.height.max(1) as f64;
+                    assert!(
+                        (aspect - 1.5).abs() <= 0.01,
+                        "the overlay plate keeps the camera's 3:2 film aspect: {}x{} ({aspect})",
+                        picture.width,
+                        picture.height
+                    );
+                    assert_eq!(document.render_overlay.plate_badge(), Some(crate::render_overlay::PlateBadge::Ready));
+                }
+                write(&mut app, "done", &directory, screen);
+
+                click_control(&mut app, &ctx, &render_state, screen, ui::Message::RenderOverlayHide.text(lang));
+                let _ = settle(&mut app, &ctx, &render_state, screen);
+                assert!(!app.tabs.active().render_overlay.is_visible(), "Hide hides the plate");
+                write(&mut app, "hidden", &directory, screen);
+
+                click_control(&mut app, &ctx, &render_state, screen, ui::Message::RenderOverlayShow.text(lang));
+                let _ = settle(&mut app, &ctx, &render_state, screen);
+                assert!(app.tabs.active().render_overlay.is_visible(), "Show returns the plate");
+
+                // A document change from another surface marks the kept plate out of date.
+                let rename = serde_json::to_value(engine::NodeRename { node: camera, name: "Camera B".to_owned() })
+                    .expect("rename params");
+                app.tabs
+                    .active_mut()
+                    .session
+                    .dispatch(engine::node_cmds::NODE_RENAME_ID, &rename)
+                    .expect("the camera renames");
+                let _ = settle(&mut app, &ctx, &render_state, screen);
+                assert!(app.tabs.active().render_overlay.is_outdated(), "a document edit marks the plate out of date");
+                write(&mut app, "outdated", &directory, screen);
+
+                click_control(&mut app, &ctx, &render_state, screen, ui::Message::RenderOverlayClear.text(lang));
+                let _ = settle(&mut app, &ctx, &render_state, screen);
+                assert!(!app.tabs.active().render_overlay.is_active(), "Clear render drops the overlay");
+                write(&mut app, "clear", &directory, screen);
+
+                // Pinned mode keeps a compact lock indicator beside the camera glyph on the badge.
+                app.tabs
+                    .active_mut()
+                    .apply_view_camera_request(ui::ViewCameraRequest::LookFrom { camera, pinned: true });
+                let _ = settle(&mut app, &ctx, &render_state, screen);
+                assert!(!app.tabs.active().quick_render_rects().is_empty(), "the pinned badge draws");
+                write(&mut app, "pinned", &directory, screen);
+                app.tabs
+                    .active_mut()
+                    .apply_view_camera_request(ui::ViewCameraRequest::LookFrom { camera, pinned: false });
+
+                // Running state, drawn from the placeholder used by the raw frame tests.
+                app.tabs.active_mut().hold_test_render_overlay();
+                let _ = settle(&mut app, &ctx, &render_state, screen);
+                assert!(app.tabs.active().render_overlay.place().overlay_is_running());
+                write(&mut app, "running", &directory, screen);
+                app.tabs.active_mut().clear_render_overlay_with(Some(&render_state));
+                app.tabs.active_mut().release_target();
+                drop(app);
             }
-            {
-                let document = app.tabs.active();
-                assert!(
-                    document.render_overlay.error().is_none(),
-                    "the overlay preview ran: {:?}",
-                    document.render_overlay.error()
-                );
-                assert!(
-                    finished,
-                    "the overlay preview accumulated to its chosen 4 samples: run={:?} outdated={} running={}",
-                    document.render_overlay.place().overlay_run(),
-                    document.render_overlay.is_outdated(),
-                    document.render_overlay.place().overlay_is_running()
-                );
-                let picture = document.render_overlay.place().picture().expect("the overlay drew a picture");
-                let aspect = picture.width as f64 / picture.height.max(1) as f64;
-                assert!(
-                    (aspect - 1.5).abs() <= 0.01,
-                    "the overlay plate keeps the camera's 3:2 film aspect: {}x{} ({aspect})",
-                    picture.width,
-                    picture.height
-                );
-                assert_eq!(document.render_overlay.plate_badge(), Some(crate::render_overlay::PlateBadge::Ready));
-            }
-            write(&mut app, "done", &directory, screen);
-
-            click_text(&mut app, &ctx, &render_state, screen, ui::Message::RenderOverlayHide.text(lang));
-            let _ = settle(&mut app, &ctx, &render_state, screen);
-            assert!(!app.tabs.active().render_overlay.is_visible(), "Hide hides the plate");
-            write(&mut app, "hidden", &directory, screen);
-
-            click_text(&mut app, &ctx, &render_state, screen, ui::Message::RenderOverlayShow.text(lang));
-            let _ = settle(&mut app, &ctx, &render_state, screen);
-            assert!(app.tabs.active().render_overlay.is_visible(), "Show returns the plate");
-
-            // A document change from another surface marks the kept plate out of date.
-            let rename = serde_json::to_value(engine::NodeRename { node: camera, name: "Camera B".to_owned() })
-                .expect("rename params");
-            app.tabs
-                .active_mut()
-                .session
-                .dispatch(engine::node_cmds::NODE_RENAME_ID, &rename)
-                .expect("the camera renames");
-            let _ = settle(&mut app, &ctx, &render_state, screen);
-            assert!(app.tabs.active().render_overlay.is_outdated(), "a document edit marks the plate out of date");
-            write(&mut app, "outdated", &directory, screen);
-
-            click_text(&mut app, &ctx, &render_state, screen, ui::Message::RenderOverlayClear.text(lang));
-            let _ = settle(&mut app, &ctx, &render_state, screen);
-            assert!(!app.tabs.active().render_overlay.is_active(), "Clear render drops the overlay");
-            write(&mut app, "clear", &directory, screen);
-
-            // Running state, drawn from the placeholder used by the raw frame tests.
-            app.tabs.active_mut().hold_test_render_overlay();
-            let _ = settle(&mut app, &ctx, &render_state, screen);
-            assert!(app.tabs.active().render_overlay.place().overlay_is_running());
-            write(&mut app, "running", &directory, screen);
-            app.tabs.active_mut().clear_render_overlay_with(Some(&render_state));
-            app.tabs.active_mut().release_target();
-            drop(app);
         }
     }
 }

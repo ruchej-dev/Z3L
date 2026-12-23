@@ -509,6 +509,7 @@ mod tests {
             picker: None,
             product: None,
             overlay: None,
+            quick_render: [None; 8],
         }
     }
 
@@ -532,6 +533,7 @@ mod tests {
             picker: None,
             product: None,
             overlay: None,
+            quick_render: [None; 8],
         }
     }
 
