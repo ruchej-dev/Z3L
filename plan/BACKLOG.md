@@ -179,6 +179,43 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    end numbers with no refusal counted; an unrepresentable bend is still refused naming its
    object; cargo xtask ci is green.
   `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
+- `[ ]` **Y74** Resume a full render from its accumulated samples when only the sample count or post-only settings change
+  Why: Owner request: render a picture to 32 samples, then set 64; if no other parameter
+   changed, starting Render must continue from 32 to 64 instead of retracing from sample 0.
+  Shape: In final's tracer keep a pinned accumulator state for the last full render (GPU bands'
+   GpuPixel buffers, light-mix channels, reservoir ping-pong records, photon grid, per-pixel
+   sum.w counts and global samples_taken) with a fingerprint of every transport input: scene
+   geometry/material/light revisions, camera and framing/crop/window, request width/height,
+   bounces, sample clamp, spectral, volume, photon-map settings (count/resolution/map),
+   reservoir on/off and reservoir_lights, light-mix channel ids/count, retire
+   switch/min_samples. Expose a resume/start-sample entry point: when the fingerprint matches
+   and requested samples > taken, run the sample loop from taken (sample index continues;
+   sample 0 replace semantics untouched; guide, per-pixel counts, reservoir parity sample&1,
+   light-mix sums and photon grid preserved; skip re-emitting the photon pass or reuse the
+   preserved deterministic grid) and publish progress from taken to target; when target <=
+   taken, reuse/refilter the kept accumulation without tracing; post-only settings (exposure,
+   Look, denoise strength/levels, neural) do not invalidate the fingerprint and re-filter from
+   sums. On fingerprint mismatch or allocation/memory fallback, trace fresh from 0 as today.
+   Pin one full-resolution accumulation in the persistent render worker so
+   drafts/previews/overlay runs with another RunKey cannot evict it; bound memory and fall back
+   to a fresh run if the pinned buffer cannot be kept. In the Render place UI, changing Samples
+   up and pressing Render continues the run with the status strip showing progress from the
+   existing count to the new target and metadata reporting the final target (e.g. 64); Cancel
+   still stops at a sample boundary. In-memory only within the running app (no disk cache
+   across app restarts or separate z3l render invocations). Reuse the same mechanism for the
+   quick-render overlay only if it comes without duplicating state; otherwise keep scope to the
+   Render place full render and state that in the note.
+  Done: Regression test renders 32 samples, resumes to 64 with only Sample count changed, and
+   asserts the result (raw sums and filtered picture) is bit-identical to an uninterrupted
+   64-sample render, including early retirement, reservoir, light mix and photon-map modes;
+   changing camera, size/crop, bounces, clamp, scene or other transport settings starts fresh
+   from sample 0; changing only exposure/Look/denoise/neural continues without resetting the
+   accumulator; setting samples <= taken performs no trace; progress starts at the existing
+   count and reaches the target and saved metadata reports it; cancel mid-resume stops at a
+   sample boundary; pinned accumulation survives an intervening draft/overlay at another size;
+   cargo xtask ci --changed green; ADR/docs/domain/plan/map/kb updated as needed; committed in
+   stream/render.
+  `files: crates/final/src/gpu/mod.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/job.rs,crates/final/src/lib.rs,app/src/render_place.rs,app/src/render_overlay.rs,crates/ui/src/render_page.rs,crates/text/src/messages.rs,docs/decisions`
 
 ## Done
 
