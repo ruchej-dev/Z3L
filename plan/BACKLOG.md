@@ -47,6 +47,36 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
+- `[ ]` **J50** System prompt: check chat mode first; in Plan mode do not attempt document edits, prepare and present the plan, then ask the person to switch to Build
+  Why: Owner: if the chat is in Plan mode the assistant cannot create or change the document
+   and must not even try; its very first step must be to check the chat mode. If Plan, it
+   studies the task, prepares everything (schemas/commands/plan/allowed view actions) and only
+   then tells the person that switching to Build is needed to execute, optionally first showing
+   the plan for review.
+  Shape: Update system_message()/tool instructions in crates/mcp/src/openai.rs (and as needed
+   crates/mcp/src/tools.rs, report.rs PLAN_NOTE/descriptions): state explicitly that the first
+   step of a turn is to check the chat mode (command_list returns mode and mode_note), and if
+   mode=plan — do NOT call command_batch/undo/any mutating command and do not try to work
+   around it; instead study the task, gather what is needed (read command schemas,
+   query/inspect/findings, prepare the plan), present a clear plan of what will be done to the
+   person, then say that executing requires switching the chat to Build in the assistant panel
+   (Ctrl+J); no "will do"/"done" claims without a build. In Build mode keep normal behaviour.
+   If command_list was already called and the mode is known, it need not be repeated, but check
+   at the start of a new turn or after a mode change. Keep the existing PLAN_NOTE/engine
+   refusals (defense in depth), do not change engine/Plan-mode behaviour and add no new
+   tool/model calls. Add/update tests on the system prompt/descriptions: phrase about checking
+   the mode first, prohibition of attempts in Plan, preparing the plan and instructing to
+   switch to Build (Ctrl+J), and that Build is allowed; add a command_list test returning
+   mode/mode_note if needed. EN/RU not required in the system prompt (it is EN); do not touch
+   UI messages. Verify with cargo xtask ci --changed (GPU skipped; do not run full ci).
+  Done: The assistant system prompt and tool descriptions require checking the chat mode as the
+   first step of every turn, forbid attempting command_batch/undo/document edits in Plan mode
+   (no workarounds or "done" claims), require studying the task, preparing the plan with
+   allowed read/view actions and presenting it, and instruct the person to switch the chat to
+   Build in the assistant panel (Ctrl+J) to execute; Build behaviour is unchanged, PLAN_NOTE
+   and engine Plan refusals stay, no new tool/model call is added, prompt/command_list mode
+   tests pass, and cargo xtask ci --changed is green without running full ci.
+  `files: crates/mcp/src/openai.rs,crates/mcp/src/tools.rs,crates/mcp/src/report.rs,crates/mcp/src/chat.rs,app/src/frame_tests.rs,plan/notes`
 
 ## Bugs
 
