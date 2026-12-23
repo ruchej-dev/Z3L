@@ -936,6 +936,9 @@ appears in a toolbar does not become a geometry icon.
 | error | circle with exclamation | a failure that already happened |
 | info | circle with i | |
 | help | circle with question mark | |
+| quick render | photo camera body with lens and flash/shutter dot | starts a fast preview from the camera view; one click, never a passive mode badge |
+| render again | clockwise circular refresh arrow | repeats the preview without the undo/redo history meaning |
+| cancel render | danger X | stops an in-flight preview and drops the partial plate |
 
 A rare action does not earn a glyph. Save-as, replace, go-to and similar stay text-only until a
 second surface needs them; then they get one glyph, not a decorated variant.
@@ -955,11 +958,11 @@ units and solid shapes, §7.3). They are not shrunken toolbar drawings.
 
 ### 19.6. Files
 
-`assets/icons/actions/<name>.svg`, kebab-case: `confirm`, `dismiss`, `cancel`, `undo`, `redo`,
-`delete`, `add`, `remove`, `duplicate`, `rename`, `copy`, `paste`, `file-new`, `file-open`,
-`file-save`, `file-export`, `file-import`, `print`, `settings`, `search`, `command`, `assistant`,
-`visible`, `hidden`, `lock`, `unlock`, `expand`, `collapse`, `panel-left`, `panel-right`, `warning`,
-`error`, `info`, `help`, `pin`.
+`assets/icons/actions/<name>.svg`, kebab-case: `confirm`, `dismiss`, `cancel`, `cancel-render`,
+`quick-render`, `render-again`, `undo`, `redo`, `delete`, `add`, `remove`, `duplicate`, `rename`,
+`copy`, `paste`, `file-new`, `file-open`, `file-save`, `file-export`, `file-import`, `print`,
+`settings`, `search`, `command`, `assistant`, `visible`, `hidden`, `lock`, `unlock`, `expand`,
+`collapse`, `panel-left`, `panel-right`, `warning`, `error`, `info`, `help`, `pin`.
 
 A theme owns its icons: `contour/close` closes a ring, `actions/dismiss` dismisses a surface. They are
 different actions with different glyphs; never rename a geometry action to free a name.

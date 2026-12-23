@@ -1326,10 +1326,22 @@ messages! {
         "Проведите прямоугольник, чтобы задать область рендера; колесо приближает, правая кнопка двигает картинку"
     ],
     RenderDraftBadge = ["Draft preview", "Черновик"],
-    RenderOverlayFast = ["Fast render", "Быстрый рендер"],
-    RenderOverlayFastHint = [
+    RenderOverlayQuick = ["Quick render", "Быстрый рендер"],
+    RenderOverlayQuickHint = [
         "Draw a quick preview of this camera frame inside the view; the scene and the document are not changed",
         "Быстро построить превью этого кадра камеры прямо в виде; сцена и документ не изменяются"
+    ],
+    RenderOverlayQuickPinnedHint = [
+        "Draw a quick preview of this pinned camera frame inside the view; the scene and the document are not changed",
+        "Быстро построить превью этого закреплённого кадра камеры прямо в виде; сцена и документ не изменяются"
+    ],
+    RenderOverlayQuickBusyHint = [
+        "A preview is already open for this camera; use the strip to cancel, hide, render again or clear it",
+        "Превью этого кадра уже открыто; отмените, скройте, перерисуйте или очистите его на полосе"
+    ],
+    RenderOverlayCancelHint = [
+        "Stop the in-flight preview and drop its partial plate",
+        "Остановить идущий расчёт превью и убрать частичное изображение"
     ],
     RenderOverlayAgain = ["Render again", "Перерисовать"],
     RenderOverlayAgainHint = [

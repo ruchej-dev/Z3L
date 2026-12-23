@@ -4122,6 +4122,13 @@ impl App {
             picker: self.tabs.active().material_picker_rect(),
             product: self.product_card.rect(),
             overlay: self.tabs.active().render_overlay_rect(),
+            quick_render: {
+                let mut quick = [None; 8];
+                for (slot, rect) in quick.iter_mut().zip(self.tabs.active().quick_render_rects()) {
+                    *slot = Some(*rect);
+                }
+                quick
+            },
         };
         if let Some(rect) = rects.left {
             self.assistant_ui.remember_rect("ui.panel.scene", rect);

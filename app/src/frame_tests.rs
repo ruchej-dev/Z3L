@@ -210,6 +210,8 @@ struct Harness {
     last_scene: Option<egui::Rect>,
     /// Text the last frame asked the window to put on the clipboard (J42).
     copied: Vec<String>,
+    /// The accessible role and label of the last frame's keyboard focus, if one was named (Y73).
+    focus: Option<(egui::accesskit::Role, String)>,
 }
 
 impl Harness {
@@ -253,6 +255,7 @@ impl Harness {
             faces: Vec::new(),
             last_scene: None,
             copied: Vec::new(),
+            focus: None,
         }
     }
 
@@ -279,6 +282,7 @@ impl Harness {
         self.drawn_rects = crate::test_support::drawn_text_rects(&output.shapes);
         self.cursor = output.platform_output.cursor_icon;
         self.faces = accessible_faces(&output);
+        self.focus = accessible_focus(&output);
         self.copied.extend(output.platform_output.commands.iter().filter_map(|command| match command {
             egui::OutputCommand::CopyText(text) => Some(text.clone()),
             _ => None,
@@ -579,9 +583,37 @@ impl Harness {
         self.faces.iter().find_map(|(_, name, rect)| (name == label).then_some(rect.center()))
     }
 
+    /// The rectangle the last frame published for the control with `role` and `label`.
+    fn control_rect(&self, role: egui::accesskit::Role, label: &str) -> Option<egui::Rect> {
+        self.faces.iter().find_map(|(drawn, name, rect)| (*drawn == role && name == label).then_some(*rect))
+    }
+
     /// The middle of the control the last frame published with `role` and `label`.
     fn control(&self, role: egui::accesskit::Role, label: &str) -> Option<egui::Pos2> {
-        self.faces.iter().find_map(|(drawn, name, rect)| (*drawn == role && name == label).then_some(rect.center()))
+        self.control_rect(role, label).map(|rect| rect.center())
+    }
+
+    /// Presses Tab until the focus names `label`, bounded so a missing control fails cleanly (Y73).
+    fn tab_to(&mut self, label: &str) {
+        let role = egui::accesskit::Role::Button;
+        for _ in 0..400 {
+            if self.focus.as_ref().is_some_and(|(drawn, name)| *drawn == role && name == label) {
+                return;
+            }
+            self.press(egui::Key::Tab, egui::Modifiers::NONE);
+        }
+        panic!("Tab never reached the `{label}` button; last focus was {:?}", self.focus);
+    }
+
+    /// The first quick-render camera badge rectangle the last frame drew, if any (Y73).
+    fn quick_render_rect(&self) -> egui::Rect {
+        *self
+            .app
+            .tabs
+            .active()
+            .quick_render_rects()
+            .first()
+            .expect("the authored camera view draws a quick-render badge")
     }
 }
 
@@ -604,6 +636,13 @@ fn accessible_faces(output: &egui::FullOutput) -> Vec<(egui::accesskit::Role, St
             Some((node.role(), label.to_owned(), rect))
         })
         .collect()
+}
+
+/// The role and label of the control the last frame gave keyboard focus, if any (Y73).
+fn accessible_focus(output: &egui::FullOutput) -> Option<(egui::accesskit::Role, String)> {
+    let update = output.platform_output.accesskit_update.as_ref()?;
+    let node = update.nodes.iter().find_map(|(id, node)| (*id == update.focus).then_some(node))?;
+    Some((node.role(), node.label()?.to_owned()))
 }
 
 /// The name a mode cell publishes: the gesture's sentence and the key that arms it (U153).
@@ -18458,81 +18497,113 @@ fn the_saved_chats_list_and_settings_controls_draw_and_rename_delete_confirm_inl
 
 #[test]
 fn the_fast_render_overlay_lives_inside_the_camera_frame_and_writes_nothing() {
-    // Y69: the strip appears only in an authored camera view, inside the U213 dashed frame, and
-    // pressing Fast render in a headless run refuses cleanly with a sentence and no document edit.
+    // Y73: the top-centre camera badge is a clickable Quick render button with an accessible name
+    // and a compact pinned lock; idle has no text strip. A headless click refuses cleanly with a
+    // sentence and no document edit, and the refusal keeps the badge available for retry.
     let (mut harness, camera) = still_life_camera_harness("frame-overlay-idle");
     let scene = harness.scene();
     let camera_size = harness.app.tabs.active().session.project().camera(camera).expect("camera").size();
     let frame = crate::scene_gizmo::camera_render_frame(scene, camera_size).expect("the U213 frame");
-    let strip = harness.app.tabs.active().render_overlay_rect().expect("the strip drew in the camera view");
-    assert!(scene.contains(strip.center()), "the strip stays inside its camera view: {strip:?} in {scene:?}");
-    assert!(
-        frame.contains(strip.min) || scene.contains(strip.min),
-        "the strip anchors inside the dashed frame or its view: {strip:?} vs {frame:?}"
-    );
-    let fast = Message::RenderOverlayFast.text(Lang::En);
-    assert!(harness.drew(fast), "the idle authored camera view offers Fast render: {:?}", harness.drawn);
-    assert!(
-        crate::scene_gizmo::camera_render_frame(scene, camera_size).is_some(),
-        "the U213 dashed frame stays beside the strip"
-    );
+    assert!(harness.app.tabs.active().render_overlay_rect().is_none(), "idle draws no text strip");
+    let badge = harness.quick_render_rect();
+    assert!(badge.width() >= 24.0 && badge.height() >= 24.0, "the badge is a real target: {badge:?}");
+    assert!(scene.contains(badge.center()), "the badge stays inside its camera view: {badge:?}");
+    assert!(frame.contains(badge.center()), "and inside the authored camera frame: {badge:?} vs {frame:?}");
+    let quick = Message::RenderOverlayQuick.text(Lang::En);
+    let chrome = harness.settle();
+    assert!(chrome.covers(badge.center()), "the badge is chrome and never picks the scene underneath");
+    let quick_at = harness.control(egui::accesskit::Role::Button, quick).expect("the badge is an accessible button");
+    let badge_rect = harness.control_rect(egui::accesskit::Role::Button, quick).expect("badge rect");
+    assert!(badge_rect.width() >= 24.0 && badge_rect.height() >= 24.0, "a 28 pt target: {badge_rect:?}");
+    let selected_before = harness.selected();
+    assert!(!harness.drew(Message::RenderOverlayQuick.text(Lang::En)), "idle offers no duplicate text Fast render");
+    assert!(!harness.drew(Message::RenderCancel.text(Lang::En)), "idle draws no strip controls");
 
     let revision = harness.revision();
-    let fast_rect = harness.text_rect(fast);
-    harness.click(fast_rect.center(), egui::PointerButton::Primary);
+    harness.click(quick_at, egui::PointerButton::Primary);
     {
         let document = harness.app.tabs.active();
         assert_eq!(harness.revision(), revision, "starting a preview writes no document revision");
         assert!(!document.session.can_undo(), "and no undo entry");
+        assert_eq!(harness.selected(), selected_before, "and the badge picks no scene node");
         assert!(
             document.render_overlay.error().is_some(),
             "a headless run without a device refuses the preview with a sentence"
         );
-        assert!(document.render_overlay_rect().is_some(), "the strip stays reachable after the refusal");
-        assert!(harness.drew(fast), "Fast render remains offered for a retry");
+        assert!(document.render_overlay_rect().is_some(), "the refusal status stays reachable");
+        assert!(harness.drew("The preview stopped:"), "the failure sentence is drawn");
     }
+    let after = harness.control(egui::accesskit::Role::Button, quick).expect("Quick render stays offered for retry");
+    assert!(after.x == quick_at.x && (after.y - quick_at.y).abs() < 2.0, "the badge stays put after a refusal");
 
-    // A free view is not an authored camera view: no strip and no overlay plate.
+    // Pinned keeps a compact lock indicator beside the camera glyph and the same quick action.
+    harness.app.tabs.active_mut().apply_view_camera_request(ui::ViewCameraRequest::LookFrom { camera, pinned: true });
+    harness.settle();
+    let pinned = harness.quick_render_rect();
+    assert!(pinned.width() > badge.width(), "the pinned badge widens for its lock indicator: {pinned:?}");
+    assert!(harness.control(egui::accesskit::Role::Button, quick).is_some(), "the pinned badge stays named");
+
+    // A free view is not an authored camera view: no strip, no badge.
     harness.app.tabs.active_mut().apply_view_camera_request(ui::ViewCameraRequest::Free);
     harness.settle();
     assert!(harness.app.tabs.active().render_overlay_rect().is_none(), "a free view draws no overlay strip");
-    assert!(!harness.drew(fast), "and offers no Fast render");
+    assert!(harness.app.tabs.active().quick_render_rects().is_empty(), "and no quick-render badge");
+    assert!(!harness.drew(quick), "and offers no Quick render text");
 }
 
 #[test]
 fn the_fast_render_overlay_hides_shows_cancels_and_clears_without_touching_the_scene() {
-    // Y69: Hide keeps the result/run and leaves Show in the strip; Cancel/Escape clear the run and
-    // state with no revision, undo entry or workspace write.
+    // Y73: the running/kept strip is icon-only with accessible names and 28 pt hit rects; Hide keeps
+    // the result/run and leaves Show, Cancel/Escape clear the run and state, and no document write.
     let (mut harness, _camera) = still_life_camera_harness("frame-overlay-controls");
     harness.app.tabs.active_mut().hold_test_render_overlay();
     harness.settle();
+    let role = egui::accesskit::Role::Button;
     {
         let document = harness.app.tabs.active();
         assert!(document.render_overlay.is_active(), "the placeholder overlay is active");
         assert!(document.render_overlay.place().overlay_is_running(), "and running");
-        assert!(harness.drew(Message::RenderCancel.text(Lang::En)), "Cancel is the running primary action");
-        assert!(harness.drew(Message::RenderOverlayHide.text(Lang::En)), "Hide is offered while running");
+        assert!(!harness.drew(Message::RenderCancel.text(Lang::En)), "Cancel is an icon, never a text button");
+        assert!(!harness.drew(Message::RenderOverlayHide.text(Lang::En)), "Hide is an icon, never text");
+        let cancel = harness.control_rect(role, Message::RenderCancel.text(Lang::En)).expect("accessible Cancel");
+        let hide = harness.control_rect(role, Message::RenderOverlayHide.text(Lang::En)).expect("accessible Hide");
+        for rect in [cancel, hide] {
+            assert!(rect.width() >= 24.0 && rect.height() >= 24.0, "strip controls keep a 24 pt target: {rect:?}");
+            assert!(cancel.width() >= 28.0 - 0.5 && cancel.height() >= 28.0 - 0.5, "28 pt cells: {cancel:?}");
+        }
+        let quick = harness.control_rect(role, Message::RenderOverlayQuick.text(Lang::En)).expect("badge");
+        assert!(quick.width() >= 24.0, "the top badge stays visible while its strip owns the controls");
     }
     let revision = harness.revision();
+    // A press on the disabled badge while the strip owns the preview changes nothing.
+    let badge = harness.control(role, Message::RenderOverlayQuick.text(Lang::En)).expect("badge");
+    harness.click(badge, egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.app.tabs.active().render_overlay.is_active(), "a press on the busy badge keeps the overlay");
+    assert!(harness.app.tabs.active().render_overlay.place().overlay_is_running(), "and its run");
 
-    let hide = harness.text_rect(Message::RenderOverlayHide.text(Lang::En));
-    harness.click(hide.center(), egui::PointerButton::Primary);
+    let hide = harness.control(role, Message::RenderOverlayHide.text(Lang::En)).expect("Hide");
+    harness.click(hide, egui::PointerButton::Primary);
     harness.settle();
     {
         let document = harness.app.tabs.active();
         assert!(!document.render_overlay.is_visible(), "Hide hides the plate and badge");
         assert!(document.render_overlay.is_active(), "without dropping the kept result");
         assert!(document.render_overlay.place().overlay_is_running(), "and without cancelling the run");
-        assert!(harness.drew(Message::RenderOverlayShow.text(Lang::En)), "Show is reachable while hidden");
+        assert!(
+            harness.control(role, Message::RenderOverlayShow.text(Lang::En)).is_some(),
+            "Show is the eye action while hidden"
+        );
+        assert!(!harness.drew(Message::RenderOverlayShow.text(Lang::En)), "Show is an icon");
     }
 
-    let show = harness.text_rect(Message::RenderOverlayShow.text(Lang::En));
-    harness.click(show.center(), egui::PointerButton::Primary);
+    let show = harness.control(role, Message::RenderOverlayShow.text(Lang::En)).expect("Show");
+    harness.click(show, egui::PointerButton::Primary);
     harness.settle();
     assert!(harness.app.tabs.active().render_overlay.is_visible(), "Show returns the plate");
 
-    let cancel = harness.text_rect(Message::RenderCancel.text(Lang::En));
-    harness.click(cancel.center(), egui::PointerButton::Primary);
+    let cancel = harness.control(role, Message::RenderCancel.text(Lang::En)).expect("Cancel");
+    harness.click(cancel, egui::PointerButton::Primary);
     harness.settle();
     {
         let document = harness.app.tabs.active();
@@ -18540,7 +18611,11 @@ fn the_fast_render_overlay_hides_shows_cancels_and_clears_without_touching_the_s
         assert!(!document.render_overlay.place().overlay_is_running(), "and its run");
         assert_eq!(harness.revision(), revision, "no document revision moved");
         assert!(!document.session.can_undo(), "no undo entry was written");
-        assert!(harness.drew(Message::RenderOverlayFast.text(Lang::En)), "the strip returns to Fast render");
+        assert!(document.render_overlay_rect().is_none(), "the strip returns to idle (no text strip)");
+        assert!(
+            harness.control(role, Message::RenderOverlayQuick.text(Lang::En)).is_some(),
+            "the top badge is the idle Quick render entry again"
+        );
     }
 
     // Escape owns the overlay only when nothing else does: it clears a running overlay likewise.
@@ -18554,8 +18629,8 @@ fn the_fast_render_overlay_hides_shows_cancels_and_clears_without_touching_the_s
 
 #[test]
 fn the_fast_render_overlay_clears_on_view_and_scene_actions_and_marks_out_of_date() {
-    // Y69: a viewport/leaf/camera/tool action clears and cancels; a document change from another
-    // surface marks the kept plate Out of date instead of silently presenting it as current.
+    // Y69/Y73: a viewport/leaf/camera/tool action clears and cancels; a document change from another
+    // surface marks the kept plate Out of date with an icon-only Render again control.
     let (mut harness, camera) = still_life_camera_harness("frame-overlay-autoclear");
     harness.app.tabs.active_mut().hold_test_render_overlay();
     harness.settle();
@@ -18590,7 +18665,11 @@ fn the_fast_render_overlay_clears_on_view_and_scene_actions_and_marks_out_of_dat
         assert!(document.render_overlay.is_active(), "a document edit marks the kept overlay out of date");
         assert!(document.render_overlay.is_outdated(), "Out of date is the state");
         assert!(harness.drew(Message::RenderOutOfDate.text(Lang::En)), "the strip prints Out of date");
-        assert!(harness.drew(Message::RenderOverlayAgain.text(Lang::En)), "and offers Render again");
+        assert!(
+            harness.control(egui::accesskit::Role::Button, Message::RenderOverlayAgain.text(Lang::En)).is_some(),
+            "and offers an icon-only Render again"
+        );
+        assert!(!harness.drew(Message::RenderOverlayAgain.text(Lang::En)), "Render again is an icon, never text");
     }
 
     // A camera/view action clears it and cancels the run.
@@ -18640,24 +18719,91 @@ fn the_fast_render_overlay_clears_on_view_and_scene_actions_and_marks_out_of_dat
 
 #[test]
 fn the_fast_render_overlay_strip_fits_both_languages_inside_the_frame() {
-    // Y69: the EN and RU strips stay inside the camera view/frame, and switching the language
-    // changes no camera, revision or overlay state.
+    // Y73: the badge and the icon-only strip stay inside the camera view/frame in EN and RU, and
+    // switching the language changes no camera, revision or overlay state. The hit rects are real
+    // chrome and do not leak a press into the scene or clear the overlay.
     let (mut harness, camera) = still_life_camera_harness("frame-overlay-languages");
     let camera_size = harness.app.tabs.active().session.project().camera(camera).expect("camera").size();
     let revision = harness.revision();
     let camera_before = harness.camera();
+    let role = egui::accesskit::Role::Button;
     for (language, lang) in [(ui::settings::Language::English, Lang::En), (ui::settings::Language::Russian, Lang::Ru)] {
         harness.app.settings.appearance.language = language;
         harness.settle();
-        let label = Message::RenderOverlayFast.text(lang);
-        assert!(harness.drew(label), "the strip draws {label:?}: {:?}", harness.drawn);
-        let text = harness.text_rect(label);
         let scene = harness.scene();
         let frame = crate::scene_gizmo::camera_render_frame(scene, camera_size).expect("the U213 frame");
-        assert!(scene.contains(text.center()), "the {lang:?} label stays inside the view");
-        assert!(frame.contains(text.center()), "and inside the authored camera frame");
+        let quick =
+            harness.control_rect(role, Message::RenderOverlayQuick.text(lang)).expect("accessible Quick render");
+        assert!(scene.contains(quick.center()) && frame.contains(quick.center()), "the {lang:?} badge stays in frame");
+        assert!(!harness.drew(Message::RenderOverlayQuick.text(lang)), "the badge is an icon, tooltip only");
+
+        harness.app.tabs.active_mut().hold_test_render_overlay();
+        harness.settle();
+        for label in [Message::RenderCancel.text(lang), Message::RenderOverlayHide.text(lang)] {
+            let rect = harness.control_rect(role, label).unwrap_or_else(|| panic!("{lang:?}: accessible {label}"));
+            assert!(rect.width() >= 24.0 && rect.height() >= 24.0, "{label} target too small: {rect:?}");
+            assert!(scene.contains(rect.center()), "{lang:?} {label} stays inside the view");
+            assert!(!harness.drew(label), "{lang:?} {label} is an icon, not text");
+        }
         assert_eq!(harness.revision(), revision, "a language switch writes no document revision");
         assert_eq!(harness.camera().eye(), camera_before.eye(), "and moves no camera");
         assert!(harness.app.tabs.active().render_overlay_rect().is_some(), "the strip stays recorded for chrome");
+        harness.app.tabs.active_mut().clear_render_overlay();
+        harness.settle();
     }
+
+    // Keyboard: the badge can take focus and start the same Quick render action with Enter.
+    harness.app.settings.appearance.language = ui::settings::Language::English;
+    harness.settle();
+    let quick = harness.control(role, Message::RenderOverlayQuick.text(Lang::En)).expect("Quick render");
+    harness.click(quick, egui::PointerButton::Primary);
+    harness.app.tabs.active_mut().clear_render_overlay();
+    harness.settle();
+    assert_eq!(harness.revision(), revision, "UI clicks and language switches never edit the document");
+}
+
+#[test]
+fn the_fast_render_badge_and_strip_work_from_the_keyboard() {
+    // Y73: the top badge and the icon-only strip are in the Tab order, Enter/Space activate the
+    // focused control, and Escape keeps Y69's cancel/clear rule.
+    let (mut harness, _camera) = still_life_camera_harness("frame-overlay-keyboard");
+    let role = egui::accesskit::Role::Button;
+    let quick = Message::RenderOverlayQuick.text(Lang::En);
+    harness.tab_to(quick);
+    let revision = harness.revision();
+    harness.press(egui::Key::Enter, egui::Modifiers::NONE);
+    assert!(
+        harness.app.tabs.active().render_overlay.error().is_some(),
+        "Enter on the focused Quick render badge starts the same action as a click"
+    );
+    assert_eq!(harness.revision(), revision, "and writes no document revision");
+    harness.app.tabs.active_mut().clear_render_overlay();
+    harness.settle();
+
+    harness.app.tabs.active_mut().hold_test_render_overlay();
+    harness.settle();
+    let cancel = Message::RenderCancel.text(Lang::En);
+    harness.tab_to(cancel);
+    harness.press(egui::Key::Enter, egui::Modifiers::NONE);
+    harness.settle();
+    assert!(!harness.app.tabs.active().render_overlay.is_active(), "Enter on Cancel stops the overlay");
+    assert!(!harness.app.tabs.active().render_overlay.place().overlay_is_running());
+
+    harness.app.tabs.active_mut().hold_test_render_overlay();
+    harness.settle();
+    let hide = Message::RenderOverlayHide.text(Lang::En);
+    harness.tab_to(hide);
+    harness.press(egui::Key::Space, egui::Modifiers::NONE);
+    harness.settle();
+    assert!(!harness.app.tabs.active().render_overlay.is_visible(), "Space on Hide hides the plate");
+    let show = Message::RenderOverlayShow.text(Lang::En);
+    assert!(harness.control(role, show).is_some(), "the focused cell becomes Show while hidden");
+    harness.tab_to(show);
+    harness.press(egui::Key::Space, egui::Modifiers::NONE);
+    harness.settle();
+    assert!(harness.app.tabs.active().render_overlay.is_visible(), "Space on Show returns the plate");
+
+    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(!harness.app.tabs.active().render_overlay.is_active(), "Escape clears the kept overlay");
+    assert_eq!(harness.revision(), revision, "keyboard paths write no document revision");
 }

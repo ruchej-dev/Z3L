@@ -64,3 +64,28 @@ UI specification and its eight questions before code.
 - `crates/text/src/messages.rs`, `docs/performance.md` §1.18, `.pi/skills/ui-design/references/
   surfaces-render.md` and `surfaces.md`, `plan/map.md`, raw frame tests, `render_place` CPU/GPU
   tests and ignored both-theme EN/RU `ui_shots` (`camera-fast-render-*`).
+
+
+## Y73 addendum (2026-12-23)
+
+The owner refined the interface after Y69 without changing the overlay's contract:
+
+1. **The top-centre badge is the idle control.** The passive U184 camera chip becomes a 28 pt
+   clickable camera button (`actions/quick-render.svg`: body, lens and shutter/flash; compact
+   `actions/lock.svg` beside it when pinned) with EN `Quick render` / RU `Быстрый рендер`, the
+   Y69 hint and an accessible button name; while a matching overlay target exists it is disabled
+   with the busy reason so it never duplicates Cancel/Render again/Clear. Idle draws no strip and
+   no duplicate `Fast render` text; a refusal shows a text-only failure status strip and the
+   badge stays available for retry. The badge and strip rectangles join `Chrome`, so a press on
+   either never picks or clears the scene through it.
+2. **The active strip is icon-only.** Running/kept/out-of-date states use 28 pt cells: Cancel
+   (`actions/cancel-render.svg`, danger X), Hide/Show (`actions/hidden.svg` / `actions/visible.svg`),
+   Render again (`actions/render-again.svg`) and Clear render (`actions/delete.svg`), each with a
+   tooltip, accessible name, Tab order and Enter/Space activation; Escape keeps Y69's precedence.
+   Only progress, Draft preview/Ready/Out of date and the failure sentence remain text.
+3. **Everything else stays Y69.** Plate alignment to the U213 frame, camera film aspect, whole-frame
+   area, read-only Render place settings, adaptive preview pipeline/caps/cancel budget, Hide/Show
+   keeping result/run, Clear/Cancel dropping, Out of date on document/render-setting edits,
+   auto-clear on view/camera/tool/leaf/pointer actions, one overlay per tab, and no document,
+   undo, workspace or Render place write. New icons follow `assets/icons/STYLE_GUIDE.md` §19 and
+   `assets/README.md` (theme table row, role inks, 24 grid, fallback tests).

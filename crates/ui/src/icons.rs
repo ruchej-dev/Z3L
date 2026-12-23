@@ -474,6 +474,9 @@ icons!(Actions, "actions", View, actions {
     CONFIRM => "confirm",
     DISMISS => "dismiss",
     CANCEL => "cancel",
+    CANCEL_RENDER => "cancel-render": Danger,
+    QUICK_RENDER => "quick-render": Scene,
+    RENDER_AGAIN => "render-again",
     UNDO => "undo": Modify,
     REDO => "redo": Modify,
     DELETE => "delete": Danger,
@@ -592,11 +595,36 @@ pub fn icon_button_sized(
     enabled: bool,
     selected: bool,
 ) -> Response {
+    icon_button_sized_named(ui, icon, cell, point_size, IconLabels { name: label, hint: label }, enabled, selected)
+}
+
+/// The accessible name and longer tooltip an icon-only control publishes (Y73).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IconLabels<'a> {
+    /// The short name a screen reader reads.
+    pub name: &'a str,
+    /// The explanation the pointer shows, or the disabled reason.
+    pub hint: &'a str,
+}
+
+/// A square icon button whose accessible name and tooltip are separate strings (Y73).
+///
+/// The name is what a screen reader reads; the hint is the longer explanation the pointer shows,
+/// so an icon-only strip keeps its short verb while still explaining the action.
+pub fn icon_button_sized_named(
+    ui: &mut Ui,
+    icon: Icon,
+    cell: f32,
+    point_size: f32,
+    labels: IconLabels<'_>,
+    enabled: bool,
+    selected: bool,
+) -> Response {
     if !icon.is_drawn() {
-        let response = ui.add_enabled(enabled, Button::new(label).min_size(Vec2::splat(cell)).selected(selected));
-        return hinted(response, label, enabled);
+        let response = ui.add_enabled(enabled, Button::new(labels.name).min_size(Vec2::splat(cell)).selected(selected));
+        return hinted(response, labels.hint, enabled);
     }
-    hinted(icon_widget_sized(ui, icon, cell, point_size, label, enabled, selected), label, enabled)
+    hinted(icon_widget_sized(ui, icon, cell, point_size, labels.name, enabled, selected), labels.hint, enabled)
 }
 
 /// Paints the product wordmark at `height` points in `color`.
@@ -1056,6 +1084,37 @@ pub(crate) fn paint_icon(ui: &Ui, icon: Icon, rect: egui::Rect, point_size: f32,
     paint_icon_toned(ui, icon, rect, point_size, color, IconTone::Rest);
 }
 
+/// The interaction state a custom icon surface asks the shared icon painter to use (Y73).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IconState {
+    /// Whether the control can run.
+    pub enabled: bool,
+    /// Whether the pointer is over it.
+    pub hovered: bool,
+    /// Whether the primary button is held on it.
+    pub pressed: bool,
+}
+
+/// Paints `icon` with the tone a custom surface's interaction state asks for (Y73).
+///
+/// A custom cell that draws its own frame still uses the shared icon cache and role ramp, so a
+/// hovered, pressed or disabled chip cannot drift from the icon buttons beside it.
+pub fn draw_icon_state(ui: &Ui, icon: Icon, rect: egui::Rect, point_size: f32, color: Color32, state: IconState) {
+    if !icon.is_drawn() {
+        return;
+    }
+    let tone = if !state.enabled {
+        IconTone::Disabled
+    } else if state.pressed {
+        IconTone::Press
+    } else if state.hovered {
+        IconTone::Hover
+    } else {
+        IconTone::Rest
+    };
+    paint_icon_toned(ui, icon, rect, point_size, color, tone);
+}
+
 /// Paints `icon` inside `rect` at `point_size` in the ink `tone` asks for.
 ///
 /// A raster of at least [`settings::ICON_COLOR_MIN_PX`] pixels in [`settings::IconColor::Auto`] — or
@@ -1367,7 +1426,7 @@ mod tests {
                 assert!(seen.insert(icon.uri()), "duplicate icon uri {}", icon.uri());
             }
         }
-        assert_eq!(seen.len(), 164);
+        assert_eq!(seen.len(), 167);
     }
 
     #[test]
@@ -2107,6 +2166,28 @@ mod tests {
             walk(&clipped.shape, &mut out);
         }
         out
+    }
+
+    #[test]
+    fn the_overlay_icons_fall_back_to_their_label_when_empty() {
+        // Y73: the camera badge and the icon-only strip name every control even if one of the three
+        // new drawings is still an empty placeholder.
+        for (name, label, hint) in [
+            ("quick-render", "Quick render", "Draw a quick preview of this camera frame"),
+            ("render-again", "Render again", "Draw the current scene and settings again"),
+            ("cancel-render", "Cancel", "Stop the in-flight preview"),
+        ] {
+            let empty = Icon::new(Theme::Actions, Family::View, name, "bytes://icons/actions/empty.svg", &[]);
+            assert!(!empty.is_drawn());
+            let ctx = egui::Context::default();
+            crate::theme::install(&ctx);
+            let output = ctx.run_ui(Default::default(), |ui| {
+                icon_button_sized_named(ui, empty, 28.0, 16.0, IconLabels { name: label, hint }, true, false);
+            });
+            let texts = drawn_text(&output.shapes);
+            output.drop_without_applying_deltas();
+            assert!(texts.iter().any(|text| text == label), "{name} falls back to its label: {texts:?}");
+        }
     }
 
     #[test]
