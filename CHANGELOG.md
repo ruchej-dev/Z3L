@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- Normal Z3L startup, its editor and catalogue windows and ordinary product commands and preview no longer wait on the test GPU lock; the inter-process GPU lock now covers only test device creators and explicit headless/test GPU runs, while `cargo xtask ci` keeps its separate ci lock (I11, ADR 0397).
+
 - The assistant chat now keeps its input zone pinned at the bottom with a vertical resize handle (60–320 pt, height remembered), separates Person/Agent/Tool/Note/Reasoning blocks with distinct fills, captions and gaps, and scrolls the auxiliary footer so long checklists or attachments never push the field out (U247).
 
 - In a nomenclature record's card you can now add, edit and remove supplier quotes and on-hand stock directly, choose the workshop's preferred source, see each row's date and fresh or expired age, and read amounts in the dealer's own currency format; CSV price import still works and replaces that source's list (O51).
