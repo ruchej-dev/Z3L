@@ -121,6 +121,58 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    200+ panels with broadphase/cache/caps; ADR/docs/kb/map updated; cargo xtask ci --changed
    green.
   `files: crates/geom/src/contact.rs,crates/contact-parry/src/lib.rs,crates/model/src/project/contact_shape.rs,crates/engine/src/inspect.rs,crates/engine/src/batch.rs,crates/mcp/src/report.rs,app/src/document.rs,app/src/chat.rs`
+- `[ ]` **J51** Assistant image-to-furniture skills v2: full upgrade deliverable with Sketch-to-Blueprint pipeline and new SKILL.md files
+  Why: Owner brief /home/alx/brief.md (2026-12-23): DeepSeek Flash built a wardrobe from a
+   drawing incorrectly — it treated graph-paper grid as geometry, invented a 100 mm filler
+   panel instead of flagging the mismatch, lost drawers and mezzanine bottoms, cycled
+   calculations, and reported success because CAD Inspector was clean. The current
+   .pi/skills/image-brief/SKILL.md only extracts a structured brief; it lacks
+   drawing-vs-background, semantic recognition, geometry planning, completeness validation,
+   component recipes, execution order and assumption/loop control. Owner requests a complete
+   upgrade deliverable with ready-to-use Skills, architecture, programmatic technical spec,
+   tests, acceptance and rollback.
+  Shape: Read /home/alx/brief.md, .pi/skills/image-brief/SKILL.md, crates/mcp/src/skills.rs,
+   crates/mcp/src/openai.rs, xtask/src/skills.rs and the relevant
+   engine/model/guide/inspect/recipes docs. Analyse which existing image-brief rules were
+   ignored, missing, ambiguous, contradictory or too soft; separate image-recognition failures
+   from planning, CAD execution and validation failures; identify what must move from LLM
+   instruction into programmatic checks. Design compact, algorithmic, non-looping skills for
+   DeepSeek Flash: Technical Drawing Vision (geometry vs dimension lines/annotations/background
+   grid/free space), Furniture Semantic Recognition (drawers, mezzanines, shelves, partitions,
+   rails, plinths, fronts), Furniture Geometry Planning (single dimensions/coordinates table,
+   Furniture Blueprint intermediate schema), CAD Geometry Validation (pre-build completeness +
+   post-build actual objects + visual comparison, never treat clean CAD Inspector as
+   correctness), Drawer and Furniture Components, CAD Execution Workflow (staged gates, loop
+   limits, no early success claim), Uncertainty and Assumption Control
+   (CONFIRMED/INFERRED/UNKNOWN, no invented fillers/parts). Decide whether to keep, replace or
+   split image-brief, what to preserve/move/delete to avoid duplication/conflicts, which skills
+   are always embedded vs routed, and how to stay within the xtask skills 200-line budget and
+   the mcp embedded-system-prompt size cap. Define the mandatory pipeline Image Understanding
+   -> Furniture Blueprint -> Geometry Planning -> Pre-build Validation -> CAD Construction ->
+   Post-build Validation -> Visual Comparison with inputs, outputs, owning skill,
+   transition/stop/error conditions, and which checks must be programmatic. Use only real Z3L
+   commands/APIs/classes/recipes/prototypes and plan/build modes; put missing programmatic
+   support into a developer technical spec. Include regression test fixtures (grid background,
+   empty side space, drawers, mezzanine with own bottom, mismatched dimension chains, multiple
+   views, hidden members, ambiguous labels) with measurable quality/time criteria and no
+   dependence on rebuilding one wardrobe. Produce all of it as one Markdown deliverable
+   docs/research/Z3L_DeepSeek_Flash_Skills_Upgrade_v1.md with the 13 required sections:
+   analysis of current skill, analysis of agent errors, new skills architecture, directory
+   tree, full content of every new SKILL.md with YAML frontmatter, full updated old skill text
+   if kept/rewritten, installation steps, migration from old system, activation order,
+   programmatic technical spec, regression tests, acceptance criteria, rollback instructions.
+   Do not invent commands/fields; do not change production code or installed skills in this
+   task; commit the deliverable, its task note and close marker in stream/agent. Report ready
+   for review.
+  Done: docs/research/Z3L_DeepSeek_Flash_Skills_Upgrade_v1.md holds all 13 required sections,
+   complete extractable SKILL.md texts (frontmatter included, within budget) for each
+   new/updated skill, explicit image-brief keep/split/retire decision and migration/activation
+   order, staged gated workflow with loop limits and assumption categories, concrete Furniture
+   Blueprint schema and single coordinate table, real-path programmatic TZ (no invented
+   commands/API), regression fixture/test plan with measurable quality and time criteria,
+   acceptance and rollback; cargo xtask skills and cargo xtask ci --changed green; committed in
+   stream/agent.
+  `files: docs/research,.pi/skills/image-brief/SKILL.md,crates/mcp/src/skills.rs,crates/mcp/src/openai.rs`
 
 ## Bugs
 
