@@ -48,6 +48,31 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
+- `[ ]` **X171** Typed 0 sets a distance to 0, and clearing a field or the lock glyph releases its lock to the pointer
+  Why: Owner report 2026-12-23: while building furniture panels, typing 0 into an
+   exact-distance field snaps back to the current pointer distance; zero is currently
+   overloaded as 'release the pinned face or typed lock' in Distances::place and FieldSet::show
+   (ADR 0092, 0126, 0169, 0242), so a flush gap of 0, coordinate 0, and a zero contour
+   length/collapse cannot be entered.
+  Shape: Zero becomes an ordinary value everywhere: typing 0 commits and pins/locks 0 like any
+   other number (gap 0 places the face flush on the wall, coordinate 0, zero collapse). Release
+   is a separate, uniform act: clearing a field to empty and committing (Enter or blur)
+   releases that field/end/parameter back to the pointer/hand; clicking the lock glyph releases
+   a pinned or locked face (it is shown for pinned rows too and no longer re-locks); Escape
+   keeps its existing release-all-then-leave order. Audit both atoms and their callers
+   (Distances for fill, row, carried move, card/inspector; FieldSet for sketch and contour
+   plates; fill row count). Count keeps range 1..=9999 and clearing it returns the count to the
+   hand; no typed-zero sentinel remains. Update affected ADR/domain docs with a new ADR
+   superseding the zero-release clause.
+  Done: Regression tests: a typed 0 in a fill gap places the part flush (0 mm) and one click
+   creates it; row end, carried move delta, sketch X/Y/length and along-contour collapse accept
+   and lock 0; clearing a field with Enter or blur releases the pin/lock/lock-param back to the
+   live pointer (rigid piece releases both faces, row releases only that end, FieldSet releases
+   only that parameter); clicking the lock glyph releases; Escape still releases before
+   leaving; count cleared returns to hand. Existing zero-release tests updated, ADR recorded,
+   cargo xtask ci --changed green.
+  `files: crates/ui/src/distance.rs,crates/ui/src/point_fields.rs,crates/ui/src/scrub.rs,crates/ui/src/tool_card.rs,app/src/document.rs`
+
 ## Bugs
 
 ## Next
