@@ -498,7 +498,9 @@ pub fn headless_definitions() -> Vec<Tool> {
              it creates. The same answer carries `domain`: the guide a caller reads before it composes \
              anything, with the two worlds of the program, the order of a build from scratch, the \
              shapes a product frame takes, the stances of a panel, the semantic classes with the words \
-             a person types for them, the units and the sides. Call this first: the ids and the domain \
+             a person types for them, the units and the sides. The same answer carries `mode` and, in \
+             plan mode, `mode_note`: check it as the first step of a turn, because plan and build are \
+             the person's switch in the assistant panel (Ctrl+J). Call this first: the ids and the domain \
              come from here. Name one command with `command` to read the JSON Schema of its \
              parameters instead — the schema `command_run` parses, one id at a time, so the list stays \
              inside a caller's context. An id this build does not dispatch is refused with the ids that \
@@ -527,7 +529,10 @@ pub fn headless_definitions() -> Vec<Tool> {
              batch works in that product, and naming it opens the product first: a furniture part is \
              born only inside the open product, and opening is a view operation rather than a step. \
              With `dry_run` every step runs and nothing is written. A session in plan mode answers \
-             every batch this way whatever the request says; `command_list` names the mode. Plan and \
+             every batch this way whatever the request says; `command_list` names the mode. In plan \
+             mode never call this tool to attempt a change and never try to work around the refusal: \
+             study the task with reads, prepare the plan and tell the person to switch the chat to \
+             Build in the assistant panel (Ctrl+J). Plan and \
              build are a person's switch, held by the session: no tool changes it, and a plan answer \
              carries the sentence that names the panel and the key in its `mode_note`. With `save` \
              the scene is written to the file it was opened from once the batch lands, which is how \
@@ -542,9 +547,10 @@ pub fn headless_definitions() -> Vec<Tool> {
              corrected instead of pushed further: the document returns to exactly what it held before 
              that entry, and the answer reports the revision it now holds and whether another entry is 
              left to take back. One message of a chat turn is one entry (ADR 0187), so this takes back 
-             a whole message rather than one call of it. A session in plan mode refuses: plan and 
-             build are the switch a person turns in the assistant panel, and undoing is a write. A 
-             session with nothing to undo refuses with that sentence.",
+             a whole message rather than one call of it. In plan mode never call this tool or try 
+             to work around the refusal: plan and build are the switch a person turns in the 
+             assistant panel (Ctrl+J), and undoing is a write; prepare the plan and tell the person 
+             to switch to Build instead. A session with nothing to undo refuses with that sentence.",
             object_schema::<UndoRequest>(),
         ),
         Tool::new(
@@ -620,7 +626,10 @@ pub fn headless_definitions() -> Vec<Tool> {
              traces one record to a PNG image block. Every write validates before touching a file, \
              keeps the old file byte for byte as a backup and returns the same JSON body the CLI \
              prints; `dry_run` validates and writes nothing. The assistant never edits \
-             `library.json`, `libraries.json` or `textures/` directly. To assign a material to a \
+             `library.json`, `libraries.json` or `textures/` directly. In plan mode use only the read actions \
+             (`list`, `libraries`, `textures`, `read`, `preview`), never a mutating action or \
+             workaround; prepare the plan and tell the person to switch the chat to Build (Ctrl+J). \
+             To assign a material to a \
              node dispatch `node.material.set` with `command_run`, and after `create` or `edit` \
              reveal the written record with `ui_action` `show_material` using its returned `id` or \
              exact `name` (and optional `materials_tab`) so the person sees the row selected and \
@@ -1595,6 +1604,40 @@ mod tests {
             assert!(sentence.contains("one JSON object"), "and the shape to send: {sentence}");
             assert!(sentence.contains("`command_list`"), "and where the command's own schema is read: {sentence}");
             assert!(refusal.failed());
+        }
+    }
+
+    #[test]
+    fn tool_descriptions_require_checking_the_mode_and_forbid_edits_in_plan() {
+        // J50: the headless tool descriptions carry the same rule as the chat system prompt.
+        let tools = headless_definitions();
+        let description = |name: &str| {
+            tools
+                .iter()
+                .find(|tool| tool.name.as_ref() == name)
+                .and_then(|tool| tool.description.as_deref())
+                .unwrap_or_default()
+                .to_owned()
+        };
+        let list = description(TOOL_LIST);
+        for phrase in ["`mode` and, in plan mode, `mode_note`", "first step of a turn", "assistant panel (Ctrl+J)"] {
+            assert!(list.contains(phrase), "command_list description names {phrase:?}: {list}");
+        }
+        let batch = description(TOOL_BATCH);
+        for phrase in [
+            "In plan mode never call this tool to attempt a change",
+            "never try to work around the refusal",
+            "switch the chat to Build in the assistant panel (Ctrl+J)",
+        ] {
+            assert!(batch.contains(phrase), "command_batch description names {phrase:?}: {batch}");
+        }
+        let undo = description(TOOL_UNDO);
+        for phrase in ["In plan mode never call this tool", "switch to Build instead"] {
+            assert!(undo.contains(phrase), "undo description names {phrase:?}: {undo}");
+        }
+        let materials = description(TOOL_MATERIALS);
+        for phrase in ["In plan mode use only the read actions", "switch the chat to Build (Ctrl+J)"] {
+            assert!(materials.contains(phrase), "materials description names {phrase:?}: {materials}");
         }
     }
 
