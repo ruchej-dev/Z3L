@@ -702,8 +702,20 @@ fn constructive_mesh_with(
 /// cutouts and its bevels — tessellated by the kernel the caller owns. The kernel is cleared before
 /// this returns, so no solid outlives the answer. `None` is the world-box reading.
 pub fn panel_shape(panel: &Panel, kernel: &mut dyn SolidKernel) -> Option<geom::Shape> {
+    panel_shape_with(panel, kernel, param::NO_CUTTERS)
+}
+
+/// A panel's own body surface with the catalogue's cutter radii for its milling records (U249).
+///
+/// The same build as [`panel_shape`], and the caller hands a resolver that answers each cutter's
+/// radius so a milling pass cuts the band it would cut on the machine.
+pub fn panel_shape_with(
+    panel: &Panel,
+    kernel: &mut dyn SolidKernel,
+    cutters: &dyn Fn(ItemId) -> Option<Length>,
+) -> Option<geom::Shape> {
     let geometry = panel.geometry_with_fallbacks().ok()?;
-    let built = param::build_panel(kernel, panel, &geometry, param::NO_CUTTERS);
+    let built = param::build_panel(kernel, panel, &geometry, cutters);
     let mut data = built.ok().and_then(|body| tessellate_panel(&*kernel, body, &TessOptions::default()).ok());
     kernel.clear();
     if let Some(bend) = panel.bend() {

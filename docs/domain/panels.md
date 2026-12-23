@@ -761,3 +761,13 @@ joints are implemented; the exact cutout union and its `Region` ring tracing are
 contour panels, ring banding and the viewport edit mode are implemented on top of the ring from
 ADR 0040. One outline source now resolves the core region for every panel (ADR 0044), so machining is
 one region-based rule set; cutout banding is staged next.
+
+### 7.2. Panel shape for interference
+
+For the interference pass a panel's own body is built from its outline and machining through the
+shape provider: cutouts, grooves, a milling with the catalogue's cutter radius and contact-cutline
+cutouts are subtracted from the body, while a plain rectangular panel stays its exact box without a
+kernel call. Derived drilling holes and declared grooves/millings also permit a hardware body inside
+that declared volume; a hardware body crossing solid material outside them is a
+`hardware_inside_panel` finding. A shape the provider cannot build falls back to the panel's box and
+is marked `approximate` (ADR 0410).

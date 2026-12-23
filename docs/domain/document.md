@@ -472,3 +472,22 @@ At minimum:
    document.
 2. How to synchronise the scene with a real database when the mock file is replaced by one.
 3. Whether the scene should store a snapshot of the material name for the card when the catalogue is unavailable.
+
+### 7.1. Interference findings and non-blocking command warnings
+
+The geometric interference pass measures the scene's panels, geometry bodies, resolved hardware
+instances and fastener model copies through the existing contact/shape port (no second collision
+engine, ADR 0410). A touch at or below the document's micrometre is contact and silent; a tool-marked
+body passes through; a hardware body inside a panel is permitted only where a declared cutout, groove,
+milling, derived bore or contact-cutline cutout removes that volume. A pair's finding carries the
+document ids, object descriptors (`id`, `name`, `class`, `kind`) and a world location (`min_mm`,
+`max_mm`, `center_mm`, `depth_mm`, `normal`, capped `points_mm` and `approximate` when a coarse box
+fallback answered). `hardware_inside_panel` and `hardware_overlap` join `body_overlap`.
+
+Manual edits (`node.placement.set`/`set_many`, `panel.resize`, `panel.create`, `catalogue.insert` and
+instance moves) do not refuse an overlap: they land once and report the overlap as a non-blocking
+Warning in the command outcome, batch report and MCP answer, with `effect: landed`, `failed: false`
+and one undo entry. Structural validation, class gates and impossible geometry still refuse. The
+visible **Check scene** action runs the same scene-wide pass, opens the Findings list and highlights
+the first finding's nodes; it writes nothing. Exact shared volume, installation kinematics and
+assembly-sequence checks are out of scope.

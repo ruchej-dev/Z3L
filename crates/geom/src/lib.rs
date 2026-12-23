@@ -25,8 +25,8 @@ pub mod triangulate;
 
 pub use boolean::{MAX_PARTITION_FACES, intersect_regions, partition_regions, subtract_regions, union_regions};
 pub use contact::{
-    Contact, Impact, MAX_CONVEX_POINTS, MAX_MESH_TRIANGLES, MAX_MESH_VERTICES, Penetration, Pose, Shape, ShapeError,
-    Shared, Solid, overlap,
+    Contact, ContactDetail, Impact, MAX_CONTACT_POINTS, MAX_CONVEX_POINTS, MAX_MESH_TRIANGLES, MAX_MESH_VERTICES,
+    Penetration, Pose, Shape, ShapeError, Shared, Solid, detail, overlap,
 };
 pub use contour::{Contour, ContourError, DEFAULT_TANGENT_TOLERANCE};
 pub use glam::{DMat3, DMat4, DQuat, DVec2, DVec3, DVec4, EulerRot};

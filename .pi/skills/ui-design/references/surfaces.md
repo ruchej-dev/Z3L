@@ -15,7 +15,7 @@ This is the current ownership map, not the capability register. For action place
 
 **Owner:** `app/src/main.rs` (`native_options`, `HeaderState` ), `app/src/header.rs` , `app/src/tabs.rs`
 
-**Decisions:** ADR 0081 (one document per tab), 0064 (the header returns one action); U234 shows the short running build marker beside the wordmark with the full
+**Decisions:** ADR 0081 (one document per tab), 0064 (the header returns one action); U249 adds the visible `Check scene` button beside the File/Render menus opening Findings; U234 shows the short running build marker beside the wordmark with the full
 `build_info::line()` on hover, and the window title carries product and short build
 
 ## Ribbon band and its tools
@@ -75,7 +75,7 @@ choice, fits inside the corner at 640 pt and opens from the keyboard, switching 
 (`status_info`, `begin_action` , `apply_status` ), `crates/ui/src/panel_points.rs` (`PointsDraft::step_hint`), `crates/ui/src/draw.rs`
 (`DrawDraft::step_hint`)
 
-**Decisions:** U64, `Document::busy` , `SLOW_REBUILD` ; it reports and draws no mode control — the transform band left it for the header (U115) and then for the bottom bar
+**Decisions:** U249 adds a compact findings/warning chip from the chat's revision-cached inspect (no control in the bar); U64, `Document::busy` , `SLOW_REBUILD` ; it reports and draws no mode control — the transform band left it for the header (U115) and then for the bottom bar
 (U153, ADR 0281); every active draw/point tool prints the next click, points left and Esc cancel, and a new pointer/key action clears the stale
 error/notices before its own result lands (U224)
 

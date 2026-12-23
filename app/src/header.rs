@@ -75,6 +75,8 @@ pub enum HeaderAction {
     ActivateTab(TabId),
     /// Show the render place, or go back to the document when it is already open.
     Render,
+    /// Run the scene check and open the Findings list (U249).
+    CheckScene,
     /// Close this tab; the shell decides whether unsaved changes need a question.
     CloseTab(TabId),
 }
@@ -181,6 +183,22 @@ pub fn show(ui: &mut Ui, state: &HeaderState, menus: impl FnOnce(&mut Ui)) -> Op
                     theme::divider_of_height(ui, theme::HEADER_CONTROL_HEIGHT);
 
                     menus(ui);
+                    let check_label = Message::FindingsCheckScene.text(lang);
+                    let check_hint = keyed_hint(Message::FindingsCheckScene, ui::inventory::CHECK_SCENE, lang);
+                    let check = ui
+                        .add(egui::Button::new(egui::RichText::new(check_label).small()).frame(false))
+                        .on_hover_text(&check_hint);
+                    record_control(
+                        ui,
+                        ui::targets::ids::CONTROL_CHECK_SCENE,
+                        check_label,
+                        true,
+                        Some(check_hint.clone()),
+                        &check,
+                    );
+                    if check.clicked() {
+                        action = Some(HeaderAction::CheckScene);
+                    }
                     theme::divider_of_height(ui, theme::HEADER_CONTROL_HEIGHT);
 
                     let hint = keyed_hint(Message::HeaderSave, ui::inventory::FILE_SAVE, lang);

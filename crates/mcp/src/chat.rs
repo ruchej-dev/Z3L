@@ -1111,6 +1111,9 @@ fn describe(report: &BatchReport, lang: Lang) -> String {
         sentence.push_str(" · ");
         sentence.push_str(&Message::AssistantRefusedPart.with(lang, [error.to_string()]));
     }
+    if !report.warnings().is_empty() {
+        sentence.push_str(&format!(" · {}", Message::StatusWarnings.with(lang, [report.warnings().len()])));
+    }
     sentence
 }
 

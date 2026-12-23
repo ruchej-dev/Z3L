@@ -93,6 +93,8 @@ struct StatusInfo {
     rebuilding: bool,
     /// The sentence naming the assistant's latest interface action while its highlight is live (J37).
     assistant_action: Option<String>,
+    /// A compact summary of the current findings for the status bar warning chip (U249).
+    warnings: Option<StatusWarning>,
 }
 
 /// What an armed tool waits for, and why the last click was refused when it was.
@@ -483,6 +485,11 @@ impl App {
     pub(crate) fn status_bar(&mut self, ui: &mut egui::Ui) {
         let notice = self.settings_notice.clone();
         let lang = ui::language(ui.ctx());
+        {
+            let document = self.tabs.active_mut();
+            let crate::document::Document { chat, session, .. } = document;
+            chat.refresh_findings(session);
+        }
         let mut info =
             self.tabs.active().status_info(notice.as_ref(), self.shell.cluster.navigation, self.shell.rebuilding, lang);
         info.assistant_action = self.assistant_ui.sentence(std::time::Instant::now()).map(str::to_owned);
@@ -572,6 +579,10 @@ fn status_center_zone_ui(ui: &mut egui::Ui, info: &StatusInfo, lang: Lang) {
     } else if !info.summary.is_empty() {
         theme::divider(ui);
         status_center_ui(ui, &info.summary, lang);
+    }
+    if let Some(warning) = &info.warnings {
+        theme::divider(ui);
+        warning_chip(ui, warning);
     }
 }
 
@@ -861,6 +872,10 @@ impl Document {
             projection: self.projection(),
             rebuilding,
             assistant_action: None,
+            warnings: self.chat.warning_summary(lang).map(|(count, first)| StatusWarning {
+                text: Message::StatusFindings.with(lang, [count.to_string(), first]),
+                hint: Some(Message::FindingsCheckHint.text(lang).to_owned()),
+            }),
         }
     }
 }
@@ -906,6 +921,7 @@ mod tests {
             projection: Projection::Perspective { fov_y: 0.9 },
             rebuilding: false,
             assistant_action: None,
+            warnings: None,
         }
     }
 

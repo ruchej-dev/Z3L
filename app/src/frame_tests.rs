@@ -11140,6 +11140,8 @@ fn findings_fixture(panel: Id) -> Vec<engine::Finding> {
             message: Message::FindingConnectionLost,
             args: vec!["7".to_owned(), "8".to_owned()],
             suggested_commands: Vec::new(),
+            objects: Vec::new(),
+            location: None,
         });
     }
     for n in 0..15 {
@@ -11150,6 +11152,8 @@ fn findings_fixture(panel: Id) -> Vec<engine::Finding> {
             message: Message::FindingShelfWide,
             args: vec!["Shelf".to_owned(), "1".to_owned(), "600".to_owned()],
             suggested_commands: Vec::new(),
+            objects: Vec::new(),
+            location: None,
         });
     }
     for n in 0..5 {
@@ -11160,6 +11164,8 @@ fn findings_fixture(panel: Id) -> Vec<engine::Finding> {
             message: Message::FindingEdgeMissing,
             args: vec!["Panel".to_owned(), "1".to_owned()],
             suggested_commands: Vec::new(),
+            objects: Vec::new(),
+            location: None,
         });
     }
     for n in 0..3 {
@@ -11170,6 +11176,8 @@ fn findings_fixture(panel: Id) -> Vec<engine::Finding> {
             message: Message::FindingCoplanarFaces,
             args: vec!["A".to_owned(), "B".to_owned(), "0".to_owned(), "1".to_owned()],
             suggested_commands: Vec::new(),
+            objects: Vec::new(),
+            location: None,
         });
     }
     findings
@@ -11183,6 +11191,92 @@ fn drawn_containing(harness: &Harness, fragment: &str) -> egui::Pos2 {
         .find(|(_, text)| text.contains(fragment))
         .map(|(rect, _)| rect.center())
         .unwrap_or_else(|| panic!("the frame drew no text containing `{fragment}`: {:?}", harness.drawn))
+}
+
+#[test]
+fn scene_check_opens_findings_highlights_the_overlap_and_status_bar_shows_warnings() {
+    // U249: a manual edit lands with a structured warning, the status bar shows it, the visible
+    // Check scene action opens/highlights the Findings result, and the action is in the target
+    // registry and the capability inventory.
+    let (mut harness, panel) = chat_fixture("frame-scene-check");
+    let product = harness.app.tabs.active().session.active_product().expect("product open");
+    let copy = harness
+        .app
+        .tabs
+        .active_mut()
+        .session
+        .dispatch(
+            "panel.create",
+            &serde_json::json!({
+                "parent": product.get(),
+                "name": "Copy",
+                "nominal_size": {"length": 700_000, "width": 500_000},
+                "material": "1-1",
+                "placement": {"translation": [0.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0]},
+            }),
+        )
+        .expect("the overlapping panel lands")
+        .created_id()
+        .expect("id");
+    harness.settle();
+    assert!(harness.drew("finding(s)"), "the status bar shows the warning summary: {:?}", harness.drawn);
+    assert!(harness.app.tabs.active().session.project().panel(copy).is_some(), "the edit landed");
+    assert!(ui::inventory::row(ui::inventory::CHECK_SCENE).is_none(), "Check scene is a shell action, not a command");
+    assert!(
+        ui::inventory::ACTIONS.iter().any(|action| action.id == ui::inventory::CHECK_SCENE),
+        "the check action is in the capability inventory"
+    );
+
+    assert!(!harness.app.assistant_open, "the assistant panel starts closed");
+    harness.click(drawn_point(&harness, Message::FindingsCheckScene.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.app.assistant_open, "Check scene opens the assistant surface carrying Findings");
+    assert!(harness.app.chat().findings_open(), "Check scene opens the Findings list");
+    assert!(!harness.app.chat().findings().is_empty(), "the overlap is listed");
+    assert!(
+        harness.app.chat().findings().iter().any(|finding| finding.code == engine::Code::BodyOverlap),
+        "the overlapping pair is the finding"
+    );
+    assert!(harness.drew("Side (#"), "the row names the objects: {:?}", harness.drawn);
+    assert_eq!(harness.selected().len(), 1, "the first finding's node is selected/highlighted");
+    assert!(harness.highlighted().iter().any(|id| *id == panel || *id == copy));
+    // Narrow to the overlap code: its row names both objects and the world location, and clicking
+    // it selects and highlights both nodes.
+    harness.click(drawn_containing(&harness, "body_overlap ("), egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.drew("at ("), "the overlap row carries the world location: {:?}", harness.drawn);
+    harness.click(drawn_containing(&harness, "Shelf and Side"), egui::PointerButton::Primary);
+    harness.settle();
+    let selected = harness.selected();
+    assert_eq!(selected.len(), 2, "clicking the finding selects both overlapping nodes");
+    assert!(selected.contains(&panel), "the blamed nodes are selected: {selected:?}");
+    assert!(harness.app.shell.panels.scene.visible, "the scene tree is revealed");
+
+    let inspect = |harness: &mut Harness| {
+        let answer = harness.app.answer_channel(&mcp::Call::Inspect(mcp::InspectRequest {
+            filter: Some("ui.header.check_scene".to_owned()),
+            ..Default::default()
+        }));
+        assert!(!answer.failed(), "ui_inspect answers: {:?}", answer.body());
+        serde_json::from_value::<mcp::Window>(answer.body().clone()).expect("a window")
+    };
+    let targets = inspect(&mut harness);
+    assert!(
+        targets.targets.iter().any(|target| target.id == ui::targets::ids::CONTROL_CHECK_SCENE),
+        "the check action is registered in the target registry"
+    );
+    let findings_targets = harness.app.answer_channel(&mcp::Call::Inspect(mcp::InspectRequest {
+        filter: Some("ui.findings".to_owned()),
+        ..Default::default()
+    }));
+    let window: mcp::Window =
+        serde_json::from_value(findings_targets.body().clone()).expect("a findings window report");
+    assert!(
+        window.targets.iter().any(|target| target.id == ui::targets::ids::SURFACE_FINDINGS),
+        "the Findings surface is registered"
+    );
+    let raw = findings_targets.body().to_string();
+    assert!(raw.contains("ui.findings.row."), "a finding row is a selectable target: {raw}");
 }
 
 #[test]
@@ -11304,6 +11398,8 @@ fn chat_findings_empty_state_and_suggested_fix_confirm_in_plan_and_build() {
             command: "node.rename".to_owned(),
             params: serde_json::json!({"node": panel.get(), "name": "Fixed"}),
         }],
+        objects: Vec::new(),
+        location: None,
     };
     harness.app.chat_mut().set_findings_for_test(vec![fix], before.get());
     harness.settle();

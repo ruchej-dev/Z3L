@@ -350,6 +350,8 @@ pub(crate) enum ChatAction {
     SuggestedFix(Vec<SuggestedCommand>),
     /// Open a saved chat session by id (J47).
     OpenSession(String),
+    /// Run the scene check and open/highlight the Findings list (U249).
+    CheckScene,
 }
 
 /// The assistant's panel state: what a person typed, what was said and the turn in flight.
@@ -1965,6 +1967,35 @@ impl Chat {
         self.findings_view.pending_fix = None;
     }
 
+    /// Re-reads the rules immediately and opens the Findings panel, the explicit scene check (U249).
+    pub(crate) fn check_findings(&mut self, session: &Session) {
+        let revision = session.project().revision().get();
+        self.findings = session.inspect();
+        self.findings_revision = Some(revision);
+        self.findings_view.open = true;
+        self.findings_view.pending_fix = None;
+        self.findings_view.severity = SeverityFilter::All;
+        self.findings_view.rule = None;
+        if let Some(first) = self.findings.first() {
+            let key = aggregate_key(first);
+            self.findings_view.selected = Some(key);
+        }
+    }
+
+    /// The nodes of the finding the explicit check highlights first, if there is one.
+    pub(crate) fn primary_finding_nodes(&self) -> Vec<model::Id> {
+        self.findings.first().map(|finding| finding.nodes.clone()).unwrap_or_default()
+    }
+
+    /// A compact warning summary for the status bar, from the findings last read.
+    pub(crate) fn warning_summary(&self, lang: Lang) -> Option<(usize, String)> {
+        let visible: Vec<&Finding> =
+            self.findings.iter().filter(|finding| finding.severity != Severity::Info).collect();
+        let first = visible.first()?;
+        let _ = lang;
+        Some((visible.len(), first.code.id().to_owned()))
+    }
+
     /// Starts a turn on `text`, or says why it cannot.
     ///
     /// A message with no model behind it leaves a note in the conversation rather than an empty
@@ -3049,6 +3080,42 @@ fn findings_nodes_label(nodes: &[model::Id], lang: Lang) -> String {
     Message::AssistantFindingsNodes.with(lang, [list])
 }
 
+/// The objects a finding row names, with their ids, falling back to the bare node list.
+fn finding_objects_label(finding: &Finding, lang: Lang) -> String {
+    if finding.objects.is_empty() {
+        return findings_nodes_label(&finding.nodes, lang);
+    }
+    let list = finding
+        .objects
+        .iter()
+        .map(|object| format!("{} (#{})", object.name, object.id.get()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Message::AssistantFindingsNodes.with(lang, [list])
+}
+
+/// Where a geometric finding overlaps, in world coordinates and millimetres, when it carries one.
+fn finding_location_label(finding: &Finding, lang: Lang) -> Option<String> {
+    let location = finding.location.as_ref()?;
+    let [x, y, z] = location.center_mm;
+    let mut text = Message::FindingsLocation
+        .with(lang, [format!("{x:.0}"), format!("{y:.0}"), format!("{z:.0}"), format!("{:.1}", location.depth_mm)]);
+    if location.approximate {
+        text.push_str(Message::FindingApproximateSuffix.text(lang));
+    }
+    Some(text)
+}
+
+/// The full one-line row text: rule code, sentence, objects and world location when present.
+fn finding_row_text(finding: &Finding, lang: Lang) -> String {
+    let mut text = format!("{} · {} · {}", finding.code.id(), finding.text(lang), finding_objects_label(finding, lang));
+    if let Some(location) = finding_location_label(finding, lang) {
+        text.push_str(" · ");
+        text.push_str(&location);
+    }
+    text
+}
+
 /// The severity's colour and local word.
 fn severity_ink(ui: &Ui, lang: Lang, severity: Severity) -> (egui::Color32, String) {
     let (ink, word) = match severity {
@@ -3085,6 +3152,18 @@ fn show_findings_panel(
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.small_button(Message::Close.text(lang)).clicked() {
                         view.open = false;
+                    }
+                    let check = ui.small_button(Message::FindingsCheckScene.text(lang));
+                    ui::targets::register_control(
+                        ui.ctx(),
+                        ui::targets::ids::CONTROL_FINDINGS_CHECK,
+                        Message::FindingsCheckScene.text(lang),
+                        true,
+                        Some(Message::FindingsCheckHint.text(lang).to_owned()),
+                        &check,
+                    );
+                    if check.clicked() {
+                        *action = ChatAction::CheckScene;
                     }
                 });
             });
@@ -3165,7 +3244,7 @@ fn show_findings_panel(
                         let first = row.indices.first().and_then(|at| findings.get(*at));
                         let repeated = row.indices.len() > 1;
                         let row_fill = if selected { theme::accent_fill(ui) } else { theme::surface(ui) };
-                        egui::Frame::new()
+                        let row_response = egui::Frame::new()
                             .fill(row_fill)
                             .corner_radius(egui::CornerRadius::same(theme::RADIUS))
                             .inner_margin(egui::Margin::symmetric(5, 3))
@@ -3205,13 +3284,7 @@ fn show_findings_panel(
                                         }
                                     });
                                 } else if let Some(finding) = first {
-                                    let reason = finding.text(lang);
-                                    let text = format!(
-                                        "{} · {} · {}",
-                                        finding.code.id(),
-                                        reason,
-                                        findings_nodes_label(&finding.nodes, lang)
-                                    );
+                                    let text = finding_row_text(finding, lang);
                                     let clicked = ui
                                         .add(egui::Label::new(RichText::new(text)).wrap().sense(egui::Sense::click()))
                                         .clicked();
@@ -3259,12 +3332,7 @@ fn show_findings_panel(
                                                 .inner_margin(egui::Margin::symmetric(5, 2))
                                                 .show(ui, |ui| {
                                                     ui.set_min_width(ui.available_width());
-                                                    let text = format!(
-                                                        "{} · {} · {}",
-                                                        finding.code.id(),
-                                                        finding.text(lang),
-                                                        findings_nodes_label(&finding.nodes, lang)
-                                                    );
+                                                    let text = finding_row_text(finding, lang);
                                                     let clicked = ui
                                                         .add(
                                                             egui::Label::new(RichText::new(text))
@@ -3316,6 +3384,20 @@ fn show_findings_panel(
                                     }
                                 }
                             });
+                        let rect = row_response.response.rect;
+                        let nodes_value = row.nodes.iter().map(|id| id.get().to_string()).collect::<Vec<_>>().join(",");
+                        let label =
+                            first.map_or_else(|| row.code.id().to_owned(), |finding| finding_row_text(finding, lang));
+                        ui::targets::register(
+                            ui.ctx(),
+                            ui::targets::Target::new(
+                                format!("ui.findings.row.{}", row.key.replace('|', "-")),
+                                label,
+                                ui::TargetKind::Row,
+                            )
+                            .value(format!("nodes:{nodes_value}"))
+                            .rect(rect.is_positive().then_some(rect)),
+                        );
                     }
                     // A suggested-fix confirmation opens under its row and stays reachable even
                     // in the shorter list the pinned input leaves (U243, U247).
@@ -3326,6 +3408,16 @@ fn show_findings_panel(
             view.last_scroll_rect = Some(shown.inner_rect);
         });
     view.last_panel_rect = Some(panel.response.rect);
+    ui::targets::register(
+        ui.ctx(),
+        ui::targets::Target::new(
+            ui::targets::ids::SURFACE_FINDINGS,
+            Message::AssistantFindingsTitle.with(lang, [total]),
+            ui::TargetKind::Surface,
+        )
+        .value(format!("{total}"))
+        .rect(panel.response.rect.is_positive().then_some(panel.response.rect)),
+    );
 }
 
 /// Flips one aggregate row's expansion.
@@ -3633,6 +3725,8 @@ mod tests {
             },
             args: args.iter().map(|arg| (*arg).to_owned()).collect(),
             suggested_commands: Vec::new(),
+            objects: Vec::new(),
+            location: None,
         }
     }
 

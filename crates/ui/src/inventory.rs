@@ -215,6 +215,8 @@ pub const TRANSFORM_OBJECT_ROTATE: &str = "view.transform.object-rotate";
 pub const ORIENTATION: &str = "view.transform.orientation";
 /// The id of *Find in tree*: view state only, so no engine command answers for it (U187).
 pub const FIND_IN_TREE: &str = "view.tree.find";
+/// The id of *Check scene*: runs the scene rules and opens the Findings list (U249).
+pub const CHECK_SCENE: &str = "scene.check";
 
 /// Every interface action the shell runs from a key, with no command behind it.
 pub const ACTIONS: &[Action] = &[
@@ -240,6 +242,8 @@ pub const ACTIONS: &[Action] = &[
     // The axes switch is the same kind of fact: view state with no command, no undo entry and no
     // document (U152, ADR 0280).
     Action { id: ORIENTATION, words: Message::Axes },
+    // Scene check: reads the document, opens the Findings list and writes nothing (U249).
+    Action { id: CHECK_SCENE, words: Message::FindingsCheckScene },
 ];
 
 /// Every key the interface binds, in the order the Settings page lists them.
@@ -298,6 +302,8 @@ pub const KEYS: &[Binding] = &[
     // the empty space is one mechanism the fill plans from, the status bar names and the product's
     // own context menu arms (ADR 0117, ADR 0118).
     Binding { id: "probe.void", key: egui::Key::V, chord: Chord::Plain, label: "V" },
+    // Check scene: the one key that runs the rules and opens their Findings list (U249).
+    Binding { id: CHECK_SCENE, key: egui::Key::K, chord: Chord::CtrlShift, label: "Ctrl+Shift+K" },
 ];
 
 /// The words a capability prints for one node, when they depend on what the node is now (U123).

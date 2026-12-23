@@ -50,7 +50,11 @@ it creates — and it carries the guide to the program's own vocabulary. Name on
 `command` to read the JSON Schema of its parameters, which is what a run parses: one id at a time, \
 so the list stays small. Dispatch a change with \
 `command_run` or, for several changes that must land together, `command_batch` — the whole batch is \
-one undo entry, and by default a refusal takes back every step before it. A step names what it \
+one undo entry, and by default a refusal takes back every step before it. A landed edit may carry \
+non-blocking `warnings`: an overlap is accepted and the answer stays successful (`failed: false`, \
+`effect: landed`), each warning naming the objects, the code and the world location; read them and \
+resolve the overlap by moving or machining the part. Close contacts are silent, a tool-marked body \
+passes, and a hardware body inside a declared cutout, groove, milling or bore is permitted. A step names what it \
 creates with `as` and a later step refers to that name as `{\"$ref\": \"<name>\"}`, so a part and \
 the machining on it are one call. A furniture part is born only inside the open product, so name one with `product` when the scene holds several: opening it \
 is a view operation and not an undo entry, and the answer says which product the batch ran in. Call \
@@ -60,7 +64,9 @@ the scene with `query` and never guess a number: a length is integer micrometres
 translation is floating-point millimetres, and an angle is integer millidegrees — every schema \
 annotates the `unit` of each such field, and every answer names it (`size_um`, `origin_mm`). Call \
 `inspect` to hear the mistakes the rules can prove — a part outside its product's envelope, two \
-bodies sharing volume, a shelf that does not fit, a rail in the wrong place, a missing or hidden edge \
+bodies sharing volume, hardware crossing a panel outside declared machining, two hardware bodies \
+colliding, with each finding carrying `objects` and a world `location` (box, centre, depth, normal, \
+contact points and whether the reading is `approximate`), a shelf that does not fit, a rail in the wrong place, a missing or hidden edge \
 band, a wrong front gap and a part larger than its sheet — each naming the nodes it blames and the \
 commands a fix would dispatch: the rules find the mistake and the model explains it. A person \
 describes a piece from in front of it — the front is +Y, up is +Z, so the side they see on their left \
@@ -344,7 +350,10 @@ impl CommandServer {
     /// The `inspect` answer: the rules' findings, and the revision they read.
     pub fn findings(&self) -> Answer {
         match self.session.lock() {
-            Ok(session) => Answer::ok(findings(&session)),
+            Ok(mut session) => {
+                session.resolve_instances();
+                Answer::ok(findings(&session))
+            }
             Err(_) => Answer::refused(BUSY),
         }
     }
@@ -742,10 +751,17 @@ pub fn undo(session: &mut Session) -> Answer {
 /// window's door and the headless door answer it, and a second copy of the report is the second
 /// reading ADR 0185 forbids. Nothing is written: the revision is the one the document already has.
 pub fn findings(session: &Session) -> Value {
-    let findings: Vec<Value> = session.inspect().iter().map(engine::Finding::wire).collect();
+    let list = session.inspect();
+    let findings: Vec<Value> = list.iter().map(engine::Finding::wire).collect();
+    let warnings: Vec<Value> = list
+        .iter()
+        .filter(|finding| finding.severity == engine::Severity::Warning)
+        .map(engine::Finding::wire)
+        .collect();
     json!({
         "revision": session.project().revision().get(),
         "findings": findings,
+        "warnings": warnings,
     })
 }
 

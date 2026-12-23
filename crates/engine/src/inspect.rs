@@ -66,6 +66,10 @@ pub enum Code {
     EnvelopeOut,
     /// Two bodies share volume.
     BodyOverlap,
+    /// A hardware body crosses a panel outside any machining or bore the document declares.
+    HardwareInsidePanel,
+    /// Two hardware or fastener bodies share volume.
+    HardwareOverlap,
     /// A shelf does not fit the opening between its uprights.
     ShelfFit,
     /// A hanging rail stands where the workshop does not hang it.
@@ -95,9 +99,11 @@ pub enum Code {
 
 impl Code {
     /// Every code, in the report's stable order.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 15] = [
         Self::EnvelopeOut,
         Self::BodyOverlap,
+        Self::HardwareInsidePanel,
+        Self::HardwareOverlap,
         Self::ShelfFit,
         Self::RailPlace,
         Self::EdgeBand,
@@ -116,6 +122,8 @@ impl Code {
         match self {
             Self::EnvelopeOut => "envelope_out",
             Self::BodyOverlap => "body_overlap",
+            Self::HardwareInsidePanel => "hardware_inside_panel",
+            Self::HardwareOverlap => "hardware_overlap",
             Self::ShelfFit => "shelf_fit",
             Self::RailPlace => "rail_place",
             Self::EdgeBand => "edge_band",
@@ -135,17 +143,19 @@ impl Code {
         match self {
             Self::EnvelopeOut => 0,
             Self::BodyOverlap => 1,
-            Self::ShelfFit => 2,
-            Self::RailPlace => 3,
-            Self::EdgeBand => 4,
-            Self::DoorGap => 5,
-            Self::SheetFit => 6,
-            Self::FastenFit => 7,
-            Self::ConnectionLost => 8,
-            Self::ConnectionStack => 9,
-            Self::ConnectionPatch => 10,
-            Self::ImportLeftover => 11,
-            Self::CoplanarFaces => 12,
+            Self::HardwareInsidePanel => 2,
+            Self::HardwareOverlap => 3,
+            Self::ShelfFit => 4,
+            Self::RailPlace => 5,
+            Self::EdgeBand => 6,
+            Self::DoorGap => 7,
+            Self::SheetFit => 8,
+            Self::FastenFit => 9,
+            Self::ConnectionLost => 10,
+            Self::ConnectionStack => 11,
+            Self::ConnectionPatch => 12,
+            Self::ImportLeftover => 13,
+            Self::CoplanarFaces => 14,
         }
     }
 }
@@ -193,6 +203,42 @@ pub struct SuggestedCommand {
     pub params: Value,
 }
 
+/// One object a geometric finding names, with the facts a person reads beside its id.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct FindingObject {
+    /// The document id the finding blames.
+    pub id: Id,
+    /// The object's name as the tree shows it.
+    pub name: String,
+    /// The class code as text, when the node has one.
+    pub class: Option<String>,
+    /// The kind of object, such as `panel`, `object`, `instance` or `fastener`.
+    pub kind: String,
+}
+
+/// Where a geometric finding's pair overlaps, in world millimetres.
+///
+/// The box is the world box shared by the two bodies, the depth and normal come from the contact
+/// port, and the points are its capped contact points. `approximate` says a coarse box fallback
+/// answered instead of the bodies' own surfaces, so a reader knows the location is conservative.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct FindingLocation {
+    /// Minimum corner of the shared world box, in millimetres.
+    pub min_mm: [f64; 3],
+    /// Maximum corner of the shared world box, in millimetres.
+    pub max_mm: [f64; 3],
+    /// Centre of the shared world box, in millimetres.
+    pub center_mm: [f64; 3],
+    /// Overlap depth, in millimetres.
+    pub depth_mm: f64,
+    /// Contact normal of the first body, pointing towards the second.
+    pub normal: [f64; 3],
+    /// Capped world contact points, in millimetres.
+    pub points_mm: Vec<[f64; 3]>,
+    /// Whether a coarse box fallback supplied this reading.
+    pub approximate: bool,
+}
+
 /// One mistake, as the inspector reports it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Finding {
@@ -208,6 +254,10 @@ pub struct Finding {
     pub args: Vec<String>,
     /// The commands a fix would dispatch, in the order a person should run them.
     pub suggested_commands: Vec<SuggestedCommand>,
+    /// The objects the finding names, with name, class and kind beside the ids.
+    pub objects: Vec<FindingObject>,
+    /// Where a geometric pair overlaps, when the finding carries a location.
+    pub location: Option<FindingLocation>,
 }
 
 impl Finding {
@@ -222,6 +272,8 @@ impl Finding {
             "code": self.code.id(),
             "severity": self.severity.word(),
             "nodes": self.nodes.iter().map(|id| id.get()).collect::<Vec<_>>(),
+            "objects": self.objects,
+            "location": self.location,
             "text": self.text(Lang::En),
             "suggested_commands": self.suggested_commands,
         })
@@ -253,7 +305,6 @@ pub fn inspect(
             continue;
         }
         envelope_out(project, product, &envelope, &parts, &mut findings);
-        body_overlap(project, &parts, contact, shapes, &mut findings);
         shelf_fit(project, product, &parts, profile, &mut findings);
         rail_place(project, product, &envelope, &parts, profile, &mut findings);
         edge_band(project, product, &parts, &mut findings);
@@ -261,6 +312,19 @@ pub fn inspect(
         sheet_fit(project, directory, &parts, profile, &mut findings);
         fasten_fit(project, product, directory, &parts, &mut findings);
     }
+    // The geometric pass is scene-wide: a panel, body, hardware instance or fastener pair can cross
+    // a product boundary, and the contact/shape port measures the pair the same way the write does
+    // (U249, ADR 0410). A product envelope and the trade rules above stay scoped to their parts.
+    crate::interference::append_findings(
+        project,
+        directory,
+        None,
+        contact,
+        shapes,
+        crate::interference::SeverityMode::Inspect,
+        None,
+        &mut findings,
+    );
     // A joint is a record of the document and not a part of a piece, so it is checked once for the
     // whole scene: the panel it names may sit in another product or in none (K13).
     connection_lost(project, &mut findings);
@@ -271,6 +335,88 @@ pub fn inspect(
     // product's parts (U174).
     import_leftover(project, &mut findings);
     coplanar_faces(project, &mut findings);
+    finish_findings(project, &mut findings);
+    findings
+}
+
+/// Runs the same rules with the session's resolved instances and model lines available to the
+/// geometric pass, so a hinge's part body and a fastener's bore are measured too.
+pub fn inspect_with(
+    project: &Project,
+    directory: &Catalogue,
+    profile: &WorkshopProfile,
+    contact: &dyn Contact,
+    shapes: &dyn model::ShapeProvider,
+    resolve: Option<&crate::parts::Resolve>,
+) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    for product in project.products() {
+        let Some(container) = project.container(product) else {
+            continue;
+        };
+        let Some(envelope) = container.envelope().cloned() else {
+            continue;
+        };
+        let parts = parts_of(project, product);
+        if parts.is_empty() {
+            continue;
+        }
+        envelope_out(project, product, &envelope, &parts, &mut findings);
+        shelf_fit(project, product, &parts, profile, &mut findings);
+        rail_place(project, product, &envelope, &parts, profile, &mut findings);
+        edge_band(project, product, &parts, &mut findings);
+        door_gap(project, product, &envelope, &parts, profile, &mut findings);
+        sheet_fit(project, directory, &parts, profile, &mut findings);
+        fasten_fit(project, product, directory, &parts, &mut findings);
+    }
+    crate::interference::append_findings(
+        project,
+        directory,
+        resolve,
+        contact,
+        shapes,
+        crate::interference::SeverityMode::Inspect,
+        None,
+        &mut findings,
+    );
+    connection_lost(project, &mut findings);
+    connection_stack(project, &mut findings);
+    connection_patch(project, &mut findings);
+    import_leftover(project, &mut findings);
+    coplanar_faces(project, &mut findings);
+    finish_findings(project, &mut findings);
+    findings
+}
+
+/// Fills object descriptors, sorts and deduplicates one finding list.
+pub(crate) fn finish_findings(project: &Project, findings: &mut Vec<Finding>) {
+    for finding in findings.iter_mut() {
+        if finding.objects.is_empty() {
+            finding.objects = finding
+                .nodes
+                .iter()
+                .map(|id| {
+                    let node = project.node(*id);
+                    FindingObject {
+                        id: *id,
+                        name: node.map_or_else(|| format!("id {}", id.get()), |node| node.name().to_owned()),
+                        class: project.class(*id).map(|class| class.to_string()),
+                        kind: node
+                            .map_or("node", |node| match node {
+                                Node::Panel(_) => "panel",
+                                Node::Object(_) => "object",
+                                Node::Instance(_) => "instance",
+                                Node::Drilling(_) => "drilling",
+                                Node::Container(_) => "container",
+                                Node::Camera(_) => "camera",
+                                Node::Light(_) => "light",
+                            })
+                            .to_owned(),
+                    }
+                })
+                .collect();
+        }
+    }
     findings.sort_by(|first, second| {
         (first.severity.rank(), first.code.rank(), first.nodes.first().copied()).cmp(&(
             second.severity.rank(),
@@ -279,7 +425,6 @@ pub fn inspect(
         ))
     });
     findings.dedup();
-    findings
 }
 
 /// `fasten_fit`: a run of fasteners does not fit the board it crosses.
@@ -637,7 +782,7 @@ fn push(
     args: Vec<String>,
     suggested_commands: Vec<SuggestedCommand>,
 ) {
-    out.push(Finding { code, severity, nodes, message, args, suggested_commands });
+    out.push(Finding { code, severity, nodes, message, args, suggested_commands, objects: Vec::new(), location: None });
 }
 
 /// The commands a typed step would dispatch, or an empty list when its parameters cannot be built.
@@ -1050,42 +1195,6 @@ fn footprint_distance(envelope: &Envelope, point: DVec2) -> f64 {
         return 0.0;
     };
     Region::new(ring, Vec::new()).ok().map_or(0.0, |region| region.boundary_distance(point))
-}
-
-/// `body_overlap`: two parts of one product share volume, while a body in its own case stays legal.
-fn body_overlap(
-    project: &Project,
-    parts: &[Id],
-    contact: &dyn Contact,
-    shapes: &dyn model::ShapeProvider,
-    out: &mut Vec<Finding>,
-) {
-    let measured: Vec<(Id, (DVec3, DVec3))> =
-        parts.iter().filter_map(|id| project.world_box(*id).map(|box_| (*id, box_))).collect();
-    for first in 0..measured.len() {
-        for second in first + 1..measured.len() {
-            let (Some((a, a_box)), Some((b, b_box))) = (measured.get(first), measured.get(second)) else {
-                continue;
-            };
-            if !overlaps((a_box.0.x, a_box.1.x), (b_box.0.x, b_box.1.x))
-                || !overlaps((a_box.0.y, a_box.1.y), (b_box.0.y, b_box.1.y))
-                || !overlaps((a_box.0.z, a_box.1.z), (b_box.0.z, b_box.1.z))
-            {
-                continue;
-            }
-            if project.parts_overlap_with(*a, *b, Some(contact), Some(shapes)) {
-                push(
-                    out,
-                    Code::BodyOverlap,
-                    Severity::Error,
-                    vec![*a, *b],
-                    Message::FindingBodyOverlap,
-                    vec![node_name(project, *a), node_name(project, *b)],
-                    Vec::new(),
-                );
-            }
-        }
-    }
 }
 
 /// The nearest uprights on either side of a horizontal part, and the clear opening between them.

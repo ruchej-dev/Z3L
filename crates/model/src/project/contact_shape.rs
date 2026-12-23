@@ -26,7 +26,8 @@ use std::sync::Arc;
 
 use geom::{DVec3, MAX_CONVEX_POINTS, MAX_MESH_TRIANGLES, MAX_MESH_VERTICES, Shape};
 
-use crate::{Constructive, Geometry, Id, Mesh, Panel, Primitive, PrimitiveShape, Project};
+use crate::{Constructive, Geometry, Id, ItemId, Mesh, Panel, Primitive, PrimitiveShape, Project};
+use units::Length;
 
 /// The geometry a model layer cannot measure by itself: a panel's body comes from its machining plan
 /// and a constructive body with boolean steps or a hole comes from the geometry kernel.
@@ -40,6 +41,15 @@ pub trait ShapeProvider: Debug + Send + Sync {
 
     /// A panel's own body surface in panel-local millimetres, or `None` when it cannot be built.
     fn panel_shape(&self, panel: &Panel) -> Option<Shape>;
+
+    /// A panel's own body surface with the catalogue's cutter radii, so a milling record is cut into
+    /// the body as its own cutter would cut it.
+    ///
+    /// The default keeps an older provider compiling and answers the plain [`Self::panel_shape`];
+    /// the kernel-backed provider overrides it.
+    fn panel_shape_with(&self, panel: &Panel, _cutters: &dyn Fn(ItemId) -> Option<Length>) -> Option<Shape> {
+        self.panel_shape(panel)
+    }
 
     /// A constructive body's own surface in its local millimetres, or `None` when it cannot be built.
     fn constructive_shape(&self, constructive: &Constructive) -> Option<Shape>;
@@ -64,11 +74,37 @@ pub(crate) fn node_shape(
     local_max: DVec3,
     shapes: Option<&dyn ShapeProvider>,
 ) -> Option<Shape> {
+    node_shape_with_cutters(project, id, local_min, local_max, shapes, &|_| None)
+}
+
+/// The body's own surface with the catalogue's cutter radii, for a caller that measures a panel's
+/// milling as its own cutter would cut it.
+pub(crate) fn node_shape_with_cutters(
+    project: &Project,
+    id: Id,
+    local_min: DVec3,
+    local_max: DVec3,
+    shapes: Option<&dyn ShapeProvider>,
+    cutters: &dyn Fn(ItemId) -> Option<Length>,
+) -> Option<Shape> {
     if let Some(panel) = project.panel(id) {
-        return panel_shape(panel, local_min, local_max, shapes);
+        return panel_shape_with_cutters(panel, local_min, local_max, shapes, cutters);
     }
     let object = project.object(id)?;
     body_shape(object.geometry(), local_min, local_max, shapes)
+}
+
+/// The shape of one node's own surface in its local frame, with the cutter radii the catalogue
+/// resolves. A caller outside the model that measures a body (the engine's interference pass) uses
+/// this rather than reaching into the move rule's private helpers.
+pub fn shape_of_node_with_cutters(
+    project: &Project,
+    id: Id,
+    shapes: Option<&dyn ShapeProvider>,
+    cutters: &dyn Fn(ItemId) -> Option<Length>,
+) -> Option<Shape> {
+    let (local_min, local_max) = project.bounds_local(id)?;
+    node_shape_with_cutters(project, id, local_min, local_max, shapes, cutters)
 }
 
 /// A panel's own surface when the provider can build it, else its box.
@@ -78,7 +114,29 @@ pub(crate) fn panel_shape(
     local_max: DVec3,
     shapes: Option<&dyn ShapeProvider>,
 ) -> Option<Shape> {
-    shapes.and_then(|provider| provider.panel_shape(panel)).or_else(|| box_between(local_min, local_max))
+    panel_shape_with_cutters(panel, local_min, local_max, shapes, &|_| None)
+}
+
+/// A panel's own surface with cutter radii, using the box fast path for a plain rectangle.
+fn panel_shape_with_cutters(
+    panel: &Panel,
+    local_min: DVec3,
+    local_max: DVec3,
+    shapes: Option<&dyn ShapeProvider>,
+    cutters: &dyn Fn(ItemId) -> Option<Length>,
+) -> Option<Shape> {
+    let plain = !panel.is_contour()
+        && !panel.has_contour_features()
+        && panel.machining().is_empty()
+        && panel.bevels().is_empty()
+        && panel.edge_profiles().is_empty()
+        && panel.bend().is_none()
+        && panel.trims() == crate::PanelTrims::ZERO
+        && !panel.has_banding();
+    if plain {
+        return box_between(local_min, local_max);
+    }
+    shapes.and_then(|provider| provider.panel_shape_with(panel, cutters)).or_else(|| box_between(local_min, local_max))
 }
 
 /// The same shape from a geometry payload already in hand, so a rule can build it when a pair first

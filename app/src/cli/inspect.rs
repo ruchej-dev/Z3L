@@ -23,10 +23,15 @@ pub fn report(args: &InspectArgs) -> Result<String, CliError> {
     let scene = SceneFile::read(&args.scene).map_err(CliError::Scene)?;
     let mut session = super::recipe::session_of(scene.into_document())?;
     super::recipe::open_product(&mut session, args.product)?;
-    let findings: Vec<Value> = session.inspect().iter().map(Finding::wire).collect();
+    session.resolve_instances();
+    let list = session.inspect();
+    let findings: Vec<Value> = list.iter().map(Finding::wire).collect();
+    let warnings: Vec<Value> =
+        list.iter().filter(|finding| finding.severity == engine::Severity::Warning).map(Finding::wire).collect();
     let mut envelope = json!({
         "document": {"file": file, "revision": session.project().revision().get()},
         "findings": findings,
+        "warnings": warnings,
     });
     if args.geometry {
         let check = crate::scene_build::check_geometry(&session).map_err(CliError::Geometry)?;

@@ -138,7 +138,10 @@ fn attach(args: &McpArgs) -> Result<(), CliError> {
             let answer = match pending.call() {
                 mcp::Call::List(request) => mcp::listing(&session, request.command.as_deref()),
                 mcp::Call::Ask(query) => mcp::asking(&session, query.clone()),
-                mcp::Call::Findings => mcp::Answer::ok(mcp::findings(&session)),
+                mcp::Call::Findings => {
+                    session.resolve_instances();
+                    mcp::Answer::ok(mcp::findings(&session))
+                }
                 mcp::Call::Dispatch(request) => {
                     mcp::dispatch(&mut session, request, mcp::Door::Headless { sink: sink.as_deref() })
                 }

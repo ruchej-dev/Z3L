@@ -871,6 +871,18 @@ messages! {
         "{} and {} share volume.",
         "{} и {} занимают один объём."
     ],
+    FindingHardwareInsidePanel = [
+        "{} passes through {} outside any cutout, groove, milling or bore the panel declares.",
+        "{} проходит сквозь {} вне выреза, паза, фрезеровки или отверстия, объявленных панелью."
+    ],
+    FindingHardwareOverlap = [
+        "{} and {} share volume.",
+        "{} и {} занимают один объём."
+    ],
+    FindingApproximateOverlap = [
+        "{} and {} overlap within a coarse box reading (geometry was not resolved exactly).",
+        "{} и {} пересекаются по грубой оценке коробками (геометрия не разрешена точно)."
+    ],
     FindingShelfWide = [
         "{} is {} mm wider than its {} mm opening.",
         "{} шире своего проёма на {} мм (проём {} мм)."
@@ -3750,6 +3762,22 @@ messages! {
     FindingSeverityError = ["Error", "Ошибка"],
     FindingSeverityWarning = ["Warning", "Предупреждение"],
     FindingSeverityInfo = ["Info", "Сведения"],
+    FindingsCheckScene = ["Check scene", "Проверить сцену"],
+    FindingsCheckHint = [
+        "Run the scene rules and show their findings.",
+        "Запустить правила сцены и показать замечания."
+    ],
+    FindingsSceneOk = ["Scene check: no findings.", "Проверка сцены: замечаний нет."],
+    FindingsSceneCount = ["Scene check: {}", "Проверка сцены: {}"],
+    StatusWarnings = ["{} warning(s)", "Предупреждений: {}"],
+    StatusFindings = ["{} finding(s): {}", "Замечаний: {} — {}"],
+    StatusWarningFirst = ["{} warning: {}", "Предупреждение: {}"],
+    FindingsLocation = [
+        "at ({}, {}, {}) mm, depth {} mm",
+        "в ({}, {}, {}) мм, глубина {} мм"
+    ],
+    FindingApproximateSuffix = [" (approximate)", " (приблизительно)"],
+    CommandWarningLine = ["{}: {} — {}", "{}: {} — {}"],
     AssistantPlanLine = [
         "Plan: {} would be created, {} changed, {} removed. Nothing is written.",
         "План: создать {}, изменить {}, удалить {}. Ничего не записано."
