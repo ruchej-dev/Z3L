@@ -774,9 +774,10 @@ fn plan_changed(workspace: &Workspace, files: &[String], force_gpu: bool) -> Gat
     }
 
     let all_suites = || GPU_SUITES.iter().map(|suite| suite.name).collect::<Vec<_>>();
+    let broad_fallback = full_reason.as_deref().is_some_and(|reason| reason.contains("affected (>60%)"));
     let (gpu_suites, gpu_note) = if force_gpu {
         (all_suites(), "forced by --gpu".to_owned())
-    } else if full {
+    } else if full && !broad_fallback {
         (all_suites(), format!("full fallback ({})", full_reason.as_deref().unwrap_or("coverage")))
     } else if render_graphics {
         let mut selected = Vec::new();

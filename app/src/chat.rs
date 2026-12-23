@@ -1091,12 +1091,6 @@ impl Chat {
         }
     }
 
-    /// Opens the bounded turn detail for a headless shot (J46).
-    #[cfg(test)]
-    pub(crate) fn open_details_for_test(&mut self) {
-        self.detail_open = true;
-    }
-
     /// Names the assistant's last UI action in the panel while its highlight is live (J37).
     pub(crate) fn set_activity(&mut self, activity: Option<String>) {
         self.activity = activity;
