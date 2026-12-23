@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- Render previews are now adaptive and configurable by explicit Performance modes: Interactive Preview uses 320–480 px at 1 sample, Progressive Preview reaches 480–960 px up to 16 samples or 2 s, and explicit Final Render is never reduced; Interactive/Balanced/Maximum replace the GPU load percent in workspace settings while the Final batch target stays 256 ms and Y64–Y70 behaviour is preserved (Y68).
+
 - Testing now uses a task-scoped `cargo xtask ci --changed` gate that runs affected packages and tests; GPU tests are opt-in and run only when render/graphics code changed (or explicitly), the full `cargo xtask ci` is kept for merges to `main`, pushes and manual/foundation checks, and CPU gates no longer share a global ci lock (I12, ADR 0399).
 
 - Normal Z3L startup, its editor and catalogue windows and ordinary product commands and preview no longer wait on the test GPU lock; the inter-process GPU lock now covers only test device creators and explicit headless/test GPU runs, while `cargo xtask ci` keeps its separate ci lock (I11, ADR 0397).

@@ -47,32 +47,6 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[ ]` **Y68** Adaptive Interactive Preview: 320-480 px interactive, 480-960 px progressive and full-quality explicit final, with Interactive/Balanced/Maximum performance modes
-  Why: Expert analysis docs/research/render-performance-Y64-Y68.md (Y68 P3: Adaptive
-   Interactive Preview): a live pane currently renders one fixed heavy/full quality, so
-   interaction is slow on heavy scenes. Preview modes should adapt resolution/sample depth for
-   responsiveness while the explicit Final Render keeps full quality; Y63 GPU load percent is
-   replaced by explicit preview/performance modes.
-  Shape: Per docs/research/render-performance-Y64-Y68.md Y68: introduce three modes —
-   Interactive Preview 320–480 px, 1 sample with simplified computations/adaptive resolution;
-   Progressive Preview 480–960 px accumulating samples while the camera is still with a bounded
-   GPU budget; Final Render full resolution/quality started explicitly. Adapt resolution/ray
-   depth only for preview, never degrade the final image without owner agreement. Replace the
-   GPU load percentage setting with explicit performance modes: Interactive (target batch 4 ms,
-   up to 15 FPS preview), Balanced default (8 ms, up to 10 FPS), Maximum performance (32 ms, up
-   to 2 FPS); carry as workspace/view state with EN/RU messages and UI audit/ui-shots. Add
-   tests/measurements for mode transitions, preview resolution/accumulation and final quality
-   unchanged; preserve Y54–Y62 fixes and Y64–Y67 behavior; record criteria in
-   docs/performance.md and the note.
-  Done: Interactive Preview runs at 320–480 px/1 sample, Progressive Preview accumulates
-   480–960 px while still within a bounded GPU budget, and Final Render stays full
-   resolution/quality on explicit start (no preview degradation of final); performance modes
-   Interactive 4 ms/15 FPS, Balanced default 8 ms/10 FPS, Maximum 32 ms/2 FPS replace the GPU
-   load percentage as workspace/view state with EN/RU labels, tests and ui-shots; measured
-   viewport interaction ≥30/60 FPS, UI frame p95 ≤33 ms, cancel ≤50 ms, GPU batch p95 Balanced
-   ≤16 ms and 0 spontaneous full-render restarts where measurable; docs/performance.md and note
-   updated; cargo xtask ci is green.
-  `files: crates/final/src/gpu/mod.rs,crates/final/src/job.rs,crates/final/src/lib.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,crates/ui/src/settings.rs,crates/text/src/messages.rs,app/src/main.rs,app/src/ui_shots.rs,app/src/frame_tests.rs,docs/performance.md,docs/research/render-performance-Y64-Y68.md`
 - `[ ]` **U240** Viewport depth-of-field/focus preview for the camera view (spec-first, ADR and frame-cost measurements before code)
   Why: Owner proposal (P2): preview depth of field / focus in the viewport so aperture, sensor
    height, focus distance and focal length show their effect live through a CoC/depth blur.
@@ -614,6 +588,33 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/ui/src/render_page.rs,app/src/render_place.rs,app/src/main.rs,crates/text/src/messages.rs,.pi/skills/ui-design/references/surfaces.md,.pi/skills/ui-design/references/render-screen.md,app/src/ui_shots.rs,app/src/frame_tests.rs,docs/decisions`
 
 ## Done
+
+- `[x]` **Y68** Adaptive Interactive Preview: 320-480 px interactive, 480-960 px progressive and full-quality explicit final, with Interactive/Balanced/Maximum performance modes
+  Why: Expert analysis docs/research/render-performance-Y64-Y68.md (Y68 P3: Adaptive
+   Interactive Preview): a live pane currently renders one fixed heavy/full quality, so
+   interaction is slow on heavy scenes. Preview modes should adapt resolution/sample depth for
+   responsiveness while the explicit Final Render keeps full quality; Y63 GPU load percent is
+   replaced by explicit preview/performance modes.
+  Shape: Per docs/research/render-performance-Y64-Y68.md Y68: introduce three modes —
+   Interactive Preview 320–480 px, 1 sample with simplified computations/adaptive resolution;
+   Progressive Preview 480–960 px accumulating samples while the camera is still with a bounded
+   GPU budget; Final Render full resolution/quality started explicitly. Adapt resolution/ray
+   depth only for preview, never degrade the final image without owner agreement. Replace the
+   GPU load percentage setting with explicit performance modes: Interactive (target batch 4 ms,
+   up to 15 FPS preview), Balanced default (8 ms, up to 10 FPS), Maximum performance (32 ms, up
+   to 2 FPS); carry as workspace/view state with EN/RU messages and UI audit/ui-shots. Add
+   tests/measurements for mode transitions, preview resolution/accumulation and final quality
+   unchanged; preserve Y54–Y62 fixes and Y64–Y67 behavior; record criteria in
+   docs/performance.md and the note.
+  Done: Interactive Preview runs at 320–480 px/1 sample, Progressive Preview accumulates
+   480–960 px while still within a bounded GPU budget, and Final Render stays full
+   resolution/quality on explicit start (no preview degradation of final); performance modes
+   Interactive 4 ms/15 FPS, Balanced default 8 ms/10 FPS, Maximum 32 ms/2 FPS replace the GPU
+   load percentage as workspace/view state with EN/RU labels, tests and ui-shots; measured
+   viewport interaction ≥30/60 FPS, UI frame p95 ≤33 ms, cancel ≤50 ms, GPU batch p95 Balanced
+   ≤16 ms and 0 spontaneous full-render restarts where measurable; docs/performance.md and note
+   updated; cargo xtask ci is green.
+  `files: crates/final/src/gpu/mod.rs,crates/final/src/job.rs,crates/final/src/lib.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,crates/ui/src/settings.rs,crates/text/src/messages.rs,app/src/main.rs,app/src/ui_shots.rs,app/src/frame_tests.rs,docs/performance.md,docs/research/render-performance-Y64-Y68.md` — `34d3f0d`
 
 - `[x]` **I12** GPU tests out of ordinary test runs: run them only when render/graphics code changed (task-scoped changed gate + rare full ci)
   Shape: (1) Mark or convert ALL tests that create a wgpu device or draw GPU frames into opt-in
