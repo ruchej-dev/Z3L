@@ -134,6 +134,13 @@ impl Tools for MessageDoor<'_> {
                                     None => "show materials".to_owned(),
                                 },
                             },
+                            UiRequest::OpenTarget { id } => format!("open target {id}"),
+                            UiRequest::Press { id } => format!("press {id}"),
+                            UiRequest::FocusTarget { id } => format!("focus target {id}"),
+                            UiRequest::TypeTarget { id, .. } => format!("type into target {id}"),
+                            UiRequest::SelectTarget { id } => format!("select target {id}"),
+                            UiRequest::Reveal { id } => format!("reveal {id}"),
+                            UiRequest::Highlight { id } => format!("highlight {id}"),
                         };
                         actions.push(request);
                         Answer::ok(serde_json::json!({

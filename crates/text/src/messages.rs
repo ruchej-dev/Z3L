@@ -4392,6 +4392,51 @@ messages! {
         "Only a straight run shares a contact patch.",
         "Пятно контакта есть только у прямого участка."
     ],
+    UiActionOpenTarget = ["open {}", "открыть {}"],
+    UiActionPressTarget = ["press {}", "нажать {}"],
+    UiActionFocusTarget = ["focus {}", "фокус {}"],
+    UiActionTypeTarget = ["type into {}: {}", "ввод в {}: {}"],
+    UiActionSelectTarget = ["select {}", "выбрать {}"],
+    UiActionRevealTarget = ["reveal {}", "показать {}"],
+    UiActionHighlightTarget = ["highlight {}", "подсветить {}"],
+    UiTargetMissing = [
+        "No UI target with id `{}` is in the current snapshot; call `ui_inspect` and use an id it lists.",
+        "Цели интерфейса с id `{}` нет в текущем снимке; вызовите `ui_inspect` и используйте id из него."
+    ],
+    UiTargetDisabled = [
+        "UI target `{}` is disabled: {}",
+        "Цель интерфейса `{}` недоступна: {}"
+    ],
+    UiTargetHidden = [
+        "UI target `{}` is not visible now",
+        "Цель интерфейса `{}` сейчас не видна"
+    ],
+    UiTargetCommandBound = [
+        "`{}` changes the document through `{}`; dispatch that command explicitly through command_run or the interface",
+        "`{}` меняет документ через `{}`; выполните эту команду явно через command_run или в интерфейсе"
+    ],
+    UiTargetNotPressable = [
+        "UI target `{}` is registered but has no view-state action in this build",
+        "Цель интерфейса `{}` зарегистрирована, но не имеет действия состояния вида в этой сборке"
+    ],
+    UiTargetUnsupported = [
+        "UI target `{}` cannot be used by this action",
+        "Цель интерфейса `{}` не поддерживает это действие"
+    ],
+    UiTargetTextTooLong = [
+        "The text is too long: at most {} characters",
+        "Слишком длинный текст: не более {} символов"
+    ],
+    UiSurfaceHeader = ["Window header", "Заголовок окна"],
+    UiSurfaceViewport = ["Viewport", "Окно вида"],
+    UiSurfaceRibbon = ["Ribbon", "Лента"],
+    UiSurfaceHome = ["Home", "Главная"],
+    UiSurfacePalette = ["Command palette", "Палитра команд"],
+    UiSurfaceOperationCard = ["Operation card", "Карточка операции"],
+    UiSurfaceMaterialPicker = ["Material picker", "Выбор материала"],
+    UiSurfaceProductCard = ["Product frame card", "Карточка корпуса изделия"],
+    UiSurfaceStatusBar = ["Status bar", "Строка состояния"],
+    UiSurfaceDialog = ["Confirmation", "Подтверждение"],
 }
 
 impl Message {

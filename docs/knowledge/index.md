@@ -434,6 +434,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `map:triangulated-portal-aperture` | map | Triangulated portal aperture | `plan/map.md` |
 | `map:ui-icon-resources` | map | UI icon resources | `plan/map.md` |
 | `map:ui-scale` | map | UI scale | `plan/map.md` |
+| `map:ui-target-registry` | map | UI target registry | `plan/map.md` |
 | `map:upload-cache` | map | Upload cache | `plan/map.md` |
 | `map:view-camera-and-projection` | map | View camera and projection | `plan/map.md` |
 | `map:view-camera-mode` | map | View camera mode | `plan/map.md` |
@@ -849,6 +850,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `adr:0404` | adr | 0404. A fast render overlays the authored camera view without leaving it | `docs/decisions/0404-a-fast-render-overlays-the-authored-camera-view-without-leaving-it.md` |
 | `adr:0405` | adr | 0405. One shared expression calculator serves numeric fields and the assistant | `docs/decisions/0405-shared-expression-calculator-for-fields-and-assistant.md` |
 | `adr:0406` | adr | 0406. Camera look profiles are inline, generic and final-render-only | `docs/decisions/0406-camera-look-profiles-are-inline-generic-and-final-render-only.md` |
+| `adr:0407` | adr | 0407. The UI target registry is a bounded per-frame view-state snapshot | `docs/decisions/0407-ui-target-registry-is-a-bounded-per-frame-view-state-snapshot.md` |
 | `domain:basis-file` | domain | The Basis-Mebelshchik files: container, documents and the objects they carry | `docs/domain/basis-file.md` |
 | `domain:basis-file#contours-and-trajectories` | domain | Contours and trajectories | `docs/domain/basis-file.md` |
 | `domain:basis-file#materials-the-catalogue-and-the-library-set` | domain | Materials, the catalogue and the library set | `docs/domain/basis-file.md` |

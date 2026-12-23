@@ -240,6 +240,13 @@ impl CameraCard {
             self.error = None;
             return CameraCardOutcome::default();
         };
+        crate::targets::register_at(
+            ui.ctx(),
+            "ui.camera_card",
+            camera.name(),
+            crate::targets::TargetKind::Surface,
+            ui.available_rect_before_wrap(),
+        );
         let world = session.project().world_placement(camera_id).unwrap_or(camera.placement());
         let project = (camera.projection(), camera.lens(), camera.size(), world);
         let camera_look = camera.look().cloned();
@@ -440,18 +447,44 @@ impl CameraCard {
                 cancelled.extend(outcome.cancelled);
             });
             ui.horizontal(|ui| {
-                if ui.button(Message::FocusAuto.text(lang)).clicked() {
+                let auto = ui.button(Message::FocusAuto.text(lang));
+                crate::targets::register_control(
+                    ui.ctx(),
+                    "ui.camera_card.focus_auto",
+                    Message::FocusAuto.text(lang),
+                    true,
+                    None,
+                    &auto,
+                );
+                if auto.clicked() {
                     focus_request = Some(CameraFocusRequest::Auto { camera: camera_id });
                 }
                 let armed = view.focus_pick == Some(camera_id);
-                if ui.selectable_label(armed, Message::FocusPick.text(lang)).clicked() {
+                let pick = ui.selectable_label(armed, Message::FocusPick.text(lang));
+                crate::targets::register(
+                    ui.ctx(),
+                    crate::targets::Target::new(
+                        "ui.camera_card.focus_pick",
+                        Message::FocusPick.text(lang),
+                        crate::targets::TargetKind::Control,
+                    )
+                    .value(if armed { "armed" } else { "idle" })
+                    .rect(pick.rect.is_positive().then_some(pick.rect)),
+                );
+                if pick.clicked() {
                     focus_request = Some(CameraFocusRequest::Pick { camera: camera_id });
                 }
-                if ui
-                    .button(Message::FocusCursor.text(lang))
-                    .on_hover_text(Message::FocusCursorHint.text(lang))
-                    .clicked()
-                {
+                let cursor =
+                    ui.button(Message::FocusCursor.text(lang)).on_hover_text(Message::FocusCursorHint.text(lang));
+                crate::targets::register_control(
+                    ui.ctx(),
+                    "ui.camera_card.focus_cursor",
+                    Message::FocusCursor.text(lang),
+                    true,
+                    Some(Message::FocusCursorHint.text(lang).to_owned()),
+                    &cursor,
+                );
+                if cursor.clicked() {
                     focus_request = Some(CameraFocusRequest::Cursor { camera: camera_id });
                 }
             });
@@ -771,7 +804,18 @@ impl CameraCard {
         ui.separator();
         let mut requested = None;
         section(ui, "camera.active", Message::SectionRenderView.text(lang), false, |ui| {
-            if ui.checkbox(&mut active, Message::RenderFromCamera.text(lang)).changed() {
+            let active_box = ui.checkbox(&mut active, Message::RenderFromCamera.text(lang));
+            crate::targets::register(
+                ui.ctx(),
+                crate::targets::Target::new(
+                    "ui.camera_card.render_active",
+                    Message::RenderFromCamera.text(lang),
+                    crate::targets::TargetKind::Control,
+                )
+                .value(if active { "on" } else { "off" })
+                .rect(active_box.rect.is_positive().then_some(active_box.rect)),
+            );
+            if active_box.changed() {
                 let request = SceneActiveCameraSet { camera: active.then_some(camera_id) };
                 if let Err(error) = set_active_camera(session, request) {
                     self.error = Some(error);
@@ -781,7 +825,18 @@ impl CameraCard {
             let looking = view.camera == Some(camera_id);
             ui.horizontal(|ui| {
                 let label = if looking { Message::ViewCameraFree } else { Message::ViewCameraLookFrom };
-                if ui.button(label.text(lang)).clicked() {
+                let look_button = ui.button(label.text(lang));
+                crate::targets::register(
+                    ui.ctx(),
+                    crate::targets::Target::new(
+                        "ui.camera_card.view_camera",
+                        label.text(lang),
+                        crate::targets::TargetKind::Control,
+                    )
+                    .value(if looking { "looking" } else { "free" })
+                    .rect(look_button.rect.is_positive().then_some(look_button.rect)),
+                );
+                if look_button.clicked() {
                     requested = Some(if looking {
                         ViewCameraRequest::Free
                     } else {

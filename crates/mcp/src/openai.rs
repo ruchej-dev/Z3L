@@ -668,7 +668,11 @@ fn tools() -> Value {
                                 visible highlight. After `materials` creates or edits a record, \
                                 call `show_material` yourself with that record's id or exact name \
                                 and the tab; never ask the person to open the window, switch tabs \
-                                or click the row manually. Every action is allowed in plan mode \
+                                or click the row manually. The generalized target actions \
+                                `open_target`, `press`, `focus_target`, `type_target`, \
+                                `select_target`, `reveal` and `highlight` act on any stable id \
+                                `ui_inspect` reports; a command-backed control is refused and \
+                                names its command id. Every action is allowed in plan mode \
                                 because it changes only what the window shows; it is named in the \
                                 status line and its target is highlighted on screen for a moment. \
                                 If the answer says no window is attached, tell the person the \

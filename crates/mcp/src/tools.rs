@@ -62,6 +62,30 @@ pub const NO_WINDOW_OPEN: &str = "this process serves a document without a windo
 pub const NO_WINDOW_ACTION: &str = "this process serves a document without a window: `ui_action` asks the window a person is \
      looking at to change its view state, and there is none here";
 
+/// The longest `ui_inspect` filter, in characters (U245).
+pub const MAX_FILTER_CHARS: usize = 128;
+/// The default page size of `ui_inspect` (U245).
+pub const DEFAULT_INSPECT_LIMIT: usize = 100;
+/// The largest page size of `ui_inspect` (U245).
+pub const MAX_INSPECT_LIMIT: usize = 200;
+
+/// Checks a target kind wire word and returns it when it is known (U245).
+pub fn target_kind(word: &str) -> Option<&'static str> {
+    match word {
+        "surface" => Some("surface"),
+        "panel" => Some("panel"),
+        "tab" => Some("tab"),
+        "section" => Some("section"),
+        "control" => Some("control"),
+        "field" => Some("field"),
+        "row" => Some("row"),
+        "item" => Some("item"),
+        "dialog" => Some("dialog"),
+        "popover" => Some("popover"),
+        _ => None,
+    }
+}
+
 /// The arguments of `render_preview`: the size of the picture.
 ///
 /// Both sides are pixels and both are bounded; a call that names no size asks for the default, and a
@@ -628,12 +652,16 @@ pub fn headless_definitions() -> Vec<Tool> {
              its row into view with a visible highlight (a missing material is refused readably; \
              view state only, no library edit). After `materials` creates or edits a record, call \
              `show_material` yourself with that record's id or exact name and the tab; never ask \
-             the person to open the window, switch tabs or click the row manually. Existing action \
-             shapes are unchanged and every unknown key is refused. Plan mode permits every view \
-             action: opening, navigating, focusing and reading change no document, while every \
-             document-mutating command stays refused by plan mode. Each action names itself in the \
-             status line and shows its target on screen for a moment. A process with no window \
-             attached refuses it and says so.",
+             the person to open the window, switch tabs or click the row manually. The generalized \
+             target actions `open_target`, `press`, `focus_target`, `type_target`, \
+             `select_target`, `reveal` and `highlight` act on any stable id `ui_inspect` reports; \
+             a command-backed control is refused and names its command id, so document changes \
+             keep going through `command_run`. Existing action shapes are unchanged and every \
+             unknown key is refused. Plan mode permits every view action: opening, navigating, \
+             focusing and reading change no document, while every document-mutating command stays \
+             refused by plan mode. Each action names itself in the status line and shows its \
+             target on screen for a moment. A process with no window attached refuses it and says \
+             so.",
             object_schema::<UiRequest>(),
         ),
         Tool::new(
@@ -680,12 +708,16 @@ pub fn attached_definitions() -> Vec<Tool> {
         TOOL_INSPECT,
         "Report the window a person is looking at: which scenes are open, which one is in front, its \
          path, whether it holds unsaved changes and its revision, the armed transform gesture, the \
-         selected nodes, the sentence the status bar shows and the Materials window's state \
+         selected nodes, the sentence the status bar shows, the Materials window's state \
          (`materials`: `open`, active `tab` `materials`/`textures`/`procedural`, `selected` material \
-         `{id, name}` and `visible_rows` each `{id, name, folder}` in drawing order). Call this \
-         before dispatching: a command lands in the active scene, and this says which one that is. \
-         Call it after `ui_action` `show_material` to confirm the window opened, the tab switched, \
-         the record is selected and its row is listed.",
+         `{id, name}` and `visible_rows` each `{id, name, folder}` in drawing order), and a bounded \
+         snapshot of registered UI targets (`targets`: id, label, kind, value, enabled, visible, \
+         tooltip, rect and optional command). Filter the snapshot by `filter`, `kind`, \
+         `include_hidden`, `cursor` and `limit` (1 to 200, default 100); the answer carries \
+         `target_total`, `target_offset` and `target_truncated`. Call this before dispatching: a \
+         command lands in the active scene, and this says which one that is. Call it after \
+         `ui_action` `show_material` to confirm the window opened, the tab switched, the record is \
+         selected and its row is listed.",
         object_schema::<InspectRequest>(),
     ));
     tools
@@ -905,6 +937,43 @@ pub enum UiRequest {
         #[serde(default)]
         materials_tab: Option<MaterialsTab>,
     },
+    /// Open or focus the surface, panel, tab or section named by a registered target id (U245).
+    OpenTarget {
+        /// The stable target id, as `ui_inspect` reports it.
+        id: String,
+    },
+    /// Press one registered view-state control by its target id (U245).
+    Press {
+        /// The stable target id of the control.
+        id: String,
+    },
+    /// Give keyboard focus to one registered field by its target id (U245).
+    FocusTarget {
+        /// The stable target id of the field.
+        id: String,
+    },
+    /// Fill one registered field by its target id (U245).
+    TypeTarget {
+        /// The stable target id of the field.
+        id: String,
+        /// The text the field now holds.
+        text: String,
+    },
+    /// Select one registered row, tab or item by its target id (U245).
+    SelectTarget {
+        /// The stable target id of the row, tab or item.
+        id: String,
+    },
+    /// Reveal and scroll one registered row or panel into view (U245).
+    Reveal {
+        /// The stable target id to reveal.
+        id: String,
+    },
+    /// Highlight one registered target on screen with the transient assistant marker (U245).
+    Highlight {
+        /// The stable target id to highlight.
+        id: String,
+    },
 }
 
 /// The arguments of `ui_open`: the one surface to open or focus.
@@ -917,13 +986,29 @@ pub struct OpenRequest {
     pub surface: Surface,
 }
 
-/// The arguments of `ui_inspect`: none.
+/// The arguments of `ui_inspect`: an optional filter over the bounded target snapshot (U245).
 ///
-/// An empty object rather than no arguments at all, so a client that sends `{}` and one that sends
-/// nothing are the same call, and a missed keystroke is refused instead of ignored.
-#[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema)]
+/// An empty object asks for the default page of visible targets; every field is optional so an
+/// existing client that sends `{}` keeps working.
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct InspectRequest {}
+pub struct InspectRequest {
+    /// Substring matched without case against id, label, value and tooltip.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<String>,
+    /// Keep one target kind: surface, panel, tab, section, control, field, row, item, dialog, popover.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// Include targets whose visible flag is false (default false).
+    #[serde(default)]
+    pub include_hidden: bool,
+    /// Zero-based offset into the matching targets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<u32>,
+    /// Page size, 1 to 200 (default 100).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
 
 /// The JSON Schema of one tool's arguments, as the object the protocol carries.
 fn object_schema<T: JsonSchema>() -> Arc<JsonObject> {
@@ -1128,6 +1213,52 @@ mod tests {
             parse_action(json!({"action": "show_material"})).expect("show a tab"),
             UiRequest::ShowMaterial { id: None, name: None, materials_tab: None }
         );
+        assert_eq!(
+            parse_action(json!({"action": "open_target", "id": "ui.surface.settings"})).expect("open target"),
+            UiRequest::OpenTarget { id: "ui.surface.settings".to_owned() }
+        );
+        assert_eq!(
+            parse_action(json!({"action": "press", "id": "ui.header.assistant"})).expect("press"),
+            UiRequest::Press { id: "ui.header.assistant".to_owned() }
+        );
+        assert_eq!(
+            parse_action(json!({"action": "focus_target", "id": "ui.assistant.field"})).expect("focus target"),
+            UiRequest::FocusTarget { id: "ui.assistant.field".to_owned() }
+        );
+        assert_eq!(
+            parse_action(json!({"action": "type_target", "id": "ui.panel.scene.filter", "text": "front"}))
+                .expect("type target"),
+            UiRequest::TypeTarget { id: "ui.panel.scene.filter".to_owned(), text: "front".to_owned() }
+        );
+        assert_eq!(
+            parse_action(json!({"action": "select_target", "id": "ui.tree.node.4"})).expect("select target"),
+            UiRequest::SelectTarget { id: "ui.tree.node.4".to_owned() }
+        );
+        assert_eq!(
+            parse_action(json!({"action": "reveal", "id": "ui.tree.node.4"})).expect("reveal"),
+            UiRequest::Reveal { id: "ui.tree.node.4".to_owned() }
+        );
+        assert_eq!(
+            parse_action(json!({"action": "highlight", "id": "ui.header"})).expect("highlight"),
+            UiRequest::Highlight { id: "ui.header".to_owned() }
+        );
+        let inspected = parse::<InspectRequest>(
+            TOOL_INSPECT,
+            Some(
+                serde_json::from_value::<JsonObject>(json!({
+                    "filter": "assistant",
+                    "kind": "control",
+                    "include_hidden": false,
+                    "cursor": 0,
+                    "limit": 20,
+                }))
+                .expect("an inspect object"),
+            ),
+        )
+        .expect("the inspect request parses");
+        assert_eq!(inspected.filter.as_deref(), Some("assistant"));
+        assert_eq!(inspected.kind.as_deref(), Some("control"));
+        assert_eq!(inspected.limit, Some(20));
         let refused = parse_action(json!({"action": "open", "surface": "materials", "extra": 1}))
             .expect_err("an unknown key is refused");
         let sentence = refused.body()["error"].as_str().unwrap_or_default();

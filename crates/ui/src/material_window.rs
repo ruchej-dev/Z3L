@@ -1618,7 +1618,18 @@ pub fn show(
             ui.horizontal(|ui| {
                 for tab in Tab::ALL {
                     let selected = window.tab == tab;
-                    if ui.selectable_label(selected, tab.label(lang)).clicked() && !selected {
+                    let response = ui.selectable_label(selected, tab.label(lang));
+                    crate::targets::register(
+                        ui.ctx(),
+                        crate::targets::Target::new(
+                            format!("ui.materials.tab.{}", tab.word()),
+                            tab.label(lang),
+                            crate::targets::TargetKind::Tab,
+                        )
+                        .value(if selected { "active" } else { "inactive" })
+                        .rect(response.rect.is_positive().then_some(response.rect)),
+                    );
+                    if response.clicked() && !selected {
                         window.switch_tab(tab);
                     }
                 }
@@ -1663,6 +1674,18 @@ pub fn show(
             });
         });
     window.last_rect = shown.as_ref().map(|shown| shown.response.rect);
+    if let Some(rect) = window.last_rect {
+        crate::targets::register(
+            ctx,
+            crate::targets::Target::new(
+                crate::targets::ids::SURFACE_MATERIALS,
+                Message::MaterialsTitle.text(lang),
+                crate::targets::TargetKind::Surface,
+            )
+            .value(format!("tab={}", window.tab.word()))
+            .rect(rect.is_positive().then_some(rect)),
+        );
+    }
     window.open = open;
     if !window.open {
         window.textures.clear();
@@ -2750,8 +2773,28 @@ fn record_row(
     if !ui.is_rect_visible(rect) {
         return;
     }
+    crate::targets::register(
+        ui.ctx(),
+        crate::targets::Target::new(
+            format!("ui.materials.row.{}", record.id().get()),
+            record.name(),
+            crate::targets::TargetKind::Row,
+        )
+        .value(if selected { "selected" } else { "listed" })
+        .rect(rect.is_positive().then_some(rect)),
+    );
     if selected {
         window.last_row_rect = Some(rect);
+        crate::targets::register(
+            ui.ctx(),
+            crate::targets::Target::new(
+                crate::targets::ids::MATERIAL_ROW,
+                record.name(),
+                crate::targets::TargetKind::Row,
+            )
+            .value(record.id().get().to_string())
+            .rect(rect.is_positive().then_some(rect)),
+        );
     }
     let painter = ui.painter_at(rect);
     if selected {

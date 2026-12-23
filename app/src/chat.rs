@@ -2209,6 +2209,18 @@ impl Chat {
                 action = self.body(ui, mode, lang, held);
             });
         self.last_window_rect = shown.map(|shown| shown.response.rect);
+        if let Some(rect) = self.last_window_rect {
+            ui::targets::register(
+                ctx,
+                ui::Target::new(
+                    ui::targets::ids::SURFACE_ASSISTANT,
+                    Message::SectionAssistant.text(lang),
+                    ui::TargetKind::Surface,
+                )
+                .value(if self.is_busy() { "busy" } else { "idle" })
+                .rect(rect.is_positive().then_some(rect)),
+            );
+        }
         if !*open {
             action = ChatAction::Close;
         }
@@ -2393,6 +2405,14 @@ impl Chat {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if self.is_busy() {
                     let stop = ui.add(egui::Button::new(Message::AssistantStop.text(lang)));
+                    ui::targets::register_control(
+                        ui.ctx(),
+                        ui::targets::ids::CONTROL_ASSISTANT_STOP,
+                        Message::AssistantStop.text(lang),
+                        true,
+                        None,
+                        &stop,
+                    );
                     if stop.clicked() {
                         *action = ChatAction::Stop;
                     }
@@ -2979,6 +2999,18 @@ impl Chat {
                 hint.on_hover_text(Message::AssistantInputHint.text(lang));
             });
         self.last_field_rect = field_rect;
+        if let Some(rect) = field_rect {
+            ui::targets::register(
+                ui.ctx(),
+                ui::Target::new(
+                    ui::targets::ids::FIELD_ASSISTANT_INPUT,
+                    Message::AssistantPlaceholder.text(lang),
+                    ui::TargetKind::Field,
+                )
+                .value(self.input.clone())
+                .rect(rect.is_positive().then_some(rect)),
+            );
+        }
         self.last_input_zone_rect = Some(zone.response.rect);
         if entered && ready {
             self.field_focus = true;

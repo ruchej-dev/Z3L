@@ -137,20 +137,44 @@ impl Confirm {
     pub(crate) fn show(&self, ctx: &egui::Context) -> Option<Answer> {
         let lang = ui::language(ctx);
         let mut answer = None;
-        Modal::new(Id::unique("scene-confirm")).show(ctx, |ui| {
+        let shown = Modal::new(Id::unique("scene-confirm")).show(ctx, |ui| {
             ui.set_width(380.0);
             ui.heading(&self.title);
             ui.label(&self.body);
             ui.separator();
             ui.horizontal(|ui| {
-                if ui.button(&self.proceed).clicked() {
+                let proceed = ui.button(&self.proceed);
+                ui::targets::register(
+                    ctx,
+                    ui::Target::new("ui.dialog.confirm.proceed", &self.proceed, ui::TargetKind::Control)
+                        .command("ui.confirm.proceed")
+                        .rect(proceed.rect.is_positive().then_some(proceed.rect)),
+                );
+                if proceed.clicked() {
                     answer = Some(Answer::Proceed);
                 }
-                if ui.button(Message::Cancel.text(lang)).clicked() {
+                let cancel = ui.button(Message::Cancel.text(lang));
+                ui::targets::register(
+                    ctx,
+                    ui::Target::new("ui.dialog.confirm.cancel", Message::Cancel.text(lang), ui::TargetKind::Control)
+                        .rect(cancel.rect.is_positive().then_some(cancel.rect)),
+                );
+                if cancel.clicked() {
                     answer = Some(Answer::Cancel);
                 }
             });
         });
+        let rect = shown.response.rect;
+        ui::targets::register(
+            ctx,
+            ui::Target::new(
+                "ui.dialog.confirm",
+                Message::UiSurfaceDialog.text(ui::language(ctx)),
+                ui::TargetKind::Dialog,
+            )
+            .value(&self.title)
+            .rect(rect.is_positive().then_some(rect)),
+        );
         if answer.is_none() && ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
             answer = Some(Answer::Cancel);
         }

@@ -332,6 +332,15 @@ impl Palette {
                     .hint_text(Message::PaletteSearch.text(crate::language(ui.ctx())))
                     .desired_width(f32::INFINITY),
             );
+            crate::targets::register_field(
+                ui.ctx(),
+                "ui.palette.search",
+                Message::PaletteSearch.text(crate::language(ui.ctx())),
+                self.query.clone(),
+                true,
+                None,
+                &search,
+            );
             if self.focus_pending {
                 search.request_focus();
                 self.focus_pending = false;
@@ -357,6 +366,19 @@ impl Palette {
                             .selected(selected)
                             .min_size(egui::vec2(ui.available_width(), ROW_HEIGHT));
                         let response = ui.add(button);
+                        crate::targets::register(
+                            ui.ctx(),
+                            crate::targets::Target::new(
+                                format!("ui.palette.row.{}", entry.id()),
+                                entry.label(self.lang),
+                                crate::targets::TargetKind::Row,
+                            )
+                            .value(entry.id())
+                            .enabled(entry.reason().is_none())
+                            .tooltip(entry.reason().unwrap_or(entry.label(self.lang)).to_owned())
+                            .command(entry.id())
+                            .rect(response.rect.is_positive().then_some(response.rect)),
+                        );
                         if selected {
                             ui.painter().rect_filled(
                                 egui::Rect::from_min_size(response.rect.min, egui::vec2(2.0, response.rect.height())),
@@ -387,6 +409,16 @@ impl Palette {
             );
             ui.label(RichText::new(count.text(crate::language(ui.ctx()))).small().color(theme::text_dim(ui)));
         });
+        let rect = response.response.rect;
+        crate::targets::register(
+            ctx,
+            crate::targets::Target::new(
+                crate::targets::ids::PALETTE,
+                Message::PaletteHeading.text(crate::language(ctx)),
+                crate::targets::TargetKind::Surface,
+            )
+            .rect(rect.is_positive().then_some(rect)),
+        );
         if response.should_close() {
             self.close();
         }

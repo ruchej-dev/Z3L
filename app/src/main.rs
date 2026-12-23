@@ -447,6 +447,8 @@ struct App {
     assistant_ui: assistant_ui::AssistantUi,
     /// A field whose keyboard focus waits for the next frame's widgets to be drawn (J37).
     pending_focus: Option<mcp::UiField>,
+    /// The last completed frame's registered UI targets (U245); view state only.
+    ui_targets: Vec<ui::Target>,
     /// The material window: the workshop's render materials and the one record it edits (Y14).
     ///
     /// It is a floating tool of the shell, opened from the render place, so it outlives a tab switch
@@ -730,6 +732,7 @@ impl App {
             assistant_open: false,
             assistant_ui: assistant_ui::AssistantUi::default(),
             pending_focus: None,
+            ui_targets: Vec::new(),
             material_window: ui::material_window::MaterialWindow::new(),
             material_use: ui::material_window::Use::default(),
             material_use_key: Vec::new(),
@@ -2414,12 +2417,16 @@ impl App {
             // document moved (ADR 0190, ADR 0230).
             mcp::Call::Undo => mcp::undo(&mut self.tabs.active_mut().session),
             mcp::Call::Findings => mcp::Answer::ok(mcp::findings(&self.tabs.active().session)),
-            mcp::Call::Inspect => match serde_json::to_value(self.window_state()) {
-                Ok(value) => mcp::Answer::ok(value),
-                // A window state is plain data by construction; a caller that reaches this arm is
-                // told so instead of being handed a value that is not the window.
-                Err(error) => mcp::Answer::refused(format!("the window cannot be reported: {error}")),
-            },
+            mcp::Call::Inspect(request) => {
+                let window = self.window_state();
+                match mcp::select_targets(window, request) {
+                    Ok(window) => match serde_json::to_value(window) {
+                        Ok(value) => mcp::Answer::ok(value),
+                        Err(error) => mcp::Answer::refused(format!("the window cannot be reported: {error}")),
+                    },
+                    Err(sentence) => mcp::Answer::refused(sentence),
+                }
+            }
             mcp::Call::Preview(request) => {
                 // The picture is drawn with the device the window already owns, and the framing is
                 // the document's, so the picture a caller reads is the one a headless process draws
@@ -2545,6 +2552,636 @@ impl App {
         }
         self.tabs.active_mut().chat.set_activity(Some(sentence.clone()));
         sentence
+    }
+
+    /// Looks up one target from the last completed frame's snapshot (U245).
+    fn target_in_snapshot(&self, id: &str) -> Option<ui::Target> {
+        self.ui_targets.iter().find(|target| target.id == id).cloned()
+    }
+
+    /// Refuses an unknown target id in the workspace language (U245).
+    fn missing_target(&self, id: &str) -> mcp::Answer {
+        let lang = self.settings.appearance.language.lang();
+        mcp::Answer::refused(text::Message::UiTargetMissing.with(lang, [id.to_owned()]))
+    }
+
+    /// Refuses a target that is disabled or hidden, or command-backed (U245).
+    fn guarded_target(&self, target: &ui::Target) -> Option<mcp::Answer> {
+        let lang = self.settings.appearance.language.lang();
+        if let Some(command) = &target.command {
+            return Some(mcp::Answer::refused(
+                text::Message::UiTargetCommandBound.with(lang, [target.id.clone(), command.clone()]),
+            ));
+        }
+        if !target.visible {
+            return Some(mcp::Answer::refused(text::Message::UiTargetHidden.with(lang, [target.id.clone()])));
+        }
+        if !target.enabled {
+            let reason =
+                target.tooltip.clone().or_else(|| target.value.clone()).unwrap_or_else(|| target.label.clone());
+            return Some(mcp::Answer::refused(text::Message::UiTargetDisabled.with(lang, [target.id.clone(), reason])));
+        }
+        None
+    }
+
+    /// Answers a view-state action with one uniform JSON shape (U245).
+    fn target_answer(
+        &mut self,
+        action: String,
+        target: &str,
+        kind: assistant_ui::FeedbackKind,
+        typed: Option<String>,
+        extra: serde_json::Value,
+    ) -> mcp::Answer {
+        let sentence = self.announce_ui_action(action, kind, target.to_owned(), typed);
+        let mut body = serde_json::json!({
+            "action": sentence,
+            "target": target,
+            "view_state": true,
+            "revision_moved": false,
+            "highlighted": true,
+        });
+        if let (Some(object), Some(extra)) = (body.as_object_mut(), extra.as_object()) {
+            for (key, value) in extra {
+                object.insert(key.clone(), value.clone());
+            }
+        }
+        mcp::Answer::ok(body)
+    }
+
+    /// Opens or focuses the surface, panel, tab or section named by a registered target (U245).
+    fn open_target(&mut self, id: &str) -> mcp::Answer {
+        use ui::targets::ids;
+        let lang = self.settings.appearance.language.lang();
+        let known = self.target_in_snapshot(id);
+        let action = text::Message::UiActionOpenTarget.with(lang, [id.to_owned()]);
+        match id {
+            ids::SURFACE_MATERIALS => {
+                self.material_window.open();
+                return self.target_answer(
+                    action,
+                    ids::SURFACE_MATERIALS,
+                    assistant_ui::FeedbackKind::Surface,
+                    None,
+                    serde_json::json!({"surface": "materials", "open": true}),
+                );
+            }
+            ids::SURFACE_RENDER => {
+                self.tabs.active_mut().render_open = true;
+                return self.target_answer(
+                    action,
+                    ids::SURFACE_RENDER,
+                    assistant_ui::FeedbackKind::Surface,
+                    None,
+                    serde_json::json!({"surface": "render", "open": true}),
+                );
+            }
+            ids::SURFACE_SETTINGS => {
+                self.settings_open = true;
+                self.settings_notice = None;
+                return self.target_answer(
+                    action,
+                    ids::SURFACE_SETTINGS,
+                    assistant_ui::FeedbackKind::Surface,
+                    None,
+                    serde_json::json!({"surface": "settings", "open": true}),
+                );
+            }
+            ids::SURFACE_ASSISTANT => {
+                self.assistant_open = true;
+                self.chat_mut().focus_field();
+                return self.target_answer(
+                    action,
+                    ids::SURFACE_ASSISTANT,
+                    assistant_ui::FeedbackKind::Surface,
+                    None,
+                    serde_json::json!({"surface": "assistant", "open": true}),
+                );
+            }
+            ids::HOME => {
+                self.home_open = true;
+                return self.target_answer(
+                    action,
+                    ids::HOME,
+                    assistant_ui::FeedbackKind::Surface,
+                    None,
+                    serde_json::json!({"surface": "home", "open": true}),
+                );
+            }
+            ids::PANEL_SCENE => {
+                self.shell.panels.reveal_scene();
+                self.sync_panels();
+                return self.target_answer(
+                    action,
+                    ids::PANEL_SCENE,
+                    assistant_ui::FeedbackKind::Panel,
+                    None,
+                    serde_json::json!({"panel": "scene", "state": "show"}),
+                );
+            }
+            ids::PANEL_INSPECTOR => {
+                self.shell.panels.inspector.visible = true;
+                self.shell.panels.inspector.expanded = true;
+                self.sync_panels();
+                return self.target_answer(
+                    action,
+                    ids::PANEL_INSPECTOR,
+                    assistant_ui::FeedbackKind::Panel,
+                    None,
+                    serde_json::json!({"panel": "inspector", "state": "show"}),
+                );
+            }
+            _ => {}
+        }
+        if let Some(section_id) = id.strip_prefix("ui.settings.section.") {
+            let Some(section) = SettingsSection::parse(section_id) else {
+                return self.missing_target(id);
+            };
+            self.settings_open = true;
+            self.settings_section = section;
+            self.settings_notice = None;
+            return self.target_answer(
+                action,
+                id,
+                assistant_ui::FeedbackKind::Tab,
+                None,
+                serde_json::json!({"surface": "settings", "section": section_id}),
+            );
+        }
+        if let Some(word) = id.strip_prefix("ui.materials.tab.") {
+            let tab = match word {
+                "materials" => ui::material_window::Tab::Materials,
+                "textures" => ui::material_window::Tab::Textures,
+                "procedural" => ui::material_window::Tab::Procedural,
+                _ => return self.missing_target(id),
+            };
+            self.material_window.show_tab(tab);
+            return self.target_answer(
+                action,
+                id,
+                assistant_ui::FeedbackKind::Tab,
+                None,
+                serde_json::json!({"surface": "materials", "tab": word}),
+            );
+        }
+        if let Some(word) = id.strip_prefix("ui.render.tab.") {
+            let tab = match word {
+                "setup" => ui::render_page::RenderTab::Setup,
+                "adjust" => ui::render_page::RenderTab::Adjust,
+                _ => return self.missing_target(id),
+            };
+            self.tabs.active_mut().render_open = true;
+            let (settings, _, _, _) = self.tabs.active_mut().render_place.page_parts();
+            settings.tab = tab;
+            return self.target_answer(
+                action,
+                id,
+                assistant_ui::FeedbackKind::Tab,
+                None,
+                serde_json::json!({"surface": "render", "tab": word}),
+            );
+        }
+        if let Some(ref target) = known
+            && matches!(target.kind, ui::TargetKind::Tab)
+            && target.id.starts_with("ui.ribbon.tab.")
+        {
+            let tab_id = target.id.trim_start_matches("ui.ribbon.tab.");
+            if let Some(tab) = ui::toolbars::spec::tabs().iter().find(|tab| tab.id == tab_id) {
+                self.tabs.active_mut().editor.set_ribbon_tab(tab);
+                self.tabs.active_mut().editor.set_ribbon_open(true);
+                self.sync_ribbon_fold();
+                return self.target_answer(
+                    action,
+                    id,
+                    assistant_ui::FeedbackKind::Tab,
+                    None,
+                    serde_json::json!({"surface": "ribbon", "tab": tab_id}),
+                );
+            }
+        }
+        if known.is_none() {
+            return self.missing_target(id);
+        }
+        mcp::Answer::refused(text::Message::UiTargetUnsupported.with(lang, [id.to_owned()]))
+    }
+
+    /// Presses one registered view-state control by id (U245).
+    fn press_target(&mut self, id: &str) -> mcp::Answer {
+        use ui::targets::ids;
+        let lang = self.settings.appearance.language.lang();
+        let Some(target) = self.target_in_snapshot(id) else {
+            return self.missing_target(id);
+        };
+        if let Some(refusal) = self.guarded_target(&target) {
+            return refusal;
+        }
+        let action = text::Message::UiActionPressTarget.with(lang, [id.to_owned()]);
+        match id {
+            ids::CONTROL_ASSISTANT_TOGGLE => {
+                self.toggle_assistant();
+                return self.target_answer(
+                    action,
+                    id,
+                    assistant_ui::FeedbackKind::Click,
+                    None,
+                    serde_json::json!({"control": "assistant_toggle"}),
+                );
+            }
+            ids::CONTROL_ASSISTANT_STOP => {
+                self.chat_mut().stop();
+                self.assistant_ui.clear();
+                for (_, document) in self.tabs.iter_mut() {
+                    document.chat.set_activity(None);
+                }
+                let sentence = self.announce_ui_action(action, assistant_ui::FeedbackKind::Click, id.to_owned(), None);
+                self.assistant_ui.clear();
+                for (_, document) in self.tabs.iter_mut() {
+                    document.chat.set_activity(None);
+                }
+                return mcp::Answer::ok(serde_json::json!({
+                    "action": sentence,
+                    "target": id,
+                    "control": "assistant_stop",
+                    "view_state": true,
+                    "revision_moved": false,
+                    "highlighted": false,
+                }));
+            }
+            ids::CONTROL_FIND_IN_TREE => {
+                let found = self.tabs.active_mut().find_in_tree();
+                if !found {
+                    return mcp::Answer::refused("no node is selected to find in the tree: select a node first");
+                }
+                self.shell.panels.reveal_scene();
+                return self.target_answer(
+                    action,
+                    id,
+                    assistant_ui::FeedbackKind::Click,
+                    None,
+                    serde_json::json!({"control": "find_in_tree"}),
+                );
+            }
+            ids::CONTROL_SETTINGS => {
+                self.settings_open = true;
+                self.settings_notice = None;
+                return self.target_answer(
+                    action,
+                    id,
+                    assistant_ui::FeedbackKind::Click,
+                    None,
+                    serde_json::json!({"control": "settings"}),
+                );
+            }
+            ids::CONTROL_HOME => {
+                self.home_open = true;
+                return self.target_answer(
+                    action,
+                    id,
+                    assistant_ui::FeedbackKind::Click,
+                    None,
+                    serde_json::json!({"control": "home"}),
+                );
+            }
+            "ui.settings.done" => {
+                self.settings_open = false;
+                self.settings.sanitize();
+                self.persist_settings();
+                return self.target_answer(
+                    action,
+                    id,
+                    assistant_ui::FeedbackKind::Click,
+                    None,
+                    serde_json::json!({"control": "settings_done"}),
+                );
+            }
+            "ui.render.back" => {
+                self.tabs.active_mut().render_open = false;
+                return self.target_answer(
+                    action,
+                    id,
+                    assistant_ui::FeedbackKind::Click,
+                    None,
+                    serde_json::json!({"control": "render_back"}),
+                );
+            }
+            _ => {}
+        }
+        if let Some(id) = id.strip_prefix("ui.materials.row.") {
+            let Some(value) = id.parse::<u32>().ok().and_then(materials::MaterialId::new) else {
+                return self.missing_target(id);
+            };
+            let library = self.tabs.active().session.materials_shared();
+            match self.material_window.reveal_material(&library, Some(value), None) {
+                Ok(selected) => {
+                    self.material_window.open();
+                    return self.target_answer(
+                        action,
+                        &format!("ui.materials.row.{}", selected.get()),
+                        assistant_ui::FeedbackKind::Click,
+                        None,
+                        serde_json::json!({"material": selected.get()}),
+                    );
+                }
+                Err(error) => return mcp::Answer::refused(error.sentence(lang)),
+            }
+        }
+        if let Some(word) = id.strip_prefix("ui.materials.tab.") {
+            let tab = match word {
+                "materials" => Some(ui::material_window::Tab::Materials),
+                "textures" => Some(ui::material_window::Tab::Textures),
+                "procedural" => Some(ui::material_window::Tab::Procedural),
+                _ => None,
+            };
+            if let Some(tab) = tab {
+                self.material_window.show_tab(tab);
+                return self.target_answer(
+                    action,
+                    id,
+                    assistant_ui::FeedbackKind::Click,
+                    None,
+                    serde_json::json!({"tab": word}),
+                );
+            }
+        }
+        if let Some(section_id) = id.strip_prefix("ui.settings.section.")
+            && let Some(section) = SettingsSection::parse(section_id)
+        {
+            self.settings_section = section;
+            return self.target_answer(
+                action,
+                id,
+                assistant_ui::FeedbackKind::Click,
+                None,
+                serde_json::json!({"section": section_id}),
+            );
+        }
+        mcp::Answer::refused(text::Message::UiTargetNotPressable.with(lang, [id.to_owned()]))
+    }
+
+    /// Gives keyboard focus to one registered field by id (U245).
+    fn focus_target(&mut self, id: &str) -> mcp::Answer {
+        use ui::targets::ids;
+        let lang = self.settings.appearance.language.lang();
+        let Some(target) = self.target_in_snapshot(id) else {
+            return self.missing_target(id);
+        };
+        if let Some(refusal) = self.guarded_target(&target) {
+            return refusal;
+        }
+        match id {
+            ids::FIELD_ASSISTANT_INPUT => {
+                self.assistant_open = true;
+                self.chat_mut().focus_field();
+            }
+            ids::FIELD_TREE_FILTER => {
+                self.shell.panels.reveal_scene();
+                self.pending_focus = Some(mcp::UiField::TreeFilter);
+            }
+            _ => {
+                return mcp::Answer::refused(text::Message::UiTargetUnsupported.with(lang, [id.to_owned()]));
+            }
+        }
+        let action = text::Message::UiActionFocusTarget.with(lang, [id.to_owned()]);
+        self.target_answer(action, id, assistant_ui::FeedbackKind::Focus, None, serde_json::json!({}))
+    }
+
+    /// Fills one registered field by id (U245).
+    fn type_target(&mut self, id: &str, text: String) -> mcp::Answer {
+        use ui::targets::ids;
+        let lang = self.settings.appearance.language.lang();
+        const MAX_TYPE_CHARS: usize = 4096;
+        if text.chars().count() > MAX_TYPE_CHARS {
+            return mcp::Answer::refused(text::Message::UiTargetTextTooLong.with(lang, [MAX_TYPE_CHARS.to_string()]));
+        }
+        let Some(target) = self.target_in_snapshot(id) else {
+            return self.missing_target(id);
+        };
+        if let Some(refusal) = self.guarded_target(&target) {
+            return refusal;
+        }
+        match id {
+            ids::FIELD_ASSISTANT_INPUT => {
+                self.assistant_open = true;
+                let chat = self.chat_mut();
+                chat.set_input(text.clone());
+                chat.focus_field();
+            }
+            ids::FIELD_TREE_FILTER => {
+                self.shell.panels.reveal_scene();
+                self.tabs.active_mut().editor.tree_filter_mut().search = text.clone();
+                self.pending_focus = Some(mcp::UiField::TreeFilter);
+            }
+            _ => {
+                return mcp::Answer::refused(text::Message::UiTargetUnsupported.with(lang, [id.to_owned()]));
+            }
+        }
+        let action = text::Message::UiActionTypeTarget.with(lang, [id.to_owned(), text.clone()]);
+        self.target_answer(
+            action,
+            id,
+            assistant_ui::FeedbackKind::Type,
+            Some(text.clone()),
+            serde_json::json!({"text": text}),
+        )
+    }
+
+    /// Selects one registered row, tab or item by id (U245).
+    fn select_target(&mut self, id: &str) -> mcp::Answer {
+        let lang = self.settings.appearance.language.lang();
+        let Some(target) = self.target_in_snapshot(id) else {
+            return self.missing_target(id);
+        };
+        if let Some(refusal) = self.guarded_target(&target) {
+            return refusal;
+        }
+        let action = text::Message::UiActionSelectTarget.with(lang, [id.to_owned()]);
+        if let Some(raw) = id.strip_prefix("ui.tree.node.") {
+            let Some(node) = raw.parse::<u64>().ok().and_then(model::Id::new) else {
+                return self.missing_target(id);
+            };
+            let project = self.tabs.active().session.project();
+            if node.get() == project.root().id().get() || !project.contains_node(node) {
+                return mcp::Answer::refused(format!(
+                    "node {} is not in the active scene's tree: `query` reports the ids that exist",
+                    node.get()
+                ));
+            }
+            let document = self.tabs.active_mut();
+            document.editor.select_nodes(vec![node]);
+            if let Err(error) = document.sync_selection() {
+                return mcp::Answer::refused(error);
+            }
+            return self.target_answer(
+                action,
+                id,
+                assistant_ui::FeedbackKind::Navigate,
+                None,
+                serde_json::json!({"selection": [node.get()]}),
+            );
+        }
+        if let Some(raw) = id.strip_prefix("ui.materials.row.") {
+            let Some(material) = raw.parse::<u32>().ok().and_then(materials::MaterialId::new) else {
+                return self.missing_target(id);
+            };
+            let library = self.tabs.active().session.materials_shared();
+            return match self.material_window.reveal_material(&library, Some(material), None) {
+                Ok(selected) => self.target_answer(
+                    action,
+                    id,
+                    assistant_ui::FeedbackKind::Navigate,
+                    None,
+                    serde_json::json!({"material": selected.get()}),
+                ),
+                Err(error) => mcp::Answer::refused(error.sentence(lang)),
+            };
+        }
+        if let Some(raw) = id.strip_prefix("ui.header.tab.")
+            && let Some(tab_id) = raw.parse::<u64>().ok().map(TabId)
+        {
+            if self.tabs.activate(tab_id) {
+                let title = self.tabs.active().file_name(text::Lang::En);
+                return self.target_answer(
+                    action,
+                    id,
+                    assistant_ui::FeedbackKind::Tab,
+                    None,
+                    serde_json::json!({"title": title}),
+                );
+            }
+            return mcp::Answer::refused(format!("there is no tab `{raw}` to select"));
+        }
+        if let Some(section_id) = id.strip_prefix("ui.settings.section.")
+            && let Some(section) = SettingsSection::parse(section_id)
+        {
+            self.settings_section = section;
+            return self.target_answer(
+                action,
+                id,
+                assistant_ui::FeedbackKind::Tab,
+                None,
+                serde_json::json!({"section": section_id}),
+            );
+        }
+        if let Some(word) = id.strip_prefix("ui.materials.tab.") {
+            let tab = match word {
+                "materials" => Some(ui::material_window::Tab::Materials),
+                "textures" => Some(ui::material_window::Tab::Textures),
+                "procedural" => Some(ui::material_window::Tab::Procedural),
+                _ => None,
+            };
+            if let Some(tab) = tab {
+                self.material_window.show_tab(tab);
+                return self.target_answer(
+                    action,
+                    id,
+                    assistant_ui::FeedbackKind::Tab,
+                    None,
+                    serde_json::json!({"tab": word}),
+                );
+            }
+        }
+        if let Some(word) = id.strip_prefix("ui.render.tab.") {
+            let tab = match word {
+                "setup" => Some(ui::render_page::RenderTab::Setup),
+                "adjust" => Some(ui::render_page::RenderTab::Adjust),
+                _ => None,
+            };
+            if let Some(tab) = tab {
+                let (settings, _, _, _) = self.tabs.active_mut().render_place.page_parts();
+                settings.tab = tab;
+                return self.target_answer(
+                    action,
+                    id,
+                    assistant_ui::FeedbackKind::Tab,
+                    None,
+                    serde_json::json!({"tab": word}),
+                );
+            }
+        }
+        mcp::Answer::refused(text::Message::UiTargetUnsupported.with(lang, [id.to_owned()]))
+    }
+
+    /// Reveals and scrolls one registered row or panel into view (U245).
+    fn reveal_target(&mut self, id: &str) -> mcp::Answer {
+        use ui::targets::ids;
+        let lang = self.settings.appearance.language.lang();
+        let Some(target) = self.target_in_snapshot(id) else {
+            return self.missing_target(id);
+        };
+        if let Some(refusal) = self.guarded_target(&target) {
+            return refusal;
+        }
+        let action = text::Message::UiActionRevealTarget.with(lang, [id.to_owned()]);
+        if let Some(raw) = id.strip_prefix("ui.tree.node.") {
+            let Some(node) = raw.parse::<u64>().ok().and_then(model::Id::new) else {
+                return self.missing_target(id);
+            };
+            let document = self.tabs.active_mut();
+            let project = document.session.project();
+            if node.get() == project.root().id().get() || !project.contains_node(node) {
+                return mcp::Answer::refused(format!(
+                    "node {} has no scene-tree row to reveal: `query` reports the ids that exist",
+                    node.get()
+                ));
+            }
+            document.editor.select_node(Some(node));
+            document.editor.find_in_tree(project);
+            self.shell.panels.reveal_scene();
+            return self.target_answer(
+                action,
+                id,
+                assistant_ui::FeedbackKind::Navigate,
+                None,
+                serde_json::json!({"node": node.get()}),
+            );
+        }
+        if let Some(raw) = id.strip_prefix("ui.materials.row.") {
+            let Some(material) = raw.parse::<u32>().ok().and_then(materials::MaterialId::new) else {
+                return self.missing_target(id);
+            };
+            let library = self.tabs.active().session.materials_shared();
+            return match self.material_window.reveal_material(&library, Some(material), None) {
+                Ok(selected) => self.target_answer(
+                    action,
+                    id,
+                    assistant_ui::FeedbackKind::Navigate,
+                    None,
+                    serde_json::json!({"material": selected.get()}),
+                ),
+                Err(error) => mcp::Answer::refused(error.sentence(lang)),
+            };
+        }
+        match id {
+            ids::PANEL_SCENE => self.shell.panels.reveal_scene(),
+            ids::PANEL_INSPECTOR => {
+                self.shell.panels.inspector.visible = true;
+                self.shell.panels.inspector.expanded = true;
+            }
+            ids::SURFACE_ASSISTANT => self.assistant_open = true,
+            ids::SURFACE_SETTINGS => {
+                self.settings_open = true;
+                self.settings_notice = None;
+            }
+            ids::SURFACE_MATERIALS => self.material_window.open(),
+            ids::SURFACE_RENDER => self.tabs.active_mut().render_open = true,
+            _ => {
+                return mcp::Answer::refused(text::Message::UiTargetUnsupported.with(lang, [id.to_owned()]));
+            }
+        }
+        self.target_answer(action, id, assistant_ui::FeedbackKind::Navigate, None, serde_json::json!({}))
+    }
+
+    /// Highlights one registered target on screen without changing anything else (U245).
+    fn highlight_target(&mut self, id: &str) -> mcp::Answer {
+        let lang = self.settings.appearance.language.lang();
+        let Some(target) = self.target_in_snapshot(id) else {
+            return self.missing_target(id);
+        };
+        if let Some(rect) = target.rect {
+            self.assistant_ui.remember_rect(id.to_owned(), rect);
+        }
+        let action = text::Message::UiActionHighlightTarget.with(lang, [id.to_owned()]);
+        self.target_answer(action, id, assistant_ui::FeedbackKind::Navigate, None, serde_json::json!({}))
     }
 
     /// Performs one `ui_action` on the window's view state (J37).
@@ -2745,9 +3382,9 @@ impl App {
             UiRequest::Click { control } => {
                 use mcp::UiControl;
                 let target = match control {
-                    UiControl::AssistantToggle => "ui.assistant",
-                    UiControl::AssistantStop => "ui.assistant.field",
-                    UiControl::FindInTree => "ui.panel.scene",
+                    UiControl::AssistantToggle => ui::targets::ids::CONTROL_ASSISTANT_TOGGLE,
+                    UiControl::AssistantStop => ui::targets::ids::CONTROL_ASSISTANT_STOP,
+                    UiControl::FindInTree => ui::targets::ids::CONTROL_FIND_IN_TREE,
                 };
                 match control {
                     UiControl::AssistantToggle => self.toggle_assistant(),
@@ -2843,6 +3480,13 @@ impl App {
                     "highlighted": true,
                 }))
             }
+            UiRequest::OpenTarget { id } => self.open_target(&id),
+            UiRequest::Press { id } => self.press_target(&id),
+            UiRequest::FocusTarget { id } => self.focus_target(&id),
+            UiRequest::TypeTarget { id, text } => self.type_target(&id, text),
+            UiRequest::SelectTarget { id } => self.select_target(&id),
+            UiRequest::Reveal { id } => self.reveal_target(&id),
+            UiRequest::Highlight { id } => self.highlight_target(&id),
         }
     }
 
@@ -3131,6 +3775,10 @@ impl App {
             busy: self.gesture_in_flight(),
             status: document.last_error.clone(),
             materials: self.materials_state(),
+            targets: self.ui_targets.iter().map(target_to_wire).collect(),
+            target_total: self.ui_targets.len(),
+            target_offset: 0,
+            target_truncated: false,
         }
     }
 
@@ -4200,6 +4848,16 @@ impl App {
         let viewport = ui.available_rect_before_wrap().intersect(ui.clip_rect());
         let ribbon_open = self.tabs.active().ribbon_open();
         let band = self.shell.ribbon_band(viewport, ribbon_open);
+        ui::targets::register(
+            ui.ctx(),
+            ui::Target::new(
+                ui::targets::ids::RIBBON,
+                text::Message::UiSurfaceRibbon.text(ui::language(ui.ctx())),
+                ui::TargetKind::Surface,
+            )
+            .value(if ribbon_open { "open" } else { "folded" })
+            .rect(band.is_positive().then_some(band)),
+        );
         let band_height = self.shell.ribbon_inset(ribbon_open);
         let ctx = ui.ctx().clone();
         let animated_band =
@@ -4236,15 +4894,59 @@ impl App {
         };
         if let Some(rect) = rects.left {
             self.assistant_ui.remember_rect("ui.panel.scene", rect);
+            ui::targets::register(
+                ui.ctx(),
+                ui::Target::new(
+                    ui::targets::ids::PANEL_SCENE,
+                    text::Message::PanelScene.text(ui::language(ui.ctx())),
+                    ui::TargetKind::Panel,
+                )
+                .value(panel_state_word(panels.scene))
+                .rect(rect.is_positive().then_some(rect)),
+            );
         } else {
             self.assistant_ui.remember_rect("ui.panel.scene", egui::Rect::NOTHING);
+            ui::targets::register(
+                ui.ctx(),
+                ui::Target::new(
+                    ui::targets::ids::PANEL_SCENE,
+                    text::Message::PanelScene.text(ui::language(ui.ctx())),
+                    ui::TargetKind::Panel,
+                )
+                .value("hidden")
+                .visible(false),
+            );
         }
         if let Some(rect) = rects.right {
             self.assistant_ui.remember_rect("ui.panel.inspector", rect);
+            ui::targets::register(
+                ui.ctx(),
+                ui::Target::new(
+                    ui::targets::ids::PANEL_INSPECTOR,
+                    text::Message::PanelInspector.text(ui::language(ui.ctx())),
+                    ui::TargetKind::Panel,
+                )
+                .value(panel_state_word(panels.inspector))
+                .rect(rect.is_positive().then_some(rect)),
+            );
         } else {
             self.assistant_ui.remember_rect("ui.panel.inspector", egui::Rect::NOTHING);
+            ui::targets::register(
+                ui.ctx(),
+                ui::Target::new(
+                    ui::targets::ids::PANEL_INSPECTOR,
+                    text::Message::PanelInspector.text(ui::language(ui.ctx())),
+                    ui::TargetKind::Panel,
+                )
+                .value("hidden")
+                .visible(false),
+            );
         }
         self.workspace(ui, &chrome);
+        if let Some(rect) = self.tabs.active().tool_card_rect() {
+            let label = text::Message::UiSurfaceOperationCard.text(ui::language(ui.ctx()));
+            ui::targets::register_at(ui.ctx(), "ui.tool_card", label, ui::TargetKind::Surface, rect);
+        }
         self.handle_render_pane_actions(&ctx);
         self.handle_render_overlay_action(&ctx);
         if let Some(rect) = rects.left {
@@ -4272,6 +4974,8 @@ impl App {
         // The frame the request path names when it answers an agent's call: a frame that landed one
         // is the frame the person sees it in (X111).
         self.frames = self.frames.saturating_add(1);
+        // A frame's target registry starts empty and every surface fills it while it draws (U245).
+        ui::targets::begin_frame(ui.ctx());
         // The system cursor is the base the whole frame starts from: every surface may ask for an
         // icon of its own, and the shell replaces a `Default` with its square at the end (X40).
         ui.ctx().set_cursor_icon(egui::CursorIcon::Default);
@@ -4576,6 +5280,14 @@ impl App {
                 });
             });
             self.assistant_ui.remember_rect("ui.header", header.response.rect);
+            let label = text::Message::UiSurfaceHeader.text(lang);
+            ui::targets::register_at(
+                ui.ctx(),
+                ui::targets::ids::HEADER,
+                label,
+                ui::TargetKind::Surface,
+                header.response.rect,
+            );
         }
         if let Some(action) = file_action {
             self.handle_file_action(action, ui.ctx());
@@ -4603,6 +5315,8 @@ impl App {
         let chrome = self.design_area(ui);
         if let Some(rect) = self.tabs.active().scene_rect() {
             self.assistant_ui.remember_rect("ui.viewport", rect);
+            let label = text::Message::UiSurfaceViewport.text(ui::language(ui.ctx()));
+            ui::targets::register_at(ui.ctx(), ui::targets::ids::VIEWPORT, label, ui::TargetKind::Surface, rect);
         } else {
             self.assistant_ui.remember_rect("ui.viewport", egui::Rect::NOTHING);
         }
@@ -4615,7 +5329,27 @@ impl App {
         // replaces the workspace, so the card and its inspector are not on screen there.
         if !self.tabs.active().render_open {
             self.tabs.active_mut().show_operation_card(ui.ctx());
+            if let Some(rect) = self.tabs.active().operation_card_rect() {
+                let label = text::Message::UiSurfaceOperationCard.text(ui::language(ui.ctx()));
+                ui::targets::register_at(
+                    ui.ctx(),
+                    ui::targets::ids::OPERATION_CARD,
+                    label,
+                    ui::TargetKind::Surface,
+                    rect,
+                );
+            }
             self.tabs.active_mut().show_material_picker(ui.ctx());
+            if let Some(rect) = self.tabs.active().material_picker_rect() {
+                let label = text::Message::UiSurfaceMaterialPicker.text(ui::language(ui.ctx()));
+                ui::targets::register_at(
+                    ui.ctx(),
+                    ui::targets::ids::MATERIAL_PICKER,
+                    label,
+                    ui::TargetKind::Surface,
+                    rect,
+                );
+            }
         }
         self.command_palette(ui);
         // The cluster's *Configure…* link is drawn inside the viewport, which only has the shell;
@@ -4664,9 +5398,14 @@ impl App {
         }
         self.take_snaps();
         self.product_frame_card(ui.ctx());
+        if let Some(rect) = self.product_card.rect() {
+            let label = text::Message::UiSurfaceProductCard.text(ui::language(ui.ctx()));
+            ui::targets::register_at(ui.ctx(), ui::targets::ids::PRODUCT_CARD, label, ui::TargetKind::Surface, rect);
+        }
         self.home_surface(ui.ctx());
         self.opening_surface(ui.ctx());
         self.draw_work_cursor(ui.ctx());
+        self.ui_targets = ui::targets::snapshot(ui.ctx());
         // The close command needs the context, which only the frame has: everything else a quit
         // touches — the questions, the settings write — has already happened by now.
         if self.quit_requested {
@@ -4688,11 +5427,42 @@ fn surface_target(surface: mcp::Surface) -> String {
     .to_owned()
 }
 
-/// The rect key an assistant `ui_action` highlights for a named field (J37).
+/// The rect key an assistant `ui_action` highlights for a named field (J37, U245).
 fn field_target(field: mcp::UiField) -> &'static str {
     match field {
-        mcp::UiField::AssistantInput => "ui.assistant.field",
-        mcp::UiField::TreeFilter => "ui.panel.scene",
+        mcp::UiField::AssistantInput => ui::targets::ids::FIELD_ASSISTANT_INPUT,
+        mcp::UiField::TreeFilter => ui::targets::ids::FIELD_TREE_FILTER,
+    }
+}
+
+/// Reads one registered UI target into the wire shape `ui_inspect` reports (U245).
+fn target_to_wire(target: &ui::Target) -> mcp::UiTarget {
+    mcp::UiTarget {
+        id: target.id.clone(),
+        label: target.label.clone(),
+        kind: target.kind.word().to_owned(),
+        value: target.value.clone(),
+        enabled: target.enabled,
+        visible: target.visible,
+        tooltip: target.tooltip.clone(),
+        rect: target.rect.map(|rect| mcp::TargetRect {
+            x: rect.min.x,
+            y: rect.min.y,
+            width: rect.width(),
+            height: rect.height(),
+        }),
+        command: target.command.clone(),
+    }
+}
+
+/// The word a side panel's state carries in the target snapshot.
+fn panel_state_word(state: ui::settings::PanelState) -> &'static str {
+    if !state.visible {
+        "hidden"
+    } else if state.expanded {
+        "expanded"
+    } else {
+        "folded"
     }
 }
 

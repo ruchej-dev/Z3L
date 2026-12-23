@@ -9023,7 +9023,7 @@ fn a_channel_call_is_answered_at_the_frame_boundary() {
     // the one the test is looking at (ADR 0187, ADR 0188).
     let mut harness = Harness::new("frame-channel");
     let (listed, listed_answer) = mcp::queued(mcp::Call::List(mcp::CommandListRequest::default()));
-    let (inspected, inspected_answer) = mcp::queued(mcp::Call::Inspect);
+    let (inspected, inspected_answer) = mcp::queued(mcp::Call::Inspect(Default::default()));
     harness.app.queued.push(listed);
     harness.app.queued.push(inspected);
     harness.frame();
@@ -11903,7 +11903,7 @@ fn assistant_ui_show_material_reveals_selects_and_reports_the_materials_state() 
     assert_eq!(harness.app.assistant_ui.log().last().map(|line| line.action.as_str()), Some("show material 1"));
 
     // ui_inspect reports the same Materials state.
-    let (inspected, inspected_answer) = mcp::queued(mcp::Call::Inspect);
+    let (inspected, inspected_answer) = mcp::queued(mcp::Call::Inspect(Default::default()));
     harness.app.queued.push(inspected);
     harness.frame();
     let reported = inspected_answer.take().expect("the frame answered ui_inspect");
@@ -12065,7 +12065,7 @@ fn the_assistant_creates_and_reveals_a_material_without_asking_the_person_to_cli
     assert!(highlight.is_positive(), "the highlight has visible geometry: {highlight:?}");
     assert_eq!(harness.app.assistant_ui.log().last().map(|line| line.action.as_str()), Some("show material 17"));
 
-    let (inspected, inspected_answer) = mcp::queued(mcp::Call::Inspect);
+    let (inspected, inspected_answer) = mcp::queued(mcp::Call::Inspect(Default::default()));
     harness.app.queued.push(inspected);
     harness.frame();
     let reported = inspected_answer.take().expect("the frame answered ui_inspect");
@@ -12127,7 +12127,7 @@ fn an_attached_client_creates_and_reveals_a_material_in_one_session() {
         "the freshly created record is selected without waiting for a watcher tick"
     );
     assert!(harness.app.assistant_ui.highlighted_rect().is_some_and(|rect| rect.is_positive()));
-    let (inspected, inspected_answer) = mcp::queued(mcp::Call::Inspect);
+    let (inspected, inspected_answer) = mcp::queued(mcp::Call::Inspect(Default::default()));
     harness.app.queued.push(inspected);
     harness.frame();
     let reported = inspected_answer.take().expect("the frame answered ui_inspect");
@@ -12138,6 +12138,213 @@ fn an_attached_client_creates_and_reveals_a_material_in_one_session() {
     );
     assert!(window.materials.visible_rows.iter().any(|row| row.id == 17));
     assert_eq!(harness.revision(), before, "the material call moves no document revision");
+}
+
+#[test]
+fn ui_target_registry_exposes_state_and_generalized_actions_are_view_state() {
+    // U245: every drawn surface/control/row registers a stable target; ui_inspect returns a bounded
+    // filterable snapshot; open/press/focus/type/select/reveal/highlight act on target ids; a
+    // command-backed control is refused with its command named; invalid bounds and missing ids read
+    // in EN/RU; nothing moves the document revision or leaves an undo entry.
+    let (mut harness, panel) = chat_fixture("frame-ui-target-registry");
+    harness.settle();
+    let before_revision = harness.revision();
+    let before_undo = harness.app.tabs.active().session.can_undo();
+
+    let inspect = |harness: &mut Harness, request: mcp::InspectRequest| {
+        let answer = harness.app.answer_channel(&mcp::Call::Inspect(request));
+        assert!(!answer.failed(), "ui_inspect answers: {:?}", answer.body());
+        serde_json::from_value::<mcp::Window>(answer.body().clone()).expect("the report is a window")
+    };
+
+    let all = inspect(&mut harness, mcp::InspectRequest { limit: Some(200), ..Default::default() });
+    assert!(all.target_total > 10, "the editor draws many registered targets: {}", all.target_total);
+    assert!(all.targets.len() <= mcp::MAX_INSPECT_LIMIT);
+    let header = all.targets.iter().find(|target| target.id == "ui.header").expect("the header is registered");
+    assert_eq!(header.kind, "surface");
+    assert_eq!(header.label, Message::UiSurfaceHeader.text(Lang::En));
+    assert!(header.visible && header.enabled);
+    assert!(header.rect.is_some_and(|rect| rect.width > 100.0 && rect.height > 10.0));
+    assert!(all.targets.iter().any(|target| target.id == "ui.panel.scene.filter" && target.kind == "field"));
+    assert!(all.targets.iter().any(|target| target.id == "ui.ribbon.tab.view" && target.kind == "tab"));
+
+    let filtered = inspect(
+        &mut harness,
+        mcp::InspectRequest {
+            filter: Some("ui.header".to_owned()),
+            kind: Some("control".to_owned()),
+            ..Default::default()
+        },
+    );
+    assert!(filtered.target_total >= 4, "the header controls are listed: {:?}", filtered.targets);
+    assert!(filtered.targets.iter().all(|target| target.kind == "control"));
+    assert!(filtered.targets.iter().all(|target| target.id.starts_with("ui.header")));
+    let paged = inspect(&mut harness, mcp::InspectRequest { cursor: Some(1), limit: Some(1), ..Default::default() });
+    assert_eq!(paged.targets.len(), 1);
+    assert!(paged.target_truncated, "the page says more targets remain");
+    assert_eq!(paged.target_offset, 1);
+
+    // Bounds and kinds are validated, never silently clamped.
+    assert!(
+        harness
+            .app
+            .answer_channel(&mcp::Call::Inspect(mcp::InspectRequest {
+                kind: Some("bogus".to_owned()),
+                ..Default::default()
+            }))
+            .failed()
+    );
+    assert!(
+        harness
+            .app
+            .answer_channel(&mcp::Call::Inspect(mcp::InspectRequest { limit: Some(0), ..Default::default() }))
+            .failed()
+    );
+    assert!(
+        harness
+            .app
+            .answer_channel(&mcp::Call::Inspect(mcp::InspectRequest { limit: Some(201), ..Default::default() }))
+            .failed()
+    );
+    assert!(
+        harness
+            .app
+            .answer_channel(&mcp::Call::Inspect(mcp::InspectRequest {
+                filter: Some("x".repeat(129)),
+                ..Default::default()
+            }))
+            .failed()
+    );
+    assert!(
+        harness
+            .app
+            .answer_channel(&mcp::Call::Inspect(mcp::InspectRequest { cursor: Some(9999), ..Default::default() }))
+            .failed()
+    );
+
+    // Open a surface by target id, select a settings section by target id, and close through the
+    // registered Done control.
+    let answer = harness.app.apply_ui_action(mcp::UiRequest::OpenTarget { id: "ui.surface.settings".to_owned() });
+    assert!(!answer.failed(), "open_target opens Settings: {:?}", answer.body());
+    assert_eq!(answer.body()["view_state"], true);
+    assert_eq!(answer.body()["revision_moved"], false);
+    harness.settle();
+    assert!(harness.app.settings_open);
+    let settings = inspect(
+        &mut harness,
+        mcp::InspectRequest { filter: Some("ui.settings.section.".to_owned()), ..Default::default() },
+    );
+    assert!(settings.targets.iter().any(|target| target.id == "ui.settings.section.viewport"));
+    let answer =
+        harness.app.apply_ui_action(mcp::UiRequest::SelectTarget { id: "ui.settings.section.scene".to_owned() });
+    assert!(!answer.failed(), "{:?}", answer.body());
+    assert_eq!(harness.app.settings_section, ui::settings::SettingsSection::Scene);
+    let answer = harness.app.apply_ui_action(mcp::UiRequest::Press { id: "ui.settings.done".to_owned() });
+    assert!(!answer.failed(), "press closes Settings: {:?}", answer.body());
+    harness.settle();
+    assert!(!harness.app.settings_open);
+
+    // The Materials window's tabs and rows are registered and pressable.
+    let answer = harness.app.apply_ui_action(mcp::UiRequest::OpenTarget { id: "ui.surface.materials".to_owned() });
+    assert!(!answer.failed(), "{:?}", answer.body());
+    harness.settle();
+    assert!(harness.app.material_window.is_open());
+    let answer = harness.app.apply_ui_action(mcp::UiRequest::Press { id: "ui.materials.tab.textures".to_owned() });
+    assert!(!answer.failed(), "{:?}", answer.body());
+    harness.settle();
+    assert_eq!(harness.app.material_window.tab(), ui::material_window::Tab::Textures);
+    let answer =
+        harness.app.apply_ui_action(mcp::UiRequest::OpenTarget { id: "ui.materials.tab.materials".to_owned() });
+    assert!(!answer.failed(), "{:?}", answer.body());
+    harness.settle();
+    assert_eq!(harness.app.material_window.tab(), ui::material_window::Tab::Materials);
+    let _ = harness.app.apply_ui_action(mcp::UiRequest::Close { surface: mcp::Surface::Materials });
+
+    // Assistant panel: open by target, focus and fill the field by target.
+    let answer = harness.app.apply_ui_action(mcp::UiRequest::OpenTarget { id: "ui.assistant".to_owned() });
+    assert!(!answer.failed(), "{:?}", answer.body());
+    harness.settle();
+    assert!(harness.app.assistant_open);
+    let answer = harness.app.apply_ui_action(mcp::UiRequest::FocusTarget { id: "ui.assistant.field".to_owned() });
+    assert!(!answer.failed(), "{:?}", answer.body());
+    let answer = harness.app.apply_ui_action(mcp::UiRequest::TypeTarget {
+        id: "ui.assistant.field".to_owned(),
+        text: "make a shelf".to_owned(),
+    });
+    assert!(!answer.failed(), "{:?}", answer.body());
+    harness.settle();
+    assert_eq!(harness.app.chat().input, "make a shelf");
+    assert!(harness.app.assistant_ui.highlighted_rect().is_some_and(|rect| rect.is_positive()));
+
+    // A tree row selects and reveals its node through its stable target id.
+    let target = format!("ui.tree.node.{}", panel.get());
+    let answer = harness.app.apply_ui_action(mcp::UiRequest::SelectTarget { id: target.clone() });
+    assert!(!answer.failed(), "select_target selects the row: {:?}", answer.body());
+    harness.settle();
+    assert_eq!(harness.selected(), vec![panel]);
+    harness.app.shell.panels.scene.visible = false;
+    let answer = harness.app.apply_ui_action(mcp::UiRequest::Reveal { id: target });
+    assert!(!answer.failed(), "reveal shows the row: {:?}", answer.body());
+    harness.settle();
+    assert!(harness.app.shell.panels.scene.visible);
+    assert_eq!(harness.selected(), vec![panel]);
+
+    // Highlight any registered target with the transient assistant marker.
+    let answer = harness.app.apply_ui_action(mcp::UiRequest::Highlight { id: "ui.header".to_owned() });
+    assert!(!answer.failed(), "{:?}", answer.body());
+    harness.settle();
+    assert!(harness.app.assistant_ui.highlighted_rect().is_some_and(|rect| rect.is_positive()));
+    assert_eq!(harness.app.assistant_ui.log().last().map(|line| line.action.as_str()), Some("highlight ui.header"));
+
+    // Over-long typed text is refused, not truncated.
+    let long = "x".repeat(4097);
+    let refused =
+        harness.app.apply_ui_action(mcp::UiRequest::TypeTarget { id: "ui.assistant.field".to_owned(), text: long });
+    assert!(refused.failed(), "over-long text is refused");
+
+    // A command-backed control is refused and names its command; the document does not move.
+    let all = inspect(&mut harness, mcp::InspectRequest { limit: Some(200), ..Default::default() });
+    let command_target = all
+        .targets
+        .iter()
+        .find(|target| target.kind == "control" && target.command.is_some())
+        .expect("a command-backed control is registered");
+    let command = command_target.command.clone().expect("a command id");
+    let refused = harness.app.apply_ui_action(mcp::UiRequest::Press { id: command_target.id.clone() });
+    assert!(refused.failed(), "a command-backed control is not pressed by ui_action");
+    let sentence = refused.body()["error"].as_str().unwrap_or_default();
+    assert!(sentence.contains(&command), "the refusal names the command: {sentence}");
+
+    // A missing target reads in both languages.
+    harness.app.settings.appearance.language = ui::settings::Language::Russian;
+    let missing = harness.app.apply_ui_action(mcp::UiRequest::OpenTarget { id: "ui.nowhere".to_owned() });
+    assert!(missing.failed());
+    assert!(
+        missing.body()["error"]
+            .as_str()
+            .is_some_and(|text| text.contains("Цели интерфейса") && text.contains("ui.nowhere")),
+        "{:?}",
+        missing.body()
+    );
+    let opened = harness.app.apply_ui_action(mcp::UiRequest::Highlight { id: "ui.header".to_owned() });
+    assert!(
+        opened.body()["action"].as_str().is_some_and(|text| text.starts_with("подсветить")),
+        "new action sentences are localized: {:?}",
+        opened.body()
+    );
+    harness.app.settings.appearance.language = ui::settings::Language::English;
+    let missing = harness.app.apply_ui_action(mcp::UiRequest::OpenTarget { id: "ui.nowhere".to_owned() });
+    assert!(
+        missing.body()["error"]
+            .as_str()
+            .is_some_and(|text| text.contains("No UI target") && text.contains("ui.nowhere")),
+        "{:?}",
+        missing.body()
+    );
+
+    // View state only: no revision and no undo entry from any of the actions above.
+    assert_eq!(harness.revision(), before_revision, "generalized target actions wrote no document");
+    assert_eq!(harness.app.tabs.active().session.can_undo(), before_undo, "and left no undo entry");
 }
 
 #[test]

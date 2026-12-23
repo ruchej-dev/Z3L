@@ -1713,6 +1713,27 @@ pub fn show(ui: &mut Ui, page: Page<'_>) -> Option<Action> {
     }
     let has_picture = picture.is_some();
     let area = ui.available_rect_before_wrap().intersect(ui.clip_rect());
+    crate::targets::register(
+        ui.ctx(),
+        crate::targets::Target::new(
+            crate::targets::ids::SURFACE_RENDER,
+            Message::RenderTitle.text(lang),
+            crate::targets::TargetKind::Surface,
+        )
+        .value(format!(
+            "tab={} mode={}",
+            match settings.tab {
+                RenderTab::Setup => "setup",
+                RenderTab::Adjust => "adjust",
+            },
+            match mode {
+                PictureMode::View => "view",
+                PictureMode::Region => "region",
+                PictureMode::Camera => "camera",
+            }
+        ))
+        .rect(area.is_positive().then_some(area)),
+    );
     egui::Frame::new().fill(theme::panel(ui)).show(ui, |ui| {
         ui.set_min_size(area.size());
         ui.set_clip_rect(ui.clip_rect().intersect(area));
@@ -1834,13 +1855,19 @@ fn header_row(ui: &mut Ui, rect: egui::Rect, action: &mut Option<Action>, lang: 
             ui.set_width(width);
             ui.spacing_mut().item_spacing.x = theme::STEP * 2.0;
             ui.add_space(theme::STEP * 2.0);
-            if ui
-                .add_sized(
-                    egui::vec2(back_width, theme::HEADER_CONTROL_HEIGHT),
-                    egui::Button::new(Message::RenderBack.text(lang)),
-                )
-                .clicked()
-            {
+            let back = ui.add_sized(
+                egui::vec2(back_width, theme::HEADER_CONTROL_HEIGHT),
+                egui::Button::new(Message::RenderBack.text(lang)),
+            );
+            crate::targets::register_control(
+                ui.ctx(),
+                "ui.render.back",
+                Message::RenderBack.text(lang),
+                true,
+                None,
+                &back,
+            );
+            if back.clicked() {
                 *action = Some(Action::Close);
             }
             theme::divider_of_height(ui, theme::HEADER_CONTROL_HEIGHT - theme::STEP * 2.0);
@@ -2951,6 +2978,12 @@ fn section(ui: &mut Ui, id: &str, title: &str, default_open: bool, add: impl FnO
     let mut open = ui.memory(|memory| memory.data.get_temp::<bool>(state_id)).unwrap_or(default_open);
     let width = ui.available_width().max(0.0);
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 22.0), egui::Sense::click());
+    crate::targets::register(
+        ui.ctx(),
+        crate::targets::Target::new(format!("ui.render.section.{id}"), title, crate::targets::TargetKind::Section)
+            .value(if open { "open" } else { "closed" })
+            .rect(rect.is_positive().then_some(rect)),
+    );
     if ui.is_rect_visible(rect) {
         let painter = ui.painter().with_clip_rect(rect);
         let ink = if response.hovered() { theme::text(ui) } else { theme::text_dim(ui) };
@@ -3062,6 +3095,27 @@ fn render_tabs(ui: &mut Ui, settings: &mut Settings, has_image: bool, lang: text
             } else {
                 response
             };
+            crate::targets::register(
+                ui.ctx(),
+                crate::targets::Target::new(
+                    format!(
+                        "ui.render.tab.{}",
+                        match tab {
+                            RenderTab::Setup => "setup",
+                            RenderTab::Adjust => "adjust",
+                        }
+                    ),
+                    tab.label().text(lang),
+                    crate::targets::TargetKind::Tab,
+                )
+                .value(if selected { "active" } else { "inactive" })
+                .enabled(tab != RenderTab::Adjust || has_image)
+                .maybe_tooltip(
+                    (tab == RenderTab::Adjust && !has_image)
+                        .then(|| Message::RenderAdjustDisabledHint.text(lang).to_owned()),
+                )
+                .rect(response.rect.is_positive().then_some(response.rect)),
+            );
             if response.clicked() && (tab != RenderTab::Adjust || has_image) {
                 settings.tab = tab;
             }
