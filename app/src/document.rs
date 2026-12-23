@@ -8819,11 +8819,13 @@ impl Document {
         };
         let revision = self.session.project().revision().get();
         let revisions = self.render_revisions_for(camera);
+        let camera_look = crate::scene_build::camera_look_by_id(self.session.project(), camera_id).cloned();
         let scene_path = self.path().map(Path::to_path_buf);
         {
             let place = self.render_overlay.place_mut();
             place.prepare_overlay(settings, limits);
             place.set_camera_frame(Some(camera_size));
+            place.set_camera_look(camera_look);
             place.set_revisions(revisions);
             if let Err(error) = place.prepare_environment(scene_path.as_deref(), &environment) {
                 self.render_overlay.fail(render_state, error);
@@ -8978,7 +8980,7 @@ impl Document {
     ) -> Result<(), String> {
         let frame = self.render_frame()?;
         let stamp = self.render_stamp();
-        let (camera, revision, light_ids, light_bases, camera_frame) = {
+        let (camera, revision, light_ids, light_bases, camera_frame, camera_look) = {
             let project = self.session.project();
             let choice = self
                 .render_slot(slot)
@@ -8986,6 +8988,12 @@ impl Document {
                 .unwrap_or(ui::render_page::CameraChoice::View);
             let camera_frame = match choice {
                 ui::render_page::CameraChoice::Camera(id) => project.camera(id).map(model::CameraNode::size),
+                ui::render_page::CameraChoice::View => None,
+            };
+            let camera_look = match choice {
+                ui::render_page::CameraChoice::Camera(id) => {
+                    crate::scene_build::camera_look_by_id(project, id).cloned()
+                }
                 ui::render_page::CameraChoice::View => None,
             };
             let camera = self
@@ -9004,11 +9012,12 @@ impl Document {
             if self.render_slot(slot).is_none() {
                 return Err("the render pane has no place to start".to_owned());
             }
-            (camera, project.revision().get(), light_ids, light_bases, camera_frame)
+            (camera, project.revision().get(), light_ids, light_bases, camera_frame, camera_look)
         };
         let revisions = self.render_revisions_for(camera);
         self.render_slot_mut(slot).set_revisions(revisions);
         self.render_slot_mut(slot).set_camera_frame(camera_frame);
+        self.render_slot_mut(slot).set_camera_look(camera_look);
         let plan = {
             let project = self.session.project();
             let Some(place) = self.render_slot(slot) else {
@@ -9057,7 +9066,7 @@ impl Document {
         progressive: bool,
     ) -> Result<(), String> {
         let frame = self.render_frame()?;
-        let (camera, revision, camera_frame) = {
+        let (camera, revision, camera_frame, camera_look) = {
             let project = self.session.project();
             let choice = self
                 .render_slot(slot)
@@ -9067,11 +9076,17 @@ impl Document {
                 ui::render_page::CameraChoice::Camera(id) => project.camera(id).map(model::CameraNode::size),
                 ui::render_page::CameraChoice::View => None,
             };
+            let camera_look = match choice {
+                ui::render_page::CameraChoice::Camera(id) => {
+                    crate::scene_build::camera_look_by_id(project, id).cloned()
+                }
+                ui::render_page::CameraChoice::View => None,
+            };
             let camera = self
                 .render_slot(slot)
                 .map(|place| place.camera_for(crate::render_camera_base(project, self.camera(), choice)))
                 .unwrap_or_else(|| self.camera());
-            (camera, project.revision().get(), camera_frame)
+            (camera, project.revision().get(), camera_frame, camera_look)
         };
         let revisions = self.render_revisions_for(camera);
         let scene_path = self.path().map(std::path::Path::to_path_buf);
@@ -9080,6 +9095,7 @@ impl Document {
             let place = self.render_slot_mut(slot);
             place.set_revisions(revisions);
             place.set_camera_frame(camera_frame);
+            place.set_camera_look(camera_look);
             place.prepare_environment(scene_path.as_deref(), &environment)?;
         }
         if progressive {
@@ -9129,6 +9145,21 @@ impl Document {
                 place
             });
             place.warm(self.target.as_ref().map(|target| &target.render_state));
+            {
+                let project = self.session.project();
+                let choice = place.effective_camera_choice(project.active_camera(), |id| project.camera(id).is_some());
+                let look = match choice {
+                    ui::render_page::CameraChoice::Camera(id) => {
+                        crate::scene_build::camera_look_by_id(project, id).cloned()
+                    }
+                    ui::render_page::CameraChoice::View => None,
+                };
+                let label = crate::scene_build::camera_look_label(look.as_ref(), lang);
+                if place.set_camera_look(look) {
+                    ui.ctx().request_repaint();
+                }
+                place.set_camera_look_label(label);
+            }
             let args = self.render_page_args(place, lang);
             let scene_name = self.file_name(lang);
             let stage = place.stage();

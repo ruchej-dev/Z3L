@@ -1219,6 +1219,39 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_calculation_read_answers_in_the_turn_and_the_batch_lands_once() {
+        // J48: the calculator is a read on the same door as every other tool, and a calculation in
+        // the same turn as a batch leaves the history readable and the document with one entry.
+        let (mut session, panel) = session();
+        let scope = session.edit_scope();
+        let mut backend = Scripted::new(vec![
+            Reply::reading(
+                crate::tools::TOOL_CALCULATE,
+                json!({ "expressions": ["width / 2", "width * depth"], "variables": { "width": "1200 mm", "depth": "600 mm" } }),
+            ),
+            Reply::calling(vec![rename(panel, "Left")]),
+            Reply::saying("calculated and renamed"),
+        ]);
+        let mut conversation = Conversation::new();
+        conversation.push(Speaker::Person, "calculate and rename");
+        let mut turn = Turn::new();
+
+        drive(&mut turn, &mut backend, &mut conversation, &mut session, scope, 8);
+
+        assert!(turn.is_done());
+        assert_eq!(name(&session, panel).as_deref(), Some("Left"));
+        let messages = conversation.messages();
+        let answered =
+            messages.iter().find(|message| message["role"] == "tool").expect("the calculation answer is in history");
+        let content = answered["content"].as_str().unwrap_or_default();
+        assert!(content.contains("600 mm"), "the first result is in the answer: {content}");
+        assert!(content.contains("720000 mm²"), "the area with units is in the answer: {content}");
+        assert!(content.contains("steps"), "the intermediate steps are in the answer: {content}");
+        session.undo().expect("the batch is one entry");
+        assert_eq!(name(&session, panel).as_deref(), Some("Side"));
+    }
+
+    #[test]
     fn the_same_batch_twice_in_one_turn_builds_once() {
         // A model that repeats itself is one answer, not two parts: the second copy is answered with
         // the sentence that says so, and the document keeps one part and one undo entry.

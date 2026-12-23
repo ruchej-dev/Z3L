@@ -313,6 +313,7 @@ struct Rendered {
     aovs: Vec<(r#final::Aov, Image)>,
     samples: u32,
     metadata: RenderMetadata,
+    look: r#final::Look,
 }
 
 /// Renders one variant of an already prepared scene and returns its finished image, its diagnostic
@@ -325,6 +326,12 @@ fn render_one(
     tracer: &mut Tracer,
 ) -> Result<Rendered, CliError> {
     let camera = camera_of(prepared, args);
+    let camera_look = if args.only.is_none() && matches!(args.camera, CameraChoice::Scene) {
+        crate::scene_build::authored_camera_look(prepared.session.project())
+    } else {
+        None
+    };
+    let look = crate::scene_build::apply_camera_look(args.look, camera_look);
     let plan = plan_request(args, camera, prepared.session.project())?;
     let request = plan.request;
     let settings = Settings::new(request, args.exposure)
@@ -409,7 +416,7 @@ fn render_one(
         &settings,
         taken,
         args.format,
-        &args.look,
+        &look,
         camera,
         camera_kind,
         prepared.session.project().environment(),
@@ -418,7 +425,7 @@ fn render_one(
         args.region,
         prepared.revision,
     );
-    Ok(Rendered { image, aovs, samples: taken, metadata })
+    Ok(Rendered { image, aovs, samples: taken, metadata, look })
 }
 
 /// Renders a saved scene to one PNG and returns the lines to print.
@@ -435,11 +442,10 @@ fn perform_with(args: &RenderArgs, store: Option<&Store>) -> Result<Vec<String>,
     let prepared = prepare(args, store)?;
     let (device, queue) = device()?;
     let mut tracer = Tracer::new(&device).map_err(describe)?;
-    let Rendered { image, aovs, samples, metadata } = render_one(&prepared, args, &device, &queue, &mut tracer)?;
+    let Rendered { image, aovs, samples, metadata, look } = render_one(&prepared, args, &device, &queue, &mut tracer)?;
     // The run draws the picture; writing it is this command's own act, because a headless render has
     // nobody to ask where the file goes (Y12). The saved picture carries its own render record (Y47).
-    save_with_format_metadata(&image, args.exposure, &args.look, args.format, &metadata, &args.out)
-        .map_err(describe)?;
+    save_with_format_metadata(&image, args.exposure, &look, args.format, &metadata, &args.out).map_err(describe)?;
     let mut lines = Vec::new();
     if let Some(refusal) = prepared.refusal {
         // Not a refusal of the run: the scene is still one image, and every board in it wears the
@@ -515,21 +521,20 @@ fn perform_batch_with(args: &RenderBatchArgs, store: Option<&Store>) -> Result<V
         let out_path = args.out.join(&file_name);
         let mut variant_args = variant.args.clone();
         variant_args.out = out_path.clone();
-        let Rendered { image, samples, metadata: render_metadata, .. } =
+        let Rendered { image, samples, metadata: render_metadata, look, .. } =
             render_one(&prepared, &variant_args, &device, &queue, &mut tracer)
                 .map_err(|error| CliError::Render(format!("variant {index} ({}): {error}", variant.label)))?;
         save_with_format_metadata(
             &image,
             variant_args.exposure,
-            &variant_args.look,
+            &look,
             variant_args.format,
             &render_metadata,
             &out_path,
         )
         .map_err(describe)?;
-        let cell =
-            r#final::fit_cell_with(&image, variant_args.exposure, &variant_args.look, CONTACT_CELL.0, CONTACT_CELL.1)
-                .map_err(describe)?;
+        let cell = r#final::fit_cell_with(&image, variant_args.exposure, &look, CONTACT_CELL.0, CONTACT_CELL.1)
+            .map_err(describe)?;
         let bytes = std::fs::metadata(&out_path).map(|metadata| metadata.len()).unwrap_or(0);
         lines.push(format!(
             "{file_name}: {} x {}, {} sample(s), {} bytes",
@@ -575,6 +580,10 @@ fn perform_batch_with(args: &RenderBatchArgs, store: Option<&Store>) -> Result<V
             "saturation": variant_args.look.saturation(),
             "vignette": variant_args.look.vignette(),
             "aberration": variant_args.look.aberration(),
+            "look_matrix": look.color_matrix(),
+            "look_tone": look.tone_curve(),
+            "look_transmission": look.transmission(),
+            "look_grain": look.grain(),
             "sweep": Value::Object(sweep),
         }));
         cells.push(cell);
@@ -1501,6 +1510,13 @@ mod tests {
             println!("no etalon scene found; set Z3L_ETALON to measure the firefly threshold");
             return;
         };
+        if let Err(error) = SceneFile::read(&scene) {
+            println!(
+                "the etalon scene at {} does not load in this build ({error}); skipping the firefly measurement",
+                scene.display()
+            );
+            return;
+        }
         let out = testkit::scratch_dir("y45-etalon").join("etalon.png");
         let args = RenderArgs {
             scene,
@@ -2605,6 +2621,13 @@ mod tests {
             .unwrap_or_else(|_| PathBuf::from("/home/alx/Documents/Z3L/kitchen-photo.z3l"));
         if !scene.is_file() {
             println!("no kitchen scene at {}; skipping the training-data dump", scene.display());
+            return;
+        }
+        if let Err(error) = SceneFile::read(&scene) {
+            println!(
+                "the kitchen scene at {} does not load in this build ({error}); skipping the training-data dump",
+                scene.display()
+            );
             return;
         }
         let (width, height) = (256u32, 192u32);

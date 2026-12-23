@@ -787,6 +787,15 @@ saturating the GPU takes a ~270 × 270 px tile (~49 ms at full throughput), whic
 work, or a lower per-pixel cost before occupancy widens), not a smaller pause or a smaller tile.
 Re-run the probe on the owner's updated kitchen scene when it loads to confirm the absolute numbers.
 
+Camera look profiles (U241) add no realtime viewport cost: the viewport stays linear and never
+applies them. In the final-render look stage, the identity look returns the old map byte for byte
+and every profile stage is gated by its own neutral value, so a scene with no look pays no extra
+work. A non-neutral camera look runs O(pixels) passes once per tone/save: colour matrix and
+transmission on linear radiance, tone curve with the curve, radial vignette, and deterministic
+grain in display-referred values after denoise (the Render place re-tones its kept linear snapshot
+without re-tracing). The metadata record grows by nine canonical look keys (`METADATA_VERSION` 3)
+and the project schema by one optional `CameraLook` on the camera node (schema 63).
+
 Fast tests added in `crates/final`: `a_tiled_sample_matches_a_single_tile_without_seams_or_drift`
 (131 × 97 × 8, 32 px tiled vs one tile: raw sums, filtered picture and sample counts identical),
 `a_cancel_between_batches_stops_promptly_and_never_publishes_a_partial_sample` (cancel between

@@ -243,6 +243,25 @@ photographic facts. Applying one dispatches projection, lens and frame in one ed
 entry, while the maker's own values stay editable and any mix that matches no row reads as *Custom*
 — no preset id is stored in the document (U228, U232).
 
+Beside the optical fields a camera carries an optional physical look profile (`model::CameraLook`,
+schema 63). It is stored inline on the `CameraNode` and separated from projection, lens and frame:
+a linear 3×3 colour matrix (CFA/body bias), a five-point monotone tone curve, a radial vignette
+`{strength, radius, falloff}`, a lens transmission ratio `tau` in `(0, 1]` (T-stop is derived as
+`f / sqrt(tau)` and never changes depth of field), deterministic grain `{luminance, chroma, size}`
+and an optional provenance label. Absent or identity is the neutral picture, byte-for-byte the
+render before looks existed. `camera.look.set` and `camera.look.clear` each write one revision and
+one undo entry; hostile channels or a non-monotone curve are refused. The built-in profiles in
+`model::LOOK_PRESETS` are generic clean-room looks (natural, warm print, cool clear, high contrast,
+muted matte, monochrome), not manufacturer tables; applying one writes the values inline, so a
+saved scene renders the same picture everywhere and no profile id is a lookup key. The camera
+card draws one folded *Look* section with an off/generic combo, a `Current:` readout, a T-stop note
+when transmission is below one and a final-render-only hint; the Render place Adjust tab shows the
+active look read-only and Reset adjustments never clears it. The final render applies the look as
+a camera-owned base layer before the user's Adjust trims (matrix and transmission in linear light,
+tone curve after the filmic curve, vignette, then deterministic display-referred grain after
+denoise); the realtime viewport stays linear and untouched (`ADR 0406`). The Render metadata
+(version 3) records the effective look channels.
+
 A viewport leaf also chooses what it shows: the editable scene, or a live render pane. The pane is
 view state of the tab, keyed with its layout and leaf, keeps its own render place (camera, size,
 samples, run, picture and save format) independent of the full Render place, starts with a camera

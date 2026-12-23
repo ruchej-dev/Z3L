@@ -12,9 +12,9 @@
 use geom::{DMat3, DQuat, DVec3};
 use materials::{ROOM_CEILING, ROOM_FLOOR, ROOM_FRAME, ROOM_GLASS, ROOM_WALL};
 use model::{
-    Appearance, Boolean, BooleanOp, BooleanTool, CameraLens, CameraProjection, CameraSize, Constructive, Environment,
-    Extrude, Feature, Id, IesProfile, LightDraft, LightKind, LightNode, LightSize, LightSpec, MaterialRef, ObjectDraft,
-    Path as ModelPath, Placement, Project, ProjectError, ToolBody,
+    Appearance, Boolean, BooleanOp, BooleanTool, CameraLens, CameraLook, CameraProjection, CameraSize, Constructive,
+    Environment, Extrude, Feature, Id, IesProfile, LightDraft, LightKind, LightNode, LightSize, LightSpec, MaterialRef,
+    ObjectDraft, Path as ModelPath, Placement, Project, ProjectError, ToolBody,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -542,6 +542,92 @@ fn lens_is_valid(lens: CameraLens) -> bool {
     (0..=500_000).contains(&aperture)
         && (1_000..=1_000_000_000).contains(&focus)
         && (1_000..=1_000_000).contains(&sensor)
+}
+
+/// Stable id of the camera look command.
+pub const CAMERA_LOOK_SET_ID: &str = "camera.look.set";
+
+/// User-facing label of the camera look command.
+pub const CAMERA_LOOK_SET_LABEL: Message = Message::CmdSetCameraLook;
+
+/// Parameters for `camera.look.set`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CameraLookSet {
+    /// The camera whose look changes.
+    pub camera: Id,
+    /// The physical look profile, validated on the way in.
+    pub look: CameraLook,
+}
+
+/// The `camera.look.set` command.
+pub(crate) const CAMERA_LOOK_SET: CommandSpec = CommandSpec::new::<CameraLookSet>(
+    CAMERA_LOOK_SET_ID,
+    CAMERA_LOOK_SET_LABEL,
+    camera_look_set_enabled,
+    camera_look_set_run,
+);
+
+fn camera_look_set_enabled(session: &Session, params: &Value) -> bool {
+    let Ok(params) = parse::<CameraLookSet>(params, CAMERA_LOOK_SET_ID) else {
+        return false;
+    };
+    session.project().camera(params.camera).is_some() && params.look.is_valid()
+}
+
+fn camera_look_set_run(
+    project: &mut Project,
+    _deps: &Deps<'_>,
+    params: &Value,
+) -> Result<CommandOutcome, CommandError> {
+    let params = parse::<CameraLookSet>(params, CAMERA_LOOK_SET_ID)?;
+    if !params.look.is_valid() {
+        return Err(CommandError::InvalidParams {
+            command: CAMERA_LOOK_SET_ID,
+            message: "a camera look is outside its accepted range".to_owned(),
+        });
+    }
+    project.set_camera_look(params.camera, Some(params.look))?;
+    Ok(CommandOutcome::changed())
+}
+
+/// Stable id of the camera look clear command.
+pub const CAMERA_LOOK_CLEAR_ID: &str = "camera.look.clear";
+
+/// User-facing label of the camera look clear command.
+pub const CAMERA_LOOK_CLEAR_LABEL: Message = Message::CmdClearCameraLook;
+
+/// Parameters for `camera.look.clear`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CameraLookClear {
+    /// The camera whose look is cleared.
+    pub camera: Id,
+}
+
+/// The `camera.look.clear` command.
+pub(crate) const CAMERA_LOOK_CLEAR: CommandSpec = CommandSpec::new::<CameraLookClear>(
+    CAMERA_LOOK_CLEAR_ID,
+    CAMERA_LOOK_CLEAR_LABEL,
+    camera_look_clear_enabled,
+    camera_look_clear_run,
+);
+
+fn camera_look_clear_enabled(session: &Session, params: &Value) -> bool {
+    let Ok(params) = parse::<CameraLookClear>(params, CAMERA_LOOK_CLEAR_ID) else {
+        return false;
+    };
+    session.project().camera(params.camera).is_some()
+}
+
+fn camera_look_clear_run(
+    project: &mut Project,
+    _deps: &Deps<'_>,
+    params: &Value,
+) -> Result<CommandOutcome, CommandError> {
+    let params = parse::<CameraLookClear>(params, CAMERA_LOOK_CLEAR_ID)?;
+    project.set_camera_look(params.camera, None)?;
+    Ok(CommandOutcome::changed())
 }
 
 /// Stable id of the camera frame-size command.
@@ -1571,6 +1657,42 @@ mod tests {
         assert!(session.dispatch(CAMERA_LENS_SET_ID, &wrong).is_err(), "a container has no lens");
         assert_eq!(session.project().camera(camera).expect("camera").lens(), lens, "a refusal writes nothing");
         assert_eq!(session.project().revision(), before.checked_next().expect("one revision"));
+    }
+
+    #[test]
+    fn a_camera_s_look_is_one_revision_and_clears_back_to_the_identity() {
+        let mut session = Session::with_directory(sample_project(), sample_catalog());
+        let camera = session
+            .dispatch(CAMERA_CREATE_ID, &camera_params(&session, "Camera"))
+            .expect("create camera")
+            .created_id()
+            .expect("a camera id");
+        assert!(session.project().camera(camera).expect("camera").look().is_none());
+        let look = model::look_preset("warm-print").expect("a profile").look().expect("a look");
+        let before = session.project().revision();
+        let value = serde_json::to_value(CameraLookSet { camera, look: look.clone() }).expect("params");
+        session.dispatch(CAMERA_LOOK_SET_ID, &value).expect("a look on a camera");
+        assert_eq!(session.project().revision(), before.checked_next().expect("one revision"));
+        assert_eq!(session.project().camera(camera).expect("camera").look(), Some(&look));
+        assert!(session.can_undo(), "a look is one undo entry");
+        // The optical fields are untouched by the look.
+        assert_eq!(session.project().camera(camera).expect("camera").lens(), CameraLens::PINHOLE);
+
+        let mut broken = serde_json::to_value(CameraLookSet { camera, look: look.clone() }).expect("params");
+        broken["look"]["transmission"] = serde_json::json!(2.0);
+        assert!(session.dispatch(CAMERA_LOOK_SET_ID, &broken).is_err(), "transmission above one is refused");
+        let root = session.project().root().id();
+        let wrong = serde_json::to_value(CameraLookSet { camera: root, look: look.clone() }).expect("params");
+        assert!(session.dispatch(CAMERA_LOOK_SET_ID, &wrong).is_err(), "a container has no look");
+        assert_eq!(session.project().camera(camera).expect("camera").look(), Some(&look));
+
+        let clear = serde_json::to_value(CameraLookClear { camera }).expect("params");
+        session.dispatch(CAMERA_LOOK_CLEAR_ID, &clear).expect("clear the look");
+        assert!(session.project().camera(camera).expect("camera").look().is_none());
+        session.undo().expect("undo the clear");
+        assert_eq!(session.project().camera(camera).expect("camera").look(), Some(&look));
+        session.undo().expect("undo the set");
+        assert!(session.project().camera(camera).expect("camera").look().is_none());
     }
 
     #[test]
