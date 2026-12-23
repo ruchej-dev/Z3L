@@ -1019,6 +1019,9 @@ fn the_camera_card_is_painted_offscreen_in_both_themes() {
         session
             .dispatch(engine::scene_cmds::CAMERA_PROJECTION_SET_ID, &projection_params)
             .expect("the projection is set");
+        let look = model::look_preset("warm-print").expect("a generic look profile").look().expect("a look");
+        let look_params = serde_json::to_value(engine::CameraLookSet { camera, look }).expect("look params");
+        session.dispatch(engine::scene_cmds::CAMERA_LOOK_SET_ID, &look_params).expect("the look is set");
         let mut settings = Settings::default();
         settings.appearance.theme = variant;
         settings.panels.inspector = PanelState { visible: true, expanded: true };
@@ -1047,7 +1050,7 @@ fn the_camera_card_is_painted_offscreen_in_both_themes() {
                     return None;
                 }
                 let label = node.label()?;
-                if !matches!(label, "Projection" | "Lens" | "Frame size" | "Aim" | "Render view")
+                if !matches!(label, "Projection" | "Lens" | "Look" | "Frame size" | "Aim" | "Render view")
                     || pressed.iter().any(|done| done == label)
                 {
                     return None;
@@ -1071,6 +1074,7 @@ fn the_camera_card_is_painted_offscreen_in_both_themes() {
             }
         }
         assert!(pressed.iter().any(|label| label == "Lens"), "the lens section was opened: {pressed:?}");
+        assert!(pressed.iter().any(|label| label == "Look"), "the look section was opened: {pressed:?}");
         let jobs = settle(&mut app, &ctx, &render_state, screen);
         let pixels_per_point = ctx.pixels_per_point();
         let size = [

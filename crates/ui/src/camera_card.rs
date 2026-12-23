@@ -20,13 +20,18 @@
 
 use egui::Ui;
 use engine::scene_cmds::{
-    CAMERA_AIM_SET_ID, CAMERA_LENS_SET_ID, CAMERA_PROJECTION_SET_ID, CAMERA_SIZE_SET_ID, SCENE_ACTIVE_CAMERA_SET_ID,
+    CAMERA_AIM_SET_ID, CAMERA_LENS_SET_ID, CAMERA_LOOK_CLEAR_ID, CAMERA_LOOK_SET_ID, CAMERA_PROJECTION_SET_ID,
+    CAMERA_SIZE_SET_ID, SCENE_ACTIVE_CAMERA_SET_ID,
 };
 use engine::{
-    CameraAimSet, CameraLensSet, CameraProjectionSet, CameraSizeSet, EditScope, SceneActiveCameraSet, Session,
+    CameraAimSet, CameraLensSet, CameraLookClear, CameraLookSet, CameraProjectionSet, CameraSizeSet, EditScope,
+    SceneActiveCameraSet, Session,
 };
 use geom::DVec3;
-use model::{CAMERA_PRESETS, CameraLens, CameraPreset, CameraProjection, CameraSize, Id, Placement};
+use model::{
+    CAMERA_PRESETS, CameraLens, CameraLook, CameraLookPreset, CameraPreset, CameraProjection, CameraSize, Id,
+    LOOK_PRESETS, Placement,
+};
 use text::{Lang, Message};
 use units::{Degrees, Length};
 
@@ -237,6 +242,7 @@ impl CameraCard {
         };
         let world = session.project().world_placement(camera_id).unwrap_or(camera.placement());
         let project = (camera.projection(), camera.lens(), camera.size(), world);
+        let camera_look = camera.look().cloned();
         if self.draft.as_ref().is_none_or(|draft| draft.camera != camera_id || draft.base != project) {
             self.error = None;
             self.draft = Some(Draft::new(camera_id, project.0, project.1, project.2, project.3));
@@ -544,7 +550,59 @@ impl CameraCard {
             ui.label(Message::CameraSizeRange.text(lang));
         });
 
-        // The aim: a world target point the camera looks at with its local +Y (U212), typed as
+        // The optional physical look profile: one combo row, a readout and a short hint; the
+        // numeric channels stay out of the card and live in the document's look value (U241).
+        let mut look_choice: Option<Option<&CameraLookPreset>> = None;
+        let mut clear_look = false;
+        ui.separator();
+        section(ui, "camera.look", Message::SectionLook.text(lang), false, |ui| {
+            let current_profile = camera_look
+                .as_ref()
+                .and_then(|look| LOOK_PRESETS.iter().find(|preset| look_matches_preset(preset, look)));
+            let current_name = match (&camera_look, current_profile) {
+                (None, _) => Message::LookOff.text(lang).to_owned(),
+                (Some(_), Some(preset)) => look_profile_name(preset.id, lang).to_owned(),
+                (Some(_), None) => Message::PresetCustom.text(lang).to_owned(),
+            };
+            ui.horizontal(|ui| {
+                ui.label(Message::LookCurrent.with(lang, [current_name.clone()]));
+                egui::ComboBox::from_id_salt("camera.look")
+                    .selected_text(egui::RichText::new(current_name).color(theme::text(ui)))
+                    .width(160.0)
+                    .show_ui(ui, |ui| {
+                        ui.set_min_width(220.0);
+                        if ui.selectable_label(camera_look.is_none(), Message::LookOff.text(lang)).clicked() {
+                            clear_look = true;
+                            ui.close();
+                        }
+                        for preset in LOOK_PRESETS {
+                            let selected = current_profile.is_some_and(|current| current.id == preset.id);
+                            let name = look_profile_name(preset.id, lang);
+                            if ui.selectable_label(selected, name).on_hover_text(preset.name).clicked() {
+                                look_choice = Some(Some(preset));
+                                ui.close();
+                            }
+                        }
+                    });
+            });
+            if let Some(look) = &camera_look
+                && draft_perspective(project.0)
+                && let Some(fstop) = look_fstop(project.0, project.1)
+                && look.transmission() < 1.0
+                && let Some(t_stop) = look.t_stop(fstop)
+            {
+                let percent = (look.transmission() * 100.0).round() as i64;
+                ui.label(
+                    egui::RichText::new(
+                        Message::LookTransmission.with(lang, [format_fstop(t_stop), percent.to_string()]),
+                    )
+                    .small()
+                    .color(theme::text_dim(ui)),
+                );
+            }
+            ui.label(egui::RichText::new(Message::LookHint.text(lang)).small().color(theme::text_dim(ui)));
+        });
+        // The aim: a world target point the camera looks at with its local +Y (U212), typed as        // The aim: a world target point the camera looks at with its local +Y (U212), typed as
         // three millimetres instead of Euler angles and written by its own command.
         ui.separator();
         section(ui, "camera.aim", Message::SectionAim.text(lang), false, |ui| {
@@ -673,6 +731,28 @@ impl CameraCard {
         } else {
             false
         };
+        let look_dispatched = if clear_look || look_choice.is_some() {
+            let result = if clear_look {
+                apply_look_clear(session, camera_id)
+            } else if let Some(Some(preset)) = look_choice {
+                match preset.look() {
+                    Ok(look) => apply_look(session, camera_id, look),
+                    Err(_) => Err(Message::LookInvalid.text(lang).to_owned()),
+                }
+            } else {
+                Ok(())
+            };
+            match result {
+                Ok(()) => {
+                    self.error = None;
+                    self.draft = None;
+                }
+                Err(error) => self.error = Some(error),
+            }
+            true
+        } else {
+            false
+        };
         if settled_drag && self.error.is_none() {
             self.draft = None;
         }
@@ -680,6 +760,7 @@ impl CameraCard {
             || lens_dispatched
             || size_dispatched
             || aim_dispatched
+            || look_dispatched
             || refused.is_some()
             || focus_request.is_some()
         {
@@ -721,6 +802,54 @@ impl CameraCard {
         });
         CameraCardOutcome { view: requested, focus: focus_request, dof_preview: dof_request }
     }
+}
+
+/// The localized generic name of a built-in look profile.
+fn look_profile_name(id: &str, lang: Lang) -> &'static str {
+    match id {
+        "natural" => Message::LookProfileNatural.text(lang),
+        "warm-print" => Message::LookProfileWarmPrint.text(lang),
+        "cool-clear" => Message::LookProfileCoolClear.text(lang),
+        "high-contrast" => Message::LookProfileHighContrast.text(lang),
+        "muted-matte" => Message::LookProfileMutedMatte.text(lang),
+        "monochrome" => Message::LookProfileMonochrome.text(lang),
+        _ => "",
+    }
+}
+
+/// Whether a camera look's channels equal a built-in generic profile.
+fn look_matches_preset(preset: &CameraLookPreset, look: &CameraLook) -> bool {
+    look.matrix() == preset.matrix
+        && look.tone() == preset.tone
+        && look.vignette() == preset.vignette
+        && look.transmission() == preset.transmission
+        && look.grain() == preset.grain
+}
+
+/// Whether a projection is perspective.
+fn draft_perspective(projection: CameraProjection) -> bool {
+    matches!(projection, CameraProjection::Perspective { .. })
+}
+
+/// The f-number of a perspective camera, or `None` for an orthographic or pinhole camera.
+fn look_fstop(projection: CameraProjection, lens: CameraLens) -> Option<f64> {
+    let CameraProjection::Perspective { fov_y } = projection else { return None };
+    let sensor = lens.sensor_height().millimetres_f64();
+    let focal = focal_from_fov(fov_y.degrees_f64(), sensor)?;
+    let fstop = f_number(lens.aperture().millimetres_f64(), focal);
+    (fstop > 0.0).then_some(fstop)
+}
+
+/// Applies a camera look in one command and one undo entry.
+fn apply_look(session: &mut Session, camera: Id, look: CameraLook) -> Result<(), String> {
+    let params = json(&CameraLookSet { camera, look })?;
+    dispatch(session, CAMERA_LOOK_SET_ID, &params).map(|_| ())
+}
+
+/// Clears a camera look in one command and one undo entry.
+fn apply_look_clear(session: &mut Session, camera: Id) -> Result<(), String> {
+    let params = json(&CameraLookClear { camera })?;
+    dispatch(session, CAMERA_LOOK_CLEAR_ID, &params).map(|_| ())
 }
 
 /// Whether the query matches a preset's name, slug or keywords; an empty query matches all.
@@ -1569,6 +1698,35 @@ mod tests {
     }
 
     #[test]
+    fn a_look_profile_applies_and_clears_in_one_undo_entry_and_reads_current() {
+        let (mut session, camera) = camera_session();
+        let preset = LOOK_PRESETS.first().expect("the generic look table is not empty");
+        let look = preset.look().expect("a valid look");
+        let revision = session.project().revision();
+        apply_look(&mut session, camera, look.clone()).expect("the look applies");
+        assert_eq!(session.project().camera(camera).expect("camera").look(), Some(&look));
+        assert_eq!(session.project().revision().get(), revision.get() + 1, "one command, one revision");
+        assert!(look_matches_preset(preset, session.project().camera(camera).expect("camera").look().expect("look")));
+        assert_eq!(look_profile_name(preset.id, Lang::En), preset.name);
+        assert_eq!(look_profile_name("warm-print", Lang::Ru), "Тёплая печать");
+        session.undo().expect("one undo clears the look");
+        assert!(session.project().camera(camera).expect("camera").look().is_none());
+
+        apply_look(&mut session, camera, look).expect("the look applies again");
+        let clear_revision = session.project().revision();
+        apply_look_clear(&mut session, camera).expect("clear the look");
+        assert!(session.project().camera(camera).expect("camera").look().is_none());
+        assert_eq!(session.project().revision().get(), clear_revision.get() + 1, "one command, one revision");
+        session.undo().expect("one undo restores the look");
+        assert!(session.project().camera(camera).expect("camera").look().is_some());
+
+        // The optical geometry is never changed by a look command.
+        assert_eq!(session.project().camera(camera).expect("camera").lens(), CameraLens::PINHOLE);
+        assert_eq!(session.project().camera(camera).expect("camera").projection(), CameraProjection::DEFAULT);
+        assert_eq!(session.project().camera(camera).expect("camera").size(), CameraSize::DEFAULT);
+    }
+
+    #[test]
     fn a_preset_applies_projection_lens_and_size_in_one_undo_entry() {
         let (mut session, camera) = camera_session();
         let before = session.project().camera(camera).expect("camera").clone();
@@ -1949,13 +2107,15 @@ mod tests {
         }
         fn combo_center(output: &egui::FullOutput) -> Option<egui::Pos2> {
             let update = output.platform_output.accesskit_update.as_ref()?;
-            update.nodes.iter().find_map(|(_, node)| {
-                if node.role() != egui::accesskit::Role::ComboBox {
-                    return None;
-                }
-                let bounds = node.bounds()?;
-                Some(egui::pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32))
-            })
+            update
+                .nodes
+                .iter()
+                .filter(|(_, node)| node.role() == egui::accesskit::Role::ComboBox)
+                .filter_map(|(_, node)| {
+                    let bounds = node.bounds()?;
+                    Some(egui::pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32))
+                })
+                .min_by(|a, b| a.y.total_cmp(&b.y))
         }
         let (mut session, camera) = camera_session();
         let before = session.project().camera(camera).expect("camera").clone();

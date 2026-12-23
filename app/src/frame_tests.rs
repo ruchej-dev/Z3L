@@ -18454,6 +18454,9 @@ fn the_saved_chats_list_and_settings_controls_draw_and_rename_delete_confirm_inl
     assert!(harness.drew("Limit stored size to"));
     assert!(harness.drew("Prune now"));
     assert!(harness.drew("Stored in"));
+}
+
+#[test]
 fn the_fast_render_overlay_lives_inside_the_camera_frame_and_writes_nothing() {
     // Y69: the strip appears only in an authored camera view, inside the U213 dashed frame, and
     // pressing Fast render in a headless run refuses cleanly with a sentence and no document edit.
@@ -18656,4 +18659,5 @@ fn the_fast_render_overlay_strip_fits_both_languages_inside_the_frame() {
         assert_eq!(harness.revision(), revision, "a language switch writes no document revision");
         assert_eq!(harness.camera().eye(), camera_before.eye(), "and moves no camera");
         assert!(harness.app.tabs.active().render_overlay_rect().is_some(), "the strip stays recorded for chrome");
-    }}
+    }
+}

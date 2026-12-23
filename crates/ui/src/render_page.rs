@@ -746,6 +746,8 @@ pub struct Settings {
     pub save_format: SaveFormat,
     /// The path Save writes to, when the person chose or typed one; empty asks the file manager.
     pub save_path: String,
+    /// The read-only name of the chosen camera's look profile, when it carries one (U241).
+    pub camera_look: Option<String>,
 }
 
 impl Settings {
@@ -789,6 +791,7 @@ impl Settings {
             environment_error: None,
             save_format: SaveFormat::Png,
             save_path: String::new(),
+            camera_look: None,
         }
     }
 
@@ -3098,6 +3101,11 @@ fn setup_body(ui: &mut Ui, rail: &mut Rail<'_>) {
 /// Save options (Y60). The caller only draws it when a finished picture exists.
 fn adjust_body(ui: &mut Ui, rail: &mut Rail<'_>) {
     let lang = rail.lang;
+    let look_label = match &rail.settings.camera_look {
+        Some(name) => Message::RenderCameraLook.with(lang, [name.clone()]),
+        None => Message::RenderCameraLookOff.text(lang).to_owned(),
+    };
+    ui.label(egui::RichText::new(look_label).small().color(theme::text_dim(ui)));
     section(ui, "brightness", Message::RenderCardBrightnessColour.text(lang), true, |ui| {
         adjust_colour_card(ui, rail.settings, lang);
     });
@@ -7074,12 +7082,20 @@ mod tests {
         page.settings.contrast = 125.0;
         page.settings.denoise = false;
         page.settings.denoise_strength = 30.0;
+        page.settings.camera_look = Some("Warm print".to_owned());
+        let (_, output) = page.frame(Vec::new());
+        let look_label = Message::RenderCameraLook.with(text::Lang::En, ["Warm print".to_owned()]);
+        assert!(
+            text_center_where(&output, |text| text == look_label).is_some(),
+            "Adjust shows the read-only camera look label"
+        );
         let action = page.click(Message::RenderResetAdjustments.text(text::Lang::En));
         assert_eq!(action, Some(Action::ResetAdjustments));
         assert_eq!(page.settings.exposure, 1.0);
         assert!(page.settings.look_is_neutral());
         assert!(page.settings.denoise);
         assert_eq!(page.settings.denoise_strength, 100.0);
+        assert_eq!(page.settings.camera_look.as_deref(), Some("Warm print"), "Reset adjustments keeps the camera look");
     }
 
     #[test]

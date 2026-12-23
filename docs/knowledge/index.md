@@ -12,6 +12,8 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `command:camera.aim.set` | command | Aim camera / Навести камеру — camera.aim.set | `crates/engine/src/scene_cmds.rs` |
 | `command:camera.create` | command | Create camera / Создать камеру — camera.create | `crates/engine/src/scene_cmds.rs` |
 | `command:camera.lens.set` | command | Set camera lens / Задать объектив камеры — camera.lens.set | `crates/engine/src/scene_cmds.rs` |
+| `command:camera.look.clear` | command | Clear camera look / Сбросить образ камеры — camera.look.clear | `crates/engine/src/scene_cmds.rs` |
+| `command:camera.look.set` | command | Set camera look / Задать образ камеры — camera.look.set | `crates/engine/src/scene_cmds.rs` |
 | `command:camera.projection.set` | command | Set camera projection / Задать проекцию камеры — camera.projection.set | `crates/engine/src/scene_cmds.rs` |
 | `command:camera.size.set` | command | Set camera frame size / Задать размер кадра камеры — camera.size.set | `crates/engine/src/scene_cmds.rs` |
 | `command:catalogue.detach` | command | Detach from the catalogue / Отделить от каталога — catalogue.detach | `crates/engine/src/catalogue_cmds.rs` |
@@ -243,6 +245,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `map:camera-figure-and-default-aim` | map | Camera figure and default aim | `plan/map.md` |
 | `map:camera-frame-size` | map | Camera frame size | `plan/map.md` |
 | `map:camera-lens-depth-of-field` | map | Camera lens (depth of field) | `plan/map.md` |
+| `map:camera-look-profiles` | map | Camera look profiles | `plan/map.md` |
 | `map:capability-inventory` | map | Capability inventory | `plan/map.md` |
 | `map:chat-sessions-local-sidecar` | map | Chat sessions (local sidecar) | `plan/map.md` |
 | `map:command-palette` | map | Command palette | `plan/map.md` |
@@ -845,6 +848,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `adr:0402` | adr | 0402. Assistant chat sessions are local sidecars outside the document | `docs/decisions/0402-assistant-chat-sessions-are-local-sidecars-outside-the-document.md` |
 | `adr:0403` | adr | 0403. The viewport depth-of-field preview is per-view state and never touches the final render | `docs/decisions/0403-the-viewport-depth-of-field-preview-is-per-view-state.md` |
 | `adr:0404` | adr | 0404. A fast render overlays the authored camera view without leaving it | `docs/decisions/0404-a-fast-render-overlays-the-authored-camera-view-without-leaving-it.md` |
+| `adr:0405` | adr | 0405. Camera look profiles are inline, generic and final-render-only | `docs/decisions/0405-camera-look-profiles-are-inline-generic-and-final-render-only.md` |
 | `domain:basis-file` | domain | The Basis-Mebelshchik files: container, documents and the objects they carry | `docs/domain/basis-file.md` |
 | `domain:basis-file#contours-and-trajectories` | domain | Contours and trajectories | `docs/domain/basis-file.md` |
 | `domain:basis-file#materials-the-catalogue-and-the-library-set` | domain | Materials, the catalogue and the library set | `docs/domain/basis-file.md` |

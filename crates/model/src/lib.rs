@@ -67,8 +67,11 @@ pub use appearance::Appearance;
 pub use array::{ArrayError, ArrayMode, ArrayRecord, MAX_ARRAY_MEMBERS, MAX_ARRAY_SPACING};
 pub use asset::{ASSET_HASH_BYTES, ASSET_HASH_CHARS, AssetHash, AssetHashError};
 pub use camera::{
-    CameraError, CameraLens, CameraNode, CameraPreset, CameraProjection, CameraSize, PRESETS as CAMERA_PRESETS,
-    preset as camera_preset,
+    CameraError, CameraLens, CameraLook, CameraLookGrain, CameraLookPreset, CameraLookVignette, CameraNode,
+    CameraPreset, CameraProjection, CameraSize, LOOK_GRAIN_CHROMA_MAX, LOOK_GRAIN_LUMINANCE_MAX, LOOK_GRAIN_SIZE_MAX,
+    LOOK_GRAIN_SIZE_MIN, LOOK_LABEL_MAX_CHARS, LOOK_MATRIX_MAX, LOOK_MATRIX_MIN, LOOK_PRESETS, LOOK_TONE_POINTS,
+    LOOK_VIGNETTE_FALLOFF_MAX, LOOK_VIGNETTE_FALLOFF_MIN, LOOK_VIGNETTE_RADIUS_MAX, PRESETS as CAMERA_PRESETS,
+    look_preset, preset as camera_preset,
 };
 pub use class::{
     Attach, CLASS_MAX_CODE, ClassCode, ClassCodeError, ClassPrefix, ClassRow, Contact, ContactSet, Extent, Fill, Level,

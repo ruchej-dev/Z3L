@@ -1481,6 +1481,20 @@ pub const ROWS: &[Row] = &[
         icon: None,
     },
     Row {
+        id: "camera.look.set",
+        label: Message::CmdSetCameraLook,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Camera),
+        icon: None,
+    },
+    Row {
+        id: "camera.look.clear",
+        label: Message::CmdClearCameraLook,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Camera),
+        icon: None,
+    },
+    Row {
         id: "light.params.set",
         label: Message::CmdSetLightParameters,
         places: &[Place::Card],

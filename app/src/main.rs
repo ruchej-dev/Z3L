@@ -3719,6 +3719,8 @@ impl App {
             region_frame,
             environment,
             trace,
+            camera_look,
+            camera_look_label,
         ) = {
             let document = self.tabs.active();
             let project = document.session.project();
@@ -3744,6 +3746,13 @@ impl App {
                 ui::render_page::CameraChoice::View => None,
             };
             let camera_base = render_camera_base(project, document.camera(), camera_selected);
+            let camera_look = match camera_selected {
+                ui::render_page::CameraChoice::Camera(id) => {
+                    crate::scene_build::camera_look_by_id(project, id).cloned()
+                }
+                ui::render_page::CameraChoice::View => None,
+            };
+            let camera_look_label = crate::scene_build::camera_look_label(camera_look.as_ref(), lang);
             // Y44: the Region area's box projected by the camera the render uses, for the frame the
             // Render place draws around the chosen node.
             let region_camera = document.render_place.camera_for(camera_base);
@@ -3808,9 +3817,15 @@ impl App {
                 region_frame,
                 project.environment().clone(),
                 trace,
+                camera_look,
+                camera_look_label,
             )
         };
         let document = self.tabs.active_mut();
+        if document.render_place.set_camera_look(camera_look) {
+            ui.ctx().request_repaint();
+        }
+        document.render_place.set_camera_look_label(camera_look_label);
         let stage = document.render_place.stage();
         let picture = document.render_place.picture();
         let mode = document.render_place.mode();

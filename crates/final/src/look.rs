@@ -78,6 +78,29 @@ pub const MAX_SATURATION_PERCENT: f32 = 200.0;
 pub const MAX_VIGNETTE_PERCENT: f32 = 100.0;
 /// The largest chromatic aberration, in percent.
 pub const MAX_ABERRATION_PERCENT: f32 = 100.0;
+/// The smallest accepted coefficient of a camera look's colour matrix.
+pub const MIN_LOOK_MATRIX: f32 = -2.0;
+/// The largest accepted coefficient of a camera look's colour matrix.
+pub const MAX_LOOK_MATRIX: f32 = 2.0;
+/// The number of control points in a camera look's tone curve.
+pub const LOOK_TONE_POINTS: usize = 5;
+/// The largest accepted start radius of a camera look's vignette.
+pub const MAX_LOOK_VIGNETTE_RADIUS: f32 = 0.95;
+/// The smallest accepted falloff exponent of a camera look's vignette.
+pub const MIN_LOOK_VIGNETTE_FALLOFF: f32 = 0.5;
+/// The largest accepted falloff exponent of a camera look's vignette.
+pub const MAX_LOOK_VIGNETTE_FALLOFF: f32 = 4.0;
+/// The largest accepted luminance grain amplitude.
+pub const MAX_LOOK_GRAIN_LUMINANCE: f32 = 0.2;
+/// The largest accepted chroma grain amplitude.
+pub const MAX_LOOK_GRAIN_CHROMA: f32 = 0.2;
+/// The smallest accepted grain cell size.
+pub const MIN_LOOK_GRAIN_SIZE: f32 = 0.25;
+/// The largest accepted grain cell size.
+pub const MAX_LOOK_GRAIN_SIZE: f32 = 4.0;
+
+const IDENTITY_MATRIX: [f32; 9] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+const IDENTITY_TONE: [f32; LOOK_TONE_POINTS] = [0.0, 0.25, 0.5, 0.75, 1.0];
 
 /// The look a finished render is toned with (Y22).
 ///
@@ -95,6 +118,15 @@ pub struct Look {
     saturation: f32,
     vignette: f32,
     aberration: f32,
+    color_matrix: [f32; 9],
+    tone_curve: [f32; LOOK_TONE_POINTS],
+    profile_vignette_strength: f32,
+    profile_vignette_radius: f32,
+    profile_vignette_falloff: f32,
+    transmission: f32,
+    grain_luminance: f32,
+    grain_chroma: f32,
+    grain_size: f32,
 }
 
 impl Default for Look {
@@ -117,6 +149,15 @@ impl Look {
             saturation: 100.0,
             vignette: 0.0,
             aberration: 0.0,
+            color_matrix: IDENTITY_MATRIX,
+            tone_curve: IDENTITY_TONE,
+            profile_vignette_strength: 0.0,
+            profile_vignette_radius: 0.5,
+            profile_vignette_falloff: 2.0,
+            transmission: 1.0,
+            grain_luminance: 0.0,
+            grain_chroma: 0.0,
+            grain_size: 1.0,
         }
     }
 
@@ -180,6 +221,78 @@ impl Look {
         Ok(self)
     }
 
+    /// The same look with a linear colour matrix (row-major), refused outside its bounds.
+    pub fn with_color_matrix(mut self, matrix: [f32; 9]) -> Result<Self, FinalError> {
+        for value in matrix {
+            bounded("colour matrix", value, MIN_LOOK_MATRIX, MAX_LOOK_MATRIX)?;
+        }
+        self.color_matrix = matrix;
+        Ok(self)
+    }
+
+    /// The same look with a five-point tone curve, refused when out of range or not monotone.
+    pub fn with_tone_curve(mut self, tone: [f32; LOOK_TONE_POINTS]) -> Result<Self, FinalError> {
+        for value in tone {
+            bounded("tone curve", value, 0.0, 1.0)?;
+        }
+        if tone.windows(2).any(|pair| pair[1] < pair[0]) {
+            return Err(FinalError::Look { field: "tone curve", value: tone[0], min: 0.0, max: 1.0 });
+        }
+        self.tone_curve = tone;
+        Ok(self)
+    }
+
+    /// The same look with a radial camera-look vignette, refused outside its bounds.
+    pub fn with_profile_vignette(mut self, strength: f32, radius: f32, falloff: f32) -> Result<Self, FinalError> {
+        self.profile_vignette_strength = bounded("vignette strength", strength, 0.0, 1.0)?;
+        self.profile_vignette_radius = bounded("vignette radius", radius, 0.0, MAX_LOOK_VIGNETTE_RADIUS)?;
+        self.profile_vignette_falloff =
+            bounded("vignette falloff", falloff, MIN_LOOK_VIGNETTE_FALLOFF, MAX_LOOK_VIGNETTE_FALLOFF)?;
+        Ok(self)
+    }
+
+    /// The same look with a lens transmission ratio `tau` in `(0, 1]`.
+    pub fn with_transmission(mut self, tau: f32) -> Result<Self, FinalError> {
+        if !tau.is_finite() || tau <= 0.0 || tau > 1.0 {
+            return Err(FinalError::Look { field: "transmission", value: tau, min: 0.0, max: 1.0 });
+        }
+        self.transmission = tau;
+        Ok(self)
+    }
+
+    /// The same look with deterministic display-referred grain, refused outside its bounds.
+    pub fn with_grain(mut self, luminance: f32, chroma: f32, size: f32) -> Result<Self, FinalError> {
+        self.grain_luminance = bounded("grain luminance", luminance, 0.0, MAX_LOOK_GRAIN_LUMINANCE)?;
+        self.grain_chroma = bounded("grain chroma", chroma, 0.0, MAX_LOOK_GRAIN_CHROMA)?;
+        self.grain_size = bounded("grain size", size, MIN_LOOK_GRAIN_SIZE, MAX_LOOK_GRAIN_SIZE)?;
+        Ok(self)
+    }
+
+    /// The linear colour matrix, row-major.
+    pub const fn color_matrix(&self) -> [f32; 9] {
+        self.color_matrix
+    }
+
+    /// The five-point tone curve.
+    pub const fn tone_curve(&self) -> [f32; LOOK_TONE_POINTS] {
+        self.tone_curve
+    }
+
+    /// The camera-look vignette strength, radius and falloff.
+    pub const fn profile_vignette(&self) -> (f32, f32, f32) {
+        (self.profile_vignette_strength, self.profile_vignette_radius, self.profile_vignette_falloff)
+    }
+
+    /// The lens transmission ratio `tau`.
+    pub const fn transmission(&self) -> f32 {
+        self.transmission
+    }
+
+    /// The grain luminance, chroma and cell size.
+    pub const fn grain(&self) -> (f32, f32, f32) {
+        (self.grain_luminance, self.grain_chroma, self.grain_size)
+    }
+
     /// The curve the look ends in.
     pub fn curve(&self) -> Curve {
         self.curve
@@ -240,6 +353,12 @@ impl Look {
             && self.saturation == 100.0
             && self.vignette == 0.0
             && self.aberration == 0.0
+            && self.color_matrix == IDENTITY_MATRIX
+            && self.tone_curve == IDENTITY_TONE
+            && self.profile_vignette_strength == 0.0
+            && self.transmission == 1.0
+            && self.grain_luminance == 0.0
+            && self.grain_chroma == 0.0
     }
 
     /// The display-linear picture of `image` at `exposure`, after every look stage.
@@ -251,6 +370,19 @@ impl Look {
         let width = image.width() as usize;
         let height = image.height() as usize;
         let mut linear: Vec<[f32; 3]> = image.linear().to_vec();
+        let matrix_active = self.color_matrix != IDENTITY_MATRIX;
+        if matrix_active {
+            let m = self.color_matrix;
+            for pixel in &mut linear {
+                let [r, g, b] = *pixel;
+                *pixel = [
+                    (m[0] * r + m[1] * g + m[2] * b).max(0.0),
+                    (m[3] * r + m[4] * g + m[5] * b).max(0.0),
+                    (m[6] * r + m[7] * g + m[8] * b).max(0.0),
+                ];
+            }
+        }
+        let transmission = self.transmission;
         let white = self.white_balance();
         let wb_active = white != [1.0; 3];
         for pixel in &mut linear {
@@ -259,9 +391,10 @@ impl Look {
                 pixel[1] *= white[1];
                 pixel[2] *= white[2];
             }
-            pixel[0] *= exposure;
-            pixel[1] *= exposure;
-            pixel[2] *= exposure;
+            let gain = exposure * transmission;
+            pixel[0] *= gain;
+            pixel[1] *= gain;
+            pixel[2] *= gain;
         }
         if self.bloom > 0.0 && width > 0 && height > 0 {
             add_bloom(&mut linear, width, height, self.bloom_threshold, self.bloom_radius, self.bloom / 100.0);
@@ -276,6 +409,9 @@ impl Look {
                 Curve::Agx => agx(*pixel),
             };
             let mut value = [mapped[0].clamp(0.0, 1.0), mapped[1].clamp(0.0, 1.0), mapped[2].clamp(0.0, 1.0)];
+            if self.tone_curve != IDENTITY_TONE {
+                value = value.map(|channel| tone_curve(channel, &self.tone_curve));
+            }
             if trims {
                 if saturation != 1.0 {
                     let light = value[0] * 0.2126 + value[1] * 0.7152 + value[2] * 0.0722;
@@ -338,6 +474,44 @@ impl Look {
                 }
             }
         }
+        if self.profile_vignette_strength > 0.0 && width > 0 && height > 0 {
+            let strength = self.profile_vignette_strength;
+            let inner = self.profile_vignette_radius.clamp(0.0, MAX_LOOK_VIGNETTE_RADIUS);
+            let falloff = self.profile_vignette_falloff;
+            let cx = (width as f32 - 1.0) * 0.5;
+            let cy = (height as f32 - 1.0) * 0.5;
+            let reach = (cx * cx + cy * cy).sqrt().max(1.0);
+            for y in 0..height {
+                for x in 0..width {
+                    let dx = x as f32 - cx;
+                    let dy = y as f32 - cy;
+                    let radius = (dx * dx + dy * dy).sqrt() / reach;
+                    let t = ((radius - inner) / (1.0 - inner).max(1.0e-4)).clamp(0.0, 1.0);
+                    let factor = 1.0 - strength * t.powf(falloff);
+                    if let Some(pixel) = display.get_mut(y * width + x) {
+                        *pixel = [pixel[0] * factor, pixel[1] * factor, pixel[2] * factor];
+                    }
+                }
+            }
+        }
+        if (self.grain_luminance > 0.0 || self.grain_chroma > 0.0) && width > 0 && height > 0 {
+            let size = self.grain_size.max(MIN_LOOK_GRAIN_SIZE);
+            for y in 0..height {
+                for x in 0..width {
+                    let cell_x = (x as f32 / size).floor() as u32;
+                    let cell_y = (y as f32 / size).floor() as u32;
+                    let luma = hash_noise(cell_x, cell_y, 0) * self.grain_luminance;
+                    let chroma_r = hash_noise(cell_x, cell_y, 1) * self.grain_chroma;
+                    let chroma_g = hash_noise(cell_x, cell_y, 2) * self.grain_chroma;
+                    let chroma_b = hash_noise(cell_x, cell_y, 3) * self.grain_chroma;
+                    if let Some(pixel) = display.get_mut(y * width + x) {
+                        pixel[0] = (pixel[0] + luma + chroma_r).clamp(0.0, 1.0);
+                        pixel[1] = (pixel[1] + luma + chroma_g).clamp(0.0, 1.0);
+                        pixel[2] = (pixel[2] + luma + chroma_b).clamp(0.0, 1.0);
+                    }
+                }
+            }
+        }
         display
     }
 
@@ -372,6 +546,27 @@ impl Look {
         }
         scale
     }
+}
+
+/// One sample of a five-point tone curve at `value`, linear between the fixed knots.
+fn tone_curve(value: f32, points: &[f32; LOOK_TONE_POINTS]) -> f32 {
+    let x = value.clamp(0.0, 1.0) * (LOOK_TONE_POINTS - 1) as f32;
+    let index = (x.floor() as usize).min(LOOK_TONE_POINTS - 2);
+    let t = x - index as f32;
+    let low = points[index];
+    let high = points[index + 1];
+    (low + (high - low) * t).clamp(0.0, 1.0)
+}
+
+/// A deterministic noise sample in `-1..=1` from a pixel cell and a channel salt.
+fn hash_noise(x: u32, y: u32, salt: u32) -> f32 {
+    let mut h = x.wrapping_mul(0x9E37_79B1) ^ y.wrapping_mul(0x85EB_CA6B) ^ salt.wrapping_mul(0xC2B2_AE35);
+    h ^= h >> 16;
+    h = h.wrapping_mul(0x7FEB_352D);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x846C_A68B);
+    h ^= h >> 16;
+    (h as f32 / u32::MAX as f32) * 2.0 - 1.0
 }
 
 /// A bounded look number, refused by name when it is not finite or outside its range.
@@ -655,6 +850,62 @@ mod tests {
         let dim = Image::from_linear(4, 4, &[[0.2, 0.2, 0.2]; 16]).expect("a dim picture");
         let thresholded = Look::new().with_bloom(100.0).expect("glare").with_bloom_threshold(1.0).expect("threshold");
         assert_eq!(thresholded.to_rgba8(&dim, 1.0), Look::new().to_rgba8(&dim, 1.0));
+    }
+
+    #[test]
+    fn camera_look_stages_start_from_identity_and_change_only_their_own_channel() {
+        let image = picture();
+        let base = Look::new();
+        assert_eq!(base.color_matrix(), IDENTITY_MATRIX);
+        assert_eq!(base.tone_curve(), IDENTITY_TONE);
+        assert_eq!(base.profile_vignette(), (0.0, 0.5, 2.0));
+        assert_eq!(base.transmission(), 1.0);
+        assert_eq!(base.grain(), (0.0, 0.0, 1.0));
+        // Every identity builder is a no-op byte for byte.
+        let identity = base
+            .with_color_matrix(IDENTITY_MATRIX)
+            .expect("identity matrix")
+            .with_tone_curve(IDENTITY_TONE)
+            .expect("identity tone")
+            .with_profile_vignette(0.0, 0.5, 2.0)
+            .expect("no vignette")
+            .with_transmission(1.0)
+            .expect("unit transmission")
+            .with_grain(0.0, 0.0, 1.0)
+            .expect("no grain");
+        assert!(identity.is_neutral());
+        for exposure in [0.5, 1.0, 4.0] {
+            assert_eq!(identity.to_rgba8(&image, exposure), image.to_rgba8(exposure));
+        }
+        // A warm matrix, a lifted curve, a vignette, half transmission and grain all change the picture.
+        let matrix = base.with_color_matrix([1.1, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.85]).expect("matrix");
+        assert_ne!(matrix.to_rgba8(&image, 1.0), base.to_rgba8(&image, 1.0));
+        let tone = base.with_tone_curve([0.05, 0.27, 0.5, 0.73, 0.95]).expect("tone");
+        assert_ne!(tone.to_rgba8(&image, 1.0), base.to_rgba8(&image, 1.0));
+        let vignette = base.with_profile_vignette(0.6, 0.4, 2.0).expect("vignette");
+        assert_ne!(vignette.to_rgba8(&image, 1.0), base.to_rgba8(&image, 1.0));
+        let half = base.with_transmission(0.5).expect("transmission");
+        assert_ne!(half.to_rgba8(&image, 1.0), base.to_rgba8(&image, 1.0));
+        let grain = base.with_grain(0.05, 0.02, 1.0).expect("grain");
+        let first = grain.to_rgba8(&image, 1.0);
+        assert_ne!(first, base.to_rgba8(&image, 1.0));
+        assert_eq!(first, grain.to_rgba8(&image, 1.0), "grain is deterministic");
+    }
+
+    #[test]
+    fn camera_look_bounds_refuse_hostile_values_and_a_non_monotone_curve() {
+        let base = Look::new();
+        assert!(base.with_color_matrix([2.1; 9]).is_err());
+        assert!(base.with_tone_curve([0.0, 0.6, 0.5, 0.75, 1.0]).is_err());
+        assert!(base.with_tone_curve([0.0, 0.25, 0.5, 0.75, 1.2]).is_err());
+        assert!(base.with_profile_vignette(1.1, 0.5, 2.0).is_err());
+        assert!(base.with_profile_vignette(0.2, 0.96, 2.0).is_err());
+        assert!(base.with_profile_vignette(0.2, 0.5, 4.1).is_err());
+        assert!(base.with_transmission(0.0).is_err());
+        assert!(base.with_transmission(1.01).is_err());
+        assert!(base.with_grain(0.21, 0.0, 1.0).is_err());
+        assert!(base.with_grain(0.0, 0.21, 1.0).is_err());
+        assert!(base.with_grain(0.0, 0.0, 0.2).is_err());
     }
 
     #[test]
