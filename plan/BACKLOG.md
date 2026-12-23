@@ -139,36 +139,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    status-bar/Findings presentation instead of a modal refusal. No code is written in U248, the
    owner decides next, and the report proposes the implementation task to file after approval.
   `files: crates/geom/src,crates/model/src,crates/engine/src/inspect.rs,crates/engine/src/diagnostics.rs,crates/engine/src/session.rs,crates/mesh/src,crates/kernel/src,app/src/chat.rs,crates/mcp/src/reads.rs,crates/text/src/messages.rs,docs/domain,plan/notes`
-- `[ ]` **Y72** Volumetric light in final render: fog/haze scattering and light shafts through glazing (spec-first, ADR question in plan/notes/Y72.md)
-  Why: Owner decision: the first volumetric-light version should be simple and cheap in render
-   time, but structured so it can grow later. The owner wants to use it to see volume with
-   light coming through a window or from a lamp. Today the final render is a GPU ray tracer
-   (BVH, glass Fresnel/absorption Y37) with no participating media/volume. The spec remains
-   spec-first in plan/notes/Y72.md (no code before owner approval).
-  Shape: SPEC-FIRST: write/update the specification in plan/notes/Y72.md and wait for owner
-   approval before code. Owner decision for the MVP: a simple cheap global fog/haze volume with
-   single scattering — direct light from the sun (including light that passed through a
-   window/glass with Fresnel/absorption transmittance) and from point/lamp lights; minimal
-   parameters (on/off, density, colour/brightness, optionally anisotropy) and no heavy
-   multi-scattering. Use cheap deterministic sampling (fixed small number of steps or an
-   analytic/clamped evaluation along the ray, jitter/blue-noise, no noisy expensive fallback).
-   Put the volume in a separate module/parameters struct with extensible points designed for
-   future height falloff, bounded volume box, multiple scattering and denoise, but do not
-   implement those now. Add Render page controls (EN/RU, default OFF so existing scenes are
-   unchanged, preview and final). Measure the time cost and do not break Y70/Y67/Y68/Y69. The
-   spec covers the MVP model, parameter/API structures for future extension, performance
-   budget, compatibility, GPU opt-in and CPU math tests and UI audit; questions for the owner
-   are light shafts vs general fog, bounded vs global (default global), and acceptable
-   render-time cost.
-  Done: The owner-approved Y72 specification in plan/notes/Y72.md defines the simple cheap
-   global fog/haze MVP (single scattering from sun including glass transmittance and point/lamp
-   lights; on/off, density, colour/brightness, optional anisotropy; no heavy multi-scattering),
-   cheap deterministic fixed-step/analytic jittered sampling, a separate volume
-   module/parameter API with documented extension points (height falloff, bounded volume,
-   multiple scattering, denoise) left unimplemented, Render page controls EN/RU default OFF for
-   preview/final, measured cost budget and compatibility with Y70/Y67/Y68/Y69, plus GPU
-   opt-in/CPU math tests and UI audit; no code starts until the owner approves the spec.
-  `files: crates/final/src/gpu/mod.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/lib.rs,crates/final/src/job.rs,crates/final/src/device_tests.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,crates/model/src/environment.rs,docs/decisions,plan/notes`
 
 ## Bugs
 
@@ -227,6 +197,37 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
 
 ## Done
+
+- `[x]` **Y72** Volumetric light in final render: fog/haze scattering and light shafts through glazing (spec-first, ADR question in plan/notes/Y72.md)
+  Why: Owner decision: the first volumetric-light version should be simple and cheap in render
+   time, but structured so it can grow later. The owner wants to use it to see volume with
+   light coming through a window or from a lamp. Today the final render is a GPU ray tracer
+   (BVH, glass Fresnel/absorption Y37) with no participating media/volume. The spec remains
+   spec-first in plan/notes/Y72.md (no code before owner approval).
+  Shape: SPEC-FIRST: write/update the specification in plan/notes/Y72.md and wait for owner
+   approval before code. Owner decision for the MVP: a simple cheap global fog/haze volume with
+   single scattering — direct light from the sun (including light that passed through a
+   window/glass with Fresnel/absorption transmittance) and from point/lamp lights; minimal
+   parameters (on/off, density, colour/brightness, optionally anisotropy) and no heavy
+   multi-scattering. Use cheap deterministic sampling (fixed small number of steps or an
+   analytic/clamped evaluation along the ray, jitter/blue-noise, no noisy expensive fallback).
+   Put the volume in a separate module/parameters struct with extensible points designed for
+   future height falloff, bounded volume box, multiple scattering and denoise, but do not
+   implement those now. Add Render page controls (EN/RU, default OFF so existing scenes are
+   unchanged, preview and final). Measure the time cost and do not break Y70/Y67/Y68/Y69. The
+   spec covers the MVP model, parameter/API structures for future extension, performance
+   budget, compatibility, GPU opt-in and CPU math tests and UI audit; questions for the owner
+   are light shafts vs general fog, bounded vs global (default global), and acceptable
+   render-time cost.
+  Done: The owner-approved Y72 specification in plan/notes/Y72.md defines the simple cheap
+   global fog/haze MVP (single scattering from sun including glass transmittance and point/lamp
+   lights; on/off, density, colour/brightness, optional anisotropy; no heavy multi-scattering),
+   cheap deterministic fixed-step/analytic jittered sampling, a separate volume
+   module/parameter API with documented extension points (height falloff, bounded volume,
+   multiple scattering, denoise) left unimplemented, Render page controls EN/RU default OFF for
+   preview/final, measured cost budget and compatibility with Y70/Y67/Y68/Y69, plus GPU
+   opt-in/CPU math tests and UI audit; no code starts until the owner approves the spec.
+  `files: crates/final/src/gpu/mod.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/lib.rs,crates/final/src/job.rs,crates/final/src/device_tests.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,crates/model/src/environment.rs,docs/decisions,plan/notes` — `0f7a53e`
 
 - `[x]` **U245** UI target registry foundation for full agent control: stable control ids/state, ui_inspect snapshot, generalized open/press/focus/type/select/reveal/highlight actions and migration of existing UiRequest
   Why: Owner direction after the material/UI audit: build the foundation for the agent to own

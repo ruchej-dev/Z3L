@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- Final renders can add a global volumetric fog/haze in Render → Setup → Light (off by default): single scattering from the sun/key and point lamps with transmittance through glass and an HG anisotropy control, four steps, spectral+volume refused, OFF byte-identical, about +10.9% preview and +12.1% final cost (Y72, ADR 0408).
+
 - The editor now keeps a bounded per-frame runtime UI target registry (stable target ids with label, kind, value, enabled/visible, tooltip, rect and optional command) exposed as a filterable, paged `ui_inspect` snapshot; `ui_action` gains generalized `open_target`, `press`, `focus_target`, `type_target`, `select_target`, `reveal` and `highlight` while old actions keep working, with read-only/limit checks and command-backed controls refused by command id (U245, ADR 0407).
 
 - After creating or editing a material the assistant now reveals it itself: its instructions require calling `ui_action show_material` and reading the open tab, selected material and visible rows through `ui_inspect` instead of asking the person to open folders or click rows, and the catalogue is refreshed immediately after a material write so the revealed record is current — view state only, no document or library edit (J43).
