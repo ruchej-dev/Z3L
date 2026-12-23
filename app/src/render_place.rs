@@ -47,8 +47,8 @@ use r#final::{
 };
 
 use ui::render_page::{
-    Bounds, CameraChoice, FrameRect, FrameStamp, LookCurve, Picture, PictureFrame, PictureMode, PictureView,
-    RenderInputs, Run, Saved, SceneTrace, Settings, Stage,
+    Bounds, CameraChoice, FrameRect, FrameStamp, LookCurve, PerformanceMode, Picture, PictureFrame, PictureMode,
+    PictureView, RenderInputs, Run, Saved, SceneTrace, Settings, Stage,
 };
 
 /// What a worker hands back: its result and, when it still holds one, the tracer to reuse.
@@ -57,9 +57,9 @@ type RunOutcome = (Result<r#final::Pictures, String>, Option<Tracer>);
 /// What kind of work a persistent render worker is doing (Y66).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WorkKind {
-    /// The cheap 480 px / 4-sample picture that follows a moving camera.
+    /// The cheap 320–480 px / 1-sample picture that follows a moving camera (Y68).
     Interactive,
-    /// The medium 640 px / 8-sample picture after 600–1000 ms of stillness.
+    /// The 480–960 px accumulating picture after 600–1000 ms of stillness (Y66, Y68).
     Progressive,
     /// The explicit full-quality Render action.
     Final,
@@ -263,8 +263,6 @@ struct WorkRequest {
 /// One preview request's inputs, grouped so the preview start stays one readable value (Y66).
 struct PreviewStart<'a> {
     kind: WorkKind,
-    long_side: u32,
-    samples: u32,
     ctx: &'a egui::Context,
     render_state: Option<&'a egui_wgpu::RenderState>,
     frame: Arc<scene::SceneFrame>,
@@ -580,6 +578,77 @@ pub(crate) enum MixEdit {
     },
 }
 
+/// The adaptive long sides of the two preview kinds, in pixels (Y68).
+///
+/// Interactive stays inside 320–480 px and Progressive inside 480–960 px; Final never reads this
+/// state and keeps the page's full requested resolution and samples. Each completed preview
+/// adjusts its own kind against the mode's preview budget, so a slow scene settles smaller and a
+/// fast scene grows back without touching the final picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PreviewScale {
+    /// The interactive preview's long side in pixels.
+    interactive: u32,
+    /// The progressive preview's long side in pixels.
+    progressive: u32,
+}
+
+impl PreviewScale {
+    /// The starting sides for a performance mode.
+    const fn for_mode(mode: PerformanceMode) -> Self {
+        match mode {
+            PerformanceMode::Interactive => {
+                Self { interactive: INTERACTIVE_MIN_LONG_SIDE, progressive: PROGRESSIVE_MIN_LONG_SIDE }
+            }
+            PerformanceMode::Balanced => Self { interactive: DRAFT_LONG_SIDE, progressive: PROGRESSIVE_LONG_SIDE },
+            PerformanceMode::Maximum => {
+                Self { interactive: INTERACTIVE_MAX_LONG_SIDE, progressive: PROGRESSIVE_MAX_LONG_SIDE }
+            }
+        }
+    }
+
+    /// The current long side for `kind`; Final keeps no preview side.
+    const fn long_side(self, kind: WorkKind) -> u32 {
+        match kind {
+            WorkKind::Interactive => self.interactive,
+            WorkKind::Progressive => self.progressive,
+            WorkKind::Final => DRAFT_LONG_SIDE,
+        }
+    }
+
+    /// Resets both sides to the mode's starting point when the workspace mode changes.
+    fn reset(&mut self, mode: PerformanceMode) {
+        *self = Self::for_mode(mode);
+    }
+
+    /// Adapts the completed preview's long side within its kind's bounds from measured elapsed time.
+    fn observe(&mut self, kind: WorkKind, elapsed: Duration, samples: u32, mode: PerformanceMode) {
+        let budget = preview_budget(mode);
+        match kind {
+            WorkKind::Interactive => {
+                self.interactive = adapt_preview_side(
+                    self.interactive,
+                    elapsed,
+                    samples,
+                    budget,
+                    INTERACTIVE_MIN_LONG_SIDE,
+                    INTERACTIVE_MAX_LONG_SIDE,
+                );
+            }
+            WorkKind::Progressive => {
+                self.progressive = adapt_preview_side(
+                    self.progressive,
+                    elapsed,
+                    samples,
+                    budget,
+                    PROGRESSIVE_MIN_LONG_SIDE,
+                    PROGRESSIVE_MAX_LONG_SIDE,
+                );
+            }
+            WorkKind::Final => {}
+        }
+    }
+}
+
 /// Which render place a shell action acts on: the full Render place, or one viewport leaf's live
 /// render pane (U219).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -674,6 +743,8 @@ pub(crate) struct RenderPlace {
     /// The preview state machine: Interactive on movement, Progressive after stillness, Final for
     /// the explicit full run (Y66).
     preview_mode: PreviewMode,
+    /// The adaptive long side of each preview kind (Y68); Final never reads it.
+    preview_scale: PreviewScale,
     /// When the camera last moved or settled, so 600–1000 ms of stillness can promote the preview
     /// to Progressive Preview (Y66).
     still_since: Option<Instant>,
@@ -729,6 +800,7 @@ impl RenderPlace {
             view_menu_open: false,
             live_pane: false,
             preview_mode: PreviewMode::Idle,
+            preview_scale: PreviewScale::for_mode(PerformanceMode::Balanced),
             still_since: None,
         }
     }
@@ -1370,15 +1442,21 @@ impl RenderPlace {
         }
     }
 
-    /// Sets the legacy workspace GPU load value on this place (Y63); the value is kept for
-    /// metadata/workspace compatibility and never pauses a run (Y64).
-    pub(crate) fn set_gpu_load_limit(&mut self, percent: u32) {
-        self.settings.gpu_load_limit = percent.clamp(r#final::MIN_GPU_LOAD_PERCENT, r#final::MAX_GPU_LOAD_PERCENT);
+    /// Applies the workspace preview performance mode to this place (Y68).
+    ///
+    /// The mode changes the adaptive preview budget and resets the two preview scales; it never
+    /// touches the final picture's requested resolution, samples or quality.
+    pub(crate) fn set_performance(&mut self, mode: PerformanceMode) {
+        if self.settings.performance == mode {
+            return;
+        }
+        self.settings.performance = mode;
+        self.preview_scale.reset(mode);
     }
 
-    /// The legacy workspace GPU load value this place holds, in percent (Y63/Y64).
-    pub(crate) fn gpu_load_limit(&self) -> u32 {
-        self.settings.gpu_load_limit
+    /// The workspace preview performance mode this place holds (Y68).
+    pub(crate) fn performance(&self) -> PerformanceMode {
+        self.settings.performance
     }
 
     /// The limits the page keeps its numbers inside, read from the tracer's own constants.
@@ -1392,8 +1470,6 @@ impl RenderPlace {
             min_bounces: r#final::MIN_BOUNCES,
             max_bounces: r#final::MAX_BOUNCES,
             max_clamp: r#final::MAX_SAMPLE_CLAMP,
-            min_gpu_load: r#final::MIN_GPU_LOAD_PERCENT,
-            max_gpu_load: r#final::MAX_GPU_LOAD_PERCENT,
         }
     }
 
@@ -1442,7 +1518,6 @@ impl RenderPlace {
             .and_then(|settings| settings.with_denoise_strength(self.noise_look().strength))
             .and_then(|settings| settings.with_bounces(self.settings.bounces))
             .and_then(|settings| settings.with_sample_clamp(self.settings.sample_clamp))
-            .and_then(|settings| settings.with_gpu_load_limit(self.settings.gpu_load_limit))
             .map(|settings| if self.settings.denoise { settings } else { settings.without_denoise() })
             .map_err(|error| error.to_string())
     }
@@ -1470,6 +1545,19 @@ impl RenderPlace {
             // (Y43).
             .map(RenderSettings::without_denoise)
             .map_err(|error| error.to_string())
+    }
+
+    /// The settings a preview of `kind` runs with: the draft's cheap raw trace plus, for
+    /// Progressive Preview, a bounded wall-clock GPU budget (Y68). Interactive is one sample; the
+    /// explicit Final Render never uses this path and keeps its own full settings.
+    fn preview_settings(&self, kind: WorkKind, request: r#final::Request) -> Result<RenderSettings, String> {
+        let settings = self.draft_settings(request)?;
+        match kind {
+            WorkKind::Progressive => {
+                settings.with_time_budget(PROGRESSIVE_TIME_BUDGET_SECONDS).map_err(|error| error.to_string())
+            }
+            WorkKind::Interactive | WorkKind::Final => Ok(settings),
+        }
     }
 
     /// The full-resolution picture the look asks for, blended from the kept pair (Y23).
@@ -1676,6 +1764,8 @@ impl RenderPlace {
         let outdated = job.progress.outdated();
         let kind = job.kind;
         let frame = job.frame;
+        let elapsed = job.started.elapsed();
+        let done = job.progress.done().max(1);
         let answer = job.thread.join();
         let mut changed = false;
         if !outdated
@@ -1683,6 +1773,7 @@ impl RenderPlace {
             && let Some(snapshot) = job.snapshots.take()
             && let Some(state) = state
         {
+            self.preview_scale.observe(kind, elapsed, done, self.settings.performance);
             changed |= self.show_preview(&snapshot, state, frame);
             if self.live_pane {
                 let run = Run {
@@ -2104,9 +2195,9 @@ impl RenderPlace {
         Ok(())
     }
 
-    /// Starts a short preview of a moving camera at `long_side` and `samples` (Y43, Y66).
+    /// Starts a short preview of a moving camera at the adaptive side and sample count (Y43, Y66, Y68).
     fn start_preview(&mut self, setup: PreviewStart<'_>) -> Result<(), String> {
-        let PreviewStart { kind, long_side, samples, ctx, render_state, frame, camera, revision } = setup;
+        let PreviewStart { kind, ctx, render_state, frame, camera, revision } = setup;
         // Whether the first preview starts or has no device, the pane does not ask again every
         // frame; `start` already marks the same flag for a full run (U219, Y64).
         self.started = true;
@@ -2130,10 +2221,14 @@ impl RenderPlace {
             return Ok(());
         }
         self.normalize_camera_frame();
+        let long_side = self.preview_scale.long_side(kind);
+        let samples = preview_samples(kind);
         let (width, height) = draft_size_for(self.settings.width, self.settings.height, long_side);
         let picture_frame = PictureFrame::full(self.settings.width.max(1), self.settings.height.max(1));
         let request = r#final::Request::new(width, height, samples).map_err(|error| error.to_string())?;
-        let settings = self.draft_settings(request)?.with_batch_target(preview_batch_target(kind));
+        let settings = self
+            .preview_settings(kind, request)?
+            .with_batch_target(preview_batch_target(kind, self.settings.performance));
         let metadata =
             RenderMetadata::from_settings(&settings, request.samples(), r#final::Format::Png8, &self.grade());
         let revisions = self.pending_revisions.take().unwrap_or_else(|| r#final::Revisions::at(revision));
@@ -2199,7 +2294,7 @@ impl RenderPlace {
         Ok(())
     }
 
-    /// Starts the short draft preview of a moving camera, at a long side of [`DRAFT_LONG_SIDE`].
+    /// Starts the short draft preview of a moving camera, at the adaptive interactive side (Y68).
     ///
     /// The draft keeps the final picture's aspect and exposure but asks for a tiny image and a few
     /// samples, so a person turning the camera sees where the room and the light went before the
@@ -2214,8 +2309,6 @@ impl RenderPlace {
     ) -> Result<(), String> {
         self.start_preview(PreviewStart {
             kind: WorkKind::Interactive,
-            long_side: DRAFT_LONG_SIDE,
-            samples: DRAFT_SAMPLES,
             ctx,
             render_state,
             frame: frame.into(),
@@ -2224,7 +2317,8 @@ impl RenderPlace {
         })
     }
 
-    /// Starts the Progressive Preview after stillness in a live pane (Y66): 640 px / 8 raw samples.
+    /// Starts the Progressive Preview after stillness in a live pane: adaptive 480–960 px,
+    /// accumulating raw samples within its bounded time budget (Y66, Y68).
     pub(crate) fn start_progressive(
         &mut self,
         ctx: &eframe::egui::Context,
@@ -2235,8 +2329,6 @@ impl RenderPlace {
     ) -> Result<(), String> {
         self.start_preview(PreviewStart {
             kind: WorkKind::Progressive,
-            long_side: PROGRESSIVE_LONG_SIDE,
-            samples: PROGRESSIVE_SAMPLES,
             ctx,
             render_state,
             frame: frame.into(),
@@ -2271,15 +2363,19 @@ fn path_with_format(path: std::path::PathBuf, format: ui::render_page::SaveForma
     if matches { path } else { path.with_extension(wanted) }
 }
 
-/// The longest side of an interactive camera draft, in pixels (Y43).
-///
-/// A 480-pixel picture with the raw sample pass is tens of milliseconds of GPU work; the old 480
-/// pixels with the host filter took a tenth of a second per pointer move.
+/// The largest long side of an interactive camera draft, in pixels (Y43); its adaptive range is
+/// 320–480 px (Y68).
 const DRAFT_LONG_SIDE: u32 = 480;
 
-/// The samples an interactive camera draft takes: enough for clean shapes and lit sides without
-/// the host filter, cheap enough to update while the hand moves (Y43).
-const DRAFT_SAMPLES: u32 = 4;
+/// The smallest long side of an adaptive interactive preview, in pixels (Y68).
+const INTERACTIVE_MIN_LONG_SIDE: u32 = 320;
+
+/// The largest long side of an adaptive interactive preview, in pixels (Y68).
+const INTERACTIVE_MAX_LONG_SIDE: u32 = 480;
+
+/// The samples an interactive camera draft takes: one sample at 320–480 px with the cheap raw
+/// pass keeps a moving camera responsive while shapes and lit sides stay readable (Y68).
+const DRAFT_SAMPLES: u32 = 1;
 
 /// The pixel size of a preview at `long_side` with the final image's aspect.
 fn draft_size_for(width: u32, height: u32, long_side: u32) -> (u32, u32) {
@@ -2311,21 +2407,82 @@ const FULL_REDRAW_DELAY: Duration = Duration::from_millis(300);
 /// that a paused hand does not start extra work mid-gesture.
 const PROGRESSIVE_DELAY: Duration = Duration::from_millis(800);
 
-/// The long side of a Progressive Preview, in pixels (Y66): between the 480 px interactive draft
-/// and the full final resolution.
+/// The balanced starting long side of a Progressive Preview, in pixels (Y66, Y68): inside the
+/// adaptive 480–960 px range.
 const PROGRESSIVE_LONG_SIDE: u32 = 640;
 
-/// The samples one Progressive Preview takes (Y66): more than the 4-sample interactive draft so
-/// the still frame cleans up, far fewer than an explicit final render.
-const PROGRESSIVE_SAMPLES: u32 = 8;
+/// The smallest long side of an adaptive Progressive Preview, in pixels (Y68).
+const PROGRESSIVE_MIN_LONG_SIDE: u32 = 480;
 
-/// The GPU batch target of one preview kind (Y70): Interactive keeps its 8 ms batches for a
-/// responsive camera move, Progressive uses the 16 ms Balanced band whose p95 stays ≤16 ms, and
-/// Final (handled by the job's own default) uses the larger throughput target.
-fn preview_batch_target(kind: WorkKind) -> Duration {
+/// The largest long side of an adaptive Progressive Preview, in pixels (Y68).
+const PROGRESSIVE_MAX_LONG_SIDE: u32 = 960;
+
+/// The samples one Progressive Preview may accumulate while the camera stays still (Y66, Y68):
+/// more than the 1-sample interactive draft so the still frame cleans up, far fewer than an
+/// explicit final render.
+const PROGRESSIVE_SAMPLES: u32 = 16;
+
+/// The bounded wall-clock GPU budget of one Progressive Preview, in seconds (Y68): the run stops
+/// on the last whole sample before this budget is exceeded and keeps the accumulated picture.
+const PROGRESSIVE_TIME_BUDGET_SECONDS: f32 = 2.0;
+
+/// The preview budget of a performance mode, in milliseconds per preview sample (Y68): the old
+/// 15/10/2 FPS targets from the research note, expressed as the wall time one preview may take
+/// before its adaptive resolution shrinks.
+const fn preview_budget(mode: PerformanceMode) -> Duration {
+    match mode {
+        PerformanceMode::Interactive => Duration::from_millis(66),
+        PerformanceMode::Balanced => Duration::from_millis(100),
+        PerformanceMode::Maximum => Duration::from_millis(500),
+    }
+}
+
+/// Adapts one preview kind's long side inside `min..=max` from the measured per-sample time.
+///
+/// A sample within 0.75–1.5× of the mode's budget leaves the resolution unchanged (a dead band
+/// keeps it from oscillating); faster grows and slower shrinks by the square root of the time
+/// ratio, quantised to the 8 px workgroup and clamped to the kind's band (Y68).
+fn adapt_preview_side(current: u32, elapsed: Duration, samples: u32, budget: Duration, min: u32, max: u32) -> u32 {
+    let current = current.clamp(min, max);
+    let samples = samples.max(1);
+    let per_sample_ms = elapsed.as_secs_f64() * 1000.0 / f64::from(samples);
+    let budget_ms = budget.as_secs_f64() * 1000.0;
+    if !per_sample_ms.is_finite() || per_sample_ms <= 0.0 || !budget_ms.is_finite() || budget_ms <= 0.0 {
+        return current;
+    }
+    let ratio = per_sample_ms / budget_ms;
+    if (0.75..=1.5).contains(&ratio) {
+        return current;
+    }
+    let factor = (1.0 / ratio).clamp(0.25, 4.0).sqrt();
+    let wanted = (f64::from(current) * factor).round().clamp(f64::from(min), f64::from(max)) as u32;
+    let quantised = min.saturating_add(wanted.saturating_sub(min).div_ceil(8).saturating_mul(8));
+    quantised.clamp(min, max)
+}
+
+/// The samples a preview of `kind` asks for: one interactive sample, or the Progressive Preview's
+/// bounded accumulation cap (Y68).
+const fn preview_samples(kind: WorkKind) -> u32 {
     match kind {
-        WorkKind::Progressive => r#final::PROGRESSIVE_BATCH_TARGET,
-        WorkKind::Interactive | WorkKind::Final => r#final::INTERACTIVE_BATCH_TARGET,
+        WorkKind::Interactive => DRAFT_SAMPLES,
+        WorkKind::Progressive => PROGRESSIVE_SAMPLES,
+        WorkKind::Final => 1,
+    }
+}
+
+/// The GPU batch target of one preview kind under the performance mode (Y68, Y70): Y70's mode
+/// targets are preserved — Interactive 8 ms, Progressive/Balanced 16 ms, Final 256 ms — while the
+/// performance mode selects the preview policy: Interactive mode keeps every preview at the 8 ms
+/// interactive band, Balanced keeps the mode-kind targets (8 ms interactive / 16 ms progressive),
+/// and Maximum uses the 256 ms throughput band for previews. Final Render always uses its own
+/// 256 ms final target and full quality regardless of this mode.
+const fn preview_batch_target(kind: WorkKind, mode: PerformanceMode) -> Duration {
+    match (kind, mode) {
+        (WorkKind::Final, _) => r#final::FINAL_BATCH_TARGET,
+        (_, PerformanceMode::Maximum) => r#final::FINAL_BATCH_TARGET,
+        (_, PerformanceMode::Interactive) => r#final::INTERACTIVE_BATCH_TARGET,
+        (WorkKind::Interactive, PerformanceMode::Balanced) => r#final::INTERACTIVE_BATCH_TARGET,
+        (WorkKind::Progressive, PerformanceMode::Balanced) => r#final::PROGRESSIVE_BATCH_TARGET,
     }
 }
 
@@ -3246,23 +3403,106 @@ mod tests {
     }
 
     #[test]
-    fn the_gpu_load_value_defaults_to_full_speed_and_reaches_both_settings_paths() {
-        // Y63/Y64: the legacy value defaults to 100% (full speed), is carried into both the full
-        // render and draft settings for metadata/workspace compatibility, and never pauses a run.
+    fn performance_modes_replace_gpu_load_and_never_change_the_final_render() {
+        // Y68: the workspace performance mode is carried as view state and changes only preview
+        // policy; an explicit Final Render keeps the same full resolution, samples, quality and
+        // 256 ms final batch target under every mode.
         let mut place = RenderPlace::new();
-        let request = r#final::Request::new(64, 48, 4).expect("a request");
-        assert_eq!(place.settings.gpu_load_limit, 100);
-        assert_eq!(place.render_settings(request).expect("full settings").gpu_load_limit(), 100);
-        assert_eq!(place.draft_settings(request).expect("draft settings").gpu_load_limit(), 100);
-        place.settings.gpu_load_limit = 40;
-        assert_eq!(place.render_settings(request).expect("full settings").gpu_load_limit(), 40);
-        assert_eq!(place.draft_settings(request).expect("draft settings").gpu_load_limit(), 40);
-        place.set_gpu_load_limit(100);
-        assert_eq!(place.gpu_load_limit(), 100);
-        assert_eq!(place.render_settings(request).expect("full settings").gpu_load_limit(), 100);
-        assert_eq!(place.draft_settings(request).expect("draft settings").gpu_load_limit(), 100);
-        place.set_gpu_load_limit(5);
-        assert_eq!(place.gpu_load_limit(), 10, "a hostile legacy value clamps to the floor");
+        assert_eq!(place.performance(), PerformanceMode::Balanced, "a fresh place opens Balanced");
+        let request = r#final::Request::new(1920, 1080, 64).expect("a request");
+        let baseline = place.render_settings(request).expect("final settings");
+        assert_eq!(baseline.batch_target(), r#final::FINAL_BATCH_TARGET, "final uses the 256 ms target");
+        assert_eq!(baseline.batch_target(), Duration::from_millis(256));
+        for mode in PerformanceMode::ALL {
+            place.set_performance(mode);
+            assert_eq!(place.performance(), mode);
+            let apples = place.render_settings(request).expect("final settings");
+            assert_eq!(apples.batch_target(), baseline.batch_target(), "Final target stays 256 ms");
+            assert_eq!(apples.bounces(), baseline.bounces());
+            assert_eq!(apples.request().width(), request.width());
+            assert_eq!(apples.request().height(), request.height());
+            assert_eq!(apples.request().samples(), request.samples());
+            assert_eq!(apples.gpu_load_limit(), 100, "the legacy GPU load value never pauses a run");
+        }
+        // The same final picture and metadata come out of every mode: the mode is not in the
+        // final request at all.
+        let mode_max = {
+            place.set_performance(PerformanceMode::Maximum);
+            place.render_settings(request).expect("final settings")
+        };
+        assert_eq!(mode_max.request(), baseline.request());
+        assert_eq!(mode_max.batch_target(), baseline.batch_target());
+    }
+
+    #[test]
+    fn preview_performance_modes_map_to_y70_targets_and_adaptive_resolution_bands() {
+        // Y68/Y70: Interactive mode uses 8 ms preview batches; Balanced (default) keeps 8 ms
+        // Interactive / 16 ms Progressive; Maximum uses the 256 ms throughput band for previews.
+        // Final always stays 256 ms independent of the mode.
+        assert_eq!(preview_batch_target(WorkKind::Interactive, PerformanceMode::Interactive), Duration::from_millis(8));
+        assert_eq!(preview_batch_target(WorkKind::Progressive, PerformanceMode::Interactive), Duration::from_millis(8));
+        assert_eq!(preview_batch_target(WorkKind::Interactive, PerformanceMode::Balanced), Duration::from_millis(8));
+        assert_eq!(preview_batch_target(WorkKind::Progressive, PerformanceMode::Balanced), Duration::from_millis(16));
+        assert_eq!(preview_batch_target(WorkKind::Interactive, PerformanceMode::Maximum), Duration::from_millis(256));
+        assert_eq!(preview_batch_target(WorkKind::Progressive, PerformanceMode::Maximum), Duration::from_millis(256));
+        for mode in PerformanceMode::ALL {
+            assert_eq!(preview_batch_target(WorkKind::Final, mode), r#final::FINAL_BATCH_TARGET);
+            let scale = PreviewScale::for_mode(mode);
+            assert!(
+                (INTERACTIVE_MIN_LONG_SIDE..=INTERACTIVE_MAX_LONG_SIDE)
+                    .contains(&scale.long_side(WorkKind::Interactive))
+            );
+            assert!(
+                (PROGRESSIVE_MIN_LONG_SIDE..=PROGRESSIVE_MAX_LONG_SIDE)
+                    .contains(&scale.long_side(WorkKind::Progressive))
+            );
+        }
+        assert_eq!(preview_samples(WorkKind::Interactive), 1, "Interactive Preview is one sample");
+        assert_eq!(preview_samples(WorkKind::Progressive), 16, "Progressive Preview accumulates bounded samples");
+        let place = RenderPlace::new();
+        let request = r#final::Request::new(640, 360, 16).expect("a progressive request");
+        let progressive = place.preview_settings(WorkKind::Progressive, request).expect("preview settings");
+        assert_eq!(progressive.time_budget(), PROGRESSIVE_TIME_BUDGET_SECONDS);
+        assert!(progressive.time_budget() > 0.0 && progressive.time_budget() <= 5.0, "bounded GPU budget");
+        let interactive = place.preview_settings(WorkKind::Interactive, request).expect("preview settings");
+        assert_eq!(interactive.time_budget(), 0.0, "one-sample interactive preview needs no budget split");
+    }
+
+    #[test]
+    fn adaptive_preview_resolution_stays_inside_its_band_and_shrinks_or_grows_with_measured_time() {
+        // Y68: Interactive stays 320–480 px and Progressive 480–960 px; a slow sample shrinks the
+        // preview, a fast one grows it, and a sample near budget stays put (no oscillation).
+        let budget = Duration::from_millis(100);
+        assert_eq!(adapt_preview_side(400, Duration::from_millis(400), 1, budget, 320, 480), 320);
+        assert_eq!(adapt_preview_side(400, Duration::from_millis(25), 1, budget, 320, 480), 480);
+        assert_eq!(adapt_preview_side(400, Duration::from_millis(100), 1, budget, 320, 480), 400);
+        assert_eq!(adapt_preview_side(640, Duration::from_millis(400), 1, budget, 480, 960), 480);
+        assert_eq!(adapt_preview_side(640, Duration::from_millis(25), 1, budget, 480, 960), 960);
+        assert_eq!(
+            adapt_preview_side(640, Duration::from_millis(800), 1, budget, 480, 960),
+            480,
+            "clamped to its floor"
+        );
+        assert_eq!(
+            adapt_preview_side(640, Duration::from_millis(1), 1, budget, 480, 960),
+            960,
+            "clamped to its ceiling"
+        );
+        let mut scale = PreviewScale::for_mode(PerformanceMode::Balanced);
+        scale.observe(WorkKind::Interactive, Duration::from_millis(800), 1, PerformanceMode::Balanced);
+        assert!(scale.long_side(WorkKind::Interactive) < DRAFT_LONG_SIDE, "a slow interactive sample shrinks");
+        assert!(scale.long_side(WorkKind::Interactive) >= INTERACTIVE_MIN_LONG_SIDE);
+        scale.observe(WorkKind::Progressive, Duration::from_millis(4_000), 16, PerformanceMode::Balanced);
+        assert!(scale.long_side(WorkKind::Progressive) < PROGRESSIVE_LONG_SIDE, "slow per-sample progressive shrinks");
+        assert!(scale.long_side(WorkKind::Progressive) >= PROGRESSIVE_MIN_LONG_SIDE);
+        // Changing mode resets the adaptive scale to the new mode's starting point.
+        let mut place = RenderPlace::new();
+        place.set_performance(PerformanceMode::Interactive);
+        assert_eq!(place.preview_scale.long_side(WorkKind::Interactive), INTERACTIVE_MIN_LONG_SIDE);
+        assert_eq!(place.preview_scale.long_side(WorkKind::Progressive), PROGRESSIVE_MIN_LONG_SIDE);
+        place.set_performance(PerformanceMode::Maximum);
+        assert_eq!(place.preview_scale.long_side(WorkKind::Interactive), INTERACTIVE_MAX_LONG_SIDE);
+        assert_eq!(place.preview_scale.long_side(WorkKind::Progressive), PROGRESSIVE_MAX_LONG_SIDE);
     }
 
     #[test]
@@ -4488,14 +4728,169 @@ mod tests {
     }
 
     #[test]
+    fn a_preview_request_uses_the_adaptive_band_and_progressive_accumulates_samples() {
+        // Y68: one Sample for Interactive Preview inside 320–480 px, the Progressive Preview
+        // inside 480–960 px with its bounded time budget, and the final request never uses the
+        // preview scale.
+        assert_eq!(draft_size_for(1920, 1080, INTERACTIVE_MIN_LONG_SIDE), (320, 180));
+        assert_eq!(draft_size_for(1920, 1080, INTERACTIVE_MAX_LONG_SIDE), (480, 270));
+        assert_eq!(draft_size_for(1920, 1080, PROGRESSIVE_MIN_LONG_SIDE), (480, 270));
+        assert_eq!(draft_size_for(1920, 1080, PROGRESSIVE_MAX_LONG_SIDE), (960, 540));
+        let Ok(state) = crate::ui_shots::render_state() else {
+            println!("this machine has no GPU adapter to check preview requests on");
+            return;
+        };
+        let ctx = eframe::egui::Context::default();
+        let (frame, camera) = fixture();
+        let mut place = RenderPlace::live_pane();
+        place.settings.width = 1920;
+        place.settings.height = 1080;
+        place.settings.auto_size = false;
+        place.set_performance(PerformanceMode::Interactive);
+        place.start_draft(&ctx, Some(&state), frame.clone(), camera, 1).expect("draft starts");
+        {
+            let job = place.draft.as_ref().expect("a draft job");
+            assert_eq!((job.width, job.height, job.total), (320, 180, 1), "Interactive is 320 px and one sample");
+        }
+        place.cancel();
+        place.wait(&ctx, Some(&state));
+
+        place.set_performance(PerformanceMode::Balanced);
+        place.start_draft(&ctx, Some(&state), frame.clone(), camera, 1).expect("draft starts");
+        {
+            let job = place.draft.as_ref().expect("a draft job");
+            assert_eq!(
+                (job.width, job.height, job.total),
+                (480, 270, 1),
+                "Balanced interactive is 480 px and one sample"
+            );
+        }
+        place.cancel();
+        place.wait(&ctx, Some(&state));
+
+        place.set_performance(PerformanceMode::Maximum);
+        place.start_draft(&ctx, Some(&state), frame.clone(), camera, 1).expect("draft starts");
+        {
+            let job = place.draft.as_ref().expect("a draft job");
+            assert_eq!((job.width, job.height, job.total), (480, 270, 1));
+        }
+        place.cancel();
+        place.wait(&ctx, Some(&state));
+
+        place.set_performance(PerformanceMode::Maximum);
+        place.start_progressive(&ctx, Some(&state), frame.clone(), camera, 1).expect("progressive starts");
+        {
+            let job = place.draft.as_ref().expect("a progressive job");
+            assert_eq!(
+                (job.width, job.height, job.total),
+                (960, 540, 16),
+                "Progressive is up to 960 px and accumulates bounded samples"
+            );
+        }
+        place.cancel();
+        place.wait(&ctx, Some(&state));
+    }
+
+    #[test]
+    fn a_still_progressive_preview_accumulates_samples_while_the_camera_stays_still() {
+        // Y68: a Progressive Preview publishes intermediate checkpoints as samples accumulate
+        // and finishes within its bounded sample/time budget without replacing the final image.
+        let Ok(state) = crate::ui_shots::render_state() else {
+            println!("this machine has no GPU adapter to measure progressive accumulation on");
+            return;
+        };
+        let ctx = eframe::egui::Context::default();
+        let (frame, camera) = fixture();
+        let mut place = RenderPlace::live_pane();
+        place.settings.width = 320;
+        place.settings.height = 180;
+        place.settings.auto_size = false;
+        place.set_performance(PerformanceMode::Balanced);
+        place.start_progressive(&ctx, Some(&state), frame, camera, 1).expect("progressive starts");
+        assert_eq!(place.draft.as_ref().map(|job| job.total), Some(16));
+        let mut saw_running = false;
+        let mut progressed = false;
+        let mut max_done = 0u32;
+        let started = Instant::now();
+        while place.draft.is_some() && started.elapsed() < Duration::from_secs(10) {
+            place.poll(&ctx, Some(&state));
+            if let Some(job) = &place.draft {
+                saw_running = true;
+                max_done = max_done.max(job.progress.done());
+                if job.progress.done() >= 1 {
+                    progressed = true;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        place.poll(&ctx, Some(&state));
+        println!(
+            "progressive preview finished in {:.1} ms, max observed done {max_done}",
+            started.elapsed().as_secs_f64() * 1000.0
+        );
+        assert!(place.draft.is_none(), "the progressive preview finishes within its bounded budget");
+        assert!(saw_running || progressed || place.is_draft_shown(), "the progressive job ran and published");
+        assert!(place.picture().is_some(), "the accumulated preview picture is shown");
+        match place.stage() {
+            Stage::Done(run) => {
+                println!(
+                    "progressive preview picture {} x {}, done {}, total {}",
+                    run.width, run.height, run.done, run.total
+                );
+                assert!(run.done >= 1 && run.done <= 16, "the bounded budget kept 1..=16 samples: {}", run.done);
+                assert!(run.width <= 640 && run.height <= 360, "the preview stays within the progressive band");
+            }
+            other => panic!("a progressive preview finished as {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_explicit_final_render_is_identical_under_every_performance_mode() {
+        // Y68: the performance mode changes preview policy only; Final Render keeps the exact
+        // requested resolution, samples and full-quality picture under Interactive/Balanced/Maximum.
+        let Ok(state) = crate::ui_shots::render_state() else {
+            println!("this machine has no GPU adapter to compare final renders across modes on");
+            return;
+        };
+        let ctx = eframe::egui::Context::default();
+        let (frame, camera) = fixture();
+        let mut place = RenderPlace::new();
+        place.settings.width = 48;
+        place.settings.height = 32;
+        place.settings.samples = 4;
+        place.settings.auto_size = false;
+        place.settings.denoise = false;
+        let mut pictures = Vec::new();
+        for mode in PerformanceMode::ALL {
+            place.set_performance(mode);
+            place.start(&ctx, Some(&state), frame.clone(), camera, 1).expect("final starts");
+            place.wait(&ctx, Some(&state));
+            let kept = place.kept.as_ref().expect("the final picture is kept");
+            assert_eq!((kept.pictures.raw().width(), kept.pictures.raw().height()), (48, 32));
+            assert_eq!(kept.pictures.samples_taken(), 4, "the full sample count is kept");
+            pictures.push((kept.pictures.raw().clone(), kept.pictures.filtered().clone()));
+        }
+        assert_eq!(pictures[0], pictures[1], "Balanced and Interactive draw the same final picture");
+        assert_eq!(pictures[0], pictures[2], "Maximum does not degrade the final picture");
+        place.release(&state);
+    }
+
+    #[test]
     fn preview_modes_use_the_interactive_and_progressive_batch_targets() {
-        // Y70: camera drafts stay in the 8 ms interactive band and the Progressive preview uses
-        // the 16 ms Balanced band; both p95 budgets are inside 16 ms.
-        assert_eq!(preview_batch_target(WorkKind::Interactive), r#final::INTERACTIVE_BATCH_TARGET);
-        assert_eq!(preview_batch_target(WorkKind::Progressive), r#final::PROGRESSIVE_BATCH_TARGET);
-        assert_eq!(preview_batch_target(WorkKind::Interactive), Duration::from_millis(8));
-        assert_eq!(preview_batch_target(WorkKind::Progressive), Duration::from_millis(16));
-        assert!(preview_batch_target(WorkKind::Progressive) <= Duration::from_millis(16));
+        // Y70/Y68: under the default Balanced performance mode camera drafts stay in the 8 ms
+        // interactive band and Progressive Preview uses the 16 ms Balanced band; both p95
+        // budgets stay inside 16 ms.
+        assert_eq!(
+            preview_batch_target(WorkKind::Interactive, PerformanceMode::Balanced),
+            r#final::INTERACTIVE_BATCH_TARGET
+        );
+        assert_eq!(
+            preview_batch_target(WorkKind::Progressive, PerformanceMode::Balanced),
+            r#final::PROGRESSIVE_BATCH_TARGET
+        );
+        assert_eq!(preview_batch_target(WorkKind::Interactive, PerformanceMode::Balanced), Duration::from_millis(8));
+        assert_eq!(preview_batch_target(WorkKind::Progressive, PerformanceMode::Balanced), Duration::from_millis(16));
+        assert!(preview_batch_target(WorkKind::Progressive, PerformanceMode::Balanced) <= Duration::from_millis(16));
         assert_eq!(r#final::DEFAULT_BATCH_TARGET, r#final::PROGRESSIVE_BATCH_TARGET);
     }
 

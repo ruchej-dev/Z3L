@@ -11,3 +11,26 @@
 pub(crate) fn gpu_lock() -> Result<(), String> {
     testkit::gpu_lock().map(|_| ())
 }
+
+/// Serializes GPU tests inside one test binary while keeping the guard for the lifetime of the
+/// test thread that first asks for it (Y62, I12): every test that creates a device or draws a GPU
+/// frame takes it, so two tests cannot contend for the one GPU or slow a timing probe's wall clock.
+///
+/// A nested call on the same thread reuses the guard it already holds, so repeated
+/// `render_state()`/`device()` calls inside one test cannot deadlock.
+#[cfg(test)]
+pub(crate) fn test_serial() {
+    use std::cell::RefCell;
+    use std::sync::{Mutex, MutexGuard};
+
+    static SERIAL: Mutex<()> = Mutex::new(());
+    thread_local! {
+        static GPU_GUARD: RefCell<Option<MutexGuard<'static, ()>>> = const { RefCell::new(None) };
+    }
+    GPU_GUARD.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if slot.is_none() {
+            *slot = Some(SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        }
+    });
+}

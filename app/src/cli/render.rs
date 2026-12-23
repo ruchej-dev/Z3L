@@ -1114,6 +1114,8 @@ fn device() -> Result<(wgpu::Device, wgpu::Queue), CliError> {
     // Only a test process takes the inter-process test lock; the product command never waits on it (I11).
     #[cfg(test)]
     crate::gpu_lock::gpu_lock().map_err(CliError::Render)?;
+    #[cfg(test)]
+    crate::gpu_lock::test_serial();
     let instance = wgpu::Instance::default();
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
         .map_err(|error| CliError::Render(format!("this machine has no device to render with: {error}")))?;

@@ -956,9 +956,9 @@ pub(crate) struct Document {
     pub(crate) render_open: bool,
     /// Whether the status bar should report the render save path was copied (Y50).
     pub(crate) render_copied: bool,
-    /// The legacy workspace GPU load value for this tab's render places, in percent (Y63); kept
-    /// for compatibility and never pauses a run (Y64).
-    render_gpu_load: u32,
+    /// The workspace preview performance mode for this tab's render places (Y68); view state,
+    /// never document data, and the explicit Final Render keeps full quality.
+    render_performance: ui::render_page::PerformanceMode,
     /// How many times this tab has evaluated a new scene, for the X158 kitchen probes: a gesture
     /// that previews in view state moves no revision and evaluates nothing.
     #[cfg(test)]
@@ -1262,14 +1262,14 @@ impl Document {
             render_camera: None,
             render_place: {
                 let mut place = crate::render_place::RenderPlace::new();
-                place.set_gpu_load_limit(settings.render_gpu_load);
+                place.set_performance(settings.render_performance);
                 place
             },
             render_panes: std::collections::HashMap::new(),
             render_pane_actions: Vec::new(),
             render_open: false,
             render_copied: false,
-            render_gpu_load: settings.render_gpu_load,
+            render_performance: settings.render_performance,
             #[cfg(test)]
             refreshes: 0,
         };
@@ -2449,13 +2449,13 @@ impl Document {
         self.settings
     }
 
-    /// Applies the workspace's legacy GPU load value to every render place and live pane in this
-    /// tab without touching the document, its revision or undo history (Y63).
-    pub(crate) fn set_render_gpu_load(&mut self, percent: u32) {
-        self.render_gpu_load = percent;
-        self.render_place.set_gpu_load_limit(percent);
+    /// Applies the workspace preview performance mode to every render place and live pane in
+    /// this tab without touching the document, its revision or undo history (Y68).
+    pub(crate) fn set_render_performance(&mut self, mode: ui::render_page::PerformanceMode) {
+        self.render_performance = mode;
+        self.render_place.set_performance(mode);
         for place in self.render_panes.values_mut() {
-            place.set_gpu_load_limit(percent);
+            place.set_performance(mode);
         }
     }
 
@@ -8435,10 +8435,10 @@ impl Document {
         match slot {
             crate::render_place::RenderSlot::Place => &mut self.render_place,
             crate::render_place::RenderSlot::Pane(key) => {
-                let load = self.render_gpu_load;
+                let performance = self.render_performance;
                 self.render_panes.entry(key).or_insert_with(|| {
                     let mut place = crate::render_place::RenderPlace::live_pane();
-                    place.set_gpu_load_limit(load);
+                    place.set_performance(performance);
                     place
                 })
             }
@@ -8652,10 +8652,10 @@ impl Document {
         let mut actions = Vec::new();
         let mut view_actions = Vec::new();
         for (leaf_id, rect, key, preset, content) in panes {
-            let load = self.render_gpu_load;
+            let performance = self.render_performance;
             let place = places.entry(key).or_insert_with(|| {
                 let mut place = crate::render_place::RenderPlace::live_pane();
-                place.set_gpu_load_limit(load);
+                place.set_performance(performance);
                 place
             });
             place.warm(self.target.as_ref().map(|target| &target.render_state));

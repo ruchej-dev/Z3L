@@ -61,7 +61,18 @@ camera/preset/samples/Render/Scene-view controls, while every other leaf stays a
 never document data. U233 adds the compact view switcher band above each render pane bar — Scene/Render plus the shared Layout/View preset/View content menu
 — reserved by `pane_layout` so it stays clear of the picture and live controls.
 
-Y64 removes the Advanced Quality *GPU load* row and its messages (the legacy workspace/metadata value
+Y64 removes the Advanced Quality *GPU load* row and its messages (the legacy final metadata value
 defaults to 100% and never pauses a render); the live render pane opens on a light draft, runs a heavy
 full render only from its Render control, coalesces camera moves without heavy settles, and shows the
 existing `RenderPictureOlder` warning badge when its frozen result is out of date.
+
+Y68 replaces that removed GPU-load control with one **Performance** combo row in Quality ▸ Advanced
+(`PerformanceMode`: Interactive / Balanced / Maximum, default Balanced), stored as workspace view
+state `render_performance` and mirrored to every render place and live pane without a document edit.
+The mode selects preview policy only: 8 ms interactive/progressive batches in Interactive mode,
+8 ms interactive and 16 ms progressive batches in Balanced, 256 ms preview batches in Maximum; the
+adaptive preview stays 320–480 px and one sample for Interactive and 480–960 px with bounded sample
+accumulation/time budget for Progressive. Final Render keeps the full requested resolution, samples,
+quality and 256 ms final target under every mode; Y70's batch targets and Y66's Interactive →
+Progressive → explicit Final states remain. The row fits the 320-point rail in EN/RU in dark and
+light themes (`target/ui-shots/render-performance-*.png`).

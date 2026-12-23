@@ -1184,9 +1184,9 @@ pub struct Settings {
     pub assistant: AssistantSettings,
     /// The catalogue window's preferences.
     pub catalogue: CatalogueSettings,
-    /// The recorded GPU load value for Render places, in percent (Y63); view state, never document
-    /// data. Fresh workspaces default to 100% and the tracer never pauses (Y64).
-    pub render_gpu_load: u32,
+    /// The preview performance mode for Render places (Y68); view state, never document data.
+    /// Fresh workspaces default to Balanced, and an explicit Final Render keeps full quality.
+    pub render_performance: crate::render_page::PerformanceMode,
 }
 
 impl Default for Settings {
@@ -1205,7 +1205,7 @@ impl Default for Settings {
             files: FilesSettings::default(),
             assistant: AssistantSettings::default(),
             catalogue: CatalogueSettings::default(),
-            render_gpu_load: crate::render_page::DEFAULT_GPU_LOAD_PERCENT,
+            render_performance: crate::render_page::PerformanceMode::Balanced,
         }
     }
 }
@@ -1303,9 +1303,6 @@ impl Settings {
         self.files.weld_um = self.files.weld_um.min(MAX_WELD_UM);
         self.assistant.idle_timeout_secs =
             self.assistant.idle_timeout_secs.clamp(MIN_IDLE_TIMEOUT_SECS, MAX_IDLE_TIMEOUT_SECS);
-        self.render_gpu_load = self
-            .render_gpu_load
-            .clamp(crate::render_page::MIN_GPU_LOAD_PERCENT, crate::render_page::MAX_GPU_LOAD_PERCENT);
         let mut seen = Vec::new();
         self.recent.retain(|path| {
             let fresh = !seen.contains(path);
@@ -2561,7 +2558,7 @@ mod tests {
                 idle_timeout_secs: 240,
             },
             catalogue: CatalogueSettings { preferred_source: Some("erp".to_owned()) },
-            render_gpu_load: 60,
+            render_performance: crate::render_page::PerformanceMode::Maximum,
         }
     }
 
@@ -2658,24 +2655,34 @@ mod tests {
     }
 
     #[test]
-    fn the_render_gpu_load_value_defaults_to_full_speed_and_stays_compatible() {
-        // Y64: the workspace setting defaults to 100% and old files carrying a lower value still
-        // load and persist; the value no longer pauses any render.
+    fn the_render_performance_mode_defaults_to_balanced_and_survives_a_restart() {
+        // Y68: the workspace remembers one explicit preview performance mode instead of the
+        // removed GPU load percent value; an older workspace carrying only the legacy key opens
+        // Balanced, and the three modes round-trip through JSON by name.
+        use crate::render_page::PerformanceMode;
         let fresh = Settings::default();
-        assert_eq!(fresh.render_gpu_load, 100);
-        let mut edited = fresh.clone();
-        edited.render_gpu_load = 0;
-        edited.sanitize();
-        assert_eq!(edited.render_gpu_load, 10, "below the legacy floor clamps to 10%");
-        edited.render_gpu_load = 999;
-        edited.sanitize();
-        assert_eq!(edited.render_gpu_load, 100, "past full speed clamps to 100%");
-        edited.render_gpu_load = 40;
-        let json = edited.to_json().expect("serialise");
-        assert!(json.contains("\"render_gpu_load\": 40"), "the workspace file carries the legacy value: {json}");
-        assert_eq!(Settings::from_json(&json).expect("parse").render_gpu_load, 40);
+        assert_eq!(fresh.render_performance, PerformanceMode::Balanced, "Balanced is the default");
+        for mode in PerformanceMode::ALL {
+            let mut edited = fresh.clone();
+            edited.render_performance = mode;
+            let json = edited.to_json().expect("serialise");
+            let key = format!(
+                "\"render_performance\": \"{}\"",
+                match mode {
+                    PerformanceMode::Interactive => "interactive",
+                    PerformanceMode::Balanced => "balanced",
+                    PerformanceMode::Maximum => "maximum",
+                }
+            );
+            assert!(json.contains(&key), "the workspace carries the chosen mode: {json}");
+            assert_eq!(Settings::from_json(&json).expect("parse").render_performance, mode);
+        }
         let old = Settings::from_json(r#"{"version":1,"render_gpu_load":75}"#).expect("an older workspace");
-        assert_eq!(old.render_gpu_load, 75, "an already-recorded workspace still opens");
+        assert_eq!(old.render_performance, PerformanceMode::Balanced, "legacy GPU load opens Balanced");
+        assert!(
+            Settings::from_json(r#"{"version":1,"render_performance":"warp"}"#).is_err(),
+            "an unknown mode is refused"
+        );
     }
 
     #[test]
