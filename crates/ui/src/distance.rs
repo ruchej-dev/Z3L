@@ -19,10 +19,14 @@
 //!
 //! The keyboard is the point of the surface:
 //!
-//! - typing leaves the pointer behind for that direction and pins the face where the number says;
-//! - Enter locks the pinned face and draws the lock glyph, so the opposite distance is measured from
-//!   the locked face rather than from the original reference — except on a row, whose two ends are
-//!   two airs and each keeps its own wall as its reference (X137);
+//! - typing leaves the pointer behind for that direction and pins the face where the number says,
+//!   zero included;
+//! - Enter locks the pinned face so the opposite distance is measured from the locked face rather
+//!   than from the original reference — except on a row, whose two ends are two airs and each keeps
+//!   its own wall as its reference (X137);
+//! - the lock glyph shows for a pinned or locked face and clicking it releases the pin/lock back to
+//!   the pointer; clearing a field to empty and confirming with Enter or blur does the same (a rigid
+//!   part releases both faces, a row only that end), separately from zero, which is ordinary data;
 //! - Tab moves to the opposite direction, skipping one with no neighbour, and always hands the end
 //!   it walked to the keyboard, lock or no lock;
 //! - Escape returns a direction the maker typed to the pointer, and leaves no trace; the end the
@@ -360,14 +364,6 @@ impl Distances {
         if !value.is_finite() || value < 0.0 {
             return Err(DistanceRefusal::OutOfVoid);
         }
-        // Zero is the way out of a lock, exactly as it is in every other typed field of the editor
-        // (ADR 0092, ADR 0126): the pointer takes the face back. Without this a carried piece whose
-        // gap was typed as 0 is pinned against the wall and stops following the hand (X80).
-        if value == 0.0 {
-            self.pins[side.index()] = None;
-            self.locks[side.index()] = false;
-            return Ok(());
-        }
         if self.ends {
             // A row's end is not measured from the other end: it is its own air, and the count
             // between the two ends is the model's business (X135).
@@ -416,6 +412,31 @@ impl Distances {
             Side::High => high,
         });
         Ok(())
+    }
+
+    /// Whether the face on `side` carries a typed pin or lock, so the row shows the release glyph.
+    pub const fn pinned(&self, side: Side) -> bool {
+        self.pins[side.index()].is_some() || self.locks[side.index()]
+    }
+
+    /// Releases the face on `side` back to the pointer.
+    ///
+    /// A rigid part has one position, so releasing either face releases both pins and locks; the two
+    /// ends of a row are independent numbers, so only the named end is released. Answers whether
+    /// anything was held.
+    pub fn release(&mut self, side: Side) -> bool {
+        let held = self.pinned(side) || (!self.ends && self.pinned(side.opposite()));
+        if !held {
+            return false;
+        }
+        if self.ends {
+            self.pins[side.index()] = None;
+            self.locks[side.index()] = false;
+        } else {
+            self.pins = [None; 2];
+            self.locks = [false; 2];
+        }
+        true
     }
 
     /// Locks the face on `side` where it stands, so the opposite distance is measured from it.
@@ -517,7 +538,7 @@ impl Distances {
                     unit: "mm",
                     range: self.range(),
                     decimals: 0,
-                    locked: self.locked(side),
+                    locked: self.pinned(side),
                     disabled,
                     centre: !disabled,
                 }
@@ -690,7 +711,7 @@ impl DistanceFields {
                 crate::tool_card::plate(ui, viewport, placement.position, id, row, focus, false, opacity);
             outcome.plates[placement.side.index()] = Some(rect);
             reported.edits.extend(plate.edits);
-            reported.lock = reported.lock.or(plate.lock);
+            reported.release = reported.release.or(plate.release);
             reported.centre = reported.centre.or(plate.centre);
             reported.error = reported.error.or(plate.error);
             if plate.focused.is_some() {
@@ -778,7 +799,7 @@ impl DistanceFields {
             .edits
             .iter()
             .find(|edit| edit.param == ToolParam::Count)
-            .map(|edit| edit.value.round().clamp(0.0, 9_999.0) as usize);
+            .map(|edit| edit.value.round().clamp(1.0, 9_999.0) as usize);
         let mut outcome =
             DistanceOutcome { changed: self.apply(state, &reported), count, ..DistanceOutcome::default() };
         match reported.focused {
@@ -818,7 +839,18 @@ impl DistanceFields {
             ui.ctx().memory_mut(|memory| memory.surrender_focus(id));
             self.focused_id = None;
             outcome.cancel = true;
-        } else if enter && let Some(side) = state.active() {
+        } else if enter
+            && reported.release.is_none()
+            // Enter locks from the distance field that owns the keyboard, or with no field taking
+            // it (a freshly requested plate loses egui focus on the Enter frame). A count or other
+            // focused field keeps the key, so it never locks a gap face behind its back.
+            && (ui.memory(|memory| memory.focused()).is_none() || self.owns_the_keyboard(ui.ctx()))
+            && let Some(side) = state.active()
+        {
+            // Enter commits a typed face as a lock only from a distance field that holds the
+            // keyboard; an emptied field confirmed by the same key is a release, so it must not
+            // re-lock the face it just gave back, and Enter in the count or another field never
+            // locks a gap face behind it.
             match state.lock(side) {
                 Ok(()) => {
                     self.error = None;
@@ -830,7 +862,7 @@ impl DistanceFields {
         outcome
     }
 
-    /// Takes what the card reported into the measurement: a typed gap, a lock, the centre.
+    /// Takes what the card reported into the measurement: a typed gap, a release, the centre.
     ///
     /// The card at the pointer and the inspector's section both go through here, so one number has
     /// one refusal, one pin and one write whichever surface the maker typed it into.
@@ -857,13 +889,17 @@ impl DistanceFields {
                 Err(refusal) => self.error = Some(refusal.message()),
             }
         }
-        if let Some(side) = reported.lock.and_then(Side::of_param) {
-            match state.lock(side) {
-                Ok(()) => {
+        if let Some(param) = reported.release {
+            match Side::of_param(param) {
+                Some(side) => {
+                    if state.release(side) {
+                        changed = true;
+                    }
                     self.error = None;
-                    changed = true;
                 }
-                Err(refusal) => self.error = Some(refusal.message()),
+                // A released count or other card row is the shell's own value; its change still
+                // asks the ghost to be planned again.
+                None => changed = true,
             }
         }
         if reported.centre.is_some() {
@@ -904,15 +940,49 @@ mod tests {
     }
 
     #[test]
-    fn a_typed_zero_gives_the_face_back_to_the_pointer() {
-        // X80: a carried piece whose gap was typed as 0 was pinned against the wall and stopped
-        // following the hand. Zero is the way out of a lock, as it is in every other typed field.
+    fn a_typed_zero_pins_the_face_flush_on_the_wall() {
+        // X171: zero is ordinary data now. A typed 0 gap puts the face on its wall and pins it;
+        // releasing is the separate empty-field or lock-glyph act.
         let mut state = distances();
-        state.place(Side::Low, 40.0).expect("the gap is taken");
-        assert_eq!(state.pinned_low(), Some(40.0), "a typed gap puts the face 40 mm from the wall and pins it");
-        state.place(Side::Low, 0.0).expect("zero is taken as a release");
-        assert_eq!(state.pinned_low(), None, "and gives the face back");
-        assert_eq!(state.value(Side::Low), Some(40.0), "the face stays where the pin left it");
+        state.place(Side::Low, 0.0).expect("zero is an ordinary gap");
+        assert_eq!(state.low(), 0.0, "the face sits flush on the low wall");
+        assert_eq!(state.high(), 18.0, "the part keeps its extent");
+        assert_eq!(state.pinned_low(), Some(0.0), "and zero pins it");
+        assert!(state.pinned(Side::Low));
+        state.place(Side::High, 0.0).expect("zero at the high wall");
+        assert_eq!(state.high(), 600.0, "the high face sits flush on the high wall");
+        assert_eq!(state.low(), 582.0);
+        assert_eq!(state.pinned_low(), Some(582.0));
+        state.sync(Some(0.0), Some(600.0), 300.0, 318.0);
+        assert_eq!(state.low(), 582.0, "the zero gap holds against the pointer");
+
+        let mut row = Distances::row_ends(Some(0.0), Some(600.0), 80.0, 480.0).expect("a row");
+        row.place(Side::Low, 0.0).expect("the near end reaches the wall");
+        assert_eq!(row.low(), 0.0);
+        assert_eq!(row.pinned_start(), Some(0.0), "a row end typed zero is pinned too");
+        row.sync(Some(0.0), Some(600.0), 120.0, 520.0);
+        assert_eq!(row.low(), 0.0, "the zero end stays on its wall");
+    }
+
+    #[test]
+    fn releasing_clears_a_rigid_parts_both_faces_and_only_a_rows_own_end() {
+        let mut state = distances();
+        state.place(Side::Low, 250.0).expect("the part fits");
+        state.lock(Side::High).expect("the high face locks");
+        assert!(state.has_number());
+        assert!(state.release(Side::High), "the lock glyph releases the face");
+        assert_eq!(state.pinned_low(), None, "a rigid part releases both faces together");
+        assert!(!state.pinned(Side::Low));
+        assert!(!state.locked(Side::High));
+        assert!(!state.release(Side::Low), "nothing is left to release");
+
+        let mut row = Distances::row_ends(Some(0.0), Some(600.0), 80.0, 480.0).expect("a row");
+        row.place(Side::Low, 80.0).expect("near end");
+        row.place(Side::High, 60.0).expect("far end");
+        assert!(row.release(Side::Low), "clearing one end releases only that end");
+        assert_eq!(row.pinned_start(), None);
+        assert_eq!(row.pinned_gap(), Some(60.0), "the far end keeps its own pin");
+        assert!(row.has_number(), "the row still holds a typed end");
     }
 
     #[test]
@@ -1059,6 +1129,35 @@ mod tests {
     }
 
     #[test]
+    fn a_pinned_face_draws_the_same_release_glyph_as_a_lock() {
+        let context = egui::Context::default();
+        crate::set_language(&context, crate::Lang::En);
+        let mut state = distances();
+        state.activate(Some(Side::Low));
+        state.place(Side::Low, 250.0).expect("the face pins without Enter");
+        assert!(!state.locked(Side::Low), "it is a pin, not a lock");
+        let placements = [
+            FieldPlacement { side: Side::Low, position: Pos2::new(200.0, 300.0) },
+            FieldPlacement { side: Side::High, position: Pos2::new(500.0, 300.0) },
+        ];
+        let viewport = Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let mut fields = DistanceFields::default();
+        let mut image = false;
+        for _ in 0..2 {
+            let mut shown = None;
+            let output = context.run_ui(egui::RawInput { screen_rect: Some(viewport), ..Default::default() }, |ui| {
+                shown =
+                    Some(fields.show(ui, &mut state, None, &placements, viewport, Pos2::new(400.0, 300.0), None, 92));
+            });
+            if let Some(outcome) = shown {
+                image = contains_image(&output.shapes, outcome.rect);
+            }
+            output.drop_without_applying_deltas();
+        }
+        assert!(image, "a row pinned by a typed number draws the release glyph");
+    }
+
+    #[test]
     fn the_lock_glyph_and_the_focus_ring_are_drawn_offscreen() {
         let context = egui::Context::default();
         crate::set_language(&context, crate::Lang::En);
@@ -1199,6 +1298,8 @@ mod tests {
         assert_eq!(state.pinned_low(), None, "and pins no face");
         assert_eq!(state.pinned_start(), None, "no near face was fixed");
         assert_eq!(state.pinned_gap(), None, "and no far gap");
+        let released = ToolOutcome { release: Some(ToolParam::Count), ..Default::default() };
+        assert!(fields.apply(&mut state, &released), "clearing the count re-plans back to the hand");
     }
 
     /// One frame of the in-scene layout, for a test that types into the gap it drew.

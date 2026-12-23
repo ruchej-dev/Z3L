@@ -15,7 +15,7 @@
 //! The pointer drives every number, and a number the person typed replaces the one the pointer
 //! gives: [`PointState::live`] reads what the pointer alone produces, [`PointState::placed`] reads
 //! the same with every lock of a [`FieldSet`] applied, so a typed length survives a snap and a
-//! typed `0` gives the number back to the pointer.
+//! typed `0` is an ordinary locked number; emptying the plate is what gives the parameter back.
 //!
 //! **Half a turn per side.** A segment's angle is read from one end of the X axis: the upper
 //! half-plane reads from +X, the lower one from −X, so the plate shows at most half a turn and the
@@ -1191,17 +1191,17 @@ mod tests {
     }
 
     #[test]
-    fn a_typed_number_outranks_the_snap_and_a_zero_gives_it_back() {
+    fn a_typed_number_outranks_the_snap_and_a_typed_zero_is_locked() {
         let line = draft(DrawTool::Line, &[(0, 0)]);
         let typed = FieldSet::with_typed(segment_rows(), &[(FieldParam::Length, 300.0)]).expect("two plates");
         // The pointer snaps to a 500 mm grid point; the promise holds.
         let state = PointState::placed(&line, millimetres(500, 0), &typed).expect("a point");
         assert_eq!(state.point, [Length::from_micrometres(300_000), Length::ZERO]);
 
-        // A typed zero drops the lock, so the pointer drives the point again.
-        let released = FieldSet::with_typed(segment_rows(), &[(FieldParam::Length, 0.0)]).expect("two plates");
-        let state = PointState::placed(&line, millimetres(500, 0), &released).expect("a point");
-        assert_eq!(state.point[0], Length::from_micrometres(500_000));
+        // A typed zero is an ordinary locked length: the point stays at the anchor, not the pointer.
+        let zero = FieldSet::with_typed(segment_rows(), &[(FieldParam::Length, 0.0)]).expect("two plates");
+        let state = PointState::placed(&line, millimetres(500, 0), &zero).expect("a point");
+        assert_eq!(state.point, [Length::ZERO, Length::ZERO], "zero length is locked, not released");
     }
 
     #[test]

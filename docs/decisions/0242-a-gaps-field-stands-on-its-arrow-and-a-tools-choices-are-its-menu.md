@@ -1,6 +1,6 @@
 # 0242. A gap's field stands on its arrow, and an armed tool's choices are its own menu
 
-- Status: Accepted; supersedes 0119's placement for a measured gap, and its choice rows; extends 0161 to every measured gap
+- Status: Accepted; supersedes 0119's placement for a measured gap, and its choice rows; extends 0161 to every measured gap; zero-release clause superseded by 0409
 - Date: 2026-11-24
 
 ## Context

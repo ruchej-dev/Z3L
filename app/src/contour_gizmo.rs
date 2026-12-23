@@ -114,7 +114,8 @@ struct GripDrag {
 /// The number that follows the cursor while a grip is dragged.
 ///
 /// One plate of the point-field atom (`ui::FieldSet`), anchored at the pointer: the drag
-/// keeps the number live, a typed value locks it, and `0` or Escape gives the grip its old value.
+/// keeps the number live, a typed value (zero included) locks it, and emptying the plate or
+/// Escape gives the grip its old value.
 #[derive(Clone, Debug)]
 struct GripField {
     grip: ContourGrip,
@@ -158,7 +159,8 @@ pub(crate) enum GizmoAction {
 /// The old position is the only fixed reference of a move, so it is the anchor of the two guides
 /// and of the two numbers: the chord to the point under the pointer and the reference whose arc
 /// radius is the distance moved (ADR 0127, 0129). The plates are the point-field atom, so a typed
-/// number locks its parameter, a typed `0` gives it back to the pointer, and Escape drops the locks.
+/// number (zero included) locks its parameter, emptying a plate gives it back to the pointer, and
+/// Escape drops the locks.
 #[derive(Clone, Debug)]
 struct CornerLatch {
     /// The corner that moves; a latch is only ever opened on a corner.
@@ -732,8 +734,8 @@ impl ContourGizmo {
             // Enter places the point: the drop writes the move it names.
             return Some(GizmoAction::Drop);
         }
-        // A typed number, its zero and the Escape that drops every lock are the atom's own: the
-        // plates keep following the pointer with the typed numbers in place (ADR 0126).
+        // A typed number and the Escape that drops every lock are the atom's own: the plates keep
+        // following the pointer with the typed numbers in place (ADR 0126, X171).
         if action.edit.is_some() || action.released {
             ui.ctx().request_repaint();
         }
@@ -743,8 +745,8 @@ impl ContourGizmo {
     /// Draws the editable number beside the cursor and applies what it asked for.
     ///
     /// The plate is the point-field atom, so Tab, Enter, Escape and a typed zero behave exactly as
-    /// they do at a drawing point: the value is live until typed, a typed number locks it, and a
-    /// release hands the grip back its old value.
+    /// they do at a drawing point: the value is live until typed, a typed number locks it, and an
+    /// emptied plate hands the grip back its old value.
     fn paint_numeric(&mut self, ui: &Ui, rect: egui::Rect) -> Option<NumericAction> {
         let field = self.numeric.as_mut()?;
         let action = field.fields.show(ui.ctx(), rect);

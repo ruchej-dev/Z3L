@@ -63,7 +63,7 @@ first instance), `crates/ui/src/scrub.rs` , `crates/ui/src/editor/cards.rs` (`Ed
 
 **Decisions:** ADR 0119 (one card near the pointer, the inspector mirrors the same draft, ✓/✕ only for a tool with one commit, the card is chrome and stays put while the
 pointer is on it), 0092 (the shared field and its unit outside), 0093 (the preview it drives), 0278 (a carried piece's gaps are mirrored nowhere and the
-placement card follows the hand); a cone pull shows one lettered plate per step — `H` then `R` — in place (ADR 0141 amended V7)
+placement card follows the hand); a cone pull shows one lettered plate per step — `H` then `R` — in place (ADR 0141 amended V7); typed zero is an ordinary value in every plate (0 mm gap flush on the wall, zero coordinate, zero collapse), a pinned row shows the lock glyph and clicking it or emptying a field and confirming with Enter/blur releases that field/end/parameter (count 1..=9999 clears to the hand), while Escape still releases all locks before leaving (ADR 0409)
 
 ## The catalogue window (a second window, `z3l catalogue`)
 

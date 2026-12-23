@@ -9,8 +9,9 @@
 //! - every plate shows the live value the pointer produces until the person types in it;
 //! - a typed number locks its parameter and outranks the pointer: [`FieldSet::set_live`] never
 //!   overwrites a locked row;
-//! - one plate holds the keyboard, Tab moves it, and a typed `0` gives a parameter back to the
-//!   pointer — a lock is a promise and zero is the way out;
+//! - one plate holds the keyboard, Tab moves it; a typed `0` locks its parameter like any other
+//!   number, and emptying a plate and confirming with Enter or blur releases only that parameter
+//!   back to the pointer;
 //! - Enter places the point with every plate; Escape drops the locks first and cancels the tool
 //!   second, so one key never means two things at once.
 //!
@@ -228,7 +229,8 @@ pub struct FieldAction {
     pub edit: Option<FieldEdit>,
     /// Enter: the point is placed with every plate's number.
     pub commit: bool,
-    /// Escape or a typed `0`: the locks are gone and the pointer drives the point again.
+    /// Escape dropped every lock, or an emptied plate released its parameter: the pointer drives
+    /// that parameter (or every parameter after Escape) again.
     pub released: bool,
     /// Escape with nothing locked: the caller cancels its tool.
     pub cancel: bool,
@@ -404,17 +406,16 @@ impl FieldSet {
             if let Some(error) = result.error {
                 self.error = Some(error);
             }
-            if result.commit {
+            if result.cleared {
+                // Emptying this plate gives only its parameter back to the pointer; the other
+                // plates keep their typed promises.
+                self.locked[index] = false;
+                action.released = true;
+            } else if result.commit {
                 let param = self.rows[index].param;
                 self.rows[index].value = result.value;
-                if result.value == 0.0 {
-                    // Zero is the way out of a lock: the pointer takes the parameter back.
-                    self.locked[index] = false;
-                    action.released = true;
-                } else {
-                    self.locked[index] = true;
-                    action.edit = Some(FieldEdit { param, value: result.value });
-                }
+                self.locked[index] = true;
+                action.edit = Some(FieldEdit { param, value: result.value });
             }
         }
         self.rect = union;
@@ -556,13 +557,14 @@ impl FieldSet {
                             if row.param == FieldParam::Sides {
                                 scrub = scrub.parse(parse_sides);
                             }
-                            let field = scrub.show(ui);
+                            let field = scrub.release_empty(true).show(ui);
                             if let Some(error) = field.error {
                                 ui.label(RichText::new(error.text(lang)).small().color(theme::danger(ui)));
                             }
                             result = Some(PlateResult {
                                 value,
                                 commit: field.commit,
+                                cleared: field.cleared,
                                 focused: field.response.has_focus(),
                                 error: field.error,
                             });
@@ -595,7 +597,7 @@ impl FieldSet {
         for (param, value) in typed {
             if let Some(index) = set.index(*param) {
                 set.rows[index].value = *value;
-                set.locked[index] = *value != 0.0;
+                set.locked[index] = true;
             }
         }
         Some(set)
@@ -620,6 +622,8 @@ struct PlateResult {
     value: f64,
     /// The field committed a number (typed text or a drag).
     commit: bool,
+    /// The field was emptied and confirmed, releasing its parameter.
+    cleared: bool,
     /// The field holds the keyboard.
     focused: bool,
     /// Why the typed text was refused.
@@ -800,20 +804,54 @@ mod tests {
     }
 
     #[test]
-    fn a_typed_zero_gives_the_parameter_back_to_the_pointer() {
+    fn a_typed_zero_locks_its_parameter_like_any_number() {
         let ctx = ctx();
         let mut set = set();
-        set.locked[0] = true;
         for _ in 0..3 {
             frame(&ctx, &mut set, Vec::new());
         }
         frame(&ctx, &mut set, vec![Event::Text("0".to_owned())]);
         let action = frame(&ctx, &mut set, vec![key(Key::Enter)]);
-        assert!(action.released, "a typed zero releases the parameter");
-        assert_eq!(action.edit, None, "zero is not a value to apply");
-        assert!(!set.is_locked(FieldParam::Length));
+        assert_eq!(action.edit, Some(FieldEdit { param: FieldParam::Length, value: 0.0 }));
+        assert!(!action.released, "zero is not a release");
+        assert!(set.is_locked(FieldParam::Length));
         set.set_live(FieldParam::Length, 250.0);
-        assert_eq!(set.value(FieldParam::Length), Some(250.0));
+        assert_eq!(set.value(FieldParam::Length), Some(0.0), "the pointer cannot overwrite a typed zero");
+    }
+
+    #[test]
+    fn clearing_a_plate_with_enter_releases_only_that_parameter() {
+        let ctx = ctx();
+        let mut set = set();
+        set.locked[0] = true;
+        set.locked[1] = true;
+        for _ in 0..3 {
+            frame(&ctx, &mut set, Vec::new());
+        }
+        frame(&ctx, &mut set, vec![key(Key::Backspace)]);
+        let action = frame(&ctx, &mut set, vec![key(Key::Enter)]);
+        assert!(action.released, "an empty plate confirmed by Enter releases its parameter");
+        assert_eq!(action.edit, None, "an emptied field writes no number");
+        assert!(!set.is_locked(FieldParam::Length), "only the cleared parameter is free");
+        assert!(set.is_locked(FieldParam::Angle), "the other plate keeps its typed lock");
+    }
+
+    #[test]
+    fn clearing_a_plate_then_tabbing_releases_only_that_parameter() {
+        let ctx = ctx();
+        let mut set = set();
+        set.locked[0] = true;
+        set.locked[1] = true;
+        for _ in 0..3 {
+            frame(&ctx, &mut set, Vec::new());
+        }
+        frame(&ctx, &mut set, vec![key(Key::Backspace)]);
+        let action = frame(&ctx, &mut set, vec![key(Key::Tab)]);
+        assert!(action.released, "losing the keyboard confirms the empty plate as a release");
+        assert_eq!(action.edit, None);
+        assert!(!set.is_locked(FieldParam::Length));
+        assert!(set.is_locked(FieldParam::Angle), "and the next plate keeps its lock");
+        assert_eq!(set.focus(), Some(FieldParam::Angle), "Tab still moves to the next parameter");
     }
 
     #[test]

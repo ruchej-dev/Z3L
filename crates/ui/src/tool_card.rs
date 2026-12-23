@@ -104,7 +104,7 @@ pub struct ToolRow {
     pub range: RangeInclusive<f64>,
     /// The digits after the decimal point; `0` draws a whole number.
     pub decimals: usize,
-    /// Enter locked this face, so the row draws the lock glyph.
+    /// The face carries a pin or a typed lock, so the row draws the release glyph.
     pub locked: bool,
     /// The direction has no wall, so the row shows a dash and takes no number.
     pub disabled: bool,
@@ -386,8 +386,9 @@ pub enum ToolAction {
 pub struct ToolOutcome {
     /// The numbers to take, in the order the fields committed them.
     pub edits: Vec<ToolEdit>,
-    /// The row whose lock glyph was pressed.
-    pub lock: Option<ToolParam>,
+    /// The row asked to release its pin, lock or typed parameter: its field was cleared, or its
+    /// lock glyph was pressed.
+    pub release: Option<ToolParam>,
     /// The row whose menu asked to centre the part.
     pub centre: Option<ToolParam>,
     /// The button pressed this frame, if any.
@@ -409,7 +410,7 @@ pub struct ToolOutcome {
 impl ToolOutcome {
     /// Whether the frame asked to move the part or its number.
     pub fn changed(&self) -> bool {
-        !self.edits.is_empty() || self.lock.is_some() || self.centre.is_some()
+        !self.edits.is_empty() || self.release.is_some() || self.centre.is_some()
     }
 }
 
@@ -738,24 +739,31 @@ fn row_ui(
             let glyph = egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(icons::ICON_POINT_SIZE));
             icons::draw_icon(ui, icons::actions::LOCK, glyph, icons::ICON_POINT_SIZE, theme::text_dim(ui));
             let lock = lock.on_hover_text(Message::DistanceLocked.with(lang, [format!("{:.0}", row.value)]));
-            if lock.clicked() {
-                outcome.lock = Some(row.param);
+            // Pointer-only: a keyboard Enter on the neighbouring field must never press the
+            // glyph as an activation of a focusable widget.
+            if lock.clicked_by(egui::PointerButton::Primary) {
+                outcome.release = Some(row.param);
             }
         }
         let mut value = row.value;
+        let releases_on_clear = matches!(row.param, ToolParam::LowGap | ToolParam::HighGap | ToolParam::Count);
         let mut scrub = Scrub::new(&mut value)
             .speed(0.5)
             .range(row.range.clone())
             .decimals(row.decimals)
             .unit(row.unit)
             .width(width)
-            .focus(focus);
+            .focus(focus)
+            .release_empty(releases_on_clear);
         if let Some(scope) = edit {
             scrub = scrub.edit(scope);
         }
         let field = scrub.show(ui);
         if field.response.has_focus() {
             outcome.focused = Some(row.param);
+        }
+        if field.cleared {
+            outcome.release = Some(row.param);
         }
         if field.commit {
             // A number equal to the one on screen still commits: typing it pins the face the pointer
@@ -1306,6 +1314,56 @@ mod tests {
         assert_eq!(outcome, ToolOutcome::default(), "a dash writes nothing");
         assert!(texts.iter().any(|text| text == "No surface in this direction"), "{texts:?}");
         assert!(texts.iter().any(|text| text == "—"), "{texts:?}");
+    }
+
+    #[test]
+    fn clicking_the_lock_glyph_asks_to_release_the_pinned_row() {
+        let ctx = egui::Context::default();
+        crate::set_language(&ctx, crate::Lang::En);
+        let screen = viewport();
+        let pointer = Pos2::new(100.0, 100.0);
+        let mut view = ToolView {
+            title: None,
+            choices: Vec::new(),
+            records: None,
+            toggle: None,
+            commit: ToolCommit::Gesture,
+            note: None,
+            rows: vec![ToolRow {
+                param: ToolParam::LowGap,
+                label: None,
+                value: 250.0,
+                unit: "mm",
+                range: 0.0..=600.0,
+                decimals: 0,
+                locked: true,
+                disabled: false,
+                centre: true,
+            }],
+        };
+        let frame = |view: &mut ToolView, events: Vec<egui::Event>| -> (ToolOutcome, Rect) {
+            let mut shown = (ToolOutcome::default(), Rect::NOTHING);
+            let output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                shown = show(ui, screen, pointer, view, None, 92);
+            });
+            output.drop_without_applying_deltas();
+            shown
+        };
+        frame(&mut view, Vec::new());
+        let (_, rect) = frame(&mut view, Vec::new());
+        let at = Pos2::new(rect.left() + 8.0 + 12.0, rect.top() + 6.0 + 12.0);
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&mut view, vec![egui::Event::PointerMoved(at)]);
+        frame(&mut view, vec![button(true)]);
+        let (outcome, _) = frame(&mut view, vec![button(false)]);
+        assert_eq!(outcome.release, Some(ToolParam::LowGap), "the lock glyph asks for a release: {outcome:?}");
+        assert!(outcome.edits.is_empty(), "clicking the glyph writes no number");
+        assert_eq!(view.rows[0].value, 250.0, "and leaves the displayed value alone");
     }
 
     /// Every text the frame painted.
