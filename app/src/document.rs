@@ -8665,6 +8665,7 @@ impl Document {
             let picture = place.picture();
             let mode = place.mode();
             let draft = place.is_draft_shown();
+            let denoise_available = place.denoise_available();
             let (settings, has_image, saved, view) = place.page_parts();
             let page = ui::render_page::Page {
                 scene: &scene_name,
@@ -8683,6 +8684,7 @@ impl Document {
                 stage: &stage,
                 picture,
                 has_image,
+                denoise_available,
                 saved,
                 mode,
                 view,

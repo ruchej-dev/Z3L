@@ -1456,8 +1456,8 @@ messages! {
         "Уточняет отфильтрованное изображение обученной сетью при следующем рендере; заметнее всего на 8–32 сэмплах"
     ],
     RenderNeuralOff = [
-        "Turn Denoise on to use the learned filter",
-        "Включите шумоподавление, чтобы использовать обученный фильтр"
+        "Turn Denoise on in Adjust to use the learned filter",
+        "Включите шумоподавление во вкладке «Коррекция», чтобы использовать нейрофильтр"
     ],
     RenderPreviewFit = ["Fit", "Вписать"],
     RenderPreviewFitHint = ["Fit the whole picture in the room", "Вписать всё изображение в область"],
@@ -1484,6 +1484,42 @@ messages! {
     ],
     RenderWidth = ["Width", "Ширина"],
     RenderHeight = ["Height", "Высота"],
+    RenderTabSetup = ["Setup", "Настройка"],
+    RenderTabAdjust = ["Adjust", "Коррекция"],
+    RenderCardShot = ["Shot", "Кадр"],
+    RenderCardBrightnessColour = ["Brightness and colour", "Яркость и цвет"],
+    RenderCardNoise = ["Noise", "Шум"],
+    RenderCardEffects = ["Effects", "Эффекты"],
+    RenderSize = ["Size", "Размер"],
+    RenderQuality = ["Quality", "Качество"],
+    RenderQualityDraft = ["Draft", "Черновик"],
+    RenderQualityGood = ["Good", "Хорошее"],
+    RenderQualityFinal = ["Final", "Финал"],
+    RenderQualityCustom = ["Custom", "Своё"],
+    RenderQualityDraftHint = ["8 samples, 8 bounces", "8 сэмплов, 8 отражений"],
+    RenderQualityGoodHint = ["32 samples, 24 bounces", "32 сэмпла, 24 отражения"],
+    RenderQualityFinalHint = ["512 samples, 24 bounces", "512 сэмплов, 24 отражения"],
+    RenderQualityCustomHint = ["Advanced values differ from the quality presets", "Параметры «Дополнительно» отличаются от пресетов качества"],
+    RenderAdjustDisabled = ["Render first", "Сначала выполните рендер"],
+    RenderAdjustDisabledHint = [
+        "Render a picture before adjusting its colour and noise",
+        "Сначала выполните рендер, чтобы корректировать цвет и шум"
+    ],
+    RenderResetAdjustments = ["Reset adjustments", "Сбросить коррекцию"],
+    RenderResetAdjustmentsHint = [
+        "Reset exposure, look, noise and kept light mix to their defaults without tracing",
+        "Сбросить экспозицию, тон, шум и смесь света к значениям по умолчанию без расчёта"
+    ],
+    RenderDenoiseNeedsRender = [
+        "The kept picture has no denoised copy. Render again to apply Denoise.",
+        "У готового изображения нет отфильтрованной копии. Выполните рендер снова, чтобы применить шумоподавление."
+    ],
+    RenderOutOfDate = ["Out of date", "Устарело"],
+    RenderEnvironmentPickerHint = [
+        "Choose a standard map by its preview, or a custom .hdr file",
+        "Выберите стандартную карту по превью или свой файл .hdr"
+    ],
+    RenderCardSaveOptions = ["Save options", "Параметры сохранения"],
     RenderSamples = ["Samples", "Сэмплы"],
     RenderPerformanceMode = ["Performance", "Производительность"],
     RenderPerformanceInteractive = ["Interactive", "Интерактивный"],
@@ -1543,6 +1579,7 @@ messages! {
     RenderLookAberration = ["Aberration", "Аберрация"],
     RenderSave = ["Save", "Сохранение"],
     RenderSaveAs = ["Save as…", "Сохранить как…"],
+    RenderSaveButton = ["Save…", "Сохранить…"],
     RenderSaveNothing = ["Nothing to save until Render draws a picture.", "Сохранять нечего, пока «Рендерить» не построит изображение."],
     RenderSavedTo = ["Saved to {}", "Записано в {}"],
     RenderSaveFailed = ["The picture could not be saved: {}", "Изображение не удалось сохранить: {}"],

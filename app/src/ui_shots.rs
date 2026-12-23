@@ -472,6 +472,196 @@ fn the_interface_renders_offscreen_to_one_png_per_cell() {
     );
 }
 
+/// Clicks the first drawn text equal to `label` in an offscreen app frame (Y60 UI shots).
+fn click_text(
+    app: &mut App,
+    ctx: &egui::Context,
+    render_state: &egui_wgpu::RenderState,
+    screen: egui::Rect,
+    label: &str,
+) {
+    let output = app_frame(app, ctx, render_state, screen, Vec::new());
+    let rects = crate::test_support::drawn_text_rects(&output.shapes);
+    let at = rects
+        .into_iter()
+        .find(|(_, text)| text == label)
+        .map(|(rect, _)| rect.center())
+        .unwrap_or_else(|| panic!("the offscreen frame drew no `{label}`"));
+    output.drop_without_applying_deltas();
+    for events in [vec![egui::Event::PointerMoved(at)], vec![pointer(at, true)], vec![pointer(at, false)]] {
+        app_frame(app, ctx, render_state, screen, events).drop_without_applying_deltas();
+    }
+    ctx.request_repaint();
+}
+
+/// Draws the Render place's Setup/Adjust tabs, collapsed and open Advanced, HDRI picker and the
+/// Out of date badge in both themes and both languages (Y60).
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/render-setup-*.png, render-adjust-*.png, render-out-of-date-*.png and render-hdri-picker-*.png"]
+fn the_render_setup_adjust_out_of_date_and_hdri_picker_are_painted() {
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    for (variant, theme) in [(ThemeChoice::Dark, "dark"), (ThemeChoice::Light, "light")] {
+        for (language, lang_name) in [(ui::settings::Language::English, "en"), (ui::settings::Language::Russian, "ru")]
+        {
+            let render_state = match render_state() {
+                Ok(render_state) => render_state,
+                Err(reason) => {
+                    println!("{reason}");
+                    return;
+                }
+            };
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            ctx.all_styles_mut(|style| style.animation_time = 0.0);
+            let workspace = testkit::scratch_dir("ui-shots").join(format!("render-setup-{theme}-{lang_name}.json"));
+            let session = crate::scene_build::demo_session().expect("the demo session builds");
+            let mut settings = Settings::default();
+            settings.appearance.theme = variant;
+            settings.appearance.language = language;
+            settings.appearance.panel_opacity = 100;
+            settings.panels.scene.visible = false;
+            settings.panels.inspector.visible = false;
+            let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, settings, session)
+                .expect("the application builds");
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 1800.0));
+            let write = |app: &mut App, name: &str, directory: &Path, screen: egui::Rect| {
+                let jobs = settle(app, &ctx, &render_state, screen);
+                let ppp = ctx.pixels_per_point();
+                let size =
+                    [(screen.width() * ppp).round().max(1.0) as u32, (screen.height() * ppp).round().max(1.0) as u32];
+                let rgba = paint(&render_state, &jobs, size, ppp).expect("the render place paints");
+                let path = directory.join(name);
+                testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+                let picture = Picture { width: size[0], height: size[1], rgba };
+                assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+                println!("{} is in {}", name, path.display());
+            };
+            let lang = if matches!(language, ui::settings::Language::Russian) { ui::Lang::Ru } else { ui::Lang::En };
+            app.tabs.active_mut().render_open = true;
+            write(&mut app, &format!("render-setup-{theme}-{lang_name}.png"), &directory, screen);
+            write(
+                &mut app,
+                &format!("render-setup-640x480-{theme}-{lang_name}.png"),
+                &directory,
+                egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 480.0)),
+            );
+            click_text(&mut app, &ctx, &render_state, screen, ui::Message::RenderCardAdvanced.text(lang));
+            write(&mut app, &format!("render-setup-advanced-{theme}-{lang_name}.png"), &directory, screen);
+            // An HDRI environment gives the picker its selected swatch and preview rows.
+            let environment = model::Environment::builtin(model::BuiltinHdri::WarmSunrise, units::Degrees::ZERO, 1.0)
+                .expect("a builtin environment");
+            app.tabs
+                .active_mut()
+                .session
+                .dispatch(engine::SCENE_ENVIRONMENT_SET_ID, &serde_json::json!({ "environment": environment }))
+                .expect("the environment command lands");
+            let _ = settle(&mut app, &ctx, &render_state, screen);
+            let output = app_frame(&mut app, &ctx, &render_state, screen, Vec::new());
+            let update = output.platform_output.accesskit_update.as_ref().expect("accesskit publishes the frame");
+            let selected = ui::Message::RenderEnvironmentWarmSunrise.text(lang);
+            let combo = update
+                .nodes
+                .iter()
+                .find_map(|(_, node)| {
+                    if node.role() != egui::accesskit::Role::ComboBox || node.value() != Some(selected) {
+                        return None;
+                    }
+                    let bounds = node.bounds()?;
+                    Some(egui::pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32))
+                })
+                .expect("the environment picker field is published");
+            output.drop_without_applying_deltas();
+            for events in
+                [vec![egui::Event::PointerMoved(combo)], vec![pointer(combo, true)], vec![pointer(combo, false)]]
+            {
+                app_frame(&mut app, &ctx, &render_state, screen, events).drop_without_applying_deltas();
+            }
+            write(&mut app, &format!("render-hdri-picker-{theme}-{lang_name}.png"), &directory, screen);
+            // A quick final render enables Adjust; a Setup change then shows the Out of date badge.
+            {
+                let (render, _, _, _) = app.tabs.active_mut().render_place.page_parts();
+                render.width = 320;
+                render.height = 200;
+                render.samples = 4;
+                render.auto_size = false;
+                render.denoise = true;
+                render.global_light = true;
+                render.studio = 40.0;
+            }
+            app.start_render(&ctx);
+            app.tabs.active_mut().render_place.wait(&ctx, Some(&render_state));
+            {
+                let (render, _, _, _) = app.tabs.active_mut().render_place.page_parts();
+                render.tab = ui::render_page::RenderTab::Adjust;
+            }
+            write(&mut app, &format!("render-adjust-{theme}-{lang_name}.png"), &directory, screen);
+            {
+                let (render, _, _, _) = app.tabs.active_mut().render_place.page_parts();
+                render.tab = ui::render_page::RenderTab::Setup;
+                render.width = 360;
+            }
+            write(&mut app, &format!("render-out-of-date-{theme}-{lang_name}.png"), &directory, screen);
+            app.tabs.active_mut().render_place.release(&render_state);
+            app.tabs.active_mut().release_target();
+        }
+    }
+}
+
+/// Draws the live render pane with its compact Quality preset in both themes and languages (Y60).
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/render-live-pane-quality-{dark,light}-{en,ru}.png"]
+fn the_live_pane_quality_preset_is_painted_in_both_themes_and_languages() {
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    for (variant, theme) in [(ThemeChoice::Dark, "dark"), (ThemeChoice::Light, "light")] {
+        for (language, lang_name) in [(ui::settings::Language::English, "en"), (ui::settings::Language::Russian, "ru")]
+        {
+            let render_state = match render_state() {
+                Ok(render_state) => render_state,
+                Err(reason) => {
+                    println!("{reason}");
+                    return;
+                }
+            };
+            let ctx = egui::Context::default();
+            ctx.all_styles_mut(|style| style.animation_time = 0.0);
+            let workspace =
+                testkit::scratch_dir("ui-shots").join(format!("render-live-quality-{theme}-{lang_name}.json"));
+            let session = crate::scene_build::demo_session().expect("the demo session builds");
+            let mut settings = Settings::default();
+            settings.appearance.theme = variant;
+            settings.appearance.language = language;
+            settings.appearance.panel_opacity = 100;
+            settings.panels.scene.visible = false;
+            settings.panels.inspector.visible = false;
+            let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, settings, session)
+                .expect("the application builds");
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+            let document = app.tabs.active_mut();
+            document.set_layout(crate::view_layout::LayoutKind::TwoColumns);
+            let area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 600.0));
+            let id = document.layout.regions(area).into_iter().map(|(leaf, _)| leaf).next().expect("a leaf");
+            document.layout.set_active(id);
+            document.set_active_content(crate::view_layout::LeafContent::Render);
+            let slots = document.render_pane_slots();
+            let slot = *slots.first().expect("a live render pane");
+            document.start_draft_on(slot, &ctx, Some(&render_state)).expect("first draft starts");
+            document.render_slot_mut(slot).wait(&ctx, Some(&render_state));
+            let jobs = settle(&mut app, &ctx, &render_state, screen);
+            let ppp = ctx.pixels_per_point();
+            let size = [(WINDOW.x * ppp).round().max(1.0) as u32, (WINDOW.y * ppp).round().max(1.0) as u32];
+            let rgba = paint(&render_state, &jobs, size, ppp).expect("the live pane paints");
+            let name = format!("render-live-pane-quality-{theme}-{lang_name}.png");
+            let path = directory.join(&name);
+            testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+            let picture = Picture { width: size[0], height: size[1], rgba };
+            assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+            println!("{} is in {}", name, path.display());
+            app.tabs.active_mut().render_slot_mut(slot).release(&render_state);
+            app.tabs.active_mut().release_target();
+        }
+    }
+}
+
 /// Draws the render place into one picture: the numbers, the save row and a run's progress.
 ///
 /// The place replaces the workspace, so the picture shows what a person sees after pressing the
@@ -556,8 +746,11 @@ fn the_render_performance_row_is_painted_in_both_themes_and_languages() {
             settings.appearance.panel_opacity = 100;
             let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, settings, session)
                 .expect("the application builds");
-            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 1500.0));
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 3600.0));
             app.tabs.active_mut().render_open = true;
+            let _ = settle(&mut app, &ctx, &render_state, screen);
+            let lang = if matches!(language, ui::settings::Language::Russian) { ui::Lang::Ru } else { ui::Lang::En };
+            click_text(&mut app, &ctx, &render_state, screen, ui::Message::RenderCardAdvanced.text(lang));
             let jobs = settle(&mut app, &ctx, &render_state, screen);
             let pixels_per_point = ctx.pixels_per_point();
             let size = [

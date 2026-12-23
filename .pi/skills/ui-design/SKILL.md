@@ -42,7 +42,7 @@ Reference files live under `.pi/skills/ui-design/references/`. Other skills are 
 
 Special cases:
 
-- Render controls: read the live ownership in `references/surfaces-render.md`; `references/render-screen.md` is the unapproved Y60 proposal, not instructions for current work.
+- Render controls: read the live ownership in `references/surfaces-render.md`; `references/render-screen.md` is the approved Y60 screen and current design (ADR 0401).
 - Questions of size, distance, attention, memory or colour: `references/human-factors.md`.
 - A drag, mode or armed tool: also `design-operation`.
 - A command that changes the document: also `create-command`.

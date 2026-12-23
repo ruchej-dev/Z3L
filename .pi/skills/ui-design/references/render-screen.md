@@ -1,11 +1,9 @@
 # The render screen: target design
 
-**Status: UNAPPROVED PROPOSAL (Y60), not the current program or a mandatory UI rule.** It was written from the description in
-`surfaces-render.md`, entries "Render place" and "Live render pane", without seeing the screen. Before using
-it: read `app/src/render_place.rs` and `crates/ui/src/render_page.rs`, take screenshots, list the
-differences, and get the owner's approval. Moving or regrouping controls is a rework of a screen.
-
-Until the owner explicitly approves Y60, use the live implementation and surfaces-render entries for ordinary fixes. Do not implement this layout, regroup controls or add render features merely because this file describes them.
+**Status: APPROVED and CURRENT (Y60, ADR 0401).** The owner approved this render screen and the six
+specification questions on 2026-12-23; the implementation lives in `crates/ui/src/render_page.rs`
+and `app/src/render_place.rs`, with the live ownership map in `surfaces-render.md`. Subsequent
+changes to the Render place or live pane start from this screen and the live code.
 
 ## The maker's task
 
@@ -55,8 +53,9 @@ The rail scrolls; the primary button does not. During a render the same button r
    (whole / rectangle / around object). Crop fields appear disabled with a reason when not used.
 2. **Light.** Environment picker with a thumbnail; scene lights as rows with a visibility switch;
    "Global light" switch with a short explanation of what turns off.
-3. **Quality.** Presets Draft / Good / Final. Editing any advanced value shows "Custom".
-   Advanced: samples, time budget, bounces, sample clamp, neural denoise.
+3. **Quality.** Presets Draft / Good / Final (8/8, 32/24 default, 512/24; budget 0, clamp 0, neural off).
+   Editing any advanced value shows "Custom". Advanced is collapsed by default: samples, time
+   budget, bounces, sample clamp, learned denoise and Performance. Size presets never change quality.
 4. **Materials.** One button "Materials…" opening the material window. No material editing here.
 
 ## Tab Adjust
@@ -71,9 +70,10 @@ Disabled with "Render first" while there is no picture.
 
 ## Save
 
-Always reachable once a picture exists: a "Save…" button next to the picture or at the end of
-Adjust. Format (PNG, PNG16, TIFF16), the system file dialog, then "Saved to …" with
-"Open folder" and "Copy".
+Always reachable once a picture exists: a `Save…` sits in the fixed bottom action row beside `Render/Cancel`, always visible on both tabs;
+Save options (format PNG/PNG16/TIFF16, path, Browse/Copy, Open folder, last result) live at the end
+of Adjust, never in the middle of the scroll. A render with Denoise off has no filtered copy, so
+Adjust's strength is disabled with "Render again to apply Denoise" instead of a silent fallback.
 
 ## States
 
