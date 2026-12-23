@@ -72,6 +72,55 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    leaving; count cleared returns to hand. Existing zero-release tests updated, ADR recorded,
    cargo xtask ci --changed green.
   `files: crates/ui/src/distance.rs,crates/ui/src/point_fields.rs,crates/ui/src/scrub.rs,crates/ui/src/tool_card.rs,app/src/document.rs`
+- `[ ]` **U249** Furniture interference/buildability checker: reuse the contact/shape port, emit non-blocking warnings and a visible scene check
+  Why: Owner (2026-12-22/23): furniture construction needs an interference/buildability checker
+   across panels, bodies and hardware (a handle entering a panel body without a declared
+   cutout/milling, hardware-hardware or fastener-fastener collisions, panel penetration, etc.),
+   with the intersection location and the objects named; manual
+   placement/resize/create/insert/move must land with a non-blocking Warning (never a
+   refusal/rollback/modal) and the agent must see it through MCP. U248 researched the existing
+   contact/shape port, inspect findings, U243 Findings UI, U245 registry and command/batch/MCP
+   contract; implementation has not been built yet.
+  Shape: Implement U248 §5-§8 MVP on the existing contact/shape port; no second collision
+   engine. Extend geom::contact/contact-parry with one pair-detail query (world AABB/center,
+   depth, normal, capped contact points). Extend ShapeProvider/model::contact_shape to build
+   panel shapes with declared machining (cutouts, milling, grooves, derived drilled holes,
+   contact-cutline cutouts) and instance/hardware part-document shapes with bounded depth/mesh
+   caps, revision cache and a coarse-box fallback flagged approximate. Add an engine
+   interference pass over changed ids and the scene-wide inspect pass: panel-panel,
+   panel-object/constructive/mesh, panel-hardware, hardware-hardware,
+   fastener-fastener/connection collisions; allow intentional contact/touch, product nesting,
+   cutter/tool-marked pass-through, and hardware inside declared cutout/bore/groove/milling;
+   keep existing findings/codes and extend findings with objects (id/name/class/kind) and
+   location data. Manual edits (node.placement.set/set_many, panel.resize, panel.create,
+   catalogue.insert, instance moves) emit non-blocking structured warnings and land (no
+   refusal, no rollback, no extra undo entry) while structurally invalid/class geometry still
+   refuses; add warnings to CommandOutcome/BatchReport, MCP batch/command answers and
+   inspect/CLI findings without breaking existing keys (failed=false, effect=landed). Surface
+   them in the status bar and U243 Findings panel (rows show object names/coordinates/location,
+   click reveals/selects/highlights, no modal) and add an explicit user-visible check action
+   that runs the scene check and opens/highlights the Findings result (registered in the UI
+   inventory/target registry). Assistant/CLI read/print warnings. Chief answers to U248 Q1-Q6
+   (defaults): warnings land; scope as above; declared machining permits hardware, unresolved
+   geometry warns approximate; location is world AABB+center+depth+normal+points; inspect Error
+   for real penetration, command result Warning; status+Findings, no modal. Record the decision
+   in ADR(s) superseding ADR 0162's overlap refusal for these commands and amending 0191's
+   findings, update docs/domain, map/kb and skills/inventory as needed. Stay within scope: no
+   exact boolean volume, installation kinematics or later items in MVP.
+  Done: Regression tests and fixtures: touching panels produce no finding; overlapping panels
+   (10 mm) produce a warning/finding naming both ids/names/classes with world location and land
+   the command as one revision/undo entry; resize, create, insert, typed placement and move
+   warn; hardware body in an unmachined panel warns, the same body inside a declared
+   cutout/bore/groove/milling/cutline does not; hardware-hardware and fastener-fastener
+   collisions warn; convex, mesh, constructive and contoured/cutout panel shapes work through
+   ShapeProvider; unresolved/over-cap geometry falls back to coarse box with approximate flag;
+   tool-marked bodies stay exempt; command batch/run and inspect MCP JSON include
+   warnings/findings with existing keys intact and failed=false; CLI inspect/run prints them;
+   headless UI shows status/Findings non-modally, click selects/reveals/highlights, check
+   action opens the results and is in the UI target registry/inventory; performance probe on
+   200+ panels with broadphase/cache/caps; ADR/docs/kb/map updated; cargo xtask ci --changed
+   green.
+  `files: crates/geom/src/contact.rs,crates/contact-parry/src/lib.rs,crates/model/src/project/contact_shape.rs,crates/engine/src/inspect.rs,crates/engine/src/batch.rs,crates/mcp/src/report.rs,app/src/document.rs,app/src/chat.rs`
 
 ## Bugs
 
