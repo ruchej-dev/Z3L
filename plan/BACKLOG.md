@@ -279,52 +279,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    preview/final, measured cost budget and compatibility with Y70/Y67/Y68/Y69, plus GPU
    opt-in/CPU math tests and UI audit; no code starts until the owner approves the spec.
   `files: crates/final/src/gpu/mod.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/lib.rs,crates/final/src/job.rs,crates/final/src/device_tests.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,crates/model/src/environment.rs,docs/decisions,plan/notes`
-- `[ ]` **J47** Persist assistant chat sessions with naming, retention and analysis export
-  Why: Owner reported that the assistant built a cabinet inside the program and wants sessions
-   saved over a period: a session's name comes from the saved project when there is one, or is
-   named by the person, or is chosen from the meaning of the chat; the goal is that the
-   assistant can later analyse problems, its train of thought and how it built furniture or
-   carried out tasks, and learn from that.
-  Shape: SPEC-FIRST: first write and show the owner a full specification in plan/notes/J47.md
-   (storage, record schema, naming, UI, retention, export/analysis, tests, EN/RU strings, UI
-   audit, open questions with defaults) and WAIT for owner approval before code. Persist
-   assistant chat sessions in a sidecar store outside the document and repository, following
-   ADR 0028 / AGENTS 4.11: conversations never enter a .z3l file, git or a log, and no keys or
-   secrets are stored; default under the OS data directory such as
-   ~/.local/share/z3l/assistant/sessions/<id>/ with transcript.jsonl plus meta.json and
-   attachments. Save the complete turn: Person/Agent/Reasoning/Tool calls and
-   results/Error/Note, timestamps, model and backend, usage and cost, duration,
-   Stop/limit/errors, project binding (path and name) and document revisions; autosave during
-   and at the end of a turn; restore a session after restart and open/view/continue an old
-   session in the chat. Session name priority: explicit human name (locked) > name of the saved
-   project (stem of the .z3l file, following a rename until a manual name is set) > automatic
-   short title from the meaning of the first message or chat (specify the heuristic or model
-   rule). UI: session list in the assistant window with search, rename, delete, optional pin
-   and current/archive state, inline delete confirmation, EN/RU messages and a UI audit.
-   Retention: configurable period (default about 90 days) and/or count/size limit, prune in
-   background/on start and manually, clear Settings -> Assistant controls, pinned sessions
-   never pruned, attachment limits and size accounting. Analysis/learning: local export of a
-   session (JSONL/Markdown) and a CLI/tool such as z3l assistant sessions list|show|export plus
-   an MCP tool for reading/searching sessions so the assistant can post-analyse its errors and
-   train of thought; no automatic sending outside and no document change; describe how lessons
-   and errors are extracted from sessions for future learning. Tests: full transcript
-   save/restore including reasoning/tool/error, name priority and project rename,
-   retention/prune and pinned, no keys/secrets in files, RawInput/egui and both-theme ui-shots,
-   CLI/export, cargo xtask ci green. Questions for the owner with defaults: storage path,
-   default retention period/limit, automatic naming heuristic vs model, whether to store
-   attachments, whether sessions can be deleted/exported, whether automatic analysis is wanted.
-  Done: The owner-approved J47 specification is recorded in plan/notes/J47.md before any code;
-   sessions persist outside the document/repo/log without keys or secrets, save and restore the
-   complete transcript with model/backend, usage/cost, duration, errors, project and revisions,
-   and can be opened, searched, renamed, deleted (with confirmation), pinned and continued;
-   naming follows explicit locked name > saved project stem following renames > automatic title
-   by chat meaning; retention and owned settings controls prune by period/count/size with
-   pinned sessions exempt and attachments within limits; local JSONL/Markdown export, z3l
-   assistant sessions list|show|export and an MCP read/search tool support post-analysis with
-   no automatic external send and no document change, and the note describes extracting
-   lessons/errors; tests cover restoration, naming, retention/pinning, secret absence,
-   RawInput/ui-shots, CLI/export and cargo xtask ci is green.
-  `files: crates/mcp/src/chat.rs,crates/mcp/src/openai.rs,crates/mcp/src/tools.rs,crates/mcp/src/lib.rs,crates/mcp/src/server.rs,app/src/chat.rs,app/src/main.rs,crates/ui/src/settings.rs,app/src/settings_store.rs,crates/text/src/messages.rs,app/src/ui_shots.rs,app/src/frame_tests.rs,app/src/cli,plan/notes`
 - `[ ]` **J48** Calculator tool for the assistant: real arithmetic/unit math instead of guessing
   Why: Owner: the assistant must have calculator tools for real computation instead of
    inventing results and wasting tokens; the agent should calculate dimensions and arithmetic
@@ -488,6 +442,53 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
 
 ## Done
+
+- `[x]` **J47** Persist assistant chat sessions with naming, retention and analysis export
+  Why: Owner reported that the assistant built a cabinet inside the program and wants sessions
+   saved over a period: a session's name comes from the saved project when there is one, or is
+   named by the person, or is chosen from the meaning of the chat; the goal is that the
+   assistant can later analyse problems, its train of thought and how it built furniture or
+   carried out tasks, and learn from that.
+  Shape: SPEC-FIRST: first write and show the owner a full specification in plan/notes/J47.md
+   (storage, record schema, naming, UI, retention, export/analysis, tests, EN/RU strings, UI
+   audit, open questions with defaults) and WAIT for owner approval before code. Persist
+   assistant chat sessions in a sidecar store outside the document and repository, following
+   ADR 0028 / AGENTS 4.11: conversations never enter a .z3l file, git or a log, and no keys or
+   secrets are stored; default under the OS data directory such as
+   ~/.local/share/z3l/assistant/sessions/<id>/ with transcript.jsonl plus meta.json and
+   attachments. Save the complete turn: Person/Agent/Reasoning/Tool calls and
+   results/Error/Note, timestamps, model and backend, usage and cost, duration,
+   Stop/limit/errors, project binding (path and name) and document revisions; autosave during
+   and at the end of a turn; restore a session after restart and open/view/continue an old
+   session in the chat. Session name priority: explicit human name (locked) > name of the saved
+   project (stem of the .z3l file, following a rename until a manual name is set) > automatic
+   short title from the meaning of the first message or chat (specify the heuristic or model
+   rule). UI: session list in the assistant window with search, rename, delete, optional pin
+   and current/archive state, inline delete confirmation, EN/RU messages and a UI audit.
+   Retention: configurable period (default about 90 days) and/or count/size limit, prune in
+   background/on start and manually, clear Settings -> Assistant controls, pinned sessions
+   never pruned, attachment limits and size accounting. Analysis/learning: local export of a
+   session (JSONL/Markdown) and a CLI/tool such as z3l assistant sessions list|show|export plus
+   an MCP tool for reading/searching sessions so the assistant can post-analyse its errors and
+   train of thought; no automatic sending outside and no document change; describe how lessons
+   and errors are extracted from sessions for future learning. Tests: full transcript
+   save/restore including reasoning/tool/error, name priority and project rename,
+   retention/prune and pinned, no keys/secrets in files, RawInput/egui and both-theme ui-shots,
+   CLI/export, cargo xtask ci green. Questions for the owner with defaults: storage path,
+   default retention period/limit, automatic naming heuristic vs model, whether to store
+   attachments, whether sessions can be deleted/exported, whether automatic analysis is wanted.
+  Done: The owner-approved J47 specification is recorded in plan/notes/J47.md before any code;
+   sessions persist outside the document/repo/log without keys or secrets, save and restore the
+   complete transcript with model/backend, usage/cost, duration, errors, project and revisions,
+   and can be opened, searched, renamed, deleted (with confirmation), pinned and continued;
+   naming follows explicit locked name > saved project stem following renames > automatic title
+   by chat meaning; retention and owned settings controls prune by period/count/size with
+   pinned sessions exempt and attachments within limits; local JSONL/Markdown export, z3l
+   assistant sessions list|show|export and an MCP read/search tool support post-analysis with
+   no automatic external send and no document change, and the note describes extracting
+   lessons/errors; tests cover restoration, naming, retention/pinning, secret absence,
+   RawInput/ui-shots, CLI/export and cargo xtask ci is green.
+  `files: crates/mcp/src/chat.rs,crates/mcp/src/openai.rs,crates/mcp/src/tools.rs,crates/mcp/src/lib.rs,crates/mcp/src/server.rs,app/src/chat.rs,app/src/main.rs,crates/ui/src/settings.rs,app/src/settings_store.rs,crates/text/src/messages.rs,app/src/ui_shots.rs,app/src/frame_tests.rs,app/src/cli,plan/notes` — `4792a1e`
 
 - `[x]` **U240** Viewport depth-of-field/focus preview for the camera view (spec-first, ADR and frame-cost measurements before code)
   Why: Owner proposal (P2): preview depth of field / focus in the viewport so aperture, sensor
