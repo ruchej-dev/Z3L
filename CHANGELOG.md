@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- The in-panel assistant now gets the same `ui_inspect` target-registry snapshot and generalized `ui_action` operations (`open_target`, `press`, `focus_target`, `type_target`, `select_target`, `reveal`, `highlight`) on its chat wire, so it opens windows/tabs, presses, fills, selects and highlights across the interface with readable EN/RU refusals while old actions and `show_material` stay compatible (J44).
+
 - Final renders can add a global volumetric fog/haze in Render → Setup → Light (off by default): single scattering from the sun/key and point lamps with transmittance through glass and an HG anisotropy control, four steps, spectral+volume refused, OFF byte-identical, about +10.9% preview and +12.1% final cost (Y72, ADR 0408).
 
 - The editor now keeps a bounded per-frame runtime UI target registry (stable target ids with label, kind, value, enabled/visible, tooltip, rect and optional command) exposed as a filterable, paged `ui_inspect` snapshot; `ui_action` gains generalized `open_target`, `press`, `focus_target`, `type_target`, `select_target`, `reveal` and `highlight` while old actions keep working, with read-only/limit checks and command-backed controls refused by command id (U245, ADR 0407).

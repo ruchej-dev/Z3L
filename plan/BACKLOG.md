@@ -47,30 +47,6 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[ ]` **J44** MCP contract on U245 registry: inspect all controls/rows, generalized open/press/focus/type/select/reveal/highlight actions and system prompt for full interface assistance
-  Why: Owner direction after the agent/material dialogue audit: the assistant should be a full
-   interface helper, not one that answers “I cannot select rows, click yourself”. Building on
-   U245 UI target registry, the MCP ui_inspect/ui_action/ui_open contract and system prompt
-   must expose the registry and generalized actions so the agent opens any window/tab, presses
-   buttons, shows/fills fields, selects rows, highlights and explains itself without asking the
-   owner.
-  Shape: Extend J44 MCP/agent contract on U245: ui_inspect returns the registry snapshot of all
-   visible surfaces/tabs/controls/fields/rows with stable ids (including MaterialWindow state);
-   ui_action exposes generalized open/press/focus/type/select/reveal/scroll/show/hide/switch
-   tab/switch section actions using stable ids; ui_open covers surfaces; keep old action shapes
-   compatible/serialized safely; update tool schema and system prompt so the assistant is a
-   full helper that opens windows/tabs, presses buttons, shows/fills fields, selects rows,
-   highlights and explains—without asking the owner to click, with explicit
-   confirmation/command id when a document edit is involved; tests for serialization/backward
-   compatibility and the scenario "create material → open Materials window → switch tab →
-   select/show material → highlight"; full ci green.
-  Done: J44 maps MCP ui_inspect/ui_action/ui_open onto U245 registry with stable ids and
-   generalized open/press/focus/type/select/reveal/highlight actions plus MaterialWindow state;
-   old clients/actions remain compatible; tool schemas and system prompt teach the agent to act
-   across the whole interface without asking the owner; tests cover serialization/backward
-   compatibility and the material create → open Materials → switch tab → select/show/highlight
-   scenario; EN/RU messages and cargo xtask ci are green.
-  `files: crates/mcp/src/tools.rs,crates/mcp/src/openai.rs,crates/mcp/src/server.rs,crates/mcp/src/lib.rs,crates/mcp/src/reads.rs,app/src/main.rs,crates/text/src/messages.rs,app/src/frame_tests.rs`
 - `[ ]` **J49** Embedded workflow skill image-brief: read attached images into a structured furniture brief before any build
   Why: Users send photos, sketches, drawings, measurements, part details, cutting layouts,
    notes and mixed sheets (up to 4 images per message, PNG/JPEG/WebP, 8 MiB, 4096 px — limits
@@ -182,6 +158,31 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
 
 ## Done
+
+- `[x]` **J44** MCP contract on U245 registry: inspect all controls/rows, generalized open/press/focus/type/select/reveal/highlight actions and system prompt for full interface assistance
+  Why: Owner direction after the agent/material dialogue audit: the assistant should be a full
+   interface helper, not one that answers “I cannot select rows, click yourself”. Building on
+   U245 UI target registry, the MCP ui_inspect/ui_action/ui_open contract and system prompt
+   must expose the registry and generalized actions so the agent opens any window/tab, presses
+   buttons, shows/fills fields, selects rows, highlights and explains itself without asking the
+   owner.
+  Shape: Extend J44 MCP/agent contract on U245: ui_inspect returns the registry snapshot of all
+   visible surfaces/tabs/controls/fields/rows with stable ids (including MaterialWindow state);
+   ui_action exposes generalized open/press/focus/type/select/reveal/scroll/show/hide/switch
+   tab/switch section actions using stable ids; ui_open covers surfaces; keep old action shapes
+   compatible/serialized safely; update tool schema and system prompt so the assistant is a
+   full helper that opens windows/tabs, presses buttons, shows/fills fields, selects rows,
+   highlights and explains—without asking the owner to click, with explicit
+   confirmation/command id when a document edit is involved; tests for serialization/backward
+   compatibility and the scenario "create material → open Materials window → switch tab →
+   select/show material → highlight"; full ci green.
+  Done: J44 maps MCP ui_inspect/ui_action/ui_open onto U245 registry with stable ids and
+   generalized open/press/focus/type/select/reveal/highlight actions plus MaterialWindow state;
+   old clients/actions remain compatible; tool schemas and system prompt teach the agent to act
+   across the whole interface without asking the owner; tests cover serialization/backward
+   compatibility and the material create → open Materials → switch tab → select/show/highlight
+   scenario; EN/RU messages and cargo xtask ci are green.
+  `files: crates/mcp/src/tools.rs,crates/mcp/src/openai.rs,crates/mcp/src/server.rs,crates/mcp/src/lib.rs,crates/mcp/src/reads.rs,app/src/main.rs,crates/text/src/messages.rs,app/src/frame_tests.rs` — `82eb3f1`
 
 - `[x]` **U248** Research: furniture interference/buildability checks on the contact/shape port (how it should work and how to implement)
   Why: Owner: when building furniture it is critical to detect intersections between furniture
