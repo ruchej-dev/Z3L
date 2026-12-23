@@ -1620,6 +1620,7 @@ impl Tracer {
             instance_base: scene.material.instance_base,
             instance_count: scene.material.instance_count,
             tile: [0; 4],
+            volume: watch.volume,
         };
         if photons.cells[3] == 1
             && let Some(first) = accumulators.bands.first()
@@ -1905,6 +1906,8 @@ pub struct Watch<'a> {
     pub aovs: &'a [Aov],
     /// The caller's identity for each light the frame carries, for a mixed run (Y27).
     pub light_ids: &'a crate::job::LightIds,
+    /// The global fog/haze volume (Y72); off by default.
+    pub volume: crate::Volume,
 }
 
 impl<'a> Watch<'a> {
@@ -1934,6 +1937,7 @@ impl<'a> Watch<'a> {
             denoise_levels: crate::denoise::LEVELS,
             aovs: &[],
             light_ids: &NO_LIGHT_IDS,
+            volume: crate::Volume::default(),
         }
     }
 

@@ -95,6 +95,19 @@ const VIEW_ZOOM_PER_SCROLL_POINT: f32 = 0.002;
 /// without an exposure the person has to correct afterwards.
 pub const MAX_STUDIO_PERCENT: f32 = 100.0;
 
+/// The volume density bounds in `1/m` (Y72).
+pub const MIN_VOLUME_DENSITY: f32 = 0.0;
+/// The largest extinction coefficient the Render page offers, in `1/m`.
+pub const MAX_VOLUME_DENSITY: f32 = 2.0;
+/// The default extinction coefficient the page opens with, in `1/m`.
+pub const DEFAULT_VOLUME_DENSITY: f32 = 0.05;
+/// The volume brightness bounds in percent of the tracer's multiplier (Y72).
+pub const MAX_VOLUME_BRIGHTNESS_PERCENT: f32 = 400.0;
+/// The volume anisotropy bounds in percent of the Henyey-Greenstein `g` (Y72).
+pub const MIN_VOLUME_ANISOTROPY_PERCENT: f32 = -90.0;
+/// The largest forward anisotropy the page offers, in percent.
+pub const MAX_VOLUME_ANISOTROPY_PERCENT: f32 = 90.0;
+
 /// The studio a page opens with: a soft room behind the scene.
 ///
 /// Thirty percent of a white room is a workshop with daylight in it, not a light box: it fills the
@@ -726,6 +739,16 @@ pub struct Settings {
     /// Whether the next run keeps one radiance channel per scene light (Y27), off by default;
     /// the kept picture's Scene lights rows then switch and scale a light without tracing again.
     pub light_mix: bool,
+    /// Whether the render's global fog/haze volume is on (Y72), off by default.
+    pub volume_enabled: bool,
+    /// The volume extinction coefficient in `1/m`.
+    pub volume_density: f32,
+    /// The volume's linear RGB scattering albedo.
+    pub volume_color: [f32; 3],
+    /// The volume's in-scatter brightness in percent (100 is the tracer's 1.0).
+    pub volume_brightness: f32,
+    /// The volume's Henyey-Greenstein anisotropy in percent (-90..=90 is -0.9..=0.9).
+    pub volume_anisotropy: f32,
     /// Which part of the camera frame the render outputs (Y28).
     pub area: RenderArea,
     /// The crop rectangle's first column, in whole pixels of the frame.
@@ -781,6 +804,11 @@ impl Settings {
             vignette: 0.0,
             aberration: 0.0,
             light_mix: false,
+            volume_enabled: false,
+            volume_density: DEFAULT_VOLUME_DENSITY,
+            volume_color: [1.0; 3],
+            volume_brightness: 100.0,
+            volume_anisotropy: 0.0,
             area: RenderArea::Full,
             crop_x: 0,
             crop_y: 0,
@@ -913,6 +941,14 @@ impl Settings {
         self.budget_seconds = self.budget_seconds.min(MAX_TIME_BUDGET_SECONDS);
         self.bounces = self.bounces.clamp(bounds.min_bounces, bounds.max_bounces);
         self.sample_clamp = finite_or(self.sample_clamp, 0.0).clamp(0.0, bounds.max_clamp);
+        self.volume_density =
+            finite_or(self.volume_density, DEFAULT_VOLUME_DENSITY).clamp(MIN_VOLUME_DENSITY, MAX_VOLUME_DENSITY);
+        for channel in &mut self.volume_color {
+            *channel = finite_or(*channel, 1.0).clamp(0.0, 1.0);
+        }
+        self.volume_brightness = finite_or(self.volume_brightness, 100.0).clamp(0.0, MAX_VOLUME_BRIGHTNESS_PERCENT);
+        self.volume_anisotropy =
+            finite_or(self.volume_anisotropy, 0.0).clamp(MIN_VOLUME_ANISOTROPY_PERCENT, MAX_VOLUME_ANISOTROPY_PERCENT);
         self.crop_x = self.crop_x.min(bounds.max_side);
         self.crop_y = self.crop_y.min(bounds.max_side);
         self.crop_width = self.crop_width.min(bounds.max_side);
@@ -1098,6 +1134,11 @@ pub struct RenderInputs {
     studio: f32,
     global_light: bool,
     light_mix: bool,
+    volume_enabled: bool,
+    volume_density: f32,
+    volume_color: [f32; 3],
+    volume_brightness: f32,
+    volume_anisotropy: f32,
     area: RenderArea,
     crop: Option<FrameRect>,
     region: Option<model::Id>,
@@ -1120,6 +1161,11 @@ impl RenderInputs {
             studio: settings.studio,
             global_light: settings.global_light,
             light_mix: settings.light_mix,
+            volume_enabled: settings.volume_enabled,
+            volume_density: settings.volume_density,
+            volume_color: settings.volume_color,
+            volume_brightness: settings.volume_brightness,
+            volume_anisotropy: settings.volume_anisotropy,
             area: settings.area,
             crop: (settings.area == RenderArea::Crop).then_some(FrameRect {
                 x: settings.crop_x,
@@ -3088,6 +3134,12 @@ fn setup_body(ui: &mut Ui, rail: &mut Rail<'_>) {
         ui.add_space(theme::STEP);
         let action = &mut *rail.action;
         scene_lights_card(ui, rail.settings, rail.lights, action, lang);
+        ui.add_space(theme::STEP * 2.0);
+        ui.separator();
+        ui.add_space(theme::STEP);
+        section(ui, "volume", Message::RenderVolume.text(lang), true, |ui| {
+            volume_card(ui, rail.settings, lang);
+        });
     });
     section(ui, "quality", Message::RenderCardQuality.text(lang), true, |ui| {
         quality_card(ui, rail.settings, rail.bounds, rail.stage, lang);
@@ -3878,6 +3930,83 @@ fn light_card(ui: &mut Ui, settings: &mut Settings, lang: text::Lang) {
         if !settings.global_light {
             response.on_disabled_hover_text(Message::RenderGlobalLightOff.text(lang));
         }
+    });
+}
+
+/// The Setup Volume section (Y72): a global fog/haze switch, density, colour, brightness and a
+/// collapsed Advanced anisotropy row. Off by default; fields appear only when switched on.
+fn volume_card(ui: &mut Ui, settings: &mut Settings, lang: text::Lang) {
+    ui.checkbox(&mut settings.volume_enabled, Message::RenderVolumeEnable.text(lang))
+        .on_hover_text(Message::RenderVolumeHint.text(lang));
+    if !settings.volume_enabled {
+        return;
+    }
+    ui.add_space(theme::STEP);
+    egui::Grid::new("render.volume").num_columns(2).spacing([theme::STEP * 2.0, theme::STEP]).show(ui, |ui| {
+        ui.label(Message::RenderVolumeDensity.text(lang)).on_hover_text(Message::RenderVolumeDensityHint.text(lang));
+        ui.horizontal(|ui| {
+            let response = Scrub::new(&mut settings.volume_density)
+                .decimals(3)
+                .speed(0.01)
+                .range(MIN_VOLUME_DENSITY..=MAX_VOLUME_DENSITY)
+                .unit("1/m")
+                .policy(CommitPolicy::Live)
+                .show(ui)
+                .response;
+            let _ = response.on_hover_text(Message::RenderVolumeDensityHint.text(lang));
+        });
+        ui.end_row();
+        ui.label(Message::RenderVolumeColor.text(lang)).on_hover_text(Message::RenderVolumeColorHint.text(lang));
+        ui.horizontal(|ui| {
+            ui.scope(|ui| {
+                ui.spacing_mut().interact_size.x = 28.0;
+                ui.color_edit_button_rgb(&mut settings.volume_color)
+                    .on_hover_text(Message::RenderVolumeColorHint.text(lang))
+                    .widget_info(|| {
+                        egui::WidgetInfo::labeled(
+                            egui::accesskit::Role::ColorWell,
+                            true,
+                            Message::RenderVolumeColor.text(lang),
+                        )
+                    });
+            });
+        });
+        ui.end_row();
+        ui.label(Message::RenderVolumeBrightness.text(lang))
+            .on_hover_text(Message::RenderVolumeBrightnessHint.text(lang));
+        ui.horizontal(|ui| {
+            let response = Scrub::new(&mut settings.volume_brightness)
+                .decimals(0)
+                .speed(1.0)
+                .range(0.0..=MAX_VOLUME_BRIGHTNESS_PERCENT)
+                .unit("%")
+                .policy(CommitPolicy::Live)
+                .show(ui)
+                .response;
+            let _ = response.on_hover_text(Message::RenderVolumeBrightnessHint.text(lang));
+        });
+        ui.end_row();
+    });
+    ui.add_space(theme::STEP);
+    egui::CollapsingHeader::new(
+        RichText::new(Message::RenderCardAdvanced.text(lang)).strong().small().color(theme::text_dim(ui)),
+    )
+    .id_salt("render.volume.advanced")
+    .default_open(false)
+    .show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(Message::RenderVolumeAnisotropy.text(lang))
+                .on_hover_text(Message::RenderVolumeAnisotropyHint.text(lang));
+            let response = Scrub::new(&mut settings.volume_anisotropy)
+                .decimals(0)
+                .speed(1.0)
+                .range(MIN_VOLUME_ANISOTROPY_PERCENT..=MAX_VOLUME_ANISOTROPY_PERCENT)
+                .unit("%")
+                .policy(CommitPolicy::Live)
+                .show(ui)
+                .response;
+            let _ = response.on_hover_text(Message::RenderVolumeAnisotropyHint.text(lang));
+        });
     });
 }
 
@@ -5274,6 +5403,91 @@ mod tests {
         page.lights[1].blocked = true;
         page.lights[1].on = false;
         assert_eq!(page.click("Потолочный свет"), None, "a blocked light row is disabled");
+    }
+
+    #[test]
+    fn the_volume_section_starts_off_and_edits_the_page_settings_in_both_languages() {
+        // Y72: the Volume section lives at the end of Setup's Light card, starts OFF with its fields
+        // hidden, and edits only the render settings (no document revision path exists here).
+        let mut page = PageRun::new(Stage::Idle, false);
+        page.screen = egui::vec2(1400.0, 2000.0);
+        assert!(!page.settings.volume_enabled, "the volume starts off");
+        assert_eq!(page.settings.volume_density, DEFAULT_VOLUME_DENSITY);
+        assert_eq!(page.settings.volume_color, [1.0; 3]);
+        assert_eq!(page.settings.volume_brightness, 100.0);
+        assert_eq!(page.settings.volume_anisotropy, 0.0);
+        for lang in [text::Lang::En, text::Lang::Ru] {
+            crate::set_language(&page.ctx, lang);
+            let (_, output) = page.frame(Vec::new());
+            assert!(
+                text_center_where(&output, |text| text == Message::RenderVolume.text(lang)).is_some(),
+                "the Volume section is drawn in {lang:?}"
+            );
+            assert!(
+                text_center_where(&output, |text| text == Message::RenderVolumeEnable.text(lang)).is_some(),
+                "the switch is visible in {lang:?}"
+            );
+            assert!(
+                text_center_where(&output, |text| text == Message::RenderVolumeDensity.text(lang)).is_none(),
+                "the fields stay hidden while off in {lang:?}"
+            );
+        }
+        crate::set_language(&page.ctx, text::Lang::En);
+        assert_eq!(page.click(Message::RenderVolumeEnable.text(text::Lang::En)), None);
+        assert!(page.settings.volume_enabled, "the switch turns the volume on");
+        let (_, output) = page.frame(Vec::new());
+        for label in [
+            Message::RenderVolumeDensity,
+            Message::RenderVolumeColor,
+            Message::RenderVolumeBrightness,
+            Message::RenderCardAdvanced,
+        ] {
+            assert!(
+                text_center_where(&output, |text| text == label.text(text::Lang::En)).is_some(),
+                "`{label:?}` is drawn when the volume is on"
+            );
+        }
+        crate::set_language(&page.ctx, text::Lang::Ru);
+        let (_, output) = page.frame(Vec::new());
+        for label in [Message::RenderVolumeDensity, Message::RenderVolumeColor, Message::RenderVolumeBrightness] {
+            assert!(
+                text_center_where(&output, |text| text == label.text(text::Lang::Ru)).is_some(),
+                "the Russian `{label:?}` row is drawn"
+            );
+        }
+        // Hostile numbers clamp to the page's ranges instead of reaching the tracer.
+        page.settings.volume_density = f32::NAN;
+        page.settings.volume_color = [2.0, -1.0, f32::INFINITY];
+        page.settings.volume_brightness = 999.0;
+        page.settings.volume_anisotropy = -500.0;
+        page.settings.clamp(bounds());
+        assert_eq!(page.settings.volume_density, DEFAULT_VOLUME_DENSITY);
+        assert_eq!(page.settings.volume_color, [1.0, 0.0, 1.0]);
+        assert_eq!(page.settings.volume_brightness, MAX_VOLUME_BRIGHTNESS_PERCENT);
+        assert_eq!(page.settings.volume_anisotropy, MIN_VOLUME_ANISOTROPY_PERCENT);
+    }
+
+    #[test]
+    fn a_volume_edit_marks_a_picture_out_of_date() {
+        let trace = SceneTrace::default();
+        let environment = model::Environment::None;
+        let mut settings = Settings::draft();
+        let before = RenderInputs::of(&settings, trace, &environment);
+        settings.volume_enabled = true;
+        let enabled = RenderInputs::of(&settings, trace, &environment);
+        assert_ne!(before, enabled, "enabling volume changes the traced inputs");
+        settings.volume_density = 0.3;
+        let denser = RenderInputs::of(&settings, trace, &environment);
+        assert_ne!(enabled, denser, "density changes the traced inputs");
+        settings.volume_color = [0.5, 0.7, 0.9];
+        let tinted = RenderInputs::of(&settings, trace, &environment);
+        assert_ne!(denser, tinted, "colour changes the traced inputs");
+        settings.volume_brightness = 150.0;
+        let brighter = RenderInputs::of(&settings, trace, &environment);
+        assert_ne!(tinted, brighter, "brightness changes the traced inputs");
+        settings.volume_anisotropy = 20.0;
+        let forward = RenderInputs::of(&settings, trace, &environment);
+        assert_ne!(brighter, forward, "anisotropy changes the traced inputs");
     }
 
     #[test]

@@ -516,7 +516,7 @@ fn click_control(
 /// Draws the Render place's Setup/Adjust tabs, collapsed and open Advanced, HDRI picker and the
 /// Out of date badge in both themes and both languages (Y60).
 #[test]
-#[ignore = "needs a GPU adapter; writes target/ui-shots/render-setup-*.png, render-adjust-*.png, render-out-of-date-*.png and render-hdri-picker-*.png"]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/render-setup-*.png, render-volume-*.png, render-adjust-*.png, render-out-of-date-*.png and render-hdri-picker-*.png"]
 fn the_render_setup_adjust_out_of_date_and_hdri_picker_are_painted() {
     let directory = testkit::ui_shots_dir().expect("the shots directory is created");
     for (variant, theme) in [(ThemeChoice::Dark, "dark"), (ThemeChoice::Light, "light")] {
@@ -566,6 +566,15 @@ fn the_render_setup_adjust_out_of_date_and_hdri_picker_are_painted() {
             );
             click_text(&mut app, &ctx, &render_state, screen, ui::Message::RenderCardAdvanced.text(lang));
             write(&mut app, &format!("render-setup-advanced-{theme}-{lang_name}.png"), &directory, screen);
+            {
+                let (render, _, _, _) = app.tabs.active_mut().render_place.page_parts();
+                render.volume_enabled = true;
+                render.volume_density = 0.05;
+                render.volume_color = [1.0, 1.0, 1.0];
+                render.volume_brightness = 100.0;
+                render.volume_anisotropy = 0.0;
+            }
+            write(&mut app, &format!("render-volume-{theme}-{lang_name}.png"), &directory, screen);
             // An HDRI environment gives the picker its selected swatch and preview rows.
             let environment = model::Environment::builtin(model::BuiltinHdri::WarmSunrise, units::Degrees::ZERO, 1.0)
                 .expect("a builtin environment");

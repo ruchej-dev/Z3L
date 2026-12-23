@@ -462,6 +462,11 @@ pub(crate) struct Uniform {
     pub(crate) reservoir_share: [f32; 4],
     /// Spectral transport (Y35): `x` one when the path samples a wavelength, the rest unused.
     pub(crate) spectral: [u32; 4],
+    /// Volume (Y72): `x` one when enabled, `y` extinction in `1/m`, `z` in-scatter brightness,
+    /// `w` Henyey–Greenstein anisotropy.
+    pub(crate) volume: [f32; 4],
+    /// Volume colour (Y72): `xyz` linear RGB scattering albedo, `w` unused.
+    pub(crate) volume_color: [f32; 4],
 }
 
 /// The light-mix channel of every scene light the frame carries (Y27).
@@ -1108,6 +1113,8 @@ pub(crate) struct Quality {
     /// `xy` the tile's first column and band-local row, `zw` its width and height (Y65); zero
     /// falls back to the whole band when no scheduler drives the uniform.
     pub(crate) tile: [u32; 4],
+    /// The global fog/haze volume (Y72); off by default.
+    pub(crate) volume: crate::Volume,
 }
 
 impl Default for Quality {
@@ -1128,6 +1135,7 @@ impl Default for Quality {
             instance_base: 0,
             instance_count: 0,
             tile: [0; 4],
+            volume: crate::Volume::default(),
         }
     }
 }
@@ -1644,6 +1652,7 @@ pub(crate) fn uniform_quality(
         None => ([0.0; 4], [0.0; 4], [0.0; 4]),
     };
     let (areas, area_table) = area_lights(&lighting.areas)?;
+    let volume_words = quality.volume.uniform();
     Ok(Uniform {
         eye: [eye.x as f32, eye.y as f32, eye.z as f32, orthographic],
         right: [right.x as f32, right.y as f32, right.z as f32, 0.0],
@@ -1737,6 +1746,8 @@ pub(crate) fn uniform_quality(
         ],
         reservoir_share: quality.reservoir.share,
         spectral: [if quality.spectral { 1 } else { 0 }, 0, 0, 0],
+        volume: volume_words.0,
+        volume_color: volume_words.1,
     })
 }
 

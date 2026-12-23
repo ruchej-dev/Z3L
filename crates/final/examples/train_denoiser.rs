@@ -355,6 +355,7 @@ fn trace(
                 denoise_levels: r#final::denoise::LEVELS,
                 aovs: &[],
                 light_ids: &r#final::LightIds::default(),
+                volume: r#final::Volume::default(),
             },
         )
         .map_err(|error| error.to_string())

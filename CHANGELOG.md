@@ -20,6 +20,10 @@ already says what happened; history before this file is `git log --oneline`.
 
 ## Unreleased
 
+### Added
+
+- Final renders can add a global fog/haze volume in Render > Setup > Light (off by default): density, colour, brightness and Advanced anisotropy controls drive single-scattered sun shafts through windows and point-lamp glow in previews and the final image, with no scene-file change (Y72, ADR 0407).
+
 ### Changed
 
 - The camera view's top-centre camera badge is now the clickable Quick render button (camera icon plus a compact lock when pinned) and the idle text strip is gone; the running/kept/out-of-date strip uses 28 px icon-only controls (Cancel, Hide/Show, Render again, Clear render) with tooltips, accessible names and keyboard activation, while all Y69 overlay behaviour is unchanged (Y73, ADR 0404).

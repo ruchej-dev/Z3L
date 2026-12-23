@@ -1625,6 +1625,29 @@ messages! {
     ],
     RenderExposure = ["Exposure", "Экспозиция"],
     RenderStudio = ["Studio", "Студия"],
+    RenderVolume = ["Volume", "Объём"],
+    RenderVolumeEnable = ["Fog and light shafts", "Туман и световые лучи"],
+    RenderVolumeHint = [
+        "Global haze lit by the sun and point lamps; off leaves the picture unchanged",
+        "Глобальная дымка, освещённая солнцем и точечными лампами; выкл. оставляет изображение без изменений"
+    ],
+    RenderVolumeDensity = ["Density", "Плотность"],
+    RenderVolumeDensityHint = [
+        "Extinction per metre, 0 to 2 1/m; higher makes the haze thicker",
+        "Ослабление на метр, от 0 до 2 1/м; выше — дымка гуще"
+    ],
+    RenderVolumeColor = ["Colour", "Цвет"],
+    RenderVolumeColorHint = ["Linear RGB scattering tint of the haze", "Линейный RGB оттенок рассеяния дымки"],
+    RenderVolumeBrightness = ["Brightness", "Яркость"],
+    RenderVolumeBrightnessHint = [
+        "Multiplier on the scattered light, 0 to 400 %",
+        "Множитель рассеянного света, от 0 до 400 %"
+    ],
+    RenderVolumeAnisotropy = ["Anisotropy", "Анизотропия"],
+    RenderVolumeAnisotropyHint = [
+        "Henyey-Greenstein g: positive makes forward light shafts, negative scatters back",
+        "Хеньи-Гринштейн g: положительная усиливает лучи вперёд, отрицательная рассеивает назад"
+    ],
     RenderCardLook = ["Look", "Тон"],
     RenderLookCurve = ["Curve", "Кривая"],
     RenderLookCurveFilmic = ["Filmic", "Плёночная"],

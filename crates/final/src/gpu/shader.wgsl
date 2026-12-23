@@ -45,7 +45,7 @@ const FAR_AWAY: f32 = 1.0e7;
 // 0.1 mm, `SURFACE_BIAS_SCALE` times the incoming ray's distance grows it with the precision lost
 // over that travel, and `SURFACE_BIAS_MAX` keeps it below a thirty-second of a 16 mm panel (Y38).
 const SURFACE_BIAS: f32 = 0.1;
-const SURFACE_BIAS_SCALE: f32 = 1.0e-4;
+const SURFACE_BIAS_SCALE: f32 = 1.0e-6;
 const SURFACE_BIAS_MAX: f32 = 0.5;
 const TILE: u32 = 8u;
 // The most one sample may contribute, which is where an `f32` accumulator is stopped before it overflows.
@@ -77,6 +77,9 @@ const NO_LIGHT: u32 = 4294967295u;
 // the point lights and the rectangular faces multiply their physical radiance by this one number:
 // 1000 W at one metre is about half a key light of intensity one, in the viewport and here alike.
 const LIGHT_EXPOSURE: f32 = 0.006;
+// The volume's fixed step count and longest integration distance, `volume.rs` (Y72).
+const VOLUME_STEPS: u32 = 4u;
+const MAX_VOLUME_DISTANCE: f32 = 100000.0;
 
 struct Face {
     // The vertex positions; each `w` carries one component of the world grain axis (Y34).
@@ -294,6 +297,10 @@ struct Uniform {
     reservoir_share: vec4<f32>,
     // Spectral transport (Y35): x one when the path samples a wavelength, the rest unused.
     spectral: vec4<u32>,
+    // Volume (Y72): x one when enabled, y extinction 1/m, z brightness, w anisotropy.
+    volume: vec4<f32>,
+    // Volume colour (Y72): xyz linear RGB scattering albedo, w unused.
+    volume_color: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> camera: Uniform;
@@ -1857,6 +1864,56 @@ fn note_visibility(value: vec3<f32>) -> vec3<f32> {
     return value;
 }
 
+// The volume model (Y72): Henyey-Greenstein phase, analytic step transmittance and one step's
+// single-scattered radiance. `crates/final/src/volume.rs` is the CPU reading of the same formulas.
+fn volume_phase(cosine: f32, anisotropy: f32) -> f32 {
+    let cos = clamp(select(0.0, cosine, cosine == cosine), -1.0, 1.0);
+    let g = clamp(select(0.0, anisotropy, anisotropy == anisotropy), -0.9, 0.9);
+    let denominator = 1.0 + g * g - 2.0 * g * cos;
+    if (!(denominator > 0.0)) {
+        return 0.0;
+    }
+    return (1.0 - g * g) / (4.0 * PI * denominator * sqrt(denominator));
+}
+
+fn volume_transmittance(extinction: f32, distance: f32) -> f32 {
+    if (!(extinction > 0.0) || !(distance > 0.0)) {
+        return 1.0;
+    }
+    return exp(-extinction * distance);
+}
+
+fn volume_step_weight(extinction: f32, start: f32, end: f32) -> f32 {
+    let span = max(end - start, 0.0);
+    if (!(span > 0.0)) {
+        return 0.0;
+    }
+    if (!(extinction > 0.0) || !(start >= 0.0)) {
+        return span;
+    }
+    let decay = exp(-extinction * start);
+    let optical = extinction * span;
+    if (optical < 1.0e-3) {
+        return decay * span * (1.0 - 0.5 * optical + optical * optical / 6.0);
+    }
+    return decay * (1.0 - exp(-optical)) / extinction;
+}
+
+fn volume_inscatter(
+    weight: f32,
+    extinction: f32,
+    color: vec3<f32>,
+    brightness: f32,
+    phase_value: f32,
+    light: vec3<f32>,
+) -> vec3<f32> {
+    let scale = weight * extinction * brightness * phase_value;
+    if (!(scale > 0.0)) {
+        return vec3<f32>(0.0);
+    }
+    return max(scale * color * light, vec3<f32>(0.0));
+}
+
 fn visibility(
     origin: vec3<f32>,
     direction: vec3<f32>,
@@ -1902,7 +1959,7 @@ fn visibility(
             let ratio = max(material.ior, 1.0);
             let sin2 = max(1.0 - cosine * cosine, 0.0) / (ratio * ratio);
             let cos_t = sqrt(max(1.0 - sin2, 1.0e-8));
-            scale = cosine / max(cos_t, 1.0e-4);
+            scale = cosine / max(cos_t, 1.0e-6);
         }
         within = !within;
         travelled = travelled + hit.t;
@@ -2741,7 +2798,7 @@ fn ies_weight(start: u32, direction_local: vec3<f32>, hemisphere: bool) -> f32 {
     if (nh > 1u) {
         let first_h = data_f32(hbase);
         let last_h = data_f32(hbase + nh - 1u);
-        let wraps = first_h <= 1.0e-4 && abs(last_h - 360.0) <= 1.0e-3;
+        let wraps = first_h <= 1.0e-6 && abs(last_h - 360.0) <= 1.0e-3;
         var angle = azimuth;
         if (wraps && angle < first_h) {
             angle = angle + 360.0;
@@ -3154,7 +3211,7 @@ fn portal_triangle_contains(tri: PortalTri, point: vec3<f32>) -> bool {
     let beta = (d11 * d20 - d01 * d21) / denominator;
     let gamma = (d00 * d21 - d01 * d20) / denominator;
     let alpha = 1.0 - beta - gamma;
-    let epsilon = -1.0e-4;
+    let epsilon = -1.0e-6;
     return alpha >= epsilon && beta >= epsilon && gamma >= epsilon;
 }
 
@@ -4738,6 +4795,9 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         write_guide(pixel, camera_ray(centre, vec2<f32>(0.5, 0.5)));
     }
     var ray = camera_ray(centre + jitter, lens_sample);
+    let primary_origin = ray.origin;
+    let primary_direction = ray.direction;
+    var primary_distance = FAR_AWAY;
     // The path's own settings: a frame of before is twenty-four bounces and the tracer's high
     // ceiling; an explicit bounce count or firefly clamp changes only these two numbers.
     let max_bounces = clamp(camera.frame.z, 1.0, f32(MAX_BOUNCE_LIMIT));
@@ -4792,6 +4852,9 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             // the face's radiance. A ray behind it passes through as if the pane were not there.
             let index = u32(face_of_light);
             let distance = intersect_area(ray, index, FAR_AWAY);
+            if (bounce == 0u) {
+                primary_distance = distance;
+            }
             let point = ray.origin + ray.direction * distance;
             // What a light sample would have paid for this path: the face's own density times the
             // share the alias table gave it, so the two strategies share one path exactly. A vertex
@@ -4817,6 +4880,9 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             break;
         }
         if (hit.t <= 0.0) {
+            if (bounce == 0u) {
+                primary_distance = FAR_AWAY;
+            }
             // Nothing there: what the ray sees is the environment, which is the studio the workshop
             // does not build, the HDRI map, or the physical sky (Y32).
             var env_weight = 1.0;
@@ -4835,6 +4901,9 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 mix_add(&mix_sums, 0u, term);
             }
             break;
+        }
+        if (bounce == 0u) {
+            primary_distance = hit.t;
         }
         // Beer and Lambert: the beam lost this much on the way to the surface it just met.
         throughput = throughput * exp(-extinction * hit.t);
@@ -5017,6 +5086,95 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 break;
             }
             throughput = throughput / keep;
+        }
+    }
+    if (camera.volume.x > 0.5
+        && camera.volume.y > 0.0
+        && (camera.key.w > 0.5 || camera.sky_zenith.w > 0.5 || camera.counts.w > 0u)) {
+        let extinction = clamp(camera.volume.y, 0.0, 2.0);
+        let brightness = clamp(camera.volume.z, 0.0, 4.0);
+        let anisotropy = clamp(camera.volume.w, -0.9, 0.9);
+        let color = clamp(camera.volume_color.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+        let distance = min(max(primary_distance, 0.0), MAX_VOLUME_DISTANCE);
+        let through = volume_transmittance(extinction, distance);
+        var scattered = vec3<f32>(0.0);
+        if (distance > 0.0) {
+            let span = distance / f32(VOLUME_STEPS);
+            let volume_seed = hash(pixel_seed ^ hash(sample * 0x9e3779b1u + 0x7f4a7c15u) ^ 0x51f15e5du);
+            for (var step = 0u; step < VOLUME_STEPS; step = step + 1u) {
+                let jitter = rand01(hash(volume_seed ^ hash(step * 0x9e3779b9u + 0x6a09e667u)));
+                let start = f32(step) * span;
+                let end = start + span;
+                let point = primary_origin + primary_direction * (start + jitter * span);
+                let weight = volume_step_weight(extinction, start, end);
+                if (!(weight > 0.0)) {
+                    continue;
+                }
+                if (camera.key.w > 0.5) {
+                    let to_sun = safe_normalize(camera.key_direction.xyz);
+                    if (dot(to_sun, to_sun) > 0.5) {
+                        let through_light = visibility(point, to_sun, FAR_AWAY, false, vec3<f32>(0.0));
+                        let phase_value = volume_phase(dot(primary_direction, to_sun), anisotropy);
+                        scattered = scattered
+                            + volume_inscatter(
+                                weight,
+                                extinction,
+                                color,
+                                brightness,
+                                phase_value,
+                                camera.key.xyz * through_light,
+                            );
+                    }
+                }
+                if (camera.sky_zenith.w > 0.5) {
+                    let to_sun = safe_normalize(camera.sky_sun.xyz);
+                    if (dot(to_sun, to_sun) > 0.5) {
+                        let through_light = visibility(point, to_sun, FAR_AWAY, false, vec3<f32>(0.0));
+                        let phase_value = volume_phase(dot(primary_direction, to_sun), anisotropy);
+                        scattered = scattered
+                            + volume_inscatter(
+                                weight,
+                                extinction,
+                                color,
+                                brightness,
+                                phase_value,
+                                camera.sky_sun_irradiance.xyz * through_light,
+                            );
+                    }
+                }
+                if (camera.counts.w > 0u) {
+                    let pick = sample_pair(0u, sample * VOLUME_STEPS + step, volume_seed);
+                    let picked = pick_point_light(pick);
+                    if (picked != NO_LIGHT && picked < camera.counts.w) {
+                        let share = point_share(picked);
+                        let to_light = camera.point_position[picked].xyz - point;
+                        let distance_squared = dot(to_light, to_light);
+                        if (share > 0.0 && distance_squared > 0.0) {
+                            let light_distance = sqrt(distance_squared);
+                            let direction = to_light / light_distance;
+                            let reach = max(light_distance - 0.01, T_MIN);
+                            let through_light = visibility(point, direction, reach, false, vec3<f32>(0.0));
+                            let phase_value = volume_phase(dot(primary_direction, direction), anisotropy);
+                            let irradiance =
+                                LIGHT_EXPOSURE * camera.point_colour[picked].a * 1.0e6
+                                / (4.0 * PI * distance_squared);
+                            let ies = point_ies_weight(picked, -direction);
+                            let light = camera.point_colour[picked].rgb * irradiance * ies * through_light / share;
+                            scattered = scattered
+                                + volume_inscatter(weight, extinction, color, brightness, phase_value, light);
+                        }
+                    }
+                }
+            }
+        }
+        radiance = radiance * through + scattered;
+        direct_sum = direct_sum * through + scattered;
+        indirect_sum = indirect_sum * through;
+        for (var channel = 0u; channel < mix_count; channel = channel + 1u) {
+            mix_sums[channel] = mix_sums[channel] * through;
+        }
+        if (mix_count > 0u) {
+            mix_sums[0] = mix_sums[0] + scattered;
         }
     }
     if (spectral_on()) {
