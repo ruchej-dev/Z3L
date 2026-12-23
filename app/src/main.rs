@@ -870,8 +870,14 @@ impl App {
             if let Some(rect) = self.material_window.last_rect() {
                 self.assistant_ui.remember_rect("ui.surface.materials", rect);
             }
+            if let Some(rect) = self.material_window.material_rect() {
+                self.assistant_ui.remember_rect("ui.materials.material", rect);
+            } else {
+                self.assistant_ui.remember_rect("ui.materials.material", egui::Rect::NOTHING);
+            }
         } else {
             self.assistant_ui.remember_rect("ui.surface.materials", egui::Rect::NOTHING);
+            self.assistant_ui.remember_rect("ui.materials.material", egui::Rect::NOTHING);
         }
         match act {
             Some(ui::material_window::Act::Set(material)) => self.file_material(*material),
@@ -2766,6 +2772,61 @@ impl App {
                     "highlighted": !stopping,
                 }))
             }
+            UiRequest::ShowMaterial { id, name, materials_tab } => {
+                let lang = self.settings.appearance.language.lang();
+                let library = self.tabs.active().session.materials_shared();
+                let selecting = id.is_some() || name.is_some();
+                let (action, kind, target) = if selecting {
+                    let id = match id {
+                        Some(value) => match materials::MaterialId::new(value) {
+                            Some(id) => Some(id),
+                            None => {
+                                return mcp::Answer::refused(
+                                    text::Message::MaterialShowMissingId.with(lang, [value.to_string()]),
+                                );
+                            }
+                        },
+                        None => None,
+                    };
+                    let revealed = self.material_window.reveal_material(&library, id, name.as_deref());
+                    let selected = match revealed {
+                        Ok(selected) => selected,
+                        Err(error) => return mcp::Answer::refused(error.sentence(lang)),
+                    };
+                    let action = match (id, name.as_deref()) {
+                        (Some(id), _) => format!("show material {}", id.get()),
+                        (None, Some(name)) => format!("show material {name}"),
+                        (None, None) => format!("show material {}", selected.get()),
+                    };
+                    (action, assistant_ui::FeedbackKind::Navigate, "ui.materials.material".to_owned())
+                } else {
+                    let tab = match materials_tab {
+                        Some(mcp::MaterialsTab::Textures) => ui::material_window::Tab::Textures,
+                        Some(mcp::MaterialsTab::Procedural) => ui::material_window::Tab::Procedural,
+                        Some(mcp::MaterialsTab::Materials) | None => ui::material_window::Tab::Materials,
+                    };
+                    self.material_window.show_tab(tab);
+                    (
+                        format!("show materials {}", tab.word()),
+                        assistant_ui::FeedbackKind::Tab,
+                        "ui.surface.materials".to_owned(),
+                    )
+                };
+                let sentence = self.announce_ui_action(action, kind, target, None);
+                let state = self.materials_state();
+                mcp::Answer::ok(serde_json::json!({
+                    "action": sentence,
+                    "surface": "materials",
+                    "open": state.open,
+                    "tab": state.tab,
+                    "selected": state.selected,
+                    "visible_rows": state.visible_rows,
+                    "materials": state,
+                    "view_state": true,
+                    "revision_moved": false,
+                    "highlighted": true,
+                }))
+            }
         }
     }
 
@@ -3048,6 +3109,28 @@ impl App {
             selection: document.editor.selected_nodes().iter().map(|id| id.get()).collect(),
             busy: self.gesture_in_flight(),
             status: document.last_error.clone(),
+            materials: self.materials_state(),
+        }
+    }
+
+    /// The Materials window's view state, as `ui_inspect` reports it (U244).
+    fn materials_state(&self) -> mcp::MaterialsState {
+        let library = self.tabs.active().session.materials_shared();
+        let selected = self.material_window.selected_material().map(|id| mcp::SelectedMaterial {
+            id: id.get(),
+            name: library.get(id).map(|record| record.name().to_owned()).unwrap_or_default(),
+        });
+        let visible_rows = self
+            .material_window
+            .visible_rows(library.as_ref(), &self.material_use)
+            .into_iter()
+            .map(|row| mcp::VisibleMaterialRow { id: row.id.get(), name: row.name, folder: row.folder })
+            .collect();
+        mcp::MaterialsState {
+            open: self.material_window.is_open(),
+            tab: self.material_window.tab().word().to_owned(),
+            selected,
+            visible_rows,
         }
     }
 

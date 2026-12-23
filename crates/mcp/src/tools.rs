@@ -618,7 +618,11 @@ pub fn headless_definitions() -> Vec<Tool> {
              clears); `find_in_tree` reveals and selects `node` and optionally filters by `text`; \
              `focus` and `type` act on `field` (`assistant_input` or `tree_filter`) and `type` \
              records the text the person sees filled in; `click` presses a named control \
-             (`assistant_toggle`, `assistant_stop`, `find_in_tree`). Plan mode permits every view \
+             (`assistant_toggle`, `assistant_stop`, `find_in_tree`); `show_material` opens the \
+             Materials window on `materials_tab` (`materials`, `textures` or `procedural`) and, \
+             when `id` or exact `name` is given, unfolds its folder, selects the record and scrolls \
+             its row into view with a visible highlight (a missing material is refused readably; \
+             view state only, no library edit). Plan mode permits every view \
              action: opening, navigating, focusing and reading change no document, while every \
              document-mutating command stays refused by plan mode. Each action names itself in the \
              status line and shows its target on screen for a moment. A process with no window \
@@ -669,8 +673,9 @@ pub fn attached_definitions() -> Vec<Tool> {
         TOOL_INSPECT,
         "Report the window a person is looking at: which scenes are open, which one is in front, its \
          path, whether it holds unsaved changes and its revision, the armed transform gesture, the \
-         selected nodes and the sentence the status bar shows. Call this before dispatching: a \
-         command lands in the active scene, and this says which one that is.",
+         selected nodes, the sentence the status bar shows and the Materials window's state \
+         (`materials`: open, active tab, selected material id/name and visible rows). Call this \
+         before dispatching: a command lands in the active scene, and this says which one that is.",
         object_schema::<InspectRequest>(),
     ));
     tools
@@ -703,6 +708,29 @@ impl Surface {
 
     /// Every surface, in the wire's order.
     pub const ALL: [Self; 4] = [Self::Materials, Self::Render, Self::Settings, Self::Assistant];
+}
+
+/// One tab of the Materials window a `show_material` action may select (U244).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MaterialsTab {
+    /// The material records and their folders.
+    Materials,
+    /// The library's texture assets.
+    Textures,
+    /// The built-in and workspace procedural relief maps.
+    Procedural,
+}
+
+impl MaterialsTab {
+    /// The wire word for the tab.
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Materials => "materials",
+            Self::Textures => "textures",
+            Self::Procedural => "procedural",
+        }
+    }
 }
 
 /// One of the window's two folding side panels (J37).
@@ -854,6 +882,18 @@ pub enum UiRequest {
     Click {
         /// The control to press.
         control: UiControl,
+    },
+    /// Show the Materials window, switch its tab and optionally reveal and select one material.
+    ShowMaterial {
+        /// The material's stable id, when selecting by id.
+        #[serde(default)]
+        id: Option<u32>,
+        /// The material's exact name, when selecting by name.
+        #[serde(default)]
+        name: Option<String>,
+        /// The Materials window tab to show: `materials`, `textures` or `procedural`.
+        #[serde(default)]
+        materials_tab: Option<MaterialsTab>,
     },
 }
 
@@ -1060,6 +1100,23 @@ mod tests {
         assert_eq!(
             parse_action(json!({"action": "click", "control": "find_in_tree"})).expect("click"),
             UiRequest::Click { control: UiControl::FindInTree }
+        );
+        assert_eq!(
+            parse_action(json!({"action": "show_material", "id": 17})).expect("show by id"),
+            UiRequest::ShowMaterial { id: Some(17), name: None, materials_tab: None }
+        );
+        assert_eq!(
+            parse_action(json!({"action": "show_material", "name": "Oak", "materials_tab": "textures"}))
+                .expect("show by name and tab"),
+            UiRequest::ShowMaterial {
+                id: None,
+                name: Some("Oak".to_owned()),
+                materials_tab: Some(MaterialsTab::Textures),
+            }
+        );
+        assert_eq!(
+            parse_action(json!({"action": "show_material"})).expect("show a tab"),
+            UiRequest::ShowMaterial { id: None, name: None, materials_tab: None }
         );
         let refused = parse_action(json!({"action": "open", "surface": "materials", "extra": 1}))
             .expect_err("an unknown key is refused");

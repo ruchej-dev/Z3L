@@ -4990,6 +4990,72 @@ fn the_material_window_is_painted_offscreen() {
     println!("the light textures tab is in {}", path.display());
 }
 
+/// Draws the Materials window with a revealed workspace record selected and highlighted in both
+/// themes (U244): the tree row scrolled into view, the record card on the right of it and the
+/// AssistantUi highlight ring over the selected row.
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/material-show-*.png"]
+fn the_material_window_show_material_selection_is_painted_in_both_themes() {
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    let workspace = testkit::scratch_dir("ui-shots/material-show").join("workspace.json");
+    let store = materials::Store::at(workspace.parent().expect("a folder").to_path_buf());
+    let oak = materials::Material::of_base(
+        material(17),
+        "Procedural Oak Demo",
+        materials::Base::matte([0.62, 0.42, 0.22]).expect("a board"),
+    )
+    .expect("a record")
+    .with_group("Wood/Veneer")
+    .expect("a folder");
+    store.write(&materials::Library::new([oak]).expect("one record")).expect("the workspace library writes");
+    let catalog = materials::Catalog::open(Some(&store)).expect("the catalog reads the workspace");
+    let project = testkit::sample_project();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+    for (variant, name) in [(ThemeChoice::Dark, "dark"), (ThemeChoice::Light, "light")] {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        ctx.all_styles_mut(|style| {
+            style.animation_time = 0.0;
+            style.scroll_animation = egui::style::ScrollAnimation::none();
+        });
+        let shot = Shot {
+            preset: ThemePreset::GraphiteCopper,
+            variant,
+            opacity: DEFAULT_PANEL_OPACITY,
+            folded: false,
+            scale: 100,
+        };
+        let session = engine::Session::new(project.clone()).with_materials(catalog.clone());
+        let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace.clone(), shot.settings(), session)
+            .expect("the shell builds");
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+        let answer =
+            app.apply_ui_action(mcp::UiRequest::ShowMaterial { id: Some(17), name: None, materials_tab: None });
+        assert!(!answer.failed(), "show_material reveals the record: {:?}", answer.body());
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+        let jobs = settle(&mut app, &ctx, &render_state, screen);
+        let pixels_per_point = ctx.pixels_per_point();
+        let size = [
+            (WINDOW.x * pixels_per_point).round().max(1.0) as u32,
+            (WINDOW.y * pixels_per_point).round().max(1.0) as u32,
+        ];
+        let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the frame paints");
+        let path = directory.join(format!("material-show-{name}.png"));
+        testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+        let picture = Picture { width: size[0], height: size[1], rgba };
+        assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+        println!("the selected material window is in {}", path.display());
+        app.tabs.active_mut().release_target();
+    }
+}
+
 /// Draws the corner parameter card over the scene, in both themes.
 ///
 /// U146: the inspector's corner row is one button, and the treatment list and its numbers live in a

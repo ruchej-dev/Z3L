@@ -2300,6 +2300,22 @@ messages! {
         "Make a record under that number",
         "Создать запись с этим номером"
     ],
+    MaterialShowNoSelector = [
+        "Name a material by id or exact name.",
+        "Укажите материал по номеру или точному имени."
+    ],
+    MaterialShowMissingId = [
+        "No material with id {} is in the library.",
+        "В библиотеке нет материала с номером {}."
+    ],
+    MaterialShowMissingName = [
+        "No material is named \"{}\" in the library.",
+        "В библиотеке нет материала с именем «{}»."
+    ],
+    MaterialShowAmbiguousName = [
+        "More than one material is named \"{}\" (ids {}); name the material by id.",
+        "Несколько материалов называются «{}» (номера {}); укажите материал по номеру."
+    ],
     ChoosePictureTitle = ["Choose a decor picture", "Выбрать картинку декора"],
 
     // ── Home ────────────────────────────────────────────────────────────────

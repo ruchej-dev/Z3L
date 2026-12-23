@@ -659,7 +659,10 @@ fn tools() -> Value {
                                 inspector, select nodes, find a node in the tree (and narrow it by \
                                 search text), focus or fill the assistant input or tree filter, \
                                 and press a named control (`assistant_toggle`, `assistant_stop`, \
-                                `find_in_tree`). Every action is allowed in plan mode because it \
+                                `find_in_tree`), or `show_material` to open the Materials window \
+                                on `materials_tab` (`materials`/`textures`/`procedural`) and \
+                                reveal/select a record by optional `id` or exact `name` with a \
+                                visible highlight. Every action is allowed in plan mode because it \
                                 changes only what the window shows; it is named in the status line \
                                 and its target is highlighted on screen for a moment. If the \
                                 answer says no window is attached, tell the person the interface \
