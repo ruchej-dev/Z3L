@@ -47,25 +47,6 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[ ]` **U240** Viewport depth-of-field/focus preview for the camera view (spec-first, ADR and frame-cost measurements before code)
-  Why: Owner proposal (P2): preview depth of field / focus in the viewport so aperture, sensor
-   height, focus distance and focal length show their effect live through a CoC/depth blur.
-   This is a new camera-view display mode affecting frame cost and the renderer path; it must
-   not touch the final render and needs an owner-approved UI specification, ADR and frame-cost
-   measurements before code.
-  Shape: FIRST present a UI specification and ADR proposal to the owner and WAIT for approval:
-   a viewport-only optional depth-of-field/focus preview (CoC blur from depth, controlled by
-   aperture/sensor/focus/focal) available only in the authored camera view, with an explicit
-   toggle/mode, clear cost/quality limits and no degradation of the final render; measure
-   per-frame cost and interaction FPS, define disabled/unsupported states and interaction with
-   U235/U237/U238/U239 camera handles, and keep U213 full-viewport dashed render frame intact.
-   After approval implement with tests and both-theme screenshots.
-  Done: The owner-approved UI specification and ADR are recorded before code; the optional
-   camera-view DoF/focus preview blurs by depth from aperture/sensor/focus/focal, is off
-   outside the camera view, never alters the final render, has acceptable measured frame cost,
-   tests and both-theme screenshots, preserves camera handles and the U213 frame, and cargo
-   xtask ci is green.
-  `files: crates/ui/src/camera_card.rs,app/src/focus_gizmo.rs,app/src/document.rs,app/src/scene_gizmo.rs,app/src/render_place.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,crates/text/src/messages.rs`
 - `[ ]` **U241** Optional physical body/lens look profiles for camera presets and render: colour matrix, tone curve, vignetting, T-stop/transmission, noise (spec/decision first)
   Why: Owner observation (P3): model::CameraPreset currently stores only
    sensor/focal/fstop/focus/frame size, so nominally identical full-frame 50 mm f/1.8 presets
@@ -507,6 +488,26 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
 
 ## Done
+
+- `[x]` **U240** Viewport depth-of-field/focus preview for the camera view (spec-first, ADR and frame-cost measurements before code)
+  Why: Owner proposal (P2): preview depth of field / focus in the viewport so aperture, sensor
+   height, focus distance and focal length show their effect live through a CoC/depth blur.
+   This is a new camera-view display mode affecting frame cost and the renderer path; it must
+   not touch the final render and needs an owner-approved UI specification, ADR and frame-cost
+   measurements before code.
+  Shape: FIRST present a UI specification and ADR proposal to the owner and WAIT for approval:
+   a viewport-only optional depth-of-field/focus preview (CoC blur from depth, controlled by
+   aperture/sensor/focus/focal) available only in the authored camera view, with an explicit
+   toggle/mode, clear cost/quality limits and no degradation of the final render; measure
+   per-frame cost and interaction FPS, define disabled/unsupported states and interaction with
+   U235/U237/U238/U239 camera handles, and keep U213 full-viewport dashed render frame intact.
+   After approval implement with tests and both-theme screenshots.
+  Done: The owner-approved UI specification and ADR are recorded before code; the optional
+   camera-view DoF/focus preview blurs by depth from aperture/sensor/focus/focal, is off
+   outside the camera view, never alters the final render, has acceptable measured frame cost,
+   tests and both-theme screenshots, preserves camera handles and the U213 frame, and cargo
+   xtask ci is green.
+  `files: crates/ui/src/camera_card.rs,app/src/focus_gizmo.rs,app/src/document.rs,app/src/scene_gizmo.rs,app/src/render_place.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,crates/text/src/messages.rs` — `103fd23`
 
 - `[x]` **Y60** Rework the Render window and live pane per render-screen.md: Setup and Adjust tabs, one preset system, approved UI specification first
   Why: Owner decision after the render-window audit: rework the Render window and live render
