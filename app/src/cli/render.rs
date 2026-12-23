@@ -3028,6 +3028,7 @@ mod tests {
         );
     }
 
+    #[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
     #[test]
     fn the_learned_denoiser_beats_the_wavelet_filter_on_the_kitchen_photo_scene() {
         // Y20's second fixture: the owner's kitchen-photo scene rendered through the scene's own camera

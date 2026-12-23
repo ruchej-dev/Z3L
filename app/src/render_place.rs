@@ -2676,6 +2676,7 @@ mod tests {
         assert!(!place.has_pending_re_render());
     }
 
+    #[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
     #[test]
     fn a_warm_tracer_is_stored_and_used_by_the_first_draft() {
         // Y43: the first render starts with the tracer compiled on the background warm thread; the
@@ -2888,6 +2889,7 @@ mod tests {
         });
     }
 
+    #[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
     #[test]
     fn a_render_draws_its_image_and_the_place_saves_it_when_asked() {
         // The whole path through the shell's half: a run on its own thread over the frame the
@@ -2984,6 +2986,7 @@ mod tests {
         place.release(&state);
     }
 
+    #[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
     #[test]
     fn a_cancelled_run_keeps_the_picture_it_had_and_leaves_nothing_to_save() {
         // Cancelling is a thing a person does after looking at the picture: the place keeps the last
@@ -3145,6 +3148,7 @@ mod tests {
         assert_eq!(place.settings.exposure, 2.0, "and the look");
     }
 
+    #[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
     #[test]
     fn the_denoise_tick_and_strength_reblend_the_kept_picture_without_another_run() {
         // Y23: one run keeps both linear pictures; after it finishes the tick and the strength
@@ -3312,6 +3316,7 @@ mod tests {
         assert_eq!(draft.time_budget(), 0.0);
     }
 
+    #[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
     #[test]
     fn a_finished_draft_hands_its_tracer_back_for_the_next_camera_move() {
         // U167: a camera move must not rebuild the shader and the frame's BVH on every draft. The
@@ -3343,6 +3348,7 @@ mod tests {
         place.release(&state);
     }
 
+    #[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
     #[test]
     fn a_look_change_retones_the_kept_picture_without_another_run() {
         // Y22: the kept linear snapshot is re-toned by the grade on the next poll; no sample is
@@ -3733,6 +3739,7 @@ mod tests {
         assert!(!place.has_pending_draft(), "with no queued second job");
     }
 
+    #[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
     #[test]
     fn a_camera_orbit_keeps_a_picture_through_every_draft_and_the_settled_full_run() {
         // Y54: while the hand orbits, the previous good preview stays on screen through cancelled
@@ -3815,6 +3822,7 @@ mod tests {
         place.release(&state);
     }
 
+    #[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
     #[test]
     fn a_continuous_orbit_and_wheel_burst_publishes_drafts_during_motion() {
         // Y57: issue a continuous stream of orbit and wheel moves without waiting for any draft to
@@ -4131,6 +4139,7 @@ mod tests {
         if power <= 0.0 { f64::INFINITY } else { (squared / power).sqrt() }
     }
 
+    #[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
     #[test]
     fn the_light_mix_recombines_a_switched_light_without_a_new_run_and_keeps_the_scene_alone() {
         // Y27: the Shell keeps the per-light channels of one mixed run; a Scene lights row then
@@ -4331,6 +4340,7 @@ mod tests {
         assert_eq!(place.region_frame(camera, Some(&project)), None, "and no frame is drawn for it");
     }
 
+    #[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
     #[test]
     fn a_crop_render_outputs_the_rectangle_and_matches_the_full_render_pixels() {
         // Y28: the Render place renders the same request the CLI builds for a crop; the output is
@@ -4513,6 +4523,7 @@ mod tests {
         assert_eq!(place.preview_mode(), PreviewMode::Progressive);
     }
 
+    #[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
     #[test]
     fn the_persistent_worker_outlives_draft_progressive_and_final_without_a_restart_storm() {
         // Y66: one persistent worker thread serves Interactive, Progressive and Final requests in

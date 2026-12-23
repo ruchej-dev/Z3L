@@ -1,14 +1,14 @@
 # Session
 
 ```text
-task: I11
-goal: Interactive app/product CLI must not block on the test GPU lock; restrict process lock to tests/headless test runs and keep ci lock (P0)
+task: I12
+goal: GPU tests out of ordinary test runs: run them only when render/graphics code changed (task-scoped changed gate + rare full ci)
 
 steps:
   [ ] starting the task
 
-now: I11 code and docs patched; verifying
+now: starting the task
 blocked: nothing
-run: cargo xtask task I11
-resume: run checks and tests
+run: cargo xtask task I12
+resume: read the first `files:` path and its callers
 ```

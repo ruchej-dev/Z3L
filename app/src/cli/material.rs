@@ -293,6 +293,7 @@ mod tests {
         assert_ne!(std::fs::read(store.library_path()).expect("the workshop file reads"), before);
     }
 
+    #[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
     #[test]
     fn preview_traces_the_record_to_a_png() {
         let store = workspace("cli-materials-preview");
@@ -476,6 +477,7 @@ mod tests {
         assert!(matches!(op, super::super::Command::MaterialOp(materials::MaterialRequest::LibraryConnect { .. })));
     }
 
+    #[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
     #[test]
     fn the_generate_command_and_mcp_answer_the_same_report_and_preview_the_attached_decor() {
         let store = workspace("cli-materials-generate");
