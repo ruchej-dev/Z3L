@@ -49,10 +49,10 @@ use tokio::time::timeout;
 use crate::ServeError;
 use crate::server::{result, tool_error};
 use crate::tools::{
-    Answer, BatchRequest, CalculateRequest, CommandListRequest, FindingsRequest, OpenRequest, PreviewRequest,
-    RunRequest, SessionsRequest, TOOL_ACTION, TOOL_BATCH, TOOL_CALCULATE, TOOL_FINDINGS, TOOL_INSPECT, TOOL_LIST,
-    TOOL_MATERIALS, TOOL_OPEN, TOOL_PREVIEW, TOOL_QUERY, TOOL_RUN, TOOL_SESSIONS, TOOL_UNDO, UiRequest, UndoRequest,
-    attached_definitions, parse,
+    Answer, BatchRequest, CalculateRequest, CommandListRequest, FindingsRequest, InspectRequest, OpenRequest,
+    PreviewRequest, RunRequest, SessionsRequest, TOOL_ACTION, TOOL_BATCH, TOOL_CALCULATE, TOOL_FINDINGS, TOOL_INSPECT,
+    TOOL_LIST, TOOL_MATERIALS, TOOL_OPEN, TOOL_PREVIEW, TOOL_QUERY, TOOL_RUN, TOOL_SESSIONS, TOOL_UNDO, UiRequest,
+    UndoRequest, attached_definitions, parse,
 };
 
 /// The file the channel publishes its port and token in, inside the settings folder.
@@ -116,8 +116,8 @@ pub enum Call {
     Findings,
     /// `render_preview`: the scene as one picture, drawn by the host that owns the device.
     Preview(PreviewRequest),
-    /// `ui_inspect`: the window's own state.
-    Inspect,
+    /// `ui_inspect`: the window's own state and a bounded target snapshot.
+    Inspect(InspectRequest),
     /// `materials`: one shared material-library operation or a material preview (J34).
     Materials(Box<MaterialRequest>),
     /// `ui_open`: open or focus one UI surface of the window as view state (J36).
@@ -141,7 +141,7 @@ impl Call {
             Self::Undo => "undo",
             Self::Findings => "inspection",
             Self::Preview(_) => "preview",
-            Self::Inspect => "window report",
+            Self::Inspect(_) => "window report",
             Self::Materials(_) => "material",
             Self::Open(_) => "open surface",
             Self::Ui(_) => "ui action",
@@ -767,7 +767,8 @@ impl AttachedServer {
 /// The tool list of the attached channel: the headless tools and the window's own report.
 const INSTRUCTIONS: &str = "\
 These tools drive a running Z3L window: the document a person is looking at, not a file. Call \
-`ui_inspect` first to learn which scenes are open, which one is in front and what is selected; \
+`ui_inspect` first to learn which scenes are open, which one is in front, what is selected and \
+which UI targets are visible; \
 `calculate` evaluates arithmetic, percentages, functions and unit conversions with the same \
 bounded evaluator numeric fields use; \
 `command_list` names every command this build dispatches and answers the JSON Schema of the one \
@@ -775,8 +776,10 @@ whose id you name; \
 `query` reads the scene and never writes; `render_preview` answers the picture the window draws; \
 `ui_open` opens the Materials window, the Render place, Settings or the assistant panel as view \
 state with no revision and no undo entry; `ui_action` switches tabs, shows or hides panels, \
-selects and reveals nodes, focuses or fills fields and presses named controls, all view state \
-allowed in plan mode and shown on screen with a brief highlight. A change lands at the next frame \
+selects and reveals nodes, focuses or fills fields, presses named controls and acts on any \
+stable target id from `ui_inspect` (`open_target`, `press`, `focus_target`, `type_target`, \
+`select_target`, `reveal`, `highlight`), all view state allowed in plan mode and shown on \
+screen with a brief highlight. A change lands at the next frame \
 of the window, so it is one undo entry the person can take back.";
 
 impl ServerHandler for AttachedServer {
@@ -839,7 +842,7 @@ fn intent(name: &str, arguments: Option<Map<String, Value>>) -> Result<Call, Err
             Call::Findings
         }
         TOOL_PREVIEW => Call::Preview(parse::<PreviewRequest>(TOOL_PREVIEW, arguments).map_err(tool_error)?),
-        TOOL_INSPECT => Call::Inspect,
+        TOOL_INSPECT => Call::Inspect(parse::<InspectRequest>(TOOL_INSPECT, arguments).map_err(tool_error)?),
         TOOL_MATERIALS => {
             Call::Materials(Box::new(parse::<MaterialRequest>(TOOL_MATERIALS, arguments).map_err(tool_error)?))
         }
@@ -976,7 +979,7 @@ mod tests {
         mailbox.watch(counting(&rung));
         assert_eq!(rung.load(Ordering::SeqCst), 1, "the host is woken for the call it slept through");
 
-        let _answered = mailbox.post(Call::Inspect).expect("a second call queues");
+        let _answered = mailbox.post(Call::Inspect(InspectRequest::default())).expect("a second call queues");
         assert_eq!(rung.load(Ordering::SeqCst), 2, "and every call after that rings at once");
         channel.shutdown();
     }

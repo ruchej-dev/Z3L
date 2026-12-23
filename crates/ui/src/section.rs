@@ -19,11 +19,32 @@ pub(crate) fn section<R>(
     default_open: bool,
     body: impl FnOnce(&mut Ui) -> R,
 ) -> Option<R> {
-    CollapsingHeader::new(title.into().strong())
-        .id_salt(key)
-        .default_open(default_open)
-        .show_unindented(ui, body)
-        .body_returned
+    let title = title.into();
+    let label = title.text().to_owned();
+    let id = section_target_id(&format!("{key:?}"));
+    let shown =
+        CollapsingHeader::new(title.strong()).id_salt(&key).default_open(default_open).show_unindented(ui, body);
+    crate::targets::register(
+        ui.ctx(),
+        crate::targets::Target::new(id, label, crate::targets::TargetKind::Section)
+            .value(if shown.fully_closed() { "closed" } else { "open" })
+            .rect(shown.header_response.rect.is_positive().then_some(shown.header_response.rect)),
+    );
+    shown.body_returned
+}
+
+/// Turns a section's debug key into a stable target id fragment.
+fn section_target_id(key: &str) -> String {
+    let trimmed = key.trim_matches('"');
+    let mut out = String::from("ui.section.");
+    for ch in trimmed.chars() {
+        if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-') {
+            out.push(ch);
+        } else {
+            out.push('.');
+        }
+    }
+    out
 }
 
 /// Test support: a section starts folded (U143), so a test that reads a body presses its disclosure

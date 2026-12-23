@@ -1477,6 +1477,23 @@ impl SettingsSection {
             Self::About => Message::SectionAbout,
         }
     }
+
+    /// The stable wire word of the section (U245).
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Appearance => "appearance",
+            Self::Viewport => "viewport",
+            Self::Scene => "scene",
+            Self::Shortcuts => "shortcuts",
+            Self::Assistant => "assistant",
+            Self::About => "about",
+        }
+    }
+
+    /// Reads a section from its stable wire word.
+    pub fn parse(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|section| section.id() == id)
+    }
 }
 
 /// What the settings window reports back to the shell.
@@ -1556,7 +1573,16 @@ pub fn show(
         ui.horizontal(|ui| {
             ui.heading(crate::text(ui.ctx(), Message::SettingsTitle));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if icon_action(ui, crate::icons::actions::CONFIRM, Message::Done, lang) {
+                let done = icon_action(ui, crate::icons::actions::CONFIRM, Message::Done, lang);
+                crate::targets::register_control(
+                    ui.ctx(),
+                    "ui.settings.done",
+                    Message::Done.text(lang),
+                    true,
+                    None,
+                    &done,
+                );
+                if done.clicked() {
                     outcome.close = true;
                 }
             });
@@ -1570,7 +1596,18 @@ pub fn show(
                     ui.set_width(SETTINGS_NAV_WIDTH);
                     ui.set_height(body_height);
                     for entry in SettingsSection::ALL {
-                        ui.selectable_value(section, entry, entry.label().text(lang));
+                        let selected = *section == entry;
+                        let response = ui.selectable_value(section, entry, entry.label().text(lang));
+                        crate::targets::register(
+                            ui.ctx(),
+                            crate::targets::Target::new(
+                                format!("ui.settings.section.{}", entry.id()),
+                                entry.label().text(lang),
+                                crate::targets::TargetKind::Tab,
+                            )
+                            .value(if selected { "active" } else { "inactive" })
+                            .rect(response.rect.is_positive().then_some(response.rect)),
+                        );
                     }
                 },
             );
@@ -1625,6 +1662,16 @@ pub fn show(
         });
     });
     outcome.rect = Some(response.response.rect);
+    crate::targets::register(
+        ctx,
+        crate::targets::Target::new(
+            crate::targets::ids::SURFACE_SETTINGS,
+            crate::text(ctx, Message::SettingsTitle),
+            crate::targets::TargetKind::Surface,
+        )
+        .value(format!("section={}", section.id()))
+        .rect(response.response.rect.is_positive().then_some(response.response.rect)),
+    );
     if response.should_close() {
         outcome.close = true;
     }
@@ -1635,9 +1682,9 @@ pub fn show(
 }
 
 /// One icon-only action with its accessible label and hover tooltip.
-fn icon_action(ui: &mut Ui, icon: crate::icons::Icon, label: Message, lang: Lang) -> bool {
+fn icon_action(ui: &mut Ui, icon: crate::icons::Icon, label: Message, lang: Lang) -> egui::Response {
     let text = label.text(lang);
-    crate::icons::icon_button_sized(ui, icon, 24.0, 14.0, text, true, false).clicked()
+    crate::icons::icon_button_sized(ui, icon, 24.0, 14.0, text, true, false)
 }
 
 /// The *About* page: the running build's version, commit and scene file format (U234).
@@ -1691,7 +1738,7 @@ fn appearance_ui(ui: &mut Ui, settings: &mut Settings, lang: Lang) -> bool {
             .response
             .on_hover_text(Message::AccentHint.text(lang));
             ui.add_space(theme::STEP);
-            if icon_action(ui, crate::icons::view::RESTORE, Message::ResetAppearance, lang) {
+            if icon_action(ui, crate::icons::view::RESTORE, Message::ResetAppearance, lang).clicked() {
                 settings.appearance = Appearance {
                     language: settings.appearance.language,
                     ui_scale: settings.appearance.ui_scale,
@@ -1924,10 +1971,10 @@ fn assistant_ui(
             for endpoint in &settings.assistant.consent {
                 ui.horizontal(|ui| {
                     ui.label(endpoint.as_str());
-                    if icon_action(ui, crate::icons::view::RESTORE, Message::AssistantConsentUse, lang) {
+                    if icon_action(ui, crate::icons::view::RESTORE, Message::AssistantConsentUse, lang).clicked() {
                         again = Some(endpoint.clone());
                     }
-                    if icon_action(ui, crate::icons::actions::REMOVE, Message::AssistantConsentForget, lang) {
+                    if icon_action(ui, crate::icons::actions::REMOVE, Message::AssistantConsentForget, lang).clicked() {
                         forget = Some(endpoint.clone());
                     }
                 });
@@ -2243,7 +2290,7 @@ fn panels_ui(ui: &mut Ui, settings: &mut Settings, lang: Lang) -> bool {
     ui.add_space(theme::STEP);
     ui.label(egui::RichText::new(Message::PanelsHint.text(lang)).small().color(theme::text_dim(ui)));
     ui.add_space(theme::STEP * 2.0);
-    if icon_action(ui, crate::icons::view::RESTORE, Message::ResetPanels, lang) {
+    if icon_action(ui, crate::icons::view::RESTORE, Message::ResetPanels, lang).clicked() {
         settings.panels = PanelsSettings::default();
         changed = true;
     }
@@ -2376,7 +2423,7 @@ fn scene_ui(ui: &mut Ui, settings: &mut Settings, scene: &mut SceneMaterialDefau
                 },
             );
             ui.add_space(theme::STEP);
-            if icon_action(ui, crate::icons::view::RESTORE, Message::ResetSceneDefaults, lang) {
+            if icon_action(ui, crate::icons::view::RESTORE, Message::ResetSceneDefaults, lang).clicked() {
                 *scene.panel = model::PanelMaterialDefaults::default();
                 changed = true;
             }
@@ -2402,7 +2449,7 @@ fn files_ui(ui: &mut Ui, settings: &mut Settings, lang: Lang) -> bool {
     });
     ui.label(egui::RichText::new(Message::FilesHint.text(lang)).small().color(theme::text_dim(ui)));
     ui.add_space(theme::STEP * 2.0);
-    if icon_action(ui, crate::icons::view::RESTORE, Message::ResetFiles, lang) {
+    if icon_action(ui, crate::icons::view::RESTORE, Message::ResetFiles, lang).clicked() {
         settings.files = FilesSettings::default();
         changed = true;
     }
@@ -2647,7 +2694,7 @@ fn viewport_ui(ui: &mut Ui, settings: &mut Settings, lang: Lang) -> bool {
                 )
                 .on_hover_text(Message::CameraSizeHint.text(lang))
                 .changed();
-            if icon_action(ui, crate::icons::view::RESTORE, Message::ResetDisplay, lang) {
+            if icon_action(ui, crate::icons::view::RESTORE, Message::ResetDisplay, lang).clicked() {
                 settings.viewport.grid_strength = DEFAULT_GRID_STRENGTH;
                 settings.viewport.edge_strength = DEFAULT_EDGE_STRENGTH;
                 settings.viewport.shadow_strength = DEFAULT_SHADOW_STRENGTH;
@@ -2693,7 +2740,7 @@ fn viewport_ui(ui: &mut Ui, settings: &mut Settings, lang: Lang) -> bool {
             })
             .response
             .on_hover_text(Message::SelectionColorHint.text(lang));
-            if icon_action(ui, crate::icons::view::RESTORE, Message::ResetSelection, lang) {
+            if icon_action(ui, crate::icons::view::RESTORE, Message::ResetSelection, lang).clicked() {
                 settings.selection = SelectionSettings::default();
                 changed = true;
             }

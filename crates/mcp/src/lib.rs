@@ -66,7 +66,9 @@ pub use chat::{
     BATCH_TOOL, BackendError, CHECKLIST_TOOL, ChatBackend, Conversation, Cost, Line, Reply, Scripted, Speaker,
     ToolCall, Tools, Turn, Usage,
 };
-pub use inspect::{MaterialsState, SelectedMaterial, Tab, VisibleMaterialRow, Window};
+pub use inspect::{
+    MaterialsState, SelectedMaterial, Tab, TargetRect, UiTarget, VisibleMaterialRow, Window, select_targets,
+};
 pub use openai::{
     DEFAULT_IDLE_TIMEOUT, Endpoint, GO_SESSION_HEADER, KEY_ENV, KEY_FILE, ModelInfo, OpenAi, go_gateway, key, models,
 };
@@ -86,11 +88,11 @@ pub use sessions::{
 };
 pub use skills::{SKILLS, Skill, system_section as skills_section};
 pub use tools::{
-    Answer, BatchRequest, CalculateRequest, CommandListRequest, FindingsRequest, InspectRequest, MaterialsTab,
-    NO_WINDOW_ACTION, NO_WINDOW_OPEN, OpenRequest, PreviewRequest, RunRequest, SessionsRequest, StepRequest, Surface,
-    TOOL_ACTION, TOOL_BATCH, TOOL_CALCULATE, TOOL_FINDINGS, TOOL_INSPECT, TOOL_LIST, TOOL_MATERIALS, TOOL_OPEN,
-    TOOL_PREVIEW, TOOL_QUERY, TOOL_RUN, TOOL_SESSIONS, TOOL_UNDO, UiControl, UiField, UiPanel, UiPanelState, UiRequest,
-    UndoRequest,
+    Answer, BatchRequest, CalculateRequest, CommandListRequest, FindingsRequest, InspectRequest, MAX_FILTER_CHARS,
+    MAX_INSPECT_LIMIT, MaterialsTab, NO_WINDOW_ACTION, NO_WINDOW_OPEN, OpenRequest, PreviewRequest, RunRequest,
+    SessionsRequest, StepRequest, Surface, TOOL_ACTION, TOOL_BATCH, TOOL_CALCULATE, TOOL_FINDINGS, TOOL_INSPECT,
+    TOOL_LIST, TOOL_MATERIALS, TOOL_OPEN, TOOL_PREVIEW, TOOL_QUERY, TOOL_RUN, TOOL_SESSIONS, TOOL_UNDO, UiControl,
+    UiField, UiPanel, UiPanelState, UiRequest, UndoRequest,
 };
 
 /// Where a served session writes the document a batch changed.

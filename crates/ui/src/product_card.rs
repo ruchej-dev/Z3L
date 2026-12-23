@@ -446,6 +446,16 @@ impl ProductCard {
                     });
             });
         self.rect = Some(drawn.response.rect);
+        let rect = drawn.response.rect;
+        crate::targets::register(
+            ctx,
+            crate::targets::Target::new(
+                crate::targets::ids::PRODUCT_CARD,
+                Message::ProductCardTitle.text(lang),
+                crate::targets::TargetKind::Surface,
+            )
+            .rect(rect.is_positive().then_some(rect)),
+        );
         if chosen.is_some() || !self.open {
             self.open = false;
             self.rect = None;

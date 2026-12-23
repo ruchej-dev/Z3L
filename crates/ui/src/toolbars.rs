@@ -636,6 +636,16 @@ fn tab_row(ui: &mut Ui, state: &mut Toolbars, lang: Lang) {
             }
             let selected = tab.id == active.id && open;
             let response = tab_button(ui, tab, selected, height, lang);
+            crate::targets::register(
+                ui.ctx(),
+                crate::targets::Target::new(
+                    format!("ui.ribbon.tab.{}", tab.id),
+                    tab.label.text(lang),
+                    crate::targets::TargetKind::Tab,
+                )
+                .value(if selected { "active" } else { "inactive" })
+                .rect(response.rect.is_positive().then_some(response.rect)),
+            );
             // A double-click also reports a click in the same frame, so it is tested first: the two
             // gestures would otherwise cancel each other out and the body would never close.
             if response.double_clicked() {
@@ -818,6 +828,19 @@ fn show_tool(
         };
         let ready = ready(kind, tool, state, context, lang);
         let response = icons::ribbon_cell(ui, RIBBON_CELL_WIDTH, icon, &ready.hint, ready.enabled, ready.armed);
+        crate::targets::register(
+            ui.ctx(),
+            crate::targets::Target::new(
+                format!("ui.ribbon.tool.{}", tool.id),
+                ready.hint.clone(),
+                crate::targets::TargetKind::Control,
+            )
+            .enabled(ready.enabled)
+            .value(if ready.armed { "armed" } else { "idle" })
+            .tooltip(ready.hint.clone())
+            .command(tool.id)
+            .rect(response.rect.is_positive().then_some(response.rect)),
+        );
         if response.clicked()
             && let Some(action) = ready.action
         {
@@ -834,6 +857,29 @@ fn show_tool(
     let caret_hint = Message::ToolMethods.text(lang);
     let cell =
         icons::ribbon_split_cell(ui, RIBBON_CELL_WIDTH, face.icon, &face.hint, caret_hint, face.enabled, face.armed);
+    crate::targets::register(
+        ui.ctx(),
+        crate::targets::Target::new(
+            format!("ui.ribbon.tool.{}", tool.id),
+            face.hint.clone(),
+            crate::targets::TargetKind::Control,
+        )
+        .enabled(face.enabled)
+        .value(if face.armed { "armed" } else { "idle" })
+        .tooltip(face.hint.clone())
+        .command(tool.id)
+        .rect(cell.main.rect.is_positive().then_some(cell.main.rect)),
+    );
+    crate::targets::register(
+        ui.ctx(),
+        crate::targets::Target::new(
+            format!("ui.ribbon.tool.{}.methods", tool.id),
+            caret_hint,
+            crate::targets::TargetKind::Control,
+        )
+        .enabled(face.enabled)
+        .rect(cell.caret.rect.is_positive().then_some(cell.caret.rect)),
+    );
     if face.enabled && cell.main.clicked() {
         if let Some(action) = face.action {
             actions.push(action);

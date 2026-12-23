@@ -5075,6 +5075,58 @@ fn the_material_window_show_material_selection_is_painted_in_both_themes() {
     }
 }
 
+/// Draws the transient assistant highlight on a registered UI target in both themes (U245): the
+/// accent ring and click marker wrap the header's assistant toggle, the same marker every
+/// generalized `ui_action` target action paints.
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/ui-target-highlight-{dark,light}.png"]
+fn the_ui_target_highlight_is_painted_in_both_themes() {
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    for (variant, name) in [(ThemeChoice::Dark, "dark"), (ThemeChoice::Light, "light")] {
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style| {
+            style.animation_time = 0.0;
+            style.scroll_animation = egui::style::ScrollAnimation::none();
+        });
+        let shot = Shot {
+            preset: ThemePreset::GraphiteCopper,
+            variant,
+            opacity: DEFAULT_PANEL_OPACITY,
+            folded: false,
+            scale: 100,
+        };
+        let workspace = testkit::scratch_dir("ui-shots").join(format!("ui-target-workspace-{name}.json"));
+        let session = crate::scene_build::demo_session().expect("the sample scene");
+        let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, shot.settings(), session)
+            .expect("the shell builds");
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+        let answer = app.apply_ui_action(mcp::UiRequest::Highlight { id: "ui.header.assistant".to_owned() });
+        assert!(!answer.failed(), "the registered header control can be highlighted: {:?}", answer.body());
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+        let jobs = settle(&mut app, &ctx, &render_state, screen);
+        let pixels_per_point = ctx.pixels_per_point();
+        let size = [
+            (WINDOW.x * pixels_per_point).round().max(1.0) as u32,
+            (WINDOW.y * pixels_per_point).round().max(1.0) as u32,
+        ];
+        let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the frame paints");
+        let path = directory.join(format!("ui-target-highlight-{name}.png"));
+        testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+        let picture = Picture { width: size[0], height: size[1], rgba };
+        assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+        println!("the UI target highlight is in {}", path.display());
+        app.tabs.active_mut().release_target();
+    }
+}
+
 /// Draws the corner parameter card over the scene, in both themes.
 ///
 /// U146: the inspector's corner row is one button, and the treatment list and its numbers live in a

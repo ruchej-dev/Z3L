@@ -154,7 +154,16 @@ pub fn show(ctx: &Context, recent: &[PathBuf]) -> Option<HomeAction> {
         ui.horizontal(|ui| {
             ui.heading(theme::PRODUCT_NAME);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button(Message::HomeClose.text(crate::language(ctx))).clicked() {
+                let close = ui.button(Message::HomeClose.text(crate::language(ctx)));
+                crate::targets::register_control(
+                    ctx,
+                    "ui.home.close",
+                    Message::HomeClose.text(crate::language(ctx)),
+                    true,
+                    None,
+                    &close,
+                );
+                if close.clicked() {
                     action = Some(HomeAction::Close);
                 }
             });
@@ -162,22 +171,34 @@ pub fn show(ctx: &Context, recent: &[PathBuf]) -> Option<HomeAction> {
         ui.label(RichText::new(Message::HomeStartScene.text(crate::language(ui.ctx()))).color(theme::text_dim(ui)));
         ui.add_space(theme::STEP * 2.0);
         ui.horizontal(|ui| {
-            if ui
-                .add(
-                    egui::Button::new(RichText::new(Message::HomeNewScene.text(crate::language(ui.ctx()))).size(14.0))
-                        .min_size(egui::vec2(150.0, 32.0)),
-                )
-                .clicked()
-            {
+            let new = ui.add(
+                egui::Button::new(RichText::new(Message::HomeNewScene.text(crate::language(ui.ctx()))).size(14.0))
+                    .min_size(egui::vec2(150.0, 32.0)),
+            );
+            crate::targets::register_control(
+                ui.ctx(),
+                "ui.home.new",
+                Message::HomeNewScene.text(crate::language(ui.ctx())),
+                true,
+                None,
+                &new,
+            );
+            if new.clicked() {
                 action = Some(HomeAction::New);
             }
-            if ui
-                .add(
-                    egui::Button::new(RichText::new(Message::HomeOpenScene.text(crate::language(ui.ctx()))).size(14.0))
-                        .min_size(egui::vec2(150.0, 32.0)),
-                )
-                .clicked()
-            {
+            let open = ui.add(
+                egui::Button::new(RichText::new(Message::HomeOpenScene.text(crate::language(ui.ctx()))).size(14.0))
+                    .min_size(egui::vec2(150.0, 32.0)),
+            );
+            crate::targets::register_control(
+                ui.ctx(),
+                "ui.home.open",
+                Message::HomeOpenScene.text(crate::language(ui.ctx())),
+                true,
+                None,
+                &open,
+            );
+            if open.clicked() {
                 action = Some(HomeAction::Open);
             }
         });
@@ -195,6 +216,16 @@ pub fn show(ctx: &Context, recent: &[PathBuf]) -> Option<HomeAction> {
             });
         }
     });
+    let rect = response.response.rect;
+    crate::targets::register(
+        ctx,
+        crate::targets::Target::new(
+            crate::targets::ids::HOME,
+            Message::HomeStartScene.text(crate::language(ctx)),
+            crate::targets::TargetKind::Surface,
+        )
+        .rect(rect.is_positive().then_some(rect)),
+    );
     if response.should_close() {
         action = Some(HomeAction::Close);
     }

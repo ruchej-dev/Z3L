@@ -166,7 +166,16 @@ pub fn show(ui: &mut Ui, state: &HeaderState, menus: impl FnOnce(&mut Ui)) -> Op
                     ui.add_space(8.0);
                     theme::divider_of_height(ui, theme::HEADER_CONTROL_HEIGHT);
 
-                    if icon_button(ui, icons::view::HOME, Message::HeaderHome.text(lang), true, false).clicked() {
+                    let home = icon_button(ui, icons::view::HOME, Message::HeaderHome.text(lang), true, false);
+                    record_control(
+                        ui,
+                        ui::targets::ids::CONTROL_HOME,
+                        Message::HeaderHome.text(lang),
+                        true,
+                        None,
+                        &home,
+                    );
+                    if home.clicked() {
                         action = Some(HeaderAction::Home);
                     }
                     theme::divider_of_height(ui, theme::HEADER_CONTROL_HEIGHT);
@@ -175,7 +184,16 @@ pub fn show(ui: &mut Ui, state: &HeaderState, menus: impl FnOnce(&mut Ui)) -> Op
                     theme::divider_of_height(ui, theme::HEADER_CONTROL_HEIGHT);
 
                     let hint = keyed_hint(Message::HeaderSave, ui::inventory::FILE_SAVE, lang);
-                    if icon_button(ui, icons::actions::FILE_SAVE, &hint, true, false).clicked() {
+                    let save = icon_button(ui, icons::actions::FILE_SAVE, &hint, true, false);
+                    record_control(
+                        ui,
+                        ui::targets::ids::CONTROL_SAVE,
+                        Message::HeaderSave.text(lang),
+                        true,
+                        Some(hint.clone()),
+                        &save,
+                    );
+                    if save.clicked() {
                         action = Some(HeaderAction::Save);
                     }
                     theme::divider_of_height(ui, theme::HEADER_CONTROL_HEIGHT);
@@ -185,7 +203,16 @@ pub fn show(ui: &mut Ui, state: &HeaderState, menus: impl FnOnce(&mut Ui)) -> Op
                     } else {
                         Message::HeaderNothingToUndo.text(lang).to_owned()
                     };
-                    if icon_button(ui, icons::actions::UNDO, &hint, state.can_undo, false).clicked() && state.can_undo {
+                    let undo = icon_button(ui, icons::actions::UNDO, &hint, state.can_undo, false);
+                    record_control(
+                        ui,
+                        ui::targets::ids::CONTROL_UNDO,
+                        Message::HeaderUndo.text(lang),
+                        state.can_undo,
+                        Some(hint.clone()),
+                        &undo,
+                    );
+                    if undo.clicked() && state.can_undo {
                         action = Some(HeaderAction::Undo);
                     }
                     let hint = if state.can_redo {
@@ -193,7 +220,16 @@ pub fn show(ui: &mut Ui, state: &HeaderState, menus: impl FnOnce(&mut Ui)) -> Op
                     } else {
                         Message::HeaderNothingToRedo.text(lang).to_owned()
                     };
-                    if icon_button(ui, icons::actions::REDO, &hint, state.can_redo, false).clicked() && state.can_redo {
+                    let redo = icon_button(ui, icons::actions::REDO, &hint, state.can_redo, false);
+                    record_control(
+                        ui,
+                        ui::targets::ids::CONTROL_REDO,
+                        Message::HeaderRedo.text(lang),
+                        state.can_redo,
+                        Some(hint.clone()),
+                        &redo,
+                    );
+                    if redo.clicked() && state.can_redo {
                         action = Some(HeaderAction::Redo);
                     }
                     theme::divider_of_height(ui, theme::HEADER_CONTROL_HEIGHT);
@@ -224,14 +260,29 @@ pub fn show(ui: &mut Ui, state: &HeaderState, menus: impl FnOnce(&mut Ui)) -> Op
 fn cluster(ui: &mut Ui, state: &HeaderState) -> Option<HeaderAction> {
     let lang = ui::language(ui.ctx());
     let mut action = None;
-    if icon_button(ui, icons::actions::SETTINGS, Message::SettingsTitle.text(lang), true, false).clicked() {
+    let settings = icon_button(ui, icons::actions::SETTINGS, Message::SettingsTitle.text(lang), true, false);
+    record_control(ui, ui::targets::ids::CONTROL_SETTINGS, Message::SettingsTitle.text(lang), true, None, &settings);
+    if settings.clicked() {
         action = Some(HeaderAction::Settings);
     }
     // The two surfaces that open over the scene stand together at the row's edge: Settings and the
     // assistant's panel. The key is the inventory's binding, so the hint prints the same spelling the
     // Settings page lists (X106, ADR 0222).
     let assistant_hint = keyed_hint(Message::ShortcutAssistant, ui::inventory::ASSISTANT_OPEN, lang);
-    if icon_button(ui, icons::actions::ASSISTANT, &assistant_hint, true, state.assistant_open).clicked() {
+    let assistant = icon_button(ui, icons::actions::ASSISTANT, &assistant_hint, true, state.assistant_open);
+    {
+        let target = ui::targets::Target::new(
+            ui::targets::ids::CONTROL_ASSISTANT_TOGGLE,
+            Message::SectionAssistant.text(lang),
+            ui::targets::TargetKind::Control,
+        )
+        .enabled(true)
+        .tooltip(assistant_hint.clone())
+        .value(if state.assistant_open { "open" } else { "closed" })
+        .rect(assistant.rect.is_positive().then_some(assistant.rect));
+        ui::targets::register(ui.ctx(), target);
+    }
+    if assistant.clicked() {
         action = Some(HeaderAction::Assistant);
     }
     theme::divider_of_height(ui, theme::HEADER_CONTROL_HEIGHT);
@@ -240,7 +291,16 @@ fn cluster(ui: &mut Ui, state: &HeaderState) -> Option<HeaderAction> {
     } else {
         (icons::actions::EXPAND, Message::UnfoldRibbon)
     };
-    if icon_button(ui, ribbon_icon, ribbon_hint.text(lang), true, !state.ribbon_open).clicked() {
+    let ribbon = icon_button(ui, ribbon_icon, ribbon_hint.text(lang), true, !state.ribbon_open);
+    record_control(
+        ui,
+        ui::targets::ids::CONTROL_RIBBON_FOLD,
+        ribbon_hint.text(lang),
+        true,
+        Some(ribbon_hint.text(lang).to_owned()),
+        &ribbon,
+    );
+    if ribbon.clicked() {
         action = Some(HeaderAction::ToggleRibbon);
     }
     let (hide_icon, hide_hint) = if state.panels_hidden {
@@ -249,13 +309,24 @@ fn cluster(ui: &mut Ui, state: &HeaderState) -> Option<HeaderAction> {
         (icons::actions::HIDDEN, Message::HideAllPanels)
     };
     let hide_hint = keyed_hint(hide_hint, ui::inventory::PANELS_HIDE, lang);
-    if icon_button(ui, hide_icon, &hide_hint, true, state.panels_hidden).clicked() {
+    let hide = icon_button(ui, hide_icon, &hide_hint, true, state.panels_hidden);
+    record_control(ui, ui::targets::ids::CONTROL_HIDE_PANELS, &hide_hint, true, Some(hide_hint.clone()), &hide);
+    if hide.clicked() {
         action = Some(HeaderAction::HidePanels);
     }
     let (collapse_hint, collapse_selected) =
         if state.panels_collapsed { (Message::ExpandAllPanels, true) } else { (Message::CollapseAllPanels, false) };
     let collapse_hint = keyed_hint(collapse_hint, ui::inventory::PANELS_COLLAPSE, lang);
-    if icon_button(ui, icons::actions::PANEL_LEFT, &collapse_hint, true, collapse_selected).clicked() {
+    let collapse = icon_button(ui, icons::actions::PANEL_LEFT, &collapse_hint, true, collapse_selected);
+    record_control(
+        ui,
+        ui::targets::ids::CONTROL_COLLAPSE_PANELS,
+        &collapse_hint,
+        true,
+        Some(collapse_hint.clone()),
+        &collapse,
+    );
+    if collapse.clicked() {
         action = Some(HeaderAction::CollapsePanels);
     }
     action
@@ -302,7 +373,16 @@ fn tab_row(ui: &mut Ui, state: &HeaderState, room: f32) -> Option<HeaderAction> 
                 }
             }
             let hint = keyed_hint(Message::HeaderNewScene, ui::inventory::FILE_NEW, lang);
-            if icon_button(ui, icons::actions::ADD, &hint, true, false).clicked() {
+            let add = icon_button(ui, icons::actions::ADD, &hint, true, false);
+            record_control(
+                ui,
+                ui::targets::ids::CONTROL_NEW_TAB,
+                Message::HeaderNewScene.text(lang),
+                true,
+                Some(hint.clone()),
+                &add,
+            );
+            if add.clicked() {
                 action = Some(HeaderAction::NewTab);
             }
         });
@@ -374,6 +454,36 @@ fn tab_view(ui: &mut Ui, tab: &TabView) -> Option<TabClick> {
     // The padding around the body is part of the tab too: a click on it activates the scene instead
     // of doing nothing, which is what a tab strip is expected to do.
     let hit = ui.interact(rect, ui.scope_id().with(("tab", tab.id)), egui::Sense::click());
+    let mut value = Vec::new();
+    if tab.active {
+        value.push("active");
+    }
+    if tab.dirty {
+        value.push("dirty");
+    }
+    ui::targets::register(
+        ui.ctx(),
+        ui::targets::Target::new(
+            format!("ui.header.tab.{}", tab.id.0),
+            tab.title.clone(),
+            ui::targets::TargetKind::Tab,
+        )
+        .maybe_value((!value.is_empty()).then(|| value.join(",")))
+        .tooltip(tab.title.clone())
+        .rect(rect.is_positive().then_some(rect)),
+    );
+    if let Some(close_rect) = close_rect {
+        ui::targets::register(
+            ui.ctx(),
+            ui::targets::Target::new(
+                format!("ui.header.tab.{}.close", tab.id.0),
+                Message::HeaderCloseTab.text(ui::language(ui.ctx())),
+                ui::targets::TargetKind::Control,
+            )
+            .tooltip(Message::HeaderCloseTab.text(ui::language(ui.ctx())).to_owned())
+            .rect(close_rect.is_positive().then_some(close_rect)),
+        );
+    }
     if !hit.clicked() && !close_clicked {
         return None;
     }
@@ -418,6 +528,11 @@ fn icon_button(ui: &mut Ui, icon: Icon, label: &str, enabled: bool, selected: bo
 /// here without a second edit (U96).
 fn keyed_hint(words: Message, id: &str, lang: text::Lang) -> String {
     icons::tool_hint(words.text(lang), ui::inventory::key_label(id))
+}
+
+/// Records one header control in the UI target registry (U245).
+fn record_control(ui: &Ui, id: &str, label: &str, enabled: bool, tooltip: Option<String>, response: &egui::Response) {
+    ui::targets::register_control(ui.ctx(), id, label, enabled, tooltip, response);
 }
 
 #[cfg(test)]

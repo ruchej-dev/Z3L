@@ -662,7 +662,11 @@ fn tools() -> Value {
                                 `find_in_tree`), or `show_material` to open the Materials window \
                                 on `materials_tab` (`materials`/`textures`/`procedural`) and \
                                 reveal/select a record by optional `id` or exact `name` with a \
-                                visible highlight. Every action is allowed in plan mode because it \
+                                visible highlight. The generalized target actions `open_target`, \
+                                press, `focus_target`, `type_target`, `select_target`, `reveal` \
+                                and `highlight` act on any stable id `ui_inspect` reports; a \
+                                command-backed control is refused and names its command id. Every \
+                                action is allowed in plan mode because it \
                                 changes only what the window shows; it is named in the status line \
                                 and its target is highlighted on screen for a moment. If the \
                                 answer says no window is attached, tell the person the interface \

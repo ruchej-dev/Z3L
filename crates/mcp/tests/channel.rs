@@ -73,7 +73,7 @@ fn answer(session: &mut Session, call: &Call) -> Answer {
         Call::Undo => mcp::undo(session),
         Call::Findings => Answer::ok(mcp::findings(session)),
         Call::Preview(request) => mcp::preview(session, request, None),
-        Call::Inspect => Answer::ok(json!(mcp::Window::default())),
+        Call::Inspect(_) => Answer::ok(json!(mcp::Window::default())),
         Call::Materials(request) => mcp::material_request(request, &materials::Workshop::default(), None),
         Call::Open(request) => Answer::ok(json!({ "surface": request.surface.word(), "open": true })),
         Call::Ui(request) => Answer::ok(json!({ "action": format!("{request:?}"), "view_state": true })),
