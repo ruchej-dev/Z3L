@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- The assistant can now validate a Furniture Blueprint and verify a built scene against it with the read-only `blueprint_check` and `blueprint_verify` tools: typed strict schema/observation validation, dimension chains, class/status rules, blocking questions, and a PASS/FAIL/UNKNOWN comparison against the product envelope, node classes, order-package parts and bounds, with no document or undo change (J53, ADR 0411).
+
 - Manual placements, resizes, creations and insertions now land instead of being refused when solids intersect, and report non-blocking warnings naming the objects and where the overlap is; a scene-wide interference check (header Check scene / Ctrl+Shift+K, status-bar chip and Findings rows) catches panel-panel, hardware-in-panel without matching machining and hardware-hardware overlaps on the existing contact/shape port (U249, ADR 0410).
 
 - The assistant's built-in image-to-furniture skills are upgraded: `image-brief` separates geometry from grid/background, dimension lines and free space into a source-labelled Observation Sheet, and four new embedded skills require a Furniture Blueprint before CAD, component completeness (drawers, mezzanines), pre/post-build validation, staged execution, assumption/loop limits and honest `READY|PARTIAL|BLOCKED` verdicts (J52).

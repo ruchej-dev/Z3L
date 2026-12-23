@@ -48,30 +48,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
-- `[ ]` **J53** Programmatic Furniture Blueprint validation and read-only blueprint_verify against the scene (J51 TZ-3/TZ-4)
-  Why: Owner's external expert analysis: programmatic code must guarantee what can be checked
-   automatically (dimension chains, completeness, coordinates, collisions), not rely on LLM
-   instructions. J51 deliverable defines Furniture Blueprint schema and TZ-3/TZ-4 but no
-   programmatic validator exists yet.
-  Shape: Implement TZ-3 and TZ-4 from docs/research/Z3L_DeepSeek_Flash_Skills_Upgrade_v1.md:
-   add crates/mcp/src/blueprint.rs with typed serde/JsonSchema Observation and Furniture
-   Blueprint models; validate_blueprint checking schema/unknown fields, duplicate ids, statuses
-   CONFIRMED/INFERRED/UNKNOWN/ASSUMED, no silent promotion of INFERRED, width/height/section
-   dimension-chain closure within 0.5 mm, drawer completeness (front + 2 sides + bottom +
-   back), mezzanine own bottom/top, filler only when CONFIRMED/ASKED, no free-space parts;
-   expose read-only blueprint_check on MCP and chat doors; add read-only blueprint_verify
-   comparing Blueprint against actual Session/Project/Query/inspect (envelope, classes/counts,
-   parts, bounds/coordinates, diagnostics, findings) returning PASS/FAIL/UNKNOWN and verdict
-   without writing document/revision/undo; use only existing engine/model APIs and commands, no
-   new CAD commands, no document/schema fields, no new dependencies; ensure both tools are
-   refused for writes and work in Plan/Build read-only.
-  Done: Unit tests on F1-F8 blueprint fixtures validate grid ignored, mismatch chain fails with
-   blocking question/UNKNOWN and no invented filler, drawer/mezzanine completeness enforced,
-   ambiguous values stay UNKNOWN; blueprint_check and blueprint_verify are exposed on both
-   doors, read-only (revision unchanged), report FAIL for missing/extra/wrong-coordinate parts
-   even when inspect is empty; schema deny_unknown_fields and real model/engine API checks
-   pass; cargo xtask ci --changed green; ADR/docs/map updated; committed in stream/agent.
-  `files: crates/mcp/src/lib.rs,crates/mcp/src/tools.rs,crates/mcp/src/reads.rs,crates/mcp/src/server.rs,crates/mcp/src/chat.rs`
 - `[ ]` **J54** Chat render_preview visual verification channel and per-turn loop/batch limits (J51 TZ-5/TZ-6)
   Why: Owner's external expert analysis: visual reverse comparison and loop control must be
    supported by the program, not only prompts; DeepSeek Flash looped calculations and declared
@@ -205,6 +181,31 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
 
 ## Done
+
+- `[x]` **J53** Programmatic Furniture Blueprint validation and read-only blueprint_verify against the scene (J51 TZ-3/TZ-4)
+  Why: Owner's external expert analysis: programmatic code must guarantee what can be checked
+   automatically (dimension chains, completeness, coordinates, collisions), not rely on LLM
+   instructions. J51 deliverable defines Furniture Blueprint schema and TZ-3/TZ-4 but no
+   programmatic validator exists yet.
+  Shape: Implement TZ-3 and TZ-4 from docs/research/Z3L_DeepSeek_Flash_Skills_Upgrade_v1.md:
+   add crates/mcp/src/blueprint.rs with typed serde/JsonSchema Observation and Furniture
+   Blueprint models; validate_blueprint checking schema/unknown fields, duplicate ids, statuses
+   CONFIRMED/INFERRED/UNKNOWN/ASSUMED, no silent promotion of INFERRED, width/height/section
+   dimension-chain closure within 0.5 mm, drawer completeness (front + 2 sides + bottom +
+   back), mezzanine own bottom/top, filler only when CONFIRMED/ASKED, no free-space parts;
+   expose read-only blueprint_check on MCP and chat doors; add read-only blueprint_verify
+   comparing Blueprint against actual Session/Project/Query/inspect (envelope, classes/counts,
+   parts, bounds/coordinates, diagnostics, findings) returning PASS/FAIL/UNKNOWN and verdict
+   without writing document/revision/undo; use only existing engine/model APIs and commands, no
+   new CAD commands, no document/schema fields, no new dependencies; ensure both tools are
+   refused for writes and work in Plan/Build read-only.
+  Done: Unit tests on F1-F8 blueprint fixtures validate grid ignored, mismatch chain fails with
+   blocking question/UNKNOWN and no invented filler, drawer/mezzanine completeness enforced,
+   ambiguous values stay UNKNOWN; blueprint_check and blueprint_verify are exposed on both
+   doors, read-only (revision unchanged), report FAIL for missing/extra/wrong-coordinate parts
+   even when inspect is empty; schema deny_unknown_fields and real model/engine API checks
+   pass; cargo xtask ci --changed green; ADR/docs/map updated; committed in stream/agent.
+  `files: crates/mcp/src/lib.rs,crates/mcp/src/tools.rs,crates/mcp/src/reads.rs,crates/mcp/src/server.rs,crates/mcp/src/chat.rs` — `dc51e7c`
 
 - `[x]` **U249** Furniture interference/buildability checker: reuse the contact/shape port, emit non-blocking warnings and a visible scene check
   Why: Owner (2026-12-22/23): furniture construction needs an interference/buildability checker

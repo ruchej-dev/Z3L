@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=- state=idle base=a814591c31197e62a227824267788971650ce798 updated=2026-12-24
+STATE: milestone=M7 phase=T task=- state=idle base=dc51e7c3bfcf692f61c039fe68aef16c7682316a updated=2026-12-24
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L import=I core=A,B,C,D,E,F,G,H,K,M,N,P,R,S,T,U,V,W,X
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -13,6 +13,7 @@ the node menu's two rows switch the free move and the free turn between the worl
 metal caustics at low samples, off by default (Y26, ADR 0348). J45 bounds phases/idle reads, logs failures, Stop aborts; O50 humanizes registries; Y67 caches GPU scene revisions; O51 edits quotes/stock; U247 pins the chat input field; I11 frees product startup from the test GPU lock; I12 adds the task-scoped changed gate and opt-in GPU suites; Y68 adds adaptive previews and performance modes; J46 makes turns unlimited with optional limits and live status; Y60 splits Render into Setup and Adjust; U240 adds a per-view viewport depth-of-field preview; J47 persists assistant chat sessions with retention and export; Y69 adds a fast render overlay in the camera view; Y71 records faster final-render research; J48 shares one expression calculator between fields and the assistant; U241 adds inline camera look profiles; Y73 makes the camera badge a Quick render button and the overlay strip icon-only; U244 exposes the MaterialWindow view-state API and show_material; J43 teaches the agent to reveal a material after create/edit; U245 adds the runtime UI target registry and generalized view actions; Y72 adds global volumetric fog and light shafts to the final render; U248 researches interference/buildability checks on the contact port; J44 gives the in-panel assistant the UI target registry and generalized view actions; J49 embeds the image-brief workflow skill; J50 makes the assistant check chat mode first and
 forbids Plan-mode edit attempts. Typing 0 in a numeric field now sets 0 and clearing the field or clicking its lock glyph releases the fixation (X171, ADR 0409). J51 records the v2 assistant image-to-furniture skills upgrade deliverable. J52 installs and embeds the upgraded furniture skills in the assistant.
 U249 finds solid interference on the contact/shape port and carries non-blocking warnings.
+J53 validates Furniture Blueprints and verifies scenes against them with read-only MCP tools.
 
 ## Next
 
