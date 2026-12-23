@@ -10353,6 +10353,93 @@ fn aim_cube_point(harness: &Harness, camera: Id) -> egui::Pos2 {
 }
 
 #[test]
+fn the_depth_of_field_preview_switch_is_view_state_and_keeps_camera_overlays() {
+    // U240: the viewport camera card's Depth-of-field preview switch turns the leaf's view state on
+    // without a revision or an undo entry; the U213 dashed frame and the U235/U238 focus overlay stay
+    // painted, and a U239 live lens drag still updates the camera mid-gesture in one undo scope.
+    let mut project = testkit::sample_project();
+    let root = project.root().id();
+    let camera = project
+        .add_camera(root, "Camera", model::Placement::IDENTITY, model::CameraProjection::DEFAULT)
+        .expect("a camera");
+    let lens = model::CameraLens::with_sensor_height(
+        testkit::millimetres(45),
+        testkit::millimetres(1_200),
+        testkit::millimetres(24),
+    )
+    .expect("a lens");
+    project.set_camera_lens(camera, lens).expect("the lens");
+    let session = engine::Session::with_directory(project, testkit::sample_catalog());
+    let mut harness = Harness::with_session("frame-camera-dof-preview", session);
+    harness.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 1400.0));
+    {
+        let document = harness.app.tabs.active_mut();
+        let active = document.layout.active();
+        document
+            .layout
+            .leaf_mut(active)
+            .expect("the active leaf exists")
+            .set_camera_mode(crate::view_layout::CameraMode::Authored(camera));
+        document.editor.select_nodes(vec![camera]);
+    }
+    harness.settle();
+    for section in [Message::SectionProjection, Message::SectionLens] {
+        let header = harness.face(section.text(Lang::En)).expect("the camera card draws its section header");
+        harness.click(header, egui::PointerButton::Primary);
+        harness.settle();
+    }
+    let before_revision = harness.revision();
+    let before_undo = harness.app.tabs.active().session.can_undo();
+    let label = Message::DepthOfFieldPreview.text(Lang::En);
+    let at = harness.face(label).expect("the viewport camera card draws the Depth-of-field preview row");
+    harness.click(at, egui::PointerButton::Primary);
+    assert!(harness.app.tabs.active().layout.active_dof_preview(), "the switch turns the leaf's preview on");
+    assert_eq!(harness.revision(), before_revision, "the preview switch writes no document revision");
+    assert_eq!(harness.app.tabs.active().session.can_undo(), before_undo, "and leaves no undo entry");
+
+    // U213 and U235/U238 overlays are painted after the image and stay present with the preview on.
+    let rect = harness.scene();
+    let camera_size = harness.app.tabs.active().session.project().camera(camera).expect("the camera").size();
+    assert!(
+        crate::scene_gizmo::camera_render_frame(rect, camera_size).is_some(),
+        "the U213 dashed camera frame stays in placeholder"
+    );
+    assert_eq!(focus_label_count(&harness), 1, "the U235/U238 focus overlay stays painted");
+    assert_eq!(
+        harness.app.tabs.active().layout.active_camera_mode(),
+        crate::view_layout::CameraMode::Authored(camera),
+        "the authored camera view stays"
+    );
+
+    // U239: a live focus scrub still updates the viewport camera mid-gesture and is one undo entry.
+    let inspector = harness.settle().panels.right.expect("the inspector is up");
+    let before_focus = harness.camera().focus();
+    let before_revision = harness.revision();
+    let focus = harness.field_beside(inspector, Message::LensFocus.text(Lang::En));
+    let nearer = focus + egui::vec2(-20.0, 0.0);
+    harness.press_at(focus, egui::PointerButton::Primary);
+    harness.run(vec![egui::Event::PointerMoved(focus + egui::vec2(-10.0, 0.0))]);
+    harness.run(vec![egui::Event::PointerMoved(nearer)]);
+    assert_ne!(harness.revision(), before_revision, "the live focus drag wrote mid-gesture with preview on");
+    harness.frame();
+    assert_ne!(harness.camera().focus(), before_focus, "the viewport lens focus follows the live drag");
+    harness.release_at(nearer, egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.app.tabs.active().layout.active_dof_preview(), "the preview switch survives the lens edit");
+    assert!(harness.app.tabs.active().session.can_undo(), "the lens drag made one undo entry");
+    harness.app.tabs.active_mut().session.undo().expect("one undo returns the lens drag");
+    assert!(!harness.app.tabs.active().session.can_undo(), "the lens drag was exactly one undo entry");
+    assert!(harness.app.tabs.active().layout.active_dof_preview(), "the preview remains view state after undo");
+
+    // Leaving the authored view makes the preview inactive while the leaf keeps its flag.
+    let before_free = harness.revision();
+    harness.app.tabs.active_mut().apply_view_camera_request(ui::ViewCameraRequest::Free);
+    harness.settle();
+    assert!(harness.app.tabs.active().layout.active_dof_preview(), "the leaf keeps its view-state flag in free view");
+    assert_eq!(harness.revision(), before_free, "leaving the camera view writes nothing");
+}
+
+#[test]
 fn the_free_view_draws_the_aim_marker_only_for_a_selected_camera() {
     // U242: in the ordinary/free view the selected camera shows its aim-target cube, ray and live
     // label; clearing selection, selecting another node or only marking the camera active hides it

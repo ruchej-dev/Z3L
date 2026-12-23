@@ -111,6 +111,11 @@ pub(crate) struct Workspace {
 /// Orbit sensitivity in radians per point dragged.
 const ORBIT_RADIANS_PER_POINT: f64 = 0.008;
 
+/// The viewport depth-of-field preview's maximum blur radius, in logical points (U240): the shell
+/// scales it by the screen's pixels per point and `render::DepthOfField` clamps it to 24 physical
+/// pixels, so a preview never smears a whole viewport at high DPI.
+const DOF_PREVIEW_RADIUS_POINTS: f32 = 12.0;
+
 /// Zoom sensitivity per scroll point, while the view holds the scene at a workable size.
 const ZOOM_PER_SCROLL_POINT: f64 = 0.004;
 
@@ -2584,6 +2589,10 @@ impl Document {
             self.apply_camera_focus_request(request, lang);
             ui.ctx().request_repaint();
         }
+        if let Some(preview) = self.editor.take_dof_preview_request() {
+            self.apply_dof_preview_request(preview);
+            ui.ctx().request_repaint();
+        }
         self.apply_tool_outcome(ui.ctx(), reported);
     }
 
@@ -3158,6 +3167,33 @@ impl Document {
             CameraMode::Pinned(id) => self.editor.set_view_camera(Some(id), true),
         }
         self.editor.set_focus_pick(self.focus_pick);
+        self.editor.set_dof_preview(self.layout.active_dof_preview(), true);
+    }
+
+    /// Applies the viewport camera card's depth-of-field preview switch to the active leaf (U240).
+    ///
+    /// View state only: no revision, no undo entry. A request arriving when the card's camera is
+    /// not the active leaf's perspective look-through camera is ignored, exactly as the row's
+    /// disabled state promises.
+    pub(crate) fn apply_dof_preview_request(&mut self, preview: bool) {
+        let Some(leaf) = self.layout.leaf(self.layout.active()) else {
+            return;
+        };
+        let Some(camera_id) = leaf.camera_mode().camera() else {
+            return;
+        };
+        if !self.editor.selected_nodes().contains(&camera_id) {
+            return;
+        }
+        let perspective = self
+            .session
+            .project()
+            .camera(camera_id)
+            .is_some_and(|camera| matches!(camera.projection(), model::CameraProjection::Perspective { .. }));
+        if !perspective {
+            return;
+        }
+        self.layout.set_active_dof_preview(preview);
     }
 
     /// Applies an auto-focus or pick request from the camera card (U227).
@@ -9263,6 +9299,11 @@ impl Document {
                 // A drag that moves the authored camera this leaf looks through updates the view
                 // live: build the camera from the previewed placement, not the document's (U213).
                 let camera = self.leaf_camera_with_preview(*leaf_id, previewed);
+                let dof = (leaf.dof_preview()
+                    && leaf.camera_mode().camera().is_some()
+                    && matches!(camera.projection(), scene::Projection::Perspective { .. })
+                    && !camera.is_pinhole())
+                .then(|| render::DepthOfField::new(DOF_PREVIEW_RADIUS_POINTS * points_per_pixel));
                 Some(ViewSpec {
                     camera,
                     region: view_region(area, *view_rect, points_per_pixel),
@@ -9274,6 +9315,7 @@ impl Document {
                             ui::display::guide_ink(self.scene.helper),
                         )
                     }),
+                    dof,
                 })
             })
             .collect()
@@ -10751,6 +10793,97 @@ mod tests {
         // No preview: the spec keeps the document's placement.
         let still = document.view_specs(area, &regions, 2.0, 0, &[]);
         assert_eq!(still[0].camera.eye(), DVec3::ZERO, "the rendered view keeps the document's camera");
+    }
+
+    #[test]
+    fn the_depth_of_field_preview_is_per_view_and_never_alters_the_final_render() {
+        // U240: the preview switch is per-leaf view state, asks for a DoF pass only for its own
+        // authored perspective camera with a real lens, keeps the f-stop radius cap per DPI, and
+        // leaves the document, undo, the final render frame and a split neighbour untouched.
+        let settings = Settings::default();
+        let shell = Shell::default();
+        let mut project = sample_project();
+        let root = project.root().id();
+        let camera =
+            project.add_camera(root, "Camera", Placement::IDENTITY, CameraProjection::DEFAULT).expect("camera");
+        let lens = model::CameraLens::with_sensor_height(
+            testkit::millimetres(45),
+            testkit::millimetres(1_200),
+            testkit::millimetres(24),
+        )
+        .expect("a lens");
+        project.set_camera_lens(camera, lens).expect("the lens");
+        let revision = project.revision();
+        let session = engine::Session::new(project);
+        let mut document = Document::new(None, &settings, &shell, session, PreservedSections::new(), None)
+            .expect("a headless document");
+        let active = document.layout.active();
+        document.layout.leaf_mut(active).expect("the active leaf exists").set_camera_mode(CameraMode::Authored(camera));
+        document.editor.select_nodes(vec![camera]);
+        let area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let regions = document.layout.regions(area);
+
+        let before = document.view_specs(area, &regions, 1.0, 0, &[]);
+        assert_eq!(before[0].dof, None, "a fresh view draws the sharp image");
+        assert_eq!(document.session.project().revision(), revision);
+        let final_before = document.render_frame().expect("the final frame");
+
+        document.apply_dof_preview_request(true);
+        assert!(document.layout.active_dof_preview(), "the active leaf keeps the request");
+        assert_eq!(document.session.project().revision(), revision, "the preview toggle writes no revision");
+        assert!(!document.session.can_undo(), "and no undo entry");
+
+        let specs = document.view_specs(area, &regions, 1.0, 0, &[]);
+        assert_eq!(specs[0].dof.expect("the view asks for a DoF pass").max_radius_px(), 12.0);
+        let hidpi = document.view_specs(area, &regions, 4.0, 0, &[]);
+        assert_eq!(
+            hidpi[0].dof.expect("the view asks for a DoF pass").max_radius_px(),
+            24.0,
+            "4x DPI clamps the 12 pt radius to the 24 px ceiling"
+        );
+        let after = document.render_frame().expect("the final frame");
+        assert_eq!(after.camera.aperture(), final_before.camera.aperture(), "the final camera is untouched");
+        assert_eq!(after.camera.focus(), final_before.camera.focus(), "and its focus is untouched");
+        assert_eq!(after.drawables().len(), final_before.drawables().len(), "the final geometry is untouched");
+
+        // The neighbour leaf of a split keeps its own sharp image.
+        document.layout.set_kind(crate::view_layout::LayoutKind::TwoColumns);
+        let split_area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let split_regions = document.layout.regions(split_area);
+        let (first, second) = (split_regions[0].0, split_regions[1].0);
+        document.layout.set_active(first);
+        document.layout.set_active_dof_preview(true);
+        document.layout.leaf_mut(first).expect("first").set_camera_mode(CameraMode::Authored(camera));
+        let _ = second;
+        let split = document.view_specs(split_area, &split_regions, 1.0, 0, &[]);
+        assert_eq!(split.iter().filter(|spec| spec.dof.is_some()).count(), 1, "only the requesting leaf blurs");
+
+        // Free view, orthographic projection and a pinhole lens are inactive even with the flag set.
+        document.layout.set_kind(crate::view_layout::LayoutKind::Single);
+        let single = document.layout.regions(area);
+        document.layout.leaf_mut(document.layout.active()).expect("leaf").set_dof_preview(true);
+        document.layout.leaf_mut(document.layout.active()).expect("leaf").set_camera_mode(CameraMode::Free);
+        assert_eq!(document.view_specs(area, &single, 1.0, 0, &[])[0].dof, None, "free view draws sharp");
+        document.layout.leaf_mut(document.layout.active()).expect("leaf").set_camera_mode(CameraMode::Authored(camera));
+        let ortho = CameraProjection::Orthographic { height: Length::from_millimetres(500).expect("height") };
+        let ortho_params = serde_json::to_value(engine::CameraProjectionSet { camera, projection: ortho })
+            .expect("orthographic params");
+        document
+            .session
+            .dispatch(engine::scene_cmds::CAMERA_PROJECTION_SET_ID, &ortho_params)
+            .expect("orthographic projection");
+        assert_eq!(document.view_specs(area, &single, 1.0, 0, &[])[0].dof, None, "orthographic draws sharp");
+        let persp_params =
+            serde_json::to_value(engine::CameraProjectionSet { camera, projection: CameraProjection::DEFAULT })
+                .expect("perspective params");
+        document
+            .session
+            .dispatch(engine::scene_cmds::CAMERA_PROJECTION_SET_ID, &persp_params)
+            .expect("perspective projection");
+        let pinhole_params = serde_json::to_value(engine::CameraLensSet { camera, lens: model::CameraLens::PINHOLE })
+            .expect("pinhole params");
+        document.session.dispatch(engine::scene_cmds::CAMERA_LENS_SET_ID, &pinhole_params).expect("a pinhole");
+        assert_eq!(document.view_specs(area, &single, 1.0, 0, &[])[0].dof, None, "a pinhole draws sharp");
     }
 
     #[test]

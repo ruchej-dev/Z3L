@@ -333,6 +333,9 @@ impl Editor {
                 if let Some(focus) = request.focus {
                     self.focus_request = Some(focus);
                 }
+                if let Some(preview) = request.dof_preview {
+                    self.dof_preview_request = Some(preview);
+                }
             } else if session.project().light(primary).is_some() {
                 self.light_card.show(ui, session, primary);
             } else if session.project().is_container(primary) && !product_frame {

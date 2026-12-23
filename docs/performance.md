@@ -1112,3 +1112,25 @@ Tests and measurements (dev profile, RTX 5060 Ti, 2026-12-23):
   `test_serial()` mutex so the Y43 timing probe (first 880×600 picture **56.4 ms**, interactive
   draft **28.7 ms**) is not measured against a concurrent CLI render, and the Y61 live-pane shot
   waits for its first one-sample Interactive draft before reading the run.
+
+### 1.18 Viewport depth-of-field preview (U240)
+
+Dev profile, real adapter (RTX 5060 Ti), 2026-12-23, the demonstration scene at 1280×800, probe
+`the_viewport_dof_preview_costs_a_bounded_gather_per_frame` (`app/src/scene_build.rs`, run with
+`cargo test -p app --bin z3l -- --ignored --nocapture`), best of 20 completed frames (`submit` +
+`device.poll(wait_indefinitely)`):
+
+| Viewport frame at 1280×800 | One frame | inFPS |
+|---|---|---|
+| DoF preview off (zero extra passes) | 159 µs | 6 285 |
+| DoF preview on, 16-tap gather at 12 pt radius cap | 295 µs | 3 389 |
+| **Added by the preview pass** | **136 µs** | — |
+
+The probe also asserts the pass count: off frames run no DoF pass after warm-up, and each on frame
+runs exactly one 16-tap gather. The measured cost is well below the 1.5 ms acceptance budget, so
+the half-resolution composite fallback was not taken and the full-resolution preview ships. The
+renderer test `the_depth_of_field_preview_blurs_only_the_view_that_asks_for_it` runs the same
+scene with the pass off, on and off again: off is byte-identical to the sharp baseline, on differs
+by >100 pixels with one pass, and the neighbour/off view adds no pass. `docs/decisions/0403-…md`
+records the decision; the off view's zero extra resources is structural (`ViewSpec::dof == None`
+skips the whole block before the lazy `Dof` pipeline is ever built).

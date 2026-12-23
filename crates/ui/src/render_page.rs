@@ -3322,7 +3322,12 @@ fn camera_section(ui: &mut Ui, rail: &mut Rail<'_>) {
                 ui,
                 settings.session,
                 *id,
-                crate::ViewCameraState { camera: Some(*id), pinned: false, focus_pick: settings.focus_pick },
+                crate::ViewCameraState {
+                    camera: Some(*id),
+                    pinned: false,
+                    focus_pick: settings.focus_pick,
+                    ..crate::ViewCameraState::default()
+                },
             );
             if let Some(focus) = outcome.focus {
                 **action = Some(Action::Focus(focus));
