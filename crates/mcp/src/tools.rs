@@ -62,6 +62,10 @@ pub const NO_WINDOW_OPEN: &str = "this process serves a document without a windo
 pub const NO_WINDOW_ACTION: &str = "this process serves a document without a window: `ui_action` asks the window a person is \
      looking at to change its view state, and there is none here";
 
+/// The sentence `ui_inspect` answers a chat turn with when the door has no window snapshot.
+pub const NO_WINDOW_INSPECT: &str = "this turn has no window attached: `ui_inspect` reports the running window's view state \
+     and UI target registry, and this door has neither; read the scene with `query` instead";
+
 /// The longest `ui_inspect` filter, in characters (U245).
 pub const MAX_FILTER_CHARS: usize = 128;
 /// The default page size of `ui_inspect` (U245).
@@ -654,14 +658,18 @@ pub fn headless_definitions() -> Vec<Tool> {
              `show_material` yourself with that record's id or exact name and the tab; never ask \
              the person to open the window, switch tabs or click the row manually. The generalized \
              target actions `open_target`, `press`, `focus_target`, `type_target`, \
-             `select_target`, `reveal` and `highlight` act on any stable id `ui_inspect` reports; \
-             a command-backed control is refused and names its command id, so document changes \
-             keep going through `command_run`. Existing action shapes are unchanged and every \
-             unknown key is refused. Plan mode permits every view action: opening, navigating, \
-             focusing and reading change no document, while every document-mutating command stays \
-             refused by plan mode. Each action names itself in the status line and shows its \
-             target on screen for a moment. A process with no window attached refuses it and says \
-             so.",
+             `select_target`, `reveal` and `highlight` act on any stable id `ui_inspect` reports \
+             across the editor header/ribbon/tree/inspector, the Materials window, Settings, the \
+             Render place, the camera card, the assistant and dialogs; call `ui_inspect` first \
+             (with `filter`/`kind`/`limit`) to find the control, field, tab, section, row or item \
+             and then act on its id instead of asking the person to click, open or type. A \
+             disabled, hidden or read-only command-backed control is refused with a readable \
+             sentence; a command-backed control names its command id, so document changes keep \
+             going through `command_run`. Existing action shapes are unchanged and every unknown \
+             key is refused. Plan mode permits every view action: opening, navigating, focusing \
+             and reading change no document, while every document-mutating command stays refused \
+             by plan mode. Each action names itself in the status line and shows its target on \
+             screen for a moment. A process with no window attached refuses it and says so.",
             object_schema::<UiRequest>(),
         ),
         Tool::new(
@@ -714,10 +722,16 @@ pub fn attached_definitions() -> Vec<Tool> {
          snapshot of registered UI targets (`targets`: id, label, kind, value, enabled, visible, \
          tooltip, rect and optional command). Filter the snapshot by `filter`, `kind`, \
          `include_hidden`, `cursor` and `limit` (1 to 200, default 100); the answer carries \
-         `target_total`, `target_offset` and `target_truncated`. Call this before dispatching: a \
-         command lands in the active scene, and this says which one that is. Call it after \
-         `ui_action` `show_material` to confirm the window opened, the tab switched, the record is \
-         selected and its row is listed.",
+         `target_total`, `target_offset` and `target_truncated`. Targets cover the editor \
+         (header, ribbon, scene tree, inspector cards), the Materials window (tabs, rows and the \
+         selected material), Settings (sections and controls), the Render place (tabs, sections and \
+         controls), the camera card, the assistant panel/field and confirmation dialogs, with each \
+         target's `enabled`, `visible`, `value` and optional command-bound id so a caller can tell \
+         what may be acted on now. Call this before dispatching: a command lands in the active \
+         scene, and this says which one that is; call it before a generalized `ui_action` to read \
+         the stable ids to open/press/focus/type/select/reveal/highlight instead of asking the \
+         person. Call it after `ui_action` `show_material` to confirm the window opened, the tab \
+         switched, the record is selected and its row is listed.",
         object_schema::<InspectRequest>(),
     ));
     tools
@@ -1417,6 +1431,99 @@ mod tests {
         let tab_schema = serde_json::to_string(&properties["materials_tab"]).expect("the tab schema");
         for word in ["materials", "textures", "procedural"] {
             assert!(tab_schema.contains(word), "the tab enum names {word}: {tab_schema}");
+        }
+    }
+
+    #[test]
+    fn the_generalized_target_actions_round_trip_and_publish_a_flat_schema() {
+        let schema = serde_json::to_value(schemars::schema_for!(UiRequest)).expect("the schema is JSON");
+        let variants = schema.get("oneOf").and_then(Value::as_array).expect("the action variants");
+        let action_words: Vec<&str> = variants
+            .iter()
+            .flat_map(|variant| {
+                let action = &variant["properties"]["action"];
+                if let Some(word) = action.get("const").and_then(Value::as_str) {
+                    vec![word]
+                } else {
+                    action
+                        .get("enum")
+                        .and_then(Value::as_array)
+                        .map(|values| values.iter().filter_map(Value::as_str).collect())
+                        .unwrap_or_default()
+                }
+            })
+            .collect();
+        for word in ["open_target", "press", "focus_target", "type_target", "select_target", "reveal", "highlight"] {
+            assert!(action_words.contains(&word), "the schema publishes {word}: {action_words:?}");
+        }
+        let cases = [
+            json!({"action": "open_target", "id": "ui.surface.settings"}),
+            json!({"action": "press", "id": "ui.settings.done"}),
+            json!({"action": "focus_target", "id": "ui.assistant.field"}),
+            json!({"action": "type_target", "id": "ui.assistant.field", "text": "make a shelf"}),
+            json!({"action": "select_target", "id": "ui.settings.section.scene"}),
+            json!({"action": "reveal", "id": "ui.tree.node.4"}),
+            json!({"action": "highlight", "id": "ui.header"}),
+        ];
+        for case in cases {
+            let request: UiRequest = serde_json::from_value(case.clone()).expect("the action parses");
+            let written = serde_json::to_value(&request).expect("the action serialises");
+            assert_eq!(written, case, "the action round-trips as its flat wire shape");
+        }
+        let inspect = serde_json::to_value(schemars::schema_for!(InspectRequest)).expect("inspect schema");
+        assert_eq!(inspect["additionalProperties"], json!(false), "an unknown inspect key is refused: {inspect}");
+        let properties = inspect["properties"].as_object().expect("inspect properties");
+        let mut keys: Vec<&str> = properties.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            vec!["cursor", "filter", "include_hidden", "kind", "limit"],
+            "inspect publishes its bounded filter fields: {keys:?}"
+        );
+        let required = inspect.get("required").and_then(Value::as_array).map(Vec::len).unwrap_or(0);
+        assert_eq!(required, 0, "every inspect field is optional so `{{}}` keeps working: {inspect}");
+    }
+
+    #[test]
+    fn the_action_and_inspect_descriptions_teach_the_registry_controls_and_limits() {
+        let headless = headless_definitions();
+        let action = headless.iter().find(|tool| tool.name.as_ref() == TOOL_ACTION).expect("ui_action offered");
+        let action = action.description.as_deref().unwrap_or_default();
+        for phrase in [
+            "open_target",
+            "press",
+            "focus_target",
+            "type_target",
+            "select_target",
+            "reveal",
+            "highlight",
+            "ui_inspect",
+            "filter",
+            "kind",
+            "limit",
+            "disabled",
+            "hidden",
+            "read-only",
+            "command-backed",
+            "instead of asking the person",
+        ] {
+            assert!(action.contains(phrase), "ui_action description names {phrase:?}: {action}");
+        }
+        let attached = attached_definitions();
+        let inspect = attached.iter().find(|tool| tool.name.as_ref() == TOOL_INSPECT).expect("ui_inspect offered");
+        let inspect = inspect.description.as_deref().unwrap_or_default();
+        for phrase in [
+            "Materials window",
+            "Settings",
+            "Render place",
+            "camera card",
+            "assistant panel/field",
+            "confirmation dialogs",
+            "enabled",
+            "visible",
+            "open/press/focus/type/select/reveal/highlight",
+        ] {
+            assert!(inspect.contains(phrase), "ui_inspect description names {phrase:?}: {inspect}");
         }
     }
 

@@ -782,8 +782,15 @@ selects and reveals nodes, focuses or fills fields and presses named controls, i
 `materials` creates or edits it without asking the person to click, and acts on any stable \
 target id from `ui_inspect` (`open_target`, `press`, `focus_target`, `type_target`, \
 `select_target`, `reveal`, `highlight`); `ui_inspect` reports the window's `materials` state \
-(`open`, `tab`, `selected`, `visible_rows`) and the filterable target snapshot. All view \
-actions are allowed in plan mode and shown on screen with a brief highlight. A change lands \
+(`open`, `tab`, `selected`, `visible_rows`) and the filterable/pageable target snapshot \
+(`filter`, `kind`, `include_hidden`, `cursor`, `limit` 1..200) with stable ids, labels, kinds, \
+values, `enabled`, `visible`, tooltip, rect and optional command-bound command id across the \
+editor, Materials window, Settings, Render place, camera card, assistant and dialogs. Call \
+`ui_inspect` first and act on those ids with `open_target`, `press`, `focus_target`, \
+`type_target`, `select_target`, `reveal` or `highlight` instead of asking the person to click, \
+open a window, switch tabs or fill a field; disabled, hidden or command-backed targets are \
+refused readably (naming the command id), so document edits stay on `command_run`/`command_batch`. \
+All view actions are allowed in plan mode and shown on screen with a brief highlight. A change lands \
 at the next frame \
 of the window, so it is one undo entry the person can take back.";
 
@@ -949,6 +956,25 @@ mod tests {
             "`ui_inspect`",
             "`open`, `tab`, `selected`, `visible_rows`",
             "without asking the person to click",
+            "`filter`",
+            "`kind`",
+            "`include_hidden`",
+            "`cursor`",
+            "`limit`",
+            "Materials window",
+            "Settings",
+            "Render place",
+            "camera card",
+            "assistant",
+            "dialogs",
+            "`open_target`",
+            "`press`",
+            "`focus_target`",
+            "`type_target`",
+            "`select_target`",
+            "`reveal`",
+            "`highlight`",
+            "command id",
         ] {
             assert!(INSTRUCTIONS.contains(phrase), "the attached instructions name {phrase:?}: {INSTRUCTIONS}");
         }

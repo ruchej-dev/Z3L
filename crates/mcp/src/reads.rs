@@ -20,8 +20,9 @@ use materials::{MaterialRequest, Workshop};
 use crate::chat::{BATCH_TOOL, CHECKLIST_TOOL, ToolCall, Tools};
 use crate::server::{asking, calculate_answer, findings, listing, material_request};
 use crate::tools::{
-    Answer, CalculateRequest, CommandListRequest, FindingsRequest, NO_WINDOW_ACTION, NO_WINDOW_OPEN, OpenRequest,
-    Surface, TOOL_ACTION, TOOL_CALCULATE, TOOL_FINDINGS, TOOL_LIST, TOOL_MATERIALS, TOOL_OPEN, TOOL_QUERY, UiRequest,
+    Answer, CalculateRequest, CommandListRequest, FindingsRequest, InspectRequest, NO_WINDOW_ACTION, NO_WINDOW_INSPECT,
+    NO_WINDOW_OPEN, OpenRequest, Surface, TOOL_ACTION, TOOL_CALCULATE, TOOL_FINDINGS, TOOL_INSPECT, TOOL_LIST,
+    TOOL_MATERIALS, TOOL_OPEN, TOOL_QUERY, UiRequest,
 };
 
 /// The door one chat message is: the session it edits, the scope every batch of it lands in, and
@@ -37,12 +38,16 @@ pub struct MessageDoor<'a> {
     /// Where a view action queues the window operations the host should perform (J37); `None` is
     /// headless.
     actions: Option<&'a mut Vec<UiRequest>>,
+    /// The running window's last reported state and bounded target snapshot, when the host has one
+    /// (J44). A headless door (`z3l assistant` tests, the headless server) has none and refuses
+    /// `ui_inspect` in one sentence instead of guessing a window.
+    window: Option<&'a crate::inspect::Window>,
 }
 
 impl<'a> MessageDoor<'a> {
     /// The door over `session`, whose every batch lands inside `scope`.
     pub const fn new(session: &'a mut Session, scope: EditScope) -> Self {
-        Self { session, scope, workshop: None, surfaces: None, actions: None }
+        Self { session, scope, workshop: None, surfaces: None, actions: None, window: None }
     }
 
     /// The same door over the workshop material library the window and the CLI read (J36).
@@ -61,6 +66,13 @@ impl<'a> MessageDoor<'a> {
     /// perform (J37).
     pub fn with_actions(mut self, actions: &'a mut Vec<UiRequest>) -> Self {
         self.actions = Some(actions);
+        self
+    }
+
+    /// The same door with the window's last reported state and UI target snapshot (J44), so
+    /// `ui_inspect` answers the model from the same bounded snapshot an attached client reads.
+    pub fn with_window(mut self, window: &'a crate::inspect::Window) -> Self {
+        self.window = Some(window);
         self
     }
 }
@@ -85,6 +97,24 @@ impl Tools for MessageDoor<'_> {
                         "this door has no workshop material library: use `z3l materials`, the material window \
                          or the MCP `materials` tool, and read channels with `query` (`render_materials`)",
                     ),
+                }
+            }
+            TOOL_INSPECT => {
+                let request = match serde_json::from_value::<InspectRequest>(call.arguments.clone()) {
+                    Ok(request) => request,
+                    Err(error) => {
+                        return Answer::refused(format!("`{}` cannot read its arguments: {error}", call.name));
+                    }
+                };
+                let Some(window) = self.window else {
+                    return Answer::refused(NO_WINDOW_INSPECT);
+                };
+                match crate::inspect::select_targets(window.clone(), &request) {
+                    Ok(window) => match serde_json::to_value(window) {
+                        Ok(value) => Answer::ok(value),
+                        Err(error) => Answer::refused(format!("the window cannot be reported: {error}")),
+                    },
+                    Err(sentence) => Answer::refused(sentence),
                 }
             }
             TOOL_OPEN => {
@@ -274,6 +304,74 @@ mod tests {
         assert_eq!(accepted.body()["view_state"], true);
         assert_eq!(requested, vec![UiRequest::Focus { field: crate::tools::UiField::AssistantInput }]);
         assert!(mistyped.failed(), "an unknown field is refused, not guessed");
+    }
+
+    #[test]
+    fn a_chat_door_reports_the_window_registry_and_validates_the_inspect_query() {
+        // J44: the in-panel agent reads the same bounded target snapshot an attached client gets,
+        // can filter/page it by kind and text, and gets a readable refusal when a bound is invalid
+        // or no window state is attached; inspection queues no view action.
+        let (project, _) = testkit::sample_product_project();
+        let mut session = Session::with_directory(project, sample_catalog());
+        let scope = session.edit_scope();
+        let target = |id: &str, kind: &str| crate::inspect::UiTarget {
+            id: id.to_owned(),
+            label: "Label".to_owned(),
+            kind: kind.to_owned(),
+            value: Some("value".to_owned()),
+            enabled: true,
+            visible: true,
+            tooltip: None,
+            rect: None,
+            command: None,
+        };
+        let window = crate::inspect::Window {
+            targets: vec![
+                target("ui.header", "surface"),
+                target("ui.header.assistant", "control"),
+                target("ui.tree.node.4", "row"),
+            ],
+            ..Default::default()
+        };
+        let mut requested = Vec::new();
+        let mut door = MessageDoor::new(&mut session, scope).with_window(&window).with_actions(&mut requested);
+        let all = door.read(&ToolCall::new("c1", TOOL_INSPECT, json!({})));
+        assert!(!all.failed(), "the snapshot answers: {:?}", all.body());
+        assert_eq!(all.body()["target_total"], json!(3));
+        assert_eq!(all.body()["targets"].as_array().map(Vec::len), Some(3));
+        let filtered = door.read(&ToolCall::new(
+            "c2",
+            TOOL_INSPECT,
+            json!({"filter": "assistant", "kind": "control", "limit": 1}),
+        ));
+        assert!(!filtered.failed(), "filter and kind narrow the page: {:?}", filtered.body());
+        assert_eq!(filtered.body()["target_total"], json!(1));
+        assert_eq!(filtered.body()["targets"][0]["id"], json!("ui.header.assistant"));
+        let paged = door.read(&ToolCall::new("c3", TOOL_INSPECT, json!({"cursor": 1, "limit": 1})));
+        assert_eq!(paged.body()["target_offset"], json!(1));
+        assert_eq!(paged.body()["target_truncated"], json!(true));
+        for (id, arguments) in [
+            ("c4", json!({"kind": "bogus"})),
+            ("c5", json!({"limit": 0})),
+            ("c6", json!({"limit": 201})),
+            ("c7", json!({"filter": "x".repeat(crate::tools::MAX_FILTER_CHARS + 1)})),
+            ("c8", json!({"cursor": 99})),
+        ] {
+            let refused = door.read(&ToolCall::new(id, TOOL_INSPECT, arguments));
+            assert!(refused.failed(), "{id} is refused with a readable sentence: {:?}", refused.body());
+        }
+        assert!(requested.is_empty(), "inspection queues no view action");
+        let scope = session.edit_scope();
+        let mut headless = MessageDoor::new(&mut session, scope);
+        let refused = headless.read(&ToolCall::new("c9", TOOL_INSPECT, json!({})));
+        assert!(refused.failed(), "a door with no window refuses inspection");
+        assert!(
+            refused.body()["error"]
+                .as_str()
+                .is_some_and(|text| text.contains("without a window") || text.contains("no window attached")),
+            "the refusal says why: {:?}",
+            refused.body()
+        );
     }
 
     #[test]
