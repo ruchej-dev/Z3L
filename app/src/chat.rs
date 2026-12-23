@@ -65,6 +65,46 @@ const FINDINGS_MAX_HEIGHT: f32 = 88.0;
 /// answer, the input and the rest of the conversation out of the window.
 pub(crate) const REASONING_MAX_HEIGHT: f32 = 200.0;
 
+/// The tallest expanded turn-detail panel grows before its own scroll takes over (J46).
+const DETAIL_MAX_HEIGHT: f32 = 140.0;
+
+/// What the panel's own voice last said about the turn, so an idle strip still reads truthfully.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Outcome {
+    /// No turn has run yet.
+    #[default]
+    Ready,
+    /// The last turn finished its answer.
+    Done,
+    /// The person stopped the last turn.
+    Stopped,
+    /// The backend failed the last turn.
+    Error,
+}
+
+/// The live state the compact turn-status strip shows (J46).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TurnState {
+    /// No model is connected.
+    NoModel,
+    /// Idle and ready for a message.
+    Ready,
+    /// The model is streaming reasoning or text.
+    Thinking,
+    /// A request is in flight before any piece arrived.
+    Waiting,
+    /// The turn is dispatching or answering a step.
+    Executing,
+    /// The person stopped the turn.
+    Stopped,
+    /// A backend error ended the turn.
+    Error,
+    /// The backend's idle timeout ended the turn.
+    IdleTimeout,
+    /// The turn paused at its configured reply limit.
+    Limit(u32),
+}
+
 /// Which severity of finding the panel lists.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum SeverityFilter {
@@ -257,6 +297,9 @@ const FOOTER_AUX_MAX_HEIGHT: f32 = 120.0;
 /// The transcript height kept while the footer spends its budget (U247).
 const MIN_TRANSCRIPT_HEIGHT: f32 = 24.0;
 
+/// The height reserved for the always-visible live status strip in the footer budget (J46).
+const STATUS_STRIP_RESERVED_HEIGHT: f32 = 42.0;
+
 /// The field's own id, so the caret the shell asks for on the frame the panel opens lands in the
 /// message and in no other text edit on the screen (X122).
 const FIELD_ID: &str = "assistant_field";
@@ -285,6 +328,8 @@ pub(crate) enum ChatAction {
     Send,
     /// Stop the turn in flight at its next call boundary.
     Stop,
+    /// Resume a turn paused at its configured reply limit (J46).
+    Continue,
     /// Send the waiting message to the endpoint the panel just named.
     AllowEndpoint,
     /// Keep the message: the endpoint was named and the person said not now.
@@ -373,8 +418,22 @@ pub(crate) struct Chat {
     attachments: Vec<mcp::ImageAttachment>,
     /// The last refusal while attaching an image, shown under the chips until the next attach.
     attachment_notice: Option<String>,
-    /// Whether the session-info panel is open under the panel's header (J39).
-    info_open: bool,
+    /// Whether the expanded turn-detail panel above the status strip is open (J46).
+    detail_open: bool,
+    /// Configured reply limit for the next turn, from workspace settings (J46).
+    configured_reply_limit: Option<u32>,
+    /// Configured soft token warning threshold for the next turn (J46).
+    configured_token_warning: Option<u64>,
+    /// Configured soft cost warning threshold for the next turn (J46).
+    configured_cost_warning: Option<f64>,
+    /// The token warning threshold snapshotted by the current turn (J46).
+    active_token_warning: Option<u64>,
+    /// The cost warning threshold snapshotted by the current turn (J46).
+    active_cost_warning: Option<f64>,
+    /// What the last completed or stopped turn ended as (J46).
+    outcome: Outcome,
+    /// The live strip's rectangle last frame, so the bounded detail opens directly above it (J46).
+    last_status_rect: Option<egui::Rect>,
     /// Token usage accumulated over the whole chat session.
     session_usage: mcp::Usage,
     /// Token usage of the last completed turn, when its backend reported any.
@@ -446,7 +505,14 @@ impl Chat {
             activity: None,
             attachments: Vec::new(),
             attachment_notice: None,
-            info_open: false,
+            detail_open: false,
+            configured_reply_limit: None,
+            configured_token_warning: None,
+            configured_cost_warning: None,
+            active_token_warning: None,
+            active_cost_warning: None,
+            outcome: Outcome::Ready,
+            last_status_rect: None,
             session_usage: mcp::Usage::default(),
             last_turn_usage: None,
             turns: 0,
@@ -548,6 +614,13 @@ impl Chat {
     /// wrong instead of the generic "no model" sentence.
     pub(crate) fn apply_problem(&mut self, problem: Option<EndpointProblem>) {
         self.problem = problem;
+    }
+
+    /// Takes the optional limits from Settings -> Assistant; they apply to the next new turn (J46).
+    pub(crate) fn apply_limits(&mut self, assistant: &ui::settings::AssistantSettings) {
+        self.configured_reply_limit = assistant.turn_reply_limit;
+        self.configured_token_warning = assistant.soft_token_limit;
+        self.configured_cost_warning = assistant.soft_cost_limit;
     }
 
     /// Whether the panel is asking an endpoint rather than a process, which the shell asks before it
@@ -667,9 +740,20 @@ impl Chat {
         findings_button_text(&self.findings, lang)
     }
 
-    /// Whether a turn is running: the field says so and Send gives way to Stop.
+    /// Whether a turn is actually running; a turn paused at its limit is not busy until Continue.
     pub(crate) fn is_busy(&self) -> bool {
-        self.turn.is_some()
+        self.turn.as_ref().is_some_and(|turn| !turn.is_paused_at_limit())
+    }
+
+    /// Whether a turn is paused at its configured reply limit and offers Continue (J46).
+    pub(crate) fn is_paused_at_limit(&self) -> bool {
+        self.turn.as_ref().is_some_and(|turn| turn.is_paused_at_limit())
+    }
+
+    /// Whether a turn is paused; a test reads this after a limited turn stops.
+    #[cfg(test)]
+    pub(crate) fn turn_calls(&self) -> u32 {
+        self.turn.as_ref().map_or(self.last_turn_calls, Turn::calls)
     }
 
     /// Asks for the caret in the field the next time the panel draws.
@@ -719,9 +803,11 @@ impl Chat {
     /// conversation, brief, checklist, input, attachments, consent card, usage and session id are
     /// reset, and a shell-owned backend is rebuilt so the next message starts a fresh session.
     pub(crate) fn clear_session(&mut self) -> bool {
-        if self.turn.is_some() {
+        if self.is_busy() {
             return false;
         }
+        self.turn = None;
+        self.scope = None;
         self.conversation.clear();
         self.input.clear();
         self.input_height = INPUT_DEFAULT_HEIGHT;
@@ -746,6 +832,10 @@ impl Chat {
         self.line_times.clear();
         self.last_prompt = None;
         self.findings_view = FindingsView::default();
+        self.detail_open = false;
+        self.active_token_warning = None;
+        self.active_cost_warning = None;
+        self.outcome = Outcome::Ready;
         self.session = new_session_id();
         if let Some(endpoint) = self.model.clone() {
             self.backend = Some(Box::new(
@@ -761,8 +851,8 @@ impl Chat {
 
     /// The token usage accumulated over this session (J39).
     #[cfg(test)]
-    pub(crate) const fn session_usage(&self) -> mcp::Usage {
-        self.session_usage
+    pub(crate) fn session_usage(&self) -> mcp::Usage {
+        self.session_usage.clone()
     }
 
     /// How many turns this session has completed.
@@ -777,7 +867,7 @@ impl Chat {
         &self.session
     }
 
-    /// The lines the session-info panel draws, in the interface's language (J39).
+    /// The lines the expanded turn-detail panel draws, in the interface's language (J39, J46).
     pub(crate) fn info_lines(&self, lang: Lang) -> Vec<String> {
         let mut lines = Vec::new();
         if let Some(program) = &self.agent {
@@ -795,6 +885,15 @@ impl Chat {
         } else {
             lines.push(Message::AssistantInfoNone.text(lang).to_owned());
         }
+        if self.backend.is_none() {
+            if self.blocked {
+                lines.push(Message::AssistantNoChannel.text(lang).to_owned());
+            } else if let Some(problem) = self.problem {
+                lines.push(Message::AssistantProblemFix.with(lang, [problem.sentence(lang)]));
+            } else {
+                lines.push(Message::AssistantNotConfigured.text(lang).to_owned());
+            }
+        }
         let elapsed = self.last_elapsed.map_or_else(|| "—".to_owned(), |elapsed| elapsed.as_secs().to_string());
         lines.push(Message::AssistantInfoCounts.with(
             lang,
@@ -805,19 +904,191 @@ impl Chat {
                 elapsed,
             ],
         ));
-        if self.session_usage.is_empty() {
+        let turn_usage = self.turn.as_ref().map(Turn::usage).or_else(|| self.last_turn_usage.clone());
+        if let Some(usage) = &turn_usage {
+            lines.push(Message::AssistantDetailsTurnUsage.with(lang, usage_numbers(usage)));
+        }
+        let session = self.session_usage_total();
+        if session.is_empty() {
             lines.push(Message::AssistantInfoNoUsage.text(lang).to_owned());
         } else {
-            lines.push(Message::AssistantInfoUsage.with(lang, usage_numbers(self.session_usage)));
+            lines.push(Message::AssistantDetailsSessionUsage.with(lang, usage_numbers(&session)));
         }
-        if let Some(last) = self.last_turn_usage {
-            lines.push(Message::AssistantInfoLastUsage.with(lang, usage_numbers(last)));
+        let turn_cost = turn_usage.as_ref().and_then(|usage| usage.cost.as_ref()).filter(|cost| cost.is_valid());
+        let session_cost = session.cost.as_ref().filter(|cost| cost.is_valid());
+        if let Some(cost) = turn_cost {
+            lines.push(Message::AssistantDetailsTurnCost.with(lang, [format_cost(cost)]));
+        }
+        if let Some(cost) = session_cost {
+            lines.push(Message::AssistantDetailsSessionCost.with(lang, [format_cost(cost)]));
+        }
+        if turn_cost.is_none() && session_cost.is_none() {
+            lines.push(Message::AssistantDetailsCostNone.text(lang).to_owned());
+        }
+        let step = self.step.as_deref().or_else(|| self.turn.as_ref().and_then(Turn::current));
+        if let Some(step) = step {
+            lines.push(Message::AssistantWorkingStep.with(lang, [step.to_owned()]));
+        }
+        if !self.checklist.is_empty() {
+            lines.push(Message::AssistantChecklist.text(lang).to_owned());
+            for item in &self.checklist {
+                lines.push(format!("· {item}"));
+            }
         }
         if !self.conversation.lines().iter().any(|line| line.speaker == Speaker::Reasoning) {
             lines.push(Message::AssistantReasoningNone.text(lang).to_owned());
         }
         lines.push(Message::AssistantInfoSession.with(lang, [self.session.clone()]));
         lines
+    }
+
+    /// The session tokens shown in the strip: completed turns plus the turn currently in flight.
+    fn session_usage_total(&self) -> mcp::Usage {
+        let mut total = self.session_usage.clone();
+        if let Some(turn) = &self.turn {
+            total.accumulate(turn.usage());
+        }
+        total
+    }
+
+    /// The configured reply limit of the paused turn, when it is waiting for Continue.
+    fn paused_limit(&self) -> Option<u32> {
+        self.turn.as_ref().filter(|turn| turn.is_paused_at_limit()).and_then(|turn| turn.limit())
+    }
+
+    /// The live state the compact status strip displays (J46).
+    fn turn_state(&self) -> TurnState {
+        if self.backend.is_none() {
+            return TurnState::NoModel;
+        }
+        if let Some(turn) = &self.turn {
+            if turn.is_paused_at_limit() {
+                return TurnState::Limit(turn.limit().unwrap_or(0));
+            }
+            if turn.is_stopped() {
+                return TurnState::Stopped;
+            }
+            if turn.is_thinking() {
+                return TurnState::Thinking;
+            }
+            if turn.is_asking() {
+                return TurnState::Waiting;
+            }
+            if turn.calls() == 0 {
+                return TurnState::Waiting;
+            }
+            return TurnState::Executing;
+        }
+        match self.outcome {
+            Outcome::Stopped => TurnState::Stopped,
+            Outcome::Error => {
+                let idle = self
+                    .conversation
+                    .lines()
+                    .iter()
+                    .rev()
+                    .find(|line| line.speaker == Speaker::Error)
+                    .is_some_and(|line| line.text.contains("idle timeout"));
+                if idle { TurnState::IdleTimeout } else { TurnState::Error }
+            }
+            Outcome::Ready | Outcome::Done => TurnState::Ready,
+        }
+    }
+
+    /// A soft threshold warning for the current turn, when reported usage/cost reached it (J46).
+    fn threshold_warning(&self, lang: Lang) -> Option<String> {
+        let turn = self.turn.as_ref()?;
+        let usage = turn.usage();
+        if let Some(limit) = self.active_token_warning
+            && usage.total().is_some_and(|tokens| tokens >= limit)
+        {
+            return Some(
+                Message::AssistantStatusWarning
+                    .with(lang, [Message::AssistantMetricTokens.text(lang).to_owned(), limit.to_string()]),
+            );
+        }
+        if let Some(limit) = self.active_cost_warning
+            && let Some(cost) = usage.cost.as_ref().filter(|cost| cost.is_valid())
+            && cost.amount >= limit
+        {
+            return Some(
+                Message::AssistantStatusWarning
+                    .with(lang, [Message::AssistantMetricCost.text(lang).to_owned(), format!("{limit:.2}")]),
+            );
+        }
+        None
+    }
+
+    /// The compact one-line summary of the turn status strip (J46).
+    fn status_summary(&self, state: TurnState, lang: Lang) -> String {
+        let word = match state {
+            TurnState::NoModel => Message::AssistantInfoNone.text(lang).to_owned(),
+            TurnState::Ready => Message::AssistantStatusReady.text(lang).to_owned(),
+            TurnState::Thinking => Message::AssistantStatusThinking.text(lang).to_owned(),
+            TurnState::Waiting => Message::AssistantStatusWaiting.text(lang).to_owned(),
+            TurnState::Executing => {
+                let step = self
+                    .step
+                    .clone()
+                    .or_else(|| self.turn.as_ref().and_then(|turn| turn.current().map(str::to_owned)))
+                    .unwrap_or_else(|| "…".to_owned());
+                Message::AssistantStatusExecuting.with(lang, [step])
+            }
+            TurnState::Stopped => Message::AssistantStatusStopped.text(lang).to_owned(),
+            TurnState::Error => Message::AssistantStatusError.text(lang).to_owned(),
+            TurnState::IdleTimeout => Message::AssistantStatusIdleTimeout.text(lang).to_owned(),
+            TurnState::Limit(limit) => Message::AssistantStatusLimit.with(lang, [limit.to_string()]),
+        };
+        let mut parts = vec![word];
+        if let Some(seconds) = self
+            .started
+            .filter(|_| self.turn.is_some())
+            .map(|started| started.elapsed().as_secs())
+            .or_else(|| self.last_elapsed.map(|elapsed| elapsed.as_secs()))
+        {
+            parts.push(format!("{seconds} s"));
+        }
+        let replies = self.turn.as_ref().map(Turn::calls).unwrap_or(self.last_turn_calls);
+        if replies > 0 || matches!(state, TurnState::Thinking | TurnState::Waiting | TurnState::Executing) {
+            parts.push(Message::AssistantStatusReplies.with(lang, [replies.to_string()]));
+        }
+        let turn_usage = self.turn.as_ref().map(Turn::usage).or_else(|| self.last_turn_usage.clone());
+        let session = self.session_usage_total();
+        let has_tokens = turn_usage.as_ref().is_some_and(|usage| {
+            usage.prompt_tokens.is_some()
+                || usage.completion_tokens.is_some()
+                || usage.total_tokens.is_some()
+                || usage.cached_tokens.is_some()
+        }) || session.prompt_tokens.is_some()
+            || session.completion_tokens.is_some()
+            || session.total_tokens.is_some()
+            || session.cached_tokens.is_some();
+        if has_tokens {
+            let turn_total =
+                turn_usage.as_ref().and_then(mcp::Usage::total).map_or_else(|| "—".to_owned(), |n| n.to_string());
+            let session_total = session.total().map_or_else(|| "—".to_owned(), |n| n.to_string());
+            parts.push(Message::AssistantStatusTokens.with(lang, [turn_total, session_total]));
+        }
+        let cost = turn_usage
+            .as_ref()
+            .and_then(|usage| usage.cost.as_ref())
+            .or(session.cost.as_ref())
+            .filter(|cost| cost.is_valid());
+        if let Some(cost) = cost {
+            parts.push(Message::AssistantStatusCost.with(lang, [format_cost(cost)]));
+        }
+        parts.join(" · ")
+    }
+
+    /// The state word's ink in the strip, never colour alone because the word is always drawn.
+    fn status_ink(ui: &Ui, state: TurnState) -> egui::Color32 {
+        match state {
+            TurnState::NoModel | TurnState::Stopped => theme::warn(ui),
+            TurnState::Error | TurnState::IdleTimeout => theme::danger(ui),
+            TurnState::Limit(_) => theme::warn(ui),
+            TurnState::Thinking | TurnState::Waiting | TurnState::Executing => theme::accent(ui),
+            TurnState::Ready => theme::text_dim(ui),
+        }
     }
 
     /// Names the assistant's last UI action in the panel while its highlight is live (J37).
@@ -874,8 +1145,26 @@ impl Chat {
     /// field and no answer, and one turn at a time keeps the conversation and the history readable.
     pub(crate) fn begin(&mut self, session: &mut Session, text: String, lang: Lang) {
         let text = text.trim().to_owned();
-        if (text.is_empty() && self.attachments.is_empty()) || self.turn.is_some() {
+        if (text.is_empty() && self.attachments.is_empty()) || self.is_busy() {
             return;
+        }
+        // A paused limit turn is finalized by the next message: its edits stay in history, its
+        // scope closes, and the new message starts its own scope (J46, ADR 0187).
+        if let Some(turn) = self.turn.take() {
+            let usage = turn.usage();
+            if !usage.is_empty() {
+                self.session_usage.accumulate(usage.clone());
+                self.last_turn_usage = Some(usage);
+            }
+            self.turns = self.turns.saturating_add(1);
+            self.last_turn_calls = turn.calls();
+            if let Some(started) = self.started {
+                self.last_elapsed = Some(started.elapsed());
+            }
+            session.end_edit();
+            self.scope = None;
+            self.started = None;
+            self.outcome = Outcome::Done;
         }
         let images = std::mem::take(&mut self.attachments);
         self.attachment_notice = None;
@@ -901,13 +1190,19 @@ impl Chat {
         self.scope = Some(session.edit_scope());
         self.checklist.clear();
         self.step = None;
+        self.active_token_warning = self.configured_token_warning;
+        self.active_cost_warning = self.configured_cost_warning;
+        self.outcome = Outcome::Ready;
         self.started = Some(std::time::Instant::now());
-        self.turn = Some(Turn::new());
+        self.turn = Some(Turn::new().with_limit(self.configured_reply_limit));
     }
 
     /// The person's stop: it lands at the turn's next call boundary, never inside a batch, and the
     /// backend's request in flight is aborted at once instead of waiting for the next frame (J45).
     pub(crate) fn stop(&mut self) {
+        if !self.is_busy() {
+            return;
+        }
         if let Some(turn) = self.turn.as_mut() {
             turn.stop();
         }
@@ -916,12 +1211,27 @@ impl Chat {
         }
     }
 
+    /// Resumes a turn paused at its configured reply limit, keeping its history and edit scope (J46).
+    pub(crate) fn continue_turn(&mut self) -> bool {
+        if self.backend.is_none() {
+            return false;
+        }
+        let Some(turn) = self.turn.as_mut() else {
+            return false;
+        };
+        if !turn.resume_at_limit() {
+            return false;
+        }
+        self.outcome = Outcome::Ready;
+        true
+    }
+
     /// Sends the last person message again as a new turn (J42).
     ///
     /// Refused while a turn is in flight or when no message was sent yet; the backend choice and
     /// settings stay untouched, and the retried message is a new undo entry like any other turn.
     pub(crate) fn retry(&mut self, session: &mut Session, lang: Lang) -> bool {
-        if self.turn.is_some() || self.backend.is_none() {
+        if self.is_busy() || self.backend.is_none() {
             return false;
         }
         let Some((text, images)) = self.last_prompt.clone() else {
@@ -967,6 +1277,10 @@ impl Chat {
         let Some(mut turn) = self.turn.take() else {
             return;
         };
+        if turn.is_paused_at_limit() {
+            self.turn = Some(turn);
+            return;
+        }
         let Some(backend) = self.backend.as_deref_mut() else {
             self.turn = None;
             self.scope = None;
@@ -986,10 +1300,17 @@ impl Chat {
         }
         self.checklist = turn.checklist().to_vec();
         self.step = turn.current().map(str::to_owned);
+        if turn.is_paused_at_limit() {
+            // Keep the turn and its edit scope alive so Continue resumes the same message.
+            self.turn = Some(turn);
+            return;
+        }
         if turn.is_done() {
+            let stopped = turn.is_stopped();
+            let failed = turn.is_failed();
             let usage = turn.usage();
             if !usage.is_empty() {
-                self.session_usage.accumulate(usage);
+                self.session_usage.accumulate(usage.clone());
                 self.last_turn_usage = Some(usage);
             }
             self.turns = self.turns.saturating_add(1);
@@ -997,6 +1318,13 @@ impl Chat {
             if let Some(started) = self.started {
                 self.last_elapsed = Some(started.elapsed());
             }
+            self.outcome = if stopped {
+                Outcome::Stopped
+            } else if failed {
+                Outcome::Error
+            } else {
+                Outcome::Done
+            };
             session.end_edit();
             self.scope = None;
             self.started = None;
@@ -1038,6 +1366,8 @@ impl Chat {
             // then the panel, and only then the chat window itself (U243).
             if self.findings_view.pending_fix.is_some() {
                 self.findings_view.pending_fix = None;
+            } else if self.detail_open {
+                self.detail_open = false;
             } else if self.findings_view.open {
                 self.findings_view.open = false;
             } else {
@@ -1058,10 +1388,6 @@ impl Chat {
         let mut action = ChatAction::None;
         self.header_controls(ui, lang, &mut action);
         self.mode_switch(ui, mode, lang, &mut action);
-        if self.info_open {
-            ui.add_space(theme::STEP);
-            self.info_panel(ui, lang);
-        }
         if self.findings_view.open {
             ui.add_space(theme::STEP);
             let Self { findings, findings_view, .. } = self;
@@ -1100,26 +1426,27 @@ impl Chat {
         action
     }
 
-    /// Everything under the conversation: the bounded auxiliary block and the pinned input zone.
+    /// Everything under the conversation: the bounded auxiliary block, the always-visible live
+    /// status strip and the pinned input zone (U243, U247, J46).
     ///
-    /// The checklist, progress, consent card and attachment chips scroll inside their own bounded
-    /// area, so they can never push or squeeze the field. The field rides above a draggable top
-    /// edge whose height is view state; the rules' findings stay behind the header button (U243,
-    /// U247).
+    /// Activity, backend notices, consent and attachment chips scroll inside their own bounded
+    /// area; the live strip sits directly above the input handle, and the field rides above a
+    /// draggable top edge whose height is view state. The full checklist is in the bounded detail.
     fn footer(&mut self, ui: &mut Ui, lang: Lang, held: bool, action: &mut ChatAction, budget: f32) {
         let spacing = ui.spacing().item_spacing.y;
         let chrome =
             INPUT_HANDLE_HEIGHT + INPUT_ROW_HEIGHT + INPUT_HINT_HEIGHT + f32::from(INPUT_PADDING) * 2.0 + spacing * 3.0;
+        let status_reserve = STATUS_STRIP_RESERVED_HEIGHT + spacing;
         let rows = self.input.lines().count().clamp(1, INPUT_MAX_ROWS);
         let line_height = ui.text_style_height(&egui::TextStyle::Body);
         let auto_height = line_height * rows as f32 + 16.0;
-        let max_for_budget = (budget - chrome).clamp(INPUT_MIN_HEIGHT, INPUT_MAX_HEIGHT);
+        let max_for_budget = (budget - chrome - status_reserve).clamp(INPUT_MIN_HEIGHT, INPUT_MAX_HEIGHT);
         let field_height = self.input_height.max(auto_height).clamp(INPUT_MIN_HEIGHT, max_for_budget);
-        let input_total = chrome + field_height;
+        let input_total = chrome + field_height + status_reserve;
         let aux_cap = (budget - input_total - MIN_TRANSCRIPT_HEIGHT).clamp(0.0, FOOTER_AUX_MAX_HEIGHT);
         // A consent card or the attachment refusal is the next thing the person must see, so the
         // bounded auxiliary block opens at its bottom while one is waiting instead of hiding it
-        // under a long checklist (U247).
+        // under a long notice (U247).
         let aux_urgent = self.consent_pending().is_some() || self.attachment_notice.is_some();
         if self.has_footer_aux() && aux_cap >= 12.0 {
             egui::ScrollArea::vertical()
@@ -1134,6 +1461,11 @@ impl Chat {
                         ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
                     }
                 });
+        }
+
+        self.status_strip(ui, lang, action);
+        if self.detail_open {
+            self.detail_overlay(ui, lang);
         }
 
         // The handle is the top edge of the input zone: dragging it up grows the field, dragging
@@ -1158,50 +1490,19 @@ impl Chat {
         self.field(ui, lang, held, action, field_height);
     }
 
-    /// Whether anything is drawn above the pinned field.
+    /// Whether anything is drawn above the live strip and pinned field.
     fn has_footer_aux(&self) -> bool {
-        !self.checklist.is_empty()
-            || self.is_busy()
-            || self.activity.is_some()
+        self.activity.is_some()
             || self.backend.is_none()
             || self.consent_pending().is_some()
             || !self.attachments.is_empty()
             || self.attachment_notice.is_some()
     }
 
-    /// The bounded middle block of the footer: checklist, progress, warning, consent and chips.
+    /// The bounded middle block of the footer: activity, backend notice, consent and chips.
     fn footer_aux(&mut self, ui: &mut Ui, lang: Lang, action: &mut ChatAction) {
         let width = ui.available_width();
         ui.set_max_width(width);
-        if !self.checklist.is_empty() {
-            ui.add(egui::Label::new(RichText::new(Message::AssistantChecklist.text(lang)).strong()).wrap());
-            for item in &self.checklist {
-                ui.add(egui::Label::new(RichText::new(format!("· {item}")).color(theme::text_dim(ui))).wrap());
-            }
-        }
-        if self.is_busy() {
-            // The turn asks for the frames that draw it: an answer arriving in pieces and a clock
-            // that keeps moving are both invisible without one, and the person is looking at a
-            // panel that would otherwise only move when the pointer does (J26, ADR 0211).
-            ui.ctx().request_repaint();
-            let calls = self.turn.as_ref().map_or(0, |turn| turn.calls()).max(1).to_string();
-            let seconds = self.started.map_or(0, |started| started.elapsed().as_secs()).to_string();
-            ui.add(
-                egui::Label::new(
-                    RichText::new(Message::AssistantWorking.with(lang, [seconds, calls])).color(theme::text_dim(ui)),
-                )
-                .wrap(),
-            );
-            if let Some(step) = &self.step {
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(Message::AssistantWorkingStep.with(lang, [step.clone()]))
-                            .color(theme::text_dim(ui)),
-                    )
-                    .wrap(),
-                );
-            }
-        }
         if let Some(activity) = &self.activity {
             ui.add(
                 egui::Label::new(
@@ -1224,6 +1525,107 @@ impl Chat {
             self.consent_card(ui, endpoint, lang, action);
         }
         self.attachment_strip(ui, lang);
+    }
+
+    /// The always-visible compact live turn-status strip with its Stop/Continue and detail toggle (J46).
+    fn status_strip(&mut self, ui: &mut Ui, lang: Lang, action: &mut ChatAction) {
+        if self.is_busy() {
+            // A running stream and a moving clock are invisible without a repaint request.
+            ui.ctx().request_repaint();
+        }
+        let state = self.turn_state();
+        let summary = self.status_summary(state, lang);
+        let ink = Self::status_ink(ui, state);
+        let strip = ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if self.is_busy() {
+                    let stop = ui.add(egui::Button::new(Message::AssistantStop.text(lang)));
+                    if stop.clicked() {
+                        *action = ChatAction::Stop;
+                    }
+                } else if self.is_paused_at_limit() {
+                    let cont = ui
+                        .add(egui::Button::new(RichText::new(Message::AssistantContinue.text(lang)).strong()))
+                        .on_hover_text(Message::AssistantContinueHint.text(lang));
+                    if cont.clicked() {
+                        *action = ChatAction::Continue;
+                    }
+                }
+                let detail_hint =
+                    if self.detail_open { Message::AssistantDetailsCollapse } else { Message::AssistantDetailsExpand };
+                let detail =
+                    ui.small_button(Message::AssistantDetailsExpand.text(lang)).on_hover_text(detail_hint.text(lang));
+                if detail.clicked() {
+                    self.detail_open = !self.detail_open;
+                }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add(egui::Label::new(RichText::new(format!("● {summary}")).small().color(ink)).truncate());
+                });
+            });
+        });
+        self.last_status_rect = Some(strip.response.rect);
+        let notice = self
+            .paused_limit()
+            .map(|limit| (Message::AssistantLimitNotice.with(lang, [limit.to_string()]), theme::warn(ui)));
+        let warning = self.threshold_warning(lang).map(|text| (text, theme::warn(ui)));
+        let step = self.step.as_deref().or_else(|| self.turn.as_ref().and_then(Turn::current));
+        let show_step = self.is_busy() || self.is_paused_at_limit() || step.is_some() || !self.checklist.is_empty();
+        if notice.is_some() || warning.is_some() || show_step {
+            let lead = notice.map(|(text, _)| text).or_else(|| warning.map(|(text, _)| text));
+            let mut parts = Vec::new();
+            if let Some(text) = &lead {
+                parts.push(text.clone());
+            }
+            if let Some(step) = step {
+                parts.push(Message::AssistantWorkingStep.with(lang, [step.to_owned()]));
+            } else if lead.is_none() {
+                parts.push(Message::AssistantStatusNoStep.text(lang).to_owned());
+            }
+            if !self.checklist.is_empty() {
+                parts.push(Message::AssistantStatusChecklist.with(lang, [self.checklist.len().to_string()]));
+            }
+            if !parts.is_empty() {
+                let ink = if lead.is_some() { theme::warn(ui) } else { theme::text_dim(ui) };
+                ui.add(egui::Label::new(RichText::new(parts.join(" · ")).small().color(ink)).truncate());
+            }
+        }
+    }
+
+    /// The bounded, scrollable expanded detail, anchored directly above the live strip (J46).
+    ///
+    /// It floats over the transcript so opening it never pushes the field out of a short window
+    /// and never changes the pinned bottom zone's height.
+    fn detail_overlay(&self, ui: &mut Ui, lang: Lang) {
+        let Some(anchor) = self.last_status_rect else {
+            return;
+        };
+        let width = anchor.width().max(260.0);
+        let top = anchor.top() - DETAIL_MAX_HEIGHT - 6.0;
+        let pos = egui::pos2(anchor.left(), top.max(ui.ctx().content_rect().top() + 6.0));
+        egui::Area::new(Id::unique("assistant_detail")).order(egui::Order::Foreground).fixed_pos(pos).show(
+            ui.ctx(),
+            |ui| {
+                ui.set_max_width(width);
+                egui::Frame::new()
+                    .fill(theme::control(ui))
+                    .stroke(egui::Stroke::new(1.0, theme::line(ui)))
+                    .corner_radius(egui::CornerRadius::same(theme::RADIUS))
+                    .inner_margin(egui::Margin::same(6))
+                    .show(ui, |ui| {
+                        ui.set_width((width - 12.0).max(120.0));
+                        ui.label(RichText::new(Message::AssistantDetails.text(lang)).strong());
+                        egui::ScrollArea::vertical()
+                            .id_salt("assistant_detail_scroll")
+                            .max_height(DETAIL_MAX_HEIGHT - 24.0)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                for line in self.info_lines(lang) {
+                                    ui.add(egui::Label::new(RichText::new(line).small()).wrap());
+                                }
+                            });
+                    });
+            },
+        );
     }
 
     /// The panel's header controls: session info and the clear/new-chat button (J39).
@@ -1298,36 +1700,11 @@ impl Chat {
                 } else {
                     clear.on_hover_text(Message::AssistantClearHint.text(lang))
                 };
-                if clear.clicked() && self.clear_session() {
-                    self.info_open = false;
-                }
-                let info = ui::icons::flat_icon_button(
-                    ui,
-                    ui::icons::actions::INFO,
-                    20.0,
-                    ui::icons::ICON_POINT_SIZE,
-                    Message::AssistantInfo.text(lang),
-                    true,
-                );
-                if info.on_hover_text(Message::AssistantInfoHint.text(lang)).clicked() {
-                    self.info_open = !self.info_open;
+                if clear.clicked() {
+                    self.clear_session();
                 }
             });
         });
-    }
-
-    /// The concise session-info panel under the chat header: backend, counts, token usage, session id.
-    fn info_panel(&self, ui: &mut Ui, lang: Lang) {
-        egui::Frame::new()
-            .fill(theme::control(ui))
-            .corner_radius(egui::CornerRadius::same(theme::RADIUS))
-            .inner_margin(egui::Margin::same(6))
-            .show(ui, |ui| {
-                ui.label(RichText::new(Message::AssistantInfoTitle.text(lang)).strong());
-                for line in self.info_lines(lang) {
-                    ui.add(egui::Label::new(RichText::new(line).small()).truncate());
-                }
-            });
     }
 
     /// The attached-image chips above the field: each names its file and pixel size and has a remove
@@ -1674,27 +2051,22 @@ impl Chat {
                 field_rect = Some(viewport);
                 ui.horizontal(|ui| {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let asked = if working {
-                            let stop = egui::Button::new(RichText::new(Message::AssistantStop.text(lang)).strong())
-                                .fill(theme::accent_fill(ui));
-                            ui.add(stop).clicked().then_some(ChatAction::Stop)
+                        let label = RichText::new(Message::AssistantSend.text(lang)).strong();
+                        let button = if ready {
+                            egui::Button::new(label).fill(theme::accent_fill(ui))
                         } else {
-                            let label = RichText::new(Message::AssistantSend.text(lang)).strong();
-                            let button = if ready {
-                                egui::Button::new(label).fill(theme::accent_fill(ui))
-                            } else {
-                                egui::Button::new(label)
-                            };
-                            let send = ui.add_enabled(ready, button);
-                            let send = if ready {
-                                send
-                            } else {
-                                send.on_disabled_hover_text(Message::RefusalAssistantEmpty.text(lang))
-                            };
-                            send.clicked().then_some(ChatAction::Send)
+                            egui::Button::new(label)
                         };
-                        if let Some(asked) = asked {
-                            *action = asked;
+                        let send = ui.add_enabled(ready, button);
+                        let send = if working {
+                            send.on_disabled_hover_text(Message::AssistantSendBusy.text(lang))
+                        } else if ready {
+                            send
+                        } else {
+                            send.on_disabled_hover_text(Message::RefusalAssistantEmpty.text(lang))
+                        };
+                        if send.clicked() {
+                            *action = ChatAction::Send;
                         }
                         let has_copy = !self.conversation.is_empty();
                         let copy = ui.add_enabled(has_copy, egui::Button::new(Message::AssistantCopy.text(lang)));
@@ -2173,9 +2545,19 @@ fn epoch_seconds() -> u64 {
 }
 
 /// Four usage numbers as strings, with a dash for every field the backend did not report (J39).
-fn usage_numbers(usage: mcp::Usage) -> [String; 4] {
+fn usage_numbers(usage: &mcp::Usage) -> [String; 4] {
     let number = |value: Option<u64>| value.map_or_else(|| "—".to_owned(), |value| value.to_string());
     [number(usage.prompt_tokens), number(usage.completion_tokens), number(usage.total()), number(usage.cached_tokens)]
+}
+
+/// A backend-reported cost with its currency, keeping up to four decimal places without inventing
+/// a currency or a symbol the backend did not report (J46).
+fn format_cost(cost: &mcp::Cost) -> String {
+    let mut amount = format!("{:.4}", cost.amount);
+    while amount.ends_with('0') && amount.split('.').nth(1).is_some_and(|digits| digits.len() > 2) {
+        amount.pop();
+    }
+    format!("{} {}", cost.currency.trim(), amount)
 }
 
 /// Reads a picked image file into an attachment, enforcing the file-size cap before reading (J38).
@@ -2304,17 +2686,21 @@ mod tests {
             completion_tokens: Some(7),
             total_tokens: Some(18),
             cached_tokens: Some(3),
+            ..Default::default()
         };
         chat.last_turn_usage = Some(mcp::Usage { prompt_tokens: Some(11), ..Default::default() });
         let en = chat.info_lines(Lang::En).join("\n");
         assert!(en.contains("Endpoint: https://api.example.com/v1 · model: wood-model"), "{en}");
         assert!(en.contains("Messages: 1 · turns: 1 · last calls: 3 · last time: 2 s"), "{en}");
+        assert!(en.contains("Turn tokens: 11 prompt, — completion, 11 total, — cached"), "{en}");
         assert!(en.contains("Session tokens: 11 prompt, 7 completion, 18 total, 3 cached"), "{en}");
-        assert!(en.contains("Last turn: 11 prompt, — completion, 11 total, — cached"), "{en}");
+        assert!(en.contains("Cost: not reported by this backend"), "{en}");
         assert!(en.contains("Session id:"), "{en}");
         let ru = chat.info_lines(Lang::Ru).join("\n");
         assert!(ru.contains("модель:"), "Russian info is translated: {ru}");
+        assert!(ru.contains("Токены хода:"), "{ru}");
         assert!(ru.contains("Токены сеанса:"), "{ru}");
+        assert!(ru.contains("Стоимость: этот backend её не сообщает"), "{ru}");
         assert!(ru.contains("Идентификатор сеанса:"), "{ru}");
 
         let empty = Chat::new();

@@ -3306,6 +3306,72 @@ messages! {
     AssistantReasoning = ["Thinking", "Размышления"],
     AssistantReasoningHint = ["Show or hide the model's reasoning", "Показать или скрыть рассуждения модели"],
     AssistantReasoningNone = ["Reasoning: not reported by this backend", "Рассуждения: этот backend их не сообщает"],
+    AssistantStatusReady = ["Ready", "Готово"],
+    AssistantStatusThinking = ["Thinking…", "Думает…"],
+    AssistantStatusWaiting = ["Waiting for model…", "Ждёт ответа модели…"],
+    AssistantStatusExecuting = ["Executing {}…", "Выполняет {}…"],
+    AssistantStatusStopped = ["Stopped", "Остановлено"],
+    AssistantStatusError = ["Stopped: backend error", "Остановлено: ошибка backend"],
+    AssistantStatusIdleTimeout = ["Stopped: idle timeout", "Остановлено: тайм-аут ожидания"],
+    AssistantSendBusy = ["Stop the turn before sending", "Остановите ход перед отправкой"],
+    AssistantStatusLimit = ["Paused: reply limit {}", "Пауза: достигнут лимит ответов {}"],
+    AssistantStatusReplies = ["{} replies", "Ответов: {}"],
+    AssistantStatusTokens = ["turn {} · session {}", "ход {} · сеанс {}"],
+    AssistantStatusCost = ["cost {}", "стоимость {}"],
+    AssistantStatusWarning = ["Warning: turn {} reached {}", "Предупреждение: {} хода достиг {}"],
+    AssistantStatusNoStep = ["No step yet", "Шага пока нет"],
+    AssistantStatusChecklist = ["checklist {}", "план работы {}"],
+    AssistantMetricTokens = ["tokens", "токены"],
+    AssistantMetricCost = ["cost", "стоимость"],
+    AssistantDetails = ["Turn details", "Подробности хода"],
+    AssistantDetailsExpand = ["Details", "Подробнее"],
+    AssistantDetailsCollapse = ["Hide details", "Скрыть подробности"],
+    AssistantDetailsCostNone = ["Cost: not reported by this backend", "Стоимость: этот backend её не сообщает"],
+    AssistantDetailsTurnUsage = [
+        "Turn tokens: {} prompt, {} completion, {} total, {} cached",
+        "Токены хода: {} вход, {} выход, {} всего, {} кэш"
+    ],
+    AssistantDetailsSessionUsage = [
+        "Session tokens: {} prompt, {} completion, {} total, {} cached",
+        "Токены сеанса: {} вход, {} выход, {} всего, {} кэш"
+    ],
+    AssistantDetailsTurnCost = ["Turn cost: {}", "Стоимость хода: {}"],
+    AssistantDetailsSessionCost = ["Session cost: {}", "Стоимость сеанса: {}"],
+    AssistantLimitNotice = [
+        "Turn paused at the {}-reply limit. History is kept.",
+        "Ход приостановлен на лимите ответов {}. История сохранена."
+    ],
+    AssistantContinue = ["Continue", "Продолжить"],
+    AssistantContinueHint = [
+        "Continue the turn with a fresh reply allowance",
+        "Продолжить ход с новым запасом ответов"
+    ],
+    AssistantLimitsHeading = ["Limits and control", "Лимиты и управление"],
+    AssistantLimitReplies = ["Limit replies per turn", "Ограничивать число ответов за ход"],
+    AssistantLimitRepliesHint = [
+        "Off: a turn runs until Stop. On: the turn pauses at the set number of model replies.",
+        "Выкл.: ход идёт до «Остановить». Вкл.: ход приостанавливается после заданного числа ответов модели."
+    ],
+    AssistantLimitRepliesField = ["Replies per turn", "Ответов за ход"],
+    AssistantLimitRepliesOff = ["Unlimited until Stop", "Без лимита до «Остановить»"],
+    AssistantLimitTokens = ["Warn at turn token threshold", "Предупреждать при пороге токенов за ход"],
+    AssistantLimitTokenField = ["Turn token threshold", "Порог токенов за ход"],
+    AssistantLimitCost = ["Warn at turn cost threshold", "Предупреждать при пороге стоимости за ход"],
+    AssistantLimitCostField = ["Turn cost threshold", "Порог стоимости за ход"],
+    AssistantLimitSoftHint = ["Warning only: the turn continues.", "Только предупреждение: ход продолжается."],
+    AssistantLimitCostHint = [
+        "Shown only when the backend reports cost.",
+        "Показывается, только если backend сообщает стоимость."
+    ],
+    AssistantIdleTimeout = ["Idle timeout", "Тайм-аут ожидания"],
+    AssistantIdleTimeoutHint = [
+        "Stop reading after this many seconds without bytes; this does not limit the whole answer.",
+        "Прекратить чтение после стольких секунд без байтов; это не ограничивает весь ответ."
+    ],
+    AssistantLimitsSafety = [
+        "Limits are off by default. Consent and dangerous-action confirmations are still asked, and Stop always works.",
+        "По умолчанию ограничений нет. Согласие на отправку и подтверждение опасных действий спрашиваются всегда, «Остановить» работает всегда."
+    ],
     AssistantInputHint = [
         "Enter sends · Shift+Enter adds a line",
         "Enter отправляет · Shift+Enter переносит строку"
@@ -3483,10 +3549,6 @@ messages! {
     AssistantStoppedLine = [
         "The turn was stopped. The document is what the last answer left.",
         "Ход остановлен. Документ в том виде, каким его оставил последний ответ."
-    ],
-    AssistantBudgetLine = [
-        "The turn reached its call limit and stopped; the conversation is what it left.",
-        "Ход достиг предела вызовов и остановился; в разговоре то, что он успел."
     ],
     AssistantRepeatedLine = [
         "The same steps already ran in this turn; nothing was dispatched a second time.",

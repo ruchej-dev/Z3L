@@ -62,8 +62,8 @@ pub use acp::{Acp, PROTOCOL_VERSION, Program, Scripted as ScriptedProcess, Spawn
 pub use attachment::{AttachmentError, ImageAttachment, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENT_SIDE, MAX_ATTACHMENTS};
 pub use channel::{Answering, BridgeError, Call, Channel, ChannelError, Mailbox, Pending, Wake, bridge, queued};
 pub use chat::{
-    BATCH_TOOL, BackendError, CHECKLIST_TOOL, ChatBackend, Conversation, Line, Reply, Scripted, Speaker, ToolCall,
-    Tools, Turn, Usage,
+    BATCH_TOOL, BackendError, CHECKLIST_TOOL, ChatBackend, Conversation, Cost, Line, Reply, Scripted, Speaker,
+    ToolCall, Tools, Turn, Usage,
 };
 pub use inspect::{Tab, Window};
 pub use openai::{

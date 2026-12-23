@@ -992,7 +992,7 @@ mod tests {
         );
         let last = finished.expect("the turn ended with an answer of its own");
         assert_eq!(last.checklist, vec!["rename the side".to_owned()], "the plan is the panel's checklist");
-        let usage = last.usage.expect("the process reported usage for the turn");
+        let usage = last.usage.clone().expect("the process reported usage for the turn");
         assert_eq!(
             (usage.prompt_tokens, usage.completion_tokens, usage.total_tokens),
             (Some(100), Some(20), Some(120))
