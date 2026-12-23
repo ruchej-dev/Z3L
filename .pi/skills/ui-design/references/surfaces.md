@@ -67,7 +67,7 @@ and a link to Settings › View — the ground shadow's switch and intensity liv
 with a lock when pinned (U184) and the focus target overlay for that camera only while that camera is selected (U227, U232, U235, U238, U242, `app/src/focus_gizmo.rs` : aim-target cube and
 pointer focus ring, no vertical guide in the look-through view; the ring stays at the picked screen point until the camera/view changes; the look-through cube drag is damped while the free view keeps 1:1); a free/ordinary view draws the aim-target cube, eye ray and focus label only for a selected camera (U236, U242), never for the active camera alone; without selection or with another node selected neither view paints or hits the marker; the compact camera
 picker beside the orientation widget lists *Free view*, authored scene cameras and the five standard orthographic views, marks the active leaf's current
-choice, fits inside the corner at 640 pt and opens from the keyboard, switching only the active leaf as view state (U188)
+choice, fits inside the corner at 640 pt and opens from the keyboard, switching only the active leaf as view state (U188); U240 adds a per-leaf `dof_preview` view switch exposed only in the viewport camera card's Lens section for an authored perspective non-pinhole camera view, blurring the rendered image under the overlays while the U213 dashed frame and the U235/U237/U238 focus handles stay sharp and the Render place/final render ignore it
 
 ## Status bar (three zones)
 

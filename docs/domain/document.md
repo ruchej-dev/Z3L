@@ -226,7 +226,11 @@ the depth of the solid under the pointer already over the view. All write the sa
 Focus field commits live through `camera.projection.set` or `camera.lens.set` inside one edit scope
 per gesture, so the viewport follows the drag (Escape restores the pre-gesture value with no undo
 entry; release leaves one undo entry), while the orthographic height, pixel frame and aim stay
-on-release (U239). The viewport omits an authored camera's own figure
+on-release (U239). The viewport camera card's Lens section carries a per-leaf `Depth-of-field preview`
+view switch (U240): off by default, active only while that leaf looks through an authored perspective
+camera with a non-pinhole lens, blurring the viewport image on the renderer's optional depth-of-field
+pass from the same document lens numbers while the U213 frame and the focus overlays stay sharp; the
+final render, the scene file and a split neighbour are untouched. The viewport omits an authored camera's own figure
 only when that view actually looks through it, by id, never by a coincident eye; changing the
 look-through camera rebuilds the frame so the figure appears or hides at once, a selected camera
 joins the same selection halo as other selected objects, and a free render orbit follows the

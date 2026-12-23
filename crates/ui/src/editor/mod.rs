@@ -166,6 +166,8 @@ pub struct Editor {
     view_camera_request: Option<ViewCameraRequest>,
     /// The focus action the camera card asked for, for the shell to apply (U227).
     focus_request: Option<CameraFocusRequest>,
+    /// The depth-of-field preview change the camera card asked for (U240).
+    dof_preview_request: Option<bool>,
     instance_card: InstanceCard,
     drilling_card: crate::drilling_card::DrillingCard,
     light_card: LightCard,
@@ -244,6 +246,18 @@ impl Editor {
     /// Tells the camera card which camera's focus pick is armed this frame (U227).
     pub fn set_focus_pick(&mut self, camera: Option<Id>) {
         self.view_camera.focus_pick = camera;
+    }
+
+    /// Tells the viewport camera card whether its leaf's depth-of-field preview is on and whether
+    /// this host draws the switch (U240).
+    pub fn set_dof_preview(&mut self, preview: bool, available: bool) {
+        self.view_camera.dof_preview = preview;
+        self.view_camera.dof_preview_available = available;
+    }
+
+    /// Takes the depth-of-field preview change the viewport camera card asked for (U240).
+    pub fn take_dof_preview_request(&mut self) -> Option<bool> {
+        self.dof_preview_request.take()
     }
 
     /// Takes the view-camera change the camera card asked for, leaving none behind (U184).
