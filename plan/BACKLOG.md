@@ -47,39 +47,6 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[ ]` **U244** MaterialWindow view-state API for agent: open on tab, reveal/select material by id or name, scroll/highlight via AssistantUi and expose inspect state
-  Why: From a real owner/agent dialogue: the agent created render material "Procedural Oak
-   Demo" and used ui_action open materials, the window opened, but the agent could not select
-   the Wood folder or row #17 and answered that it has no action on the material list and asked
-   the owner to open Wood and click #17 manually. Today MaterialWindow has no external
-   view-state API to choose a tab/folder/material, scroll and highlight a row, and ui_inspect
-   does not report the Materials window tab/selection/visible rows. Contract to coordinate with
-   J43: UiRequest action `show_material` (flat JSON with optional stable id or exact name and
-   optional materials_tab materials/textures/procedural), MaterialWindow view-state methods
-   `show_tab`, `reveal_material`/`selected_material`/`visible_rows`, UiInspect state
-   `materials` with open/tab/selected/visible list.
-  Shape: Implement the shell/UI side of U244 (view state only, no document or library edit):
-   add MaterialWindow external view-state API to open the window on a chosen Tab
-   (Materials/Textures/Procedural), reveal/expand the folder containing a material and select
-   it by stable MaterialId or exact name (works for read-only standard and workspace records;
-   missing material returns a readable refusal), scroll the selected row into view, and
-   highlight its row/card/preview through the existing AssistantUi target rect mechanism like
-   other ui_action feedback; expose `selected_material`/visible rows and active tab state for
-   ui_inspect. Coordinate exact action/field names with J43: `UiRequest::ShowMaterial`
-   (`show_material` with optional id/name and `materials_tab`), inspect state `materials`
-   (open, tab, selected, visible rows). Add EN/RU messages, RawInput/egui tests for selecting
-   by id/name, standard/workspace, missing-material refusal, tab switching, scrolling/highlight
-   rect and no document/library mutation; both-theme ui-shot with selected material
-   highlighted; audit and full ci. Never change the document or material library on these
-   actions.
-  Done: U244 provides the view-state MaterialWindow API (show_tab, reveal/select by MaterialId
-   or exact name, scroll into view, highlight via AssistantUi, selected/visible state for
-   ui_inspect) for standard/workspace records with readable missing-material refusal; actions
-   only change view state and never edit the document/library; EN/RU messages,
-   RawInput/egui/frame tests and both-theme ui-shots with selected material and highlight pass;
-   coordinate names with J43 (`show_material`, optional id/name, materials_tab, inspect
-   materials state); cargo xtask ci is green.
-  `files: crates/ui/src/material_window.rs,app/src/main.rs,app/src/assistant_ui.rs,crates/text/src/messages.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
 - `[ ]` **J43** Agent contract: ui_action show_material (id/name, materials tab) and ui_inspect Materials window state; system prompt makes the agent select/highlight materials itself
   Why: From a real owner/agent dialogue: after creating the "Procedural Oak Demo" material and
    calling ui_action open materials, the agent said it cannot select a material list row and
@@ -316,6 +283,40 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
 
 ## Done
+
+- `[x]` **U244** MaterialWindow view-state API for agent: open on tab, reveal/select material by id or name, scroll/highlight via AssistantUi and expose inspect state
+  Why: From a real owner/agent dialogue: the agent created render material "Procedural Oak
+   Demo" and used ui_action open materials, the window opened, but the agent could not select
+   the Wood folder or row #17 and answered that it has no action on the material list and asked
+   the owner to open Wood and click #17 manually. Today MaterialWindow has no external
+   view-state API to choose a tab/folder/material, scroll and highlight a row, and ui_inspect
+   does not report the Materials window tab/selection/visible rows. Contract to coordinate with
+   J43: UiRequest action `show_material` (flat JSON with optional stable id or exact name and
+   optional materials_tab materials/textures/procedural), MaterialWindow view-state methods
+   `show_tab`, `reveal_material`/`selected_material`/`visible_rows`, UiInspect state
+   `materials` with open/tab/selected/visible list.
+  Shape: Implement the shell/UI side of U244 (view state only, no document or library edit):
+   add MaterialWindow external view-state API to open the window on a chosen Tab
+   (Materials/Textures/Procedural), reveal/expand the folder containing a material and select
+   it by stable MaterialId or exact name (works for read-only standard and workspace records;
+   missing material returns a readable refusal), scroll the selected row into view, and
+   highlight its row/card/preview through the existing AssistantUi target rect mechanism like
+   other ui_action feedback; expose `selected_material`/visible rows and active tab state for
+   ui_inspect. Coordinate exact action/field names with J43: `UiRequest::ShowMaterial`
+   (`show_material` with optional id/name and `materials_tab`), inspect state `materials`
+   (open, tab, selected, visible rows). Add EN/RU messages, RawInput/egui tests for selecting
+   by id/name, standard/workspace, missing-material refusal, tab switching, scrolling/highlight
+   rect and no document/library mutation; both-theme ui-shot with selected material
+   highlighted; audit and full ci. Never change the document or material library on these
+   actions.
+  Done: U244 provides the view-state MaterialWindow API (show_tab, reveal/select by MaterialId
+   or exact name, scroll into view, highlight via AssistantUi, selected/visible state for
+   ui_inspect) for standard/workspace records with readable missing-material refusal; actions
+   only change view state and never edit the document/library; EN/RU messages,
+   RawInput/egui/frame tests and both-theme ui-shots with selected material and highlight pass;
+   coordinate names with J43 (`show_material`, optional id/name, materials_tab, inspect
+   materials state); cargo xtask ci is green.
+  `files: crates/ui/src/material_window.rs,app/src/main.rs,app/src/assistant_ui.rs,crates/text/src/messages.rs,app/src/ui_shots.rs,app/src/frame_tests.rs` — `8a85828`
 
 - `[x]` **Y73** Y69 UI refinement: camera-icon quick-render button in camera view and icon-only overlay strip controls
   Why: Owner: after Y69 the UI is disputed — the passive camera icon at the top centre is not

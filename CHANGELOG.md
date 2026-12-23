@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- The assistant can now bring an exact material record into view in the Materials window (`show_material` with id or exact name and optional tab) and read the window's open tab, selected material and visible rows through `ui_inspect`, with the selected row/card/preview highlighted — view state only, no document or library edit (U244).
+
 - The camera view's top-centre camera badge is now the clickable Quick render button (camera icon plus a compact lock when pinned) and the idle text strip is gone; the running/kept/out-of-date strip uses 28 px icon-only controls (Cancel, Hide/Show, Render again, Clear render) with tooltips, accessible names and keyboard activation, while all Y69 overlay behaviour is unchanged (Y73, ADR 0404).
 
 - Cameras now support optional inline generic look profiles (3×3 colour matrix, tone curve, vignette, transmission/T-stop and grain) chosen from the camera card's Look section with one undo each (`camera.look.set`/`clear`); the final render and Render Adjust apply them while the realtime viewport stays untouched, and the scene format and render metadata versions were bumped so older scenes stop opening (U241, ADR 0406).
