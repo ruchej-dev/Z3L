@@ -1,6 +1,6 @@
 # 0397. GPU use and `cargo xtask ci` are serialized across processes by lock files
 
-- Status: Accepted
+- Status: Accepted; point 3 (the whole-gate `z3l-ci.lock`) is superseded by ADR 0399 (I12)
 - Date: 2026-12-22
 
 ## Context

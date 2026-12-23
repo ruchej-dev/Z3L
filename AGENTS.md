@@ -369,16 +369,24 @@ cargo xtask ci --changed
 cargo xtask ci
 ```
 
-In a stream or on a merge to `dev` the task-scoped `cargo xtask ci --changed` is the gate: it maps
-the changed files to affected packages/tests, runs the affected clippy and tests (with the GPU
-step only when render/graphics paths changed) and prints what ran and what was skipped. The full
-`cargo xtask ci` is for a merge to `main`, a push, or a manual/foundation/root/global check — not
-for every merge to `dev` or every commit.
+In a stream or on a merge to `dev` the task-scoped `cargo xtask ci --changed` (alias
+`cargo xtask check-changed`) is the gate: it diffs against the plan base or merge-base plus
+untracked files, maps paths through `cargo metadata` to changed packages, reverse dependents and
+meta gates, runs `fmt` always, clippy/tests for the affected closure, and prints selected and
+skipped steps; `--dry-run` prints the selection without running commands. It falls back to full
+coverage above about 60% of workspace packages affected, for foundation/global/unknown paths, or
+when the base cannot resolve. The GPU step (opt-in `#[ignore]` tests in `final`, `render` and the
+shell) runs only when render/graphics paths changed, or with `--gpu`; run all GPU suites explicitly
+with `cargo xtask test-gpu`. Ordinary `cargo test` and the CPU ci steps open no GPU device. The
+global `z3l-ci.lock` is gone: CPU-only gates do not serialize across worktrees; only GPU test
+processes take the shared test GPU lock. The full `cargo xtask ci` is for a merge to `main`, a
+push, or a manual/foundation/root/global check — not for every merge to `dev` or every commit.
 
-`cargo xtask ci` runs `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
-`cargo test --workspace --lib --tests`, `cargo test -p state-contract --doc`, `cargo xtask layers`,
-`cargo xtask ui-rules`, `cargo xtask plan`, `cargo xtask docs`, `cargo xtask wiki` and
-`cargo xtask skills`, in that order,
+The full `cargo xtask ci` runs `cargo fmt --all --check`,
+`cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace --lib --tests`,
+`cargo test -p state-contract --doc`, `cargo xtask layers`, `cargo xtask ui-rules`,
+`cargo xtask plan`, `cargo xtask docs`, `cargo xtask wiki`, `cargo xtask skills` and
+`cargo xtask kb --check`, then the conditional GPU step, in that order,
 stopping at the first failure. The test step builds no doctest target — a doctest target links a
 crate's dependency graph to run one example, and 21 crates have none — so a crate that gains a Rust
 doctest is added to the `doc` step in the same change. Run the steps individually while

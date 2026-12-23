@@ -370,18 +370,30 @@ render done 600 ms, interactive draft 40 ms, preview after moving during a 64-sa
 budgets hold and the ignored probe prints the per-step numbers.
 
 
-### 1.10 The final render's GPU tests (Y56)
+### 1.10 The final render's GPU tests (Y56, opt-in since I12)
 
-`crates/final/src/device_tests.rs` has two tiers. The fast correctness tests — small frames and short
-sample counts — stay in the ordinary `cargo xtask ci` / `cargo test -p final --lib` run. The heavy
-tests carry `#[ignore]` and run only on demand:
+`crates/final/src/device_tests.rs` has two sets: fast correctness tests (small frames and short
+sample counts) and heavy probes (reference benches, converged 512/4096-sample checks, photon maps,
+reservoirs, spectral probes). Since I12 **every test that creates a wgpu device or draws a GPU
+frame carries `#[ignore]`**, in `final`, `render` and the shell (`preview`, `render_place`,
+`material_preview`, `document`, `cli::{material,viewport,render}`, `ui_shots`). Ordinary
+`cargo test` and the CPU steps of `cargo xtask ci` open no GPU device; CPU/parser/BVH/geometry
+tests remain ordinary. The WGSL parser test in `device_tests.rs` needs no device and stays in the
+ordinary test step. Run the opt-in GPU suites explicitly:
 
 ```sh
-# fast correctness tier (also what cargo xtask ci runs)
-cargo test -p final --lib device_tests
-# heavy opt-in tier, all of it (add --nocapture for the printed measurements)
+# the dedicated GPU suites selected by xtask (final, render, app)
+cargo xtask test-gpu
+# one crate's opt-in tests (add --nocapture for the printed measurements)
 cargo test -p final --lib -- --ignored --nocapture
+# one named opt-in test
+cargo test -p final --lib <test_name> -- --ignored --nocapture
 ```
+
+`cargo xtask ci --changed` and `cargo xtask ci` add the GPU step only when render/graphics paths
+changed (or `--gpu` is passed), print `GPU tests: skipped (no render/graphics changes)` or
+`GPU tests: running (final, app) — render/graphics paths changed`, and take the test-process GPU
+lock per suite. The fast correctness tier is no longer part of the ordinary gate:
 
 Measured 2026-12-22 in the dev profile on this machine: the fast run finished 213 tests with 27
 ignored in 13 s at `--test-threads=8`; the heavy opt-in run finished 27 tests in 24 s at
@@ -393,7 +405,7 @@ machine. The ordinary non-GPU tests stay parallel; the two full `cargo xtask ci`
 2 m 37 s and passed without `RUST_TEST_THREADS=1` (the previous parallel run crashed with SIGSEGV in
 `final::device_tests` and once hung a GPU process).
 
-**Fast tier (50, run by the gate):** `the_integrator_parses_as_wgsl_before_any_device_sees_it`,
+**Fast tier (50, run by the GPU step):** `the_integrator_parses_as_wgsl_before_any_device_sees_it`,
 `a_checkpoint_shows_the_whole_frame_and_the_last_picture_is_the_written_file`,
 `a_hidden_shell_passes_camera_rays_and_still_casts_its_shadow`,
 `a_render_twice_at_one_revision_builds_one_tree`,
@@ -937,20 +949,22 @@ paths never wait on that test lock:
   to `testkit` that the product binary does not compile. `render`'s NOOP-backend test device stays
   unlocked: it never touches a real GPU and would otherwise hold
   the GPU lock through non-GPU render tests.
-- `cargo xtask ci` takes a separate `std::env::temp_dir()/z3l-ci.lock` for the whole run (a
-  different file so `ci` cannot deadlock against its own test processes that take the GPU lock).
-  A competing run prints `ci: waiting for another process to release ...` and waits; the lock is
-  released on return, unwind or exit.
+- Since I12 the global `z3l-ci.lock` is removed (ADR 0399): CPU-only gates of different
+  worktrees run in parallel, and the GPU lock is taken only by the opt-in GPU test processes
+  (`cargo xtask test-gpu`, `--gpu`, or render/graphics changes in `cargo xtask ci --changed`).
+  `cargo xtask ci` no longer serializes whole gates; it runs the task-scoped changed gate or the
+  full CPU/meta gate with the GPU step conditional on render/graphics paths.
 
 Cost: the GPU lock is process-lifetime, so the first GPU use in a test process holds it until exit;
 another test process waits instead of running concurrently, while product windows and commands
 never block on it. No timeout or stale-lock reclaim is needed because a dead holder's OS lock is
 released automatically. Tests:
 `testkit::tests::the_gpu_lock_serializes_two_processes_and_is_released_when_the_holder_exits`,
-`xtask::tests::the_ci_lock_serializes_two_processes_and_is_released_when_the_holder_exits`,
-`xtask::tests::the_ci_run_takes_the_ci_lock_and_every_test_gpu_device_creator_takes_the_gpu_lock`
-and `app/tests/gpu_lock_launch.rs::an_ordinary_product_command_does_not_wait_on_the_test_gpu_lock`.
-ADR 0397 records the decision.
+`xtask::tests::the_ci_run_takes_no_global_lock_and_every_test_gpu_device_creator_takes_the_gpu_lock`,
+`xtask::tests::changed_render_paths_select_the_matching_gpu_suites`, and
+`app/tests/gpu_lock_launch.rs::an_ordinary_product_command_does_not_wait_on_the_test_gpu_lock`.
+ADR 0397 records the GPU lock; ADR 0399 records the opt-in GPU step, changed gate and removal of
+the global CI lock.
 
 ### 1.17 GPU scene cache and selective invalidation (Y67)
 
