@@ -120,6 +120,105 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    --check, cargo xtask map/docs as needed and cargo xtask ci --changed green; committed in
    stream/agent with note and close marker.
   `files: .pi/skills,crates/mcp/src/skills.rs,crates/mcp/src/openai.rs,plan/map.md`
+- `[ ]` **J53** Programmatic Furniture Blueprint validation and read-only blueprint_verify against the scene (J51 TZ-3/TZ-4)
+  Why: Owner's external expert analysis: programmatic code must guarantee what can be checked
+   automatically (dimension chains, completeness, coordinates, collisions), not rely on LLM
+   instructions. J51 deliverable defines Furniture Blueprint schema and TZ-3/TZ-4 but no
+   programmatic validator exists yet.
+  Shape: Implement TZ-3 and TZ-4 from docs/research/Z3L_DeepSeek_Flash_Skills_Upgrade_v1.md:
+   add crates/mcp/src/blueprint.rs with typed serde/JsonSchema Observation and Furniture
+   Blueprint models; validate_blueprint checking schema/unknown fields, duplicate ids, statuses
+   CONFIRMED/INFERRED/UNKNOWN/ASSUMED, no silent promotion of INFERRED, width/height/section
+   dimension-chain closure within 0.5 mm, drawer completeness (front + 2 sides + bottom +
+   back), mezzanine own bottom/top, filler only when CONFIRMED/ASKED, no free-space parts;
+   expose read-only blueprint_check on MCP and chat doors; add read-only blueprint_verify
+   comparing Blueprint against actual Session/Project/Query/inspect (envelope, classes/counts,
+   parts, bounds/coordinates, diagnostics, findings) returning PASS/FAIL/UNKNOWN and verdict
+   without writing document/revision/undo; use only existing engine/model APIs and commands, no
+   new CAD commands, no document/schema fields, no new dependencies; ensure both tools are
+   refused for writes and work in Plan/Build read-only.
+  Done: Unit tests on F1-F8 blueprint fixtures validate grid ignored, mismatch chain fails with
+   blocking question/UNKNOWN and no invented filler, drawer/mezzanine completeness enforced,
+   ambiguous values stay UNKNOWN; blueprint_check and blueprint_verify are exposed on both
+   doors, read-only (revision unchanged), report FAIL for missing/extra/wrong-coordinate parts
+   even when inspect is empty; schema deny_unknown_fields and real model/engine API checks
+   pass; cargo xtask ci --changed green; ADR/docs/map updated; committed in stream/agent.
+  `files: crates/mcp/src/lib.rs,crates/mcp/src/tools.rs,crates/mcp/src/reads.rs,crates/mcp/src/server.rs,crates/mcp/src/chat.rs`
+- `[ ]` **J54** Chat render_preview visual verification channel and per-turn loop/batch limits (J51 TZ-5/TZ-6)
+  Why: Owner's external expert analysis: visual reverse comparison and loop control must be
+   supported by the program, not only prompts; DeepSeek Flash looped calculations and declared
+   success without checking the result. J51 TZ-5/TZ-6 specify existing render_preview on the
+   chat wire and turn/batch cycle limits.
+  Shape: Implement TZ-5 and TZ-6 from docs/research/Z3L_DeepSeek_Flash_Skills_Upgrade_v1.md:
+   expose existing TOOL_PREVIEW/render_preview (PreviewRequest 64..1600 px, PNG <=4 MiB,
+   NO_DEVICE behavior preserved) in the chat wire/tools and reads/answer routing so a generated
+   scene image can return to the model as an existing ImageAttachment/data_url content part
+   without temp files, logs or secrets; update refusal/schema tests without breaking existing
+   10 chat tools. Add programmatic per-turn loop limits in crates/mcp/src/chat.rs (proposed max
+   4 command_batch calls and 32 tool calls per turn, constants beside REPEAT_SENTENCE; readable
+   refusal naming the limit and advising to stop/ask; repeated-batch refusal unchanged;
+   counters are turn state, never document state). No new CAD commands, schema/document fields
+   or dependencies.
+  Done: Stub-endpoint test proves after render_preview the next model request contains an image
+   content part, no temp file/secret in logs, and render_preview is listed in chat tools;
+   missing-device/NO_DEVICE path still refuses readably; chat tests prove 4 batches pass and
+   5th refuses without changing the document/revision/undo, repeated identical batch still
+   refuses, normal 1-2 batch turn works; existing tool tests pass; cargo xtask ci --changed
+   green; docs/map/ADR updated as needed; committed in stream/agent.
+  `files: crates/mcp/src/openai.rs,crates/mcp/src/reads.rs,crates/mcp/src/chat.rs,crates/mcp/src/tools.rs,crates/mcp/src/lib.rs`
+- `[ ]` **J55** Furniture Knowledge Base: compact on-demand construction knowledge for the assistant without prompt bloat
+  Why: Owner's external expert analysis: DeepSeek Flash needs a Furniture Knowledge Base of
+   construction rules (carcass, drawers, mezzanines, fronts, gaps, materials, hardware, joins)
+   separate from Skills so instructions do not bloat the system prompt; Z3L already carries
+   scattered domain facts in engine::guide(), docs/domain, catalogue and skills.
+  Shape: Inventory what Z3L already knows for furniture construction (engine::guide(),
+   docs/domain/*, catalogue records, class registry, placement/contact/recipes state) and
+   design a compact, machine-readable Furniture Knowledge Base with stable topic ids and
+   concise rules for carcass/sections/mezzanines/drawers/fronts/plinth/rails/back
+   panels/materials/hardware/gaps/joins and honest capability notes (no drawer.create/prototype
+   commands unless they exist). Expose it to the assistant through a bounded read-only lookup
+   (MCP/chat tool and/or compact skill reference with topic selection) so the base can be
+   consulted on demand without embedding all knowledge in the system prompt; tie rules to
+   existing class codes/commands/profile settings and cite real sources. Keep Skills short:
+   reference topic ids instead of duplicating rules; add tests for schema, lookup, unknown
+   topic refusal, budget, and references; update docs/domain, plan/map and kb index. No new CAD
+   commands, document fields or dependencies; no duplication of existing guide facts without a
+   single source.
+  Done: Knowledge base has stable topics and concise entries with source citations covering the
+   five expert directions (drawing/construction semantics, furniture geometry rules,
+   joins/gaps/materials/hardware, Z3L capabilities/recipes status, verification rules);
+   read-only lookup tool/reference answers by topic and refuses unknown topics readably in
+   Plan/Build without document writes; system prompt growth stays within budget; skills
+   reference topic ids without duplicated prose; tests cover topics, lookups, refusals, source
+   paths and budgets; cargo xtask ci --changed green; committed in stream/agent.
+  `files: crates/engine/src/guide.rs,crates/mcp/src/tools.rs,crates/mcp/src/skills.rs,docs/domain,plan/map.md`
+- `[ ]` **J56** Furniture Benchmark: fixtures, expected results and regression harness for the assistant learning loop
+  Why: Owner's external expert analysis: a persistent Furniture Benchmark of test tasks with
+   reference results is needed for the learning loop (new task -> agent build -> human/program
+   check -> error analysis -> rule/algorithm update -> regression test) without relying on
+   rebuilding one wardrobe; J51 defines F1-F10 fixtures and measurable criteria but no
+   executable benchmark exists.
+  Shape: Create a deterministic, headless Furniture Benchmark suite per J51 section 11: fixture
+   drawings/descriptions or structured blueprint inputs plus reference expected outputs for
+   grid background, empty side space, drawers, mezzanine with own bottom, mismatched dimension
+   chains, multiple views, hidden members, ambiguous labels and mixed photo/sketch/measure/spec
+   cases; store fixtures and expected JSON under existing test/recipe/research directories; add
+   a headless runner/harness (Rust test and/or CLI helper wired to existing mcp/engine
+   validation tools and z3l commands) that evaluates blueprint/scene against expected
+   parts/classes/count/coordinates/completeness, forbidden extra parts, readiness verdict and
+   measured tool/time metrics where deterministic; include an optional documented canary
+   protocol for a real model run with metrics thresholds and audit evidence, never required in
+   ordinary cargo test/CI; capture each discovered failure as a regression fixture and define
+   the loop/update rule (skill rule vs program check vs example).
+  Done: Benchmark runner executes all deterministic fixtures headlessly and asserts measurable
+   criteria (parts recall/precision, required drawer/mezzanine components, zero
+   grid/free-space/invented parts, chain closure/UNKNOWN behavior, coordinate tolerance, no
+   false READY when FAIL/UNKNOWN, tool/batch limits, hard time budget); known-good reference
+   scenes/blueprints PASS and seeded defects FAIL with named fixture; benchmark fixtures
+   include expected JSON and are not tied to one wardrobe; optional canary protocol documents
+   metrics/thresholds without network in CI; tests green and cargo xtask ci --changed green;
+   committed in stream/agent.
+  `files: app/tests/recipes,docs/research,crates/mcp/src,crates/engine/src/inspect.rs,crates/testkit/src`
 
 ## Bugs
 
