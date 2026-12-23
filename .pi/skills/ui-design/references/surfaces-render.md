@@ -76,3 +76,21 @@ accumulation/time budget for Progressive. Final Render keeps the full requested 
 quality and 256 ms final target under every mode; Y70's batch targets and Y66's Interactive →
 Progressive → explicit Final states remain. The row fits the 320-point rail in EN/RU in dark and
 light themes (`target/ui-shots/render-performance-*.png`).
+
+Y60 (ADR 0401) reworks the rail into two tabs in the same 320 pt column: **Setup** (`Shot`: camera,
+single size-preset selector, Width/Height, area; `Light`: global light, atmosphere/studio, HDRI
+picker with a preview swatch and grouped 64×32 thumbnails, scene-light visibility, Multilight;
+`Quality`: one Draft/Good/Final/Custom preset system, Advanced collapsed with Samples, Time
+budget, Bounces, Sample clamp, Learned denoise and Performance; `Materials…`) and **Adjust**
+(exposure, curve, temperature, tint, contrast, saturation, Denoise+Strength, kept light mix when
+the picture kept it, collapsed Effects, Reset adjustments, Save options), disabled with the
+localized `Render first` until a kept picture exists. A fixed bottom action row carries always-
+visible Save and Render/Cancel; Save options live at the end of Adjust. Pre-render changes paint a
+single `Out of date` badge in the picture room for both the place and live pane and the status row
+keeps the `RenderPictureOlder` sentence; Adjust re-tones/re-blends/recombines live without marking
+the picture old. A raw render without a filtered copy disables Denoise strength with `Render again`
+and points Setup's Learned denoise row to Adjust while Denoise is off. The live pane replaces the
+Samples scrub with one compact Quality preset combo (`Draft | Good | Final | Custom`) and keeps its
+camera/size presets, Scene view, Settings and Render/Stop. Evidence: `render-setup-*`,
+`render-adjust-*`, `render-out-of-date-*`, `render-hdri-picker-*` and
+`render-live-pane-quality-*` in `target/ui-shots/`.

@@ -5,7 +5,8 @@ the standard HDRI picker in the Render place. They are project assets, not third
 external attribution or third-party licence applies.
 
 Every file is a Radiance RGBE `.hdr` picture (`#?RADIANCE`, `FORMAT=32-bit_rle_rgbe`, 2048 × 1024,
-equirectangular, `-Y` rows).
+equirectangular, `-Y` rows). `previews/<stem>.rgba` holds the 64 × 32 raw 8-bit RGBA thumbnail
+derived from the matching `.hdr` for the standard HDRI picker in the Render place.
 
 ## Basic lighting set
 

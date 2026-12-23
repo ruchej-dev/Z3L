@@ -1114,7 +1114,7 @@ fn the_render_button_turns_the_workspace_into_this_scene_s_render_place_and_back
     let words = harness.drawn.clone();
     let title = Message::RenderTitle.text(text::Lang::En);
     assert!(words.iter().any(|word| word == title), "the page names itself: {words:?}");
-    assert!(words.iter().any(|word| word == Message::RenderCardOutput.text(text::Lang::En)), "{words:?}");
+    assert!(words.iter().any(|word| word == Message::RenderCardShot.text(text::Lang::En)), "{words:?}");
     assert_eq!(chrome.ribbon, egui::Rect::NOTHING, "no ribbon band is drawn behind the place");
     assert!(chrome.panels.left.is_none() && chrome.panels.right.is_none(), "and no panel floats over it");
     assert_eq!(harness.revision(), revision, "opening the place writes no document");
@@ -1125,6 +1125,34 @@ fn the_render_button_turns_the_workspace_into_this_scene_s_render_place_and_back
     let chrome = harness.settle();
     assert!(chrome.ribbon.is_positive() && chrome.panels.left.is_some(), "the viewport and its chrome are back");
     assert_eq!(harness.revision(), revision, "and still no document was written");
+}
+
+#[test]
+fn the_render_place_opens_on_setup_and_adjust_waits_for_a_picture() {
+    // Y60: the Render place opens on the Setup tab, Adjust stays visible with the localized
+    // Render first reason, the fixed Save/Render row is on it, and none of this edits the document.
+    let mut harness = Harness::new("frame-render-tabs");
+    harness.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 1800.0));
+    harness.settle();
+    let revision = harness.revision();
+    harness.app.handle_header_action(crate::header::HeaderAction::Render, &harness.ctx);
+    harness.settle();
+    for label in [
+        Message::RenderTabSetup.text(Lang::En),
+        Message::RenderTabAdjust.text(Lang::En),
+        Message::RenderAdjustDisabled.text(Lang::En),
+        Message::RenderCardShot.text(Lang::En),
+        Message::RenderSaveButton.text(Lang::En),
+        Message::RenderStart.text(Lang::En),
+    ] {
+        assert!(
+            harness.drawn.iter().any(|word| word == label),
+            "the Render place draws `{label}`: {:?}",
+            harness.drawn
+        );
+    }
+    assert!(!harness.drawn.iter().any(|word| word == Message::RenderExposure.text(Lang::En)));
+    assert_eq!(harness.revision(), revision, "opening the tabs writes no document");
 }
 
 #[test]
@@ -1168,10 +1196,13 @@ fn the_performance_mode_row_lives_in_the_workspace_and_never_moves_the_document(
     // workspace remembers Balanced by default and a chosen mode, every live place follows it,
     // and neither the frame nor saving the workspace touches the document revision or undo.
     let mut harness = Harness::new("frame-render-performance");
-    harness.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 1800.0));
+    harness.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 3600.0));
     harness.settle();
     let revision = harness.revision();
     harness.app.handle_header_action(crate::header::HeaderAction::Render, &harness.ctx);
+    harness.settle();
+    let advanced = drawn_point(&harness, Message::RenderCardAdvanced.text(Lang::En));
+    harness.click(advanced, egui::PointerButton::Primary);
     harness.settle();
     for removed in ["GPU load", "Нагрузка GPU"] {
         assert!(
@@ -5814,9 +5845,9 @@ fn the_render_place_keeps_the_system_arrow_over_its_own_surfaces() {
     let save = harness
         .drawn_rects
         .iter()
-        .find(|(_, word)| word.as_str() == Message::RenderBounces.text(text::Lang::En))
+        .find(|(_, word)| word.as_str() == Message::RenderCardShot.text(text::Lang::En))
         .map(|(rect, _)| rect.center())
-        .expect("the rail draws the quality rows inside the old work area");
+        .expect("the rail draws its Shot section inside the old work area");
     // The rail's cards are a column on the right of the place, and the air beside the picture is
     // the place's own. Both stand inside the rectangle the viewport had before the place opened:
     // the rail's right gutter is air no card covers.

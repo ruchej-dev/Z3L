@@ -484,6 +484,9 @@ struct Kept {
     pictures: r#final::Pictures,
     display_raw: Image,
     display_filtered: Image,
+    /// Whether this run traced the filtered pair (Denoise was on); a raw render has no denoised
+    /// pixels to re-blend until Render runs again with Denoise on (Y60).
+    filtered_available: bool,
     /// Where the picture's pixels sit inside the render frame (Y44).
     frame: PictureFrame,
     /// The run's render record, updated with the saved exposure, look and denoise blend (Y47).
@@ -962,7 +965,8 @@ impl RenderPlace {
         let (display_raw, display_filtered) = (raw.image().clone(), filtered.image().clone());
         let frame = kept.frame;
         let metadata = kept.metadata.clone();
-        self.kept = Some(Kept { pictures, display_raw, display_filtered, frame, metadata });
+        let filtered_available = kept.filtered_available;
+        self.kept = Some(Kept { pictures, display_raw, display_filtered, filtered_available, frame, metadata });
         self.saved = None;
         if let Some(state) = render_state {
             self.show_finished(state);
@@ -1482,6 +1486,32 @@ impl RenderPlace {
         (&mut self.settings, self.kept.is_some(), self.saved.as_ref(), &mut self.view)
     }
 
+    /// Whether the kept picture carries a filtered pair that Denoise can blend live (Y60).
+    pub(crate) fn denoise_available(&self) -> bool {
+        self.kept.as_ref().is_some_and(|kept| kept.filtered_available)
+    }
+
+    /// Resets every post-render adjustment and kept light-mix row without tracing or editing the
+    /// document (Y60). With a device the shown picture is re-toned immediately.
+    pub(crate) fn reset_adjustments(&mut self, render_state: Option<&egui_wgpu::RenderState>) -> bool {
+        self.settings.reset_adjustments();
+        if let Some(mix) = self.mix.as_mut() {
+            for light in &mut mix.lights {
+                light.on = true;
+                light.strength = 1.0;
+                light.colour = light.base;
+            }
+        }
+        let Some(state) = render_state else { return false };
+        if self.mix.is_some() {
+            self.recombine(Some(state))
+        } else if self.kept.is_some() {
+            self.show_finished(state)
+        } else {
+            false
+        }
+    }
+
     /// The Denoise look the page's settings ask for, with the strength kept inside zero to one.
     fn noise_look(&self) -> NoiseLook {
         let strength = self.settings.denoise_strength;
@@ -1852,6 +1882,7 @@ impl RenderPlace {
                                 // one so the Scene lights rows return to the scene's own lamps (Y27).
                                 self.mix =
                                     pictures.has_mix().then(|| MixState::new(pictures.mix_ids(), &self.light_bases));
+                                let filtered_available = job_metadata.denoise;
                                 job_metadata.samples = pictures.samples_taken();
                                 job_metadata.width = pictures.raw().width();
                                 job_metadata.height = pictures.raw().height();
@@ -1859,6 +1890,7 @@ impl RenderPlace {
                                     pictures,
                                     display_raw,
                                     display_filtered,
+                                    filtered_available,
                                     frame,
                                     metadata: job_metadata,
                                 });
@@ -3041,6 +3073,7 @@ mod tests {
             pictures: r#final::Pictures::new(image.clone(), image.clone(), 1).expect("one size"),
             display_raw: image.clone(),
             display_filtered: image,
+            filtered_available: true,
             frame: PictureFrame::full(8, 8),
             metadata: test_metadata(),
         });
@@ -4953,6 +4986,63 @@ mod tests {
         assert_eq!(place.worker_thread_id(), Some(thread_id), "Final reuses the same worker thread");
         assert_eq!(place.tracer_builds(), Some(builds), "Final reuses the same tracer");
         assert!(!place.stage().is_running(), "the final run finished on that worker");
+        place.release(&state);
+    }
+    #[test]
+    fn reset_adjustments_returns_neutral_values_and_kept_mix_without_tracing() {
+        let mut place = RenderPlace::new();
+        hold(&mut place);
+        place.settings.exposure = 2.0;
+        place.settings.look_curve = LookCurve::Agx;
+        place.settings.temperature = 9000.0;
+        place.settings.tint = 20.0;
+        place.settings.contrast = 130.0;
+        place.settings.denoise = false;
+        place.settings.denoise_strength = 25.0;
+        place.mix = Some(MixState {
+            lights: vec![MixLightState {
+                id: 7,
+                on: false,
+                strength: 2.5,
+                colour: [0.2, 0.3, 0.4],
+                base: [1.0, 0.9, 0.8],
+            }],
+        });
+        assert!(place.denoise_available(), "hold keeps a filtered pair");
+        assert!(!place.reset_adjustments(None), "no device means no immediate texture rewrite");
+        assert_eq!(place.settings.exposure, 1.0);
+        assert!(place.settings.look_is_neutral());
+        assert!(place.settings.denoise);
+        assert_eq!(place.settings.denoise_strength, 100.0);
+        let light = &place.mix.as_ref().expect("the kept mix stays until another run").lights[0];
+        assert!(light.on && (light.strength - 1.0).abs() < f32::EPSILON);
+        assert_eq!(light.colour, light.base);
+        assert!(place.kept.as_ref().expect("kept").filtered_available);
+    }
+
+    #[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
+    #[test]
+    fn a_raw_render_reports_denoise_unavailable_and_a_denoised_rerun_restores_it() {
+        let Ok(state) = crate::ui_shots::render_state() else {
+            println!("this machine has no GPU adapter to check the denoise kept pair on");
+            return;
+        };
+        let ctx = eframe::egui::Context::default();
+        let (frame, camera) = fixture();
+        let mut place = RenderPlace::new();
+        place.settings.width = 48;
+        place.settings.height = 32;
+        place.settings.samples = 4;
+        place.settings.auto_size = false;
+        place.settings.denoise = false;
+        place.start(&ctx, Some(&state), frame.clone(), camera, 1).expect("raw run starts");
+        place.wait(&ctx, Some(&state));
+        assert!(!place.is_running());
+        assert!(!place.denoise_available(), "a raw render keeps no filtered copy to blend");
+        place.settings.denoise = true;
+        place.start(&ctx, Some(&state), frame, camera, 1).expect("denoised run starts");
+        place.wait(&ctx, Some(&state));
+        assert!(place.denoise_available(), "rendering again with Denoise on keeps the filtered pair");
         place.release(&state);
     }
 }

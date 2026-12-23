@@ -3562,6 +3562,9 @@ impl App {
                         .render_slot_mut(slot)
                         .edit_mix(state.as_ref(), render_place::MixEdit::Colour { id, colour });
                 }
+                ui::render_page::Action::ResetAdjustments => {
+                    self.tabs.active_mut().render_slot_mut(slot).reset_adjustments(state.as_ref());
+                }
                 ui::render_page::Action::UseCameraSize(size) => {
                     self.tabs.active_mut().render_slot_mut(slot).use_camera_size(size);
                 }
@@ -3732,6 +3735,7 @@ impl App {
         let draft = document.render_place.is_draft_shown();
         // The numbers, the kept image, the last save and the picture view are borrowed from one
         // place at once, so the page draws them without the shell cloning a path every frame (Y12).
+        let denoise_available = document.render_place.denoise_available();
         let (settings, has_image, saved, view) = document.render_place.page_parts();
         let action = ui::render_page::show(
             ui,
@@ -3756,6 +3760,7 @@ impl App {
                 stage: &stage,
                 picture,
                 has_image,
+                denoise_available,
                 saved,
                 mode,
                 view,
@@ -3814,6 +3819,10 @@ impl App {
                     .active_mut()
                     .render_place
                     .edit_mix(state.as_ref(), render_place::MixEdit::Colour { id, colour });
+            }
+            Some(ui::render_page::Action::ResetAdjustments) => {
+                let state = self.render_state.clone();
+                self.tabs.active_mut().render_place.reset_adjustments(state.as_ref());
             }
             Some(ui::render_page::Action::UseCameraSize(size)) => {
                 self.tabs.active_mut().render_place.use_camera_size(size);
