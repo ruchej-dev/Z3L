@@ -11862,6 +11862,162 @@ fn assistant_ui_actions_navigate_in_plan_mode_and_leave_the_document_untouched()
 }
 
 #[test]
+fn assistant_ui_show_material_reveals_selects_and_reports_the_materials_state() {
+    // U244: show_material opens the Materials window on a chosen tab and reveals/selects a material
+    // by stable id or exact name (workspace or standard), scroll/highlight via AssistantUi, reports
+    // its state to ui_inspect, refuses a missing material readably in EN/RU and writes nothing.
+    let mut harness = Harness::new("frame-assistant-show-material");
+    let store = library_with_nested_folder(&mut harness);
+    let before_revision = harness.revision();
+    let before_library = std::fs::read(store.library_path()).expect("the workspace library file");
+    let before_undo = harness.app.tabs.active().session.can_undo();
+
+    let answer =
+        harness.app.apply_ui_action(mcp::UiRequest::ShowMaterial { id: Some(1), name: None, materials_tab: None });
+    assert!(!answer.failed(), "a workspace material reveals by id: {:?}", answer.body());
+    assert_eq!(answer.body()["surface"], "materials");
+    assert_eq!(answer.body()["tab"], "materials");
+    assert_eq!(answer.body()["selected"]["id"], 1);
+    assert_eq!(answer.body()["selected"]["name"], "Oak");
+    assert_eq!(answer.body()["materials"]["open"], true);
+    assert!(
+        answer.body()["visible_rows"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|row| row["id"] == 1 && row["name"] == "Oak")),
+        "the answer lists the visible material rows: {:?}",
+        answer.body()
+    );
+    harness.settle();
+    assert!(harness.app.material_window.is_open(), "the window is up");
+    assert_eq!(harness.app.material_window.tab(), ui::material_window::Tab::Materials);
+    assert_eq!(
+        harness.app.material_window.selected_material().map(materials::MaterialId::get),
+        Some(1),
+        "the workspace record is selected"
+    );
+    assert_eq!(harness.app.material_window.editing().map(materials::MaterialId::get), Some(1));
+    assert!(harness.drew("Oak"), "the revealed row is drawn on screen");
+    let row = harness.app.assistant_ui.highlighted_rect().expect("the selected row has a highlight");
+    assert!(row.is_positive(), "the highlight has visible geometry: {row:?}");
+    assert!(harness.app.material_window.material_rect().is_some_and(|rect| rect.is_positive()));
+    assert_eq!(harness.app.assistant_ui.log().last().map(|line| line.action.as_str()), Some("show material 1"));
+
+    // ui_inspect reports the same Materials state.
+    let (inspected, inspected_answer) = mcp::queued(mcp::Call::Inspect);
+    harness.app.queued.push(inspected);
+    harness.frame();
+    let reported = inspected_answer.take().expect("the frame answered ui_inspect");
+    let window: mcp::Window = serde_json::from_value(reported.body().clone()).expect("the report is a window");
+    assert!(window.materials.open, "the inspect state says the window is open");
+    assert_eq!(window.materials.tab, "materials");
+    assert_eq!(window.materials.selected.as_ref().map(|row| (row.id, row.name.as_str())), Some((1, "Oak")));
+    assert!(
+        window.materials.visible_rows.iter().any(|row| row.id == 1 && row.name == "Oak"),
+        "visible rows come from the window tree: {:?}",
+        window.materials.visible_rows
+    );
+
+    // A standard record reveals by exact name too, read-only or editable in a workspace.
+    let answer = harness.app.apply_ui_action(mcp::UiRequest::ShowMaterial {
+        id: None,
+        name: Some("Gold".to_owned()),
+        materials_tab: Some(mcp::MaterialsTab::Materials),
+    });
+    assert!(!answer.failed(), "a standard material reveals by exact name: {:?}", answer.body());
+    assert_eq!(answer.body()["selected"]["name"], "Gold");
+    let standard_id = answer.body()["selected"]["id"].as_u64().expect("the standard id") as u32;
+    assert_ne!(standard_id, 1, "Gold is a standard record, not the workspace Oak");
+    harness.settle();
+    assert_eq!(
+        harness.app.material_window.selected_material().map(materials::MaterialId::get),
+        Some(standard_id),
+        "the standard record is selected"
+    );
+    assert_eq!(harness.app.material_window.editing().map(materials::MaterialId::get), Some(standard_id));
+    let gold_rect = harness.app.assistant_ui.highlighted_rect().expect("the standard row is highlighted");
+    assert!(gold_rect.is_positive());
+
+    // A bare tab request opens that tab and lists no material rows on Textures/Procedural.
+    let answer = harness.app.apply_ui_action(mcp::UiRequest::ShowMaterial {
+        id: None,
+        name: None,
+        materials_tab: Some(mcp::MaterialsTab::Textures),
+    });
+    assert!(!answer.failed(), "the Textures tab opens: {:?}", answer.body());
+    assert_eq!(answer.body()["tab"], "textures");
+    assert_eq!(answer.body()["visible_rows"].as_array().map(Vec::len), Some(0));
+    harness.settle();
+    assert_eq!(harness.app.material_window.tab(), ui::material_window::Tab::Textures);
+    assert_eq!(harness.app.material_window.selected_material(), None);
+    let answer = harness.app.apply_ui_action(mcp::UiRequest::ShowMaterial {
+        id: None,
+        name: None,
+        materials_tab: Some(mcp::MaterialsTab::Procedural),
+    });
+    assert!(!answer.failed());
+    harness.settle();
+    assert_eq!(harness.app.material_window.tab(), ui::material_window::Tab::Procedural);
+    let answer = harness.app.apply_ui_action(mcp::UiRequest::ShowMaterial {
+        id: None,
+        name: None,
+        materials_tab: Some(mcp::MaterialsTab::Materials),
+    });
+    assert!(!answer.failed());
+    harness.settle();
+    assert_eq!(harness.app.material_window.tab(), ui::material_window::Tab::Materials);
+
+    // Missing material refusals are readable in both languages and leave the window unchanged.
+    let selected_before = harness.app.material_window.selected_material();
+    for (language, missing_id, missing_name) in [
+        (
+            ui::settings::Language::English,
+            "No material with id 999 is in the library.",
+            "No material is named \"No Such Oak\" in the library.",
+        ),
+        (
+            ui::settings::Language::Russian,
+            "В библиотеке нет материала с номером 999.",
+            "В библиотеке нет материала с именем «No Such Oak».",
+        ),
+    ] {
+        harness.app.settings.appearance.language = language;
+        let missing = harness.app.apply_ui_action(mcp::UiRequest::ShowMaterial {
+            id: Some(999),
+            name: None,
+            materials_tab: None,
+        });
+        assert!(missing.failed(), "a missing id is refused");
+        assert!(missing.body()["error"].as_str().is_some_and(|text| text.contains(missing_id)), "{:?}", missing.body());
+        let missing = harness.app.apply_ui_action(mcp::UiRequest::ShowMaterial {
+            id: None,
+            name: Some("No Such Oak".to_owned()),
+            materials_tab: None,
+        });
+        assert!(missing.failed(), "a missing exact name is refused");
+        assert!(
+            missing.body()["error"].as_str().is_some_and(|text| text.contains(missing_name)),
+            "{:?}",
+            missing.body()
+        );
+        assert_eq!(
+            harness.app.material_window.selected_material(),
+            selected_before,
+            "a refusal leaves the selected material alone in {language:?}"
+        );
+    }
+    harness.app.settings.appearance.language = ui::settings::Language::English;
+
+    // View state only: no document revision, no undo entry, no library write.
+    assert_eq!(harness.revision(), before_revision, "show_material moves no document revision");
+    assert_eq!(harness.app.tabs.active().session.can_undo(), before_undo, "and leaves no undo entry");
+    assert_eq!(
+        std::fs::read(store.library_path()).expect("the workspace library file"),
+        before_library,
+        "show_material never writes the material library"
+    );
+}
+
+#[test]
 fn a_chat_turns_ui_action_is_visible_and_clears_on_stop() {
     // J37 through the real turn and frame: the model calls `ui_action`, the target is selected and
     // highlighted, the action sentence reaches the panel/status, and Stop clears the highlight. The

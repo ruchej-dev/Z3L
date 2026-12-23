@@ -126,6 +126,14 @@ impl Tools for MessageDoor<'_> {
                             UiRequest::Focus { field } => format!("focus {}", field.word()),
                             UiRequest::Type { field, .. } => format!("type into {}", field.word()),
                             UiRequest::Click { control } => format!("click {}", control.word()),
+                            UiRequest::ShowMaterial { id, name, materials_tab } => match (id, name) {
+                                (Some(id), _) => format!("show material {id}"),
+                                (None, Some(name)) => format!("show material {name}"),
+                                (None, None) => match materials_tab {
+                                    Some(tab) => format!("show materials {}", tab.word()),
+                                    None => "show materials".to_owned(),
+                                },
+                            },
                         };
                         actions.push(request);
                         Answer::ok(serde_json::json!({

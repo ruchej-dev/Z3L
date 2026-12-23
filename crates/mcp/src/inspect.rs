@@ -25,6 +25,39 @@ pub struct Tab {
     pub product: Option<u64>,
 }
 
+/// The material selected in the Materials window, as a person sees it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SelectedMaterial {
+    /// The record's stable id.
+    pub id: u32,
+    /// The record's exact name.
+    pub name: String,
+}
+
+/// One material row currently listed on the Materials window's Materials tab.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VisibleMaterialRow {
+    /// The record's stable id.
+    pub id: u32,
+    /// The record's exact name.
+    pub name: String,
+    /// The folder path the tree groups it under, if any.
+    pub folder: Option<String>,
+}
+
+/// The Materials window's view state, as `ui_inspect` reports it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MaterialsState {
+    /// Whether the Materials window is up.
+    pub open: bool,
+    /// The active tab: `materials`, `textures` or `procedural`.
+    pub tab: String,
+    /// The selected material record, if a material row is selected.
+    pub selected: Option<SelectedMaterial>,
+    /// The material rows the tree lists, in drawing order after its filter and folded nodes.
+    pub visible_rows: Vec<VisibleMaterialRow>,
+}
+
 /// The window a person is looking at.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Window {
@@ -40,6 +73,8 @@ pub struct Window {
     pub busy: bool,
     /// The sentence the status bar shows, if it shows one.
     pub status: Option<String>,
+    /// The Materials window's view state.
+    pub materials: MaterialsState,
 }
 
 impl Window {
@@ -66,6 +101,16 @@ mod tests {
             selection: vec![3, 4],
             busy: false,
             status: Some("Two bodies are through each other".to_owned()),
+            materials: MaterialsState {
+                open: true,
+                tab: "materials".to_owned(),
+                selected: Some(SelectedMaterial { id: 17, name: "Procedural Oak Demo".to_owned() }),
+                visible_rows: vec![VisibleMaterialRow {
+                    id: 17,
+                    name: "Procedural Oak Demo".to_owned(),
+                    folder: Some("Wood".to_owned()),
+                }],
+            },
         }
     }
 
