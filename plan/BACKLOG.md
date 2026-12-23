@@ -67,53 +67,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    checks; if this is only a decision/spec task, the decision and scope are recorded with no
    unapproved code changes.
   `files: crates/model/src/camera.rs,crates/ui/src/camera_card.rs,app/src/focus_gizmo.rs,app/src/document.rs,app/src/scene_gizmo.rs,app/src/render_place.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,crates/text/src/messages.rs,crates/final/src`
-- `[ ]` **Y71** Research faster final-render math/algorithm approaches: unbiased acceleration candidates and separate opt-in approximate modes, baseline metrics and ADR, no default changes
-  Why: Owner discussion: research faster mathematical/algorithmic approaches to the final
-   render, without breaking the current renderer and without changing its default behaviour.
-   New ideas are allowed only as an opt-in second backend/mode compared against the current
-   reference. This is a research-first task: study and measure candidate exact/unbiased
-   accelerations (QMC/blue-noise/stratification, better light/BSDF sampling and MIS,
-   variance-based adaptive sampling, wavefront path tracing vs megakernel, ray
-   ordering/grouping by material/hit, BVH/stack/data-layout optimisation, early termination,
-   shared geometry/instancing, GPU scene cache coordinated with Y67, ReSTIR DI/GI/reservoir,
-   path guiding/caches) to speed medium/small-sample renders while preserving the
-   integral/converged result; and separately evaluate approximate approaches (guide-aware
-   denoise, lightmap/irradiance cache, screen-space/GI asymptotic, neural radiance cache) that
-   change the image and may only be an opt-in mode checked against a converged reference for
-   PSNR/SSIM/time/artifacts/seams/motion. Additionally research temporal/spatial reprojection
-   of already computed data while the camera moves, and a world-space radiance/irradiance
-   cache.
-  Shape: Research-first, no changes to the current renderer default: build an experiment plan
-   and baseline metrics (first-frame time, throughput Msample-px/s, p50/p95/p99 GPU batch,
-   image quality at 1/4/16/32 samples vs a high-sample reference, memory) on the reference
-   scene/fixtures; separate exact/unbiased acceleration candidates from image-changing
-   approximate approaches; document methodology, fixtures, seeds, sample counts, metrics and
-   failure/artifact criteria. Include an explicit workstream on temporal/spatial reprojection
-   of previous frames while the camera moves: preserve a G-buffer (world position, depth,
-   normal, material id, split diffuse/specular/indirect), warp the diffuse part to the new
-   view, re-trace only disocclusion/edge/specular/transparent regions and blend with a fast
-   trace; separately evaluate a world-space radiance/irradiance cache keyed by
-   surfaces/patches, and document why old pixels cannot be used directly as radiance for new
-   pixels (direction/view dependence, specular/glass, new geometry entering the frame). All of
-   this only as an opt-in preview/mode (never changing the current renderer default), verified
-   against a converged reference with PSNR/SSIM/time/artifacts/seams/motion metrics; coordinate
-   scene-cache/BVH work with Y67 and render states with Y66/Y70; record measurable wins/losses
-   and tradeoffs in docs/performance.md, plan/notes and an ADR with a recommendation for the
-   owner; do not change defaults without the owner decision. Preserve Y54–Y70 fixes and the
-   existing render comparison gates.
-  Done: A documented experiment plan and baseline metrics exist on the reference fixtures;
-   exact/unbiased candidates and image-changing approximate approaches are explicitly separated
-   with measured throughput, first-frame, batch timing distributions, memory and quality vs
-   converged reference (PSNR/SSIM/artifacts/seams/motion); the temporal/spatial reprojection
-   study (G-buffer with world position/depth/normal/material id/split
-   diffuse-specular-indirect, warp diffuse, retrace disocclusion/edge/specular/transparent,
-   blend, and why previous pixels cannot be used directly as radiance) and the world-space
-   radiance/irradiance cache are evaluated separately as opt-in preview/mode ideas; any
-   prototype lives only behind an opt-in second mode/backend and leaves the current
-   renderer/default untouched; findings and a clear recommendation/ADR are recorded in
-   docs/performance.md, plan/notes and docs/decisions, with no default change without owner
-   approval.
-  `files: crates/final/src/gpu/mod.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/job.rs,crates/final/src/lib.rs,crates/final/src/device_tests.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,docs/performance.md,docs/decisions,plan/notes`
 - `[ ]` **U244** MaterialWindow view-state API for agent: open on tab, reveal/select material by id or name, scroll/highlight via AssistantUi and expose inspect state
   Why: From a real owner/agent dialogue: the agent created render material "Procedural Oak
    Demo" and used ui_action open materials, the window opened, but the agent could not select
@@ -455,6 +408,54 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
 
 ## Done
+
+- `[x]` **Y71** Research faster final-render math/algorithm approaches: unbiased acceleration candidates and separate opt-in approximate modes, baseline metrics and ADR, no default changes
+  Why: Owner discussion: research faster mathematical/algorithmic approaches to the final
+   render, without breaking the current renderer and without changing its default behaviour.
+   New ideas are allowed only as an opt-in second backend/mode compared against the current
+   reference. This is a research-first task: study and measure candidate exact/unbiased
+   accelerations (QMC/blue-noise/stratification, better light/BSDF sampling and MIS,
+   variance-based adaptive sampling, wavefront path tracing vs megakernel, ray
+   ordering/grouping by material/hit, BVH/stack/data-layout optimisation, early termination,
+   shared geometry/instancing, GPU scene cache coordinated with Y67, ReSTIR DI/GI/reservoir,
+   path guiding/caches) to speed medium/small-sample renders while preserving the
+   integral/converged result; and separately evaluate approximate approaches (guide-aware
+   denoise, lightmap/irradiance cache, screen-space/GI asymptotic, neural radiance cache) that
+   change the image and may only be an opt-in mode checked against a converged reference for
+   PSNR/SSIM/time/artifacts/seams/motion. Additionally research temporal/spatial reprojection
+   of already computed data while the camera moves, and a world-space radiance/irradiance
+   cache.
+  Shape: Research-first, no changes to the current renderer default: build an experiment plan
+   and baseline metrics (first-frame time, throughput Msample-px/s, p50/p95/p99 GPU batch,
+   image quality at 1/4/16/32 samples vs a high-sample reference, memory) on the reference
+   scene/fixtures; separate exact/unbiased acceleration candidates from image-changing
+   approximate approaches; document methodology, fixtures, seeds, sample counts, metrics and
+   failure/artifact criteria. Include an explicit workstream on temporal/spatial reprojection
+   of previous frames while the camera moves: preserve a G-buffer (world position, depth,
+   normal, material id, split diffuse/specular/indirect), warp the diffuse part to the new
+   view, re-trace only disocclusion/edge/specular/transparent regions and blend with a fast
+   trace; separately evaluate a world-space radiance/irradiance cache keyed by
+   surfaces/patches, and document why old pixels cannot be used directly as radiance for new
+   pixels (direction/view dependence, specular/glass, new geometry entering the frame). All of
+   this only as an opt-in preview/mode (never changing the current renderer default), verified
+   against a converged reference with PSNR/SSIM/time/artifacts/seams/motion metrics; coordinate
+   scene-cache/BVH work with Y67 and render states with Y66/Y70; record measurable wins/losses
+   and tradeoffs in docs/performance.md, plan/notes and an ADR with a recommendation for the
+   owner; do not change defaults without the owner decision. Preserve Y54–Y70 fixes and the
+   existing render comparison gates.
+  Done: A documented experiment plan and baseline metrics exist on the reference fixtures;
+   exact/unbiased candidates and image-changing approximate approaches are explicitly separated
+   with measured throughput, first-frame, batch timing distributions, memory and quality vs
+   converged reference (PSNR/SSIM/artifacts/seams/motion); the temporal/spatial reprojection
+   study (G-buffer with world position/depth/normal/material id/split
+   diffuse-specular-indirect, warp diffuse, retrace disocclusion/edge/specular/transparent,
+   blend, and why previous pixels cannot be used directly as radiance) and the world-space
+   radiance/irradiance cache are evaluated separately as opt-in preview/mode ideas; any
+   prototype lives only behind an opt-in second mode/backend and leaves the current
+   renderer/default untouched; findings and a clear recommendation/ADR are recorded in
+   docs/performance.md, plan/notes and docs/decisions, with no default change without owner
+   approval.
+  `files: crates/final/src/gpu/mod.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/job.rs,crates/final/src/lib.rs,crates/final/src/device_tests.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,docs/performance.md,docs/decisions,plan/notes` — `0dec18c`
 
 - `[x]` **Y69** Fast render overlay over the camera view aligned to the frame/passepartout, clearable/hideable, scene untouched (spec-first, owner approval)
   Why: Owner proposal (P2, stream-render): instead of switching the view to Render, quickly
