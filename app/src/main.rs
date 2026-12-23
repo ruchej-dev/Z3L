@@ -2769,11 +2769,16 @@ impl App {
     fn press_target(&mut self, id: &str) -> mcp::Answer {
         use ui::targets::ids;
         let lang = self.settings.appearance.language.lang();
-        let Some(target) = self.target_in_snapshot(id) else {
-            return self.missing_target(id);
-        };
-        if let Some(refusal) = self.guarded_target(&target) {
+        let target = self.target_in_snapshot(id);
+        if let Some(target) = &target
+            && let Some(refusal) = self.guarded_target(target)
+        {
             return refusal;
+        }
+        // A material row that is scrolled out of the tree is still a stable id the agent may press
+        // to reveal; the handler validates the record against the library.
+        if target.is_none() && !id.starts_with("ui.materials.row.") {
+            return self.missing_target(id);
         }
         let action = text::Message::UiActionPressTarget.with(lang, [id.to_owned()]);
         match id {
@@ -2915,6 +2920,53 @@ impl App {
                 serde_json::json!({"section": section_id}),
             );
         }
+        if let Some(word) = id.strip_prefix("ui.render.tab.") {
+            let tab = match word {
+                "setup" => Some(ui::render_page::RenderTab::Setup),
+                "adjust" => Some(ui::render_page::RenderTab::Adjust),
+                _ => None,
+            };
+            if let Some(tab) = tab {
+                let (settings, _, _, _) = self.tabs.active_mut().render_place.page_parts();
+                settings.tab = tab;
+                return self.target_answer(
+                    action,
+                    id,
+                    assistant_ui::FeedbackKind::Tab,
+                    None,
+                    serde_json::json!({"surface": "render", "tab": word}),
+                );
+            }
+        }
+        if let Some(word) = id.strip_prefix("ui.ribbon.tab.")
+            && let Some(tab) = ui::toolbars::spec::tabs().iter().find(|tab| tab.id == word)
+        {
+            self.tabs.active_mut().editor.set_ribbon_tab(tab);
+            self.tabs.active_mut().editor.set_ribbon_open(true);
+            self.sync_ribbon_fold();
+            return self.target_answer(
+                action,
+                id,
+                assistant_ui::FeedbackKind::Tab,
+                None,
+                serde_json::json!({"surface": "ribbon", "tab": word}),
+            );
+        }
+        if let Some(raw) = id.strip_prefix("ui.header.tab.")
+            && let Some(tab_id) = raw.parse::<u64>().ok().map(TabId)
+        {
+            if self.tabs.activate(tab_id) {
+                let title = self.tabs.active().file_name(text::Lang::En);
+                return self.target_answer(
+                    action,
+                    id,
+                    assistant_ui::FeedbackKind::Tab,
+                    None,
+                    serde_json::json!({"title": title}),
+                );
+            }
+            return mcp::Answer::refused(format!("there is no tab `{raw}` to select"));
+        }
         mcp::Answer::refused(text::Message::UiTargetNotPressable.with(lang, [id.to_owned()]))
     }
 
@@ -2988,11 +3040,17 @@ impl App {
     /// Selects one registered row, tab or item by id (U245).
     fn select_target(&mut self, id: &str) -> mcp::Answer {
         let lang = self.settings.appearance.language.lang();
-        let Some(target) = self.target_in_snapshot(id) else {
-            return self.missing_target(id);
-        };
-        if let Some(refusal) = self.guarded_target(&target) {
+        let target = self.target_in_snapshot(id);
+        if let Some(target) = &target
+            && let Some(refusal) = self.guarded_target(target)
+        {
             return refusal;
+        }
+        // Tree and material rows carry model ids, so an off-screen row is still selectable by its
+        // stable id and its handler validates the node or record against the scene or library.
+        let model_row = id.starts_with("ui.tree.node.") || id.starts_with("ui.materials.row.");
+        if target.is_none() && !model_row {
+            return self.missing_target(id);
         }
         let action = text::Message::UiActionSelectTarget.with(lang, [id.to_owned()]);
         if let Some(raw) = id.strip_prefix("ui.tree.node.") {
@@ -3105,11 +3163,15 @@ impl App {
     fn reveal_target(&mut self, id: &str) -> mcp::Answer {
         use ui::targets::ids;
         let lang = self.settings.appearance.language.lang();
-        let Some(target) = self.target_in_snapshot(id) else {
-            return self.missing_target(id);
-        };
-        if let Some(refusal) = self.guarded_target(&target) {
+        let target = self.target_in_snapshot(id);
+        if let Some(target) = &target
+            && let Some(refusal) = self.guarded_target(target)
+        {
             return refusal;
+        }
+        let model_row = id.starts_with("ui.tree.node.") || id.starts_with("ui.materials.row.");
+        if target.is_none() && !model_row {
+            return self.missing_target(id);
         }
         let action = text::Message::UiActionRevealTarget.with(lang, [id.to_owned()]);
         if let Some(raw) = id.strip_prefix("ui.tree.node.") {
@@ -3173,11 +3235,27 @@ impl App {
 
     /// Highlights one registered target on screen without changing anything else (U245).
     fn highlight_target(&mut self, id: &str) -> mcp::Answer {
+        use ui::targets::ids;
         let lang = self.settings.appearance.language.lang();
-        let Some(target) = self.target_in_snapshot(id) else {
-            return self.missing_target(id);
+        let target = self.target_in_snapshot(id);
+        let rect = match &target {
+            Some(target) => target.rect,
+            None => {
+                // The selected material's row may be scrolled out of the tree; its card and
+                // preview (the same rectangle `show_material` marks) still give a visible target.
+                let material = id == ids::MATERIAL_ROW
+                    || id
+                        .strip_prefix("ui.materials.row.")
+                        .and_then(|raw| raw.parse::<u32>().ok())
+                        .and_then(materials::MaterialId::new)
+                        .is_some_and(|wanted| self.material_window.selected_material() == Some(wanted));
+                if !material {
+                    return self.missing_target(id);
+                }
+                self.material_window.material_rect()
+            }
         };
-        if let Some(rect) = target.rect {
+        if let Some(rect) = rect {
             self.assistant_ui.remember_rect(id.to_owned(), rect);
         }
         let action = text::Message::UiActionHighlightTarget.with(lang, [id.to_owned()]);
@@ -3568,11 +3646,12 @@ impl App {
             return;
         }
         let workshop = materials::Workshop::new(self.settings_store.materials());
+        let window = self.chat().is_busy().then(|| self.window_state());
         let mut surfaces = Vec::new();
         let mut actions = Vec::new();
         {
             let document = self.tabs.active_mut();
-            document.chat.serve(&mut document.session, lang, &workshop, &mut surfaces, &mut actions);
+            document.chat.serve(&mut document.session, lang, &workshop, window.as_ref(), &mut surfaces, &mut actions);
         }
         for surface in surfaces {
             let _ = self.open_surface(surface);

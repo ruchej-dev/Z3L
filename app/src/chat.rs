@@ -2111,6 +2111,7 @@ impl Chat {
         session: &mut Session,
         lang: Lang,
         workshop: &materials::Workshop,
+        window: Option<&mcp::Window>,
         surfaces: &mut Vec<mcp::Surface>,
         actions: &mut Vec<mcp::UiRequest>,
     ) {
@@ -2138,6 +2139,9 @@ impl Chat {
                 .with_workshop(workshop)
                 .with_surfaces(surfaces)
                 .with_actions(actions);
+            if let Some(window) = window {
+                door = door.with_window(window);
+            }
             turn.advance(backend, conversation, lang, &mut door);
         }
         self.checklist = turn.checklist().to_vec();

@@ -81,8 +81,17 @@ with optional `id` or exact `name` and `materials_tab` (`materials`/`textures`/`
 which also unfolds, selects and highlights the row in the Materials window; call it after \
 `materials` creates or edits a record — never ask the person to click the material. \
 `ui_inspect` on an attached window reports its `materials` state (`open`, `tab`, `selected`, \
-`visible_rows`). All these view actions are allowed in plan \
-mode and visible on screen; a process with no window refuses them and names the reason. The `calculate` tool is the shared expression calculator numeric fields also use: \
+`visible_rows`) and a bounded, filterable/pageable snapshot of registered UI targets (`filter`, \
+`kind`, `include_hidden`, `cursor`, `limit` 1..200): stable ids, labels, kinds, values, `enabled`, \
+`visible`, tooltip, rect and optional command-bound command id across the editor header, ribbon, \
+scene tree and inspector, the Materials window, Settings, the Render place, the camera card, the \
+assistant and dialogs. Read those ids first and then act on them with `open_target`, `press`, \
+`focus_target`, `type_target`, `select_target`, `reveal` or `highlight` instead of asking the \
+person to open a window, switch tabs, press a control, click a row or fill a field; disabled, \
+hidden or command-backed targets are refused readably (a command-backed control names its command \
+id), so document edits keep going through `command_run`/`command_batch`. All these view actions \
+are allowed in plan mode and visible on screen; a process with no window refuses them and names \
+the reason. The `calculate` tool is the shared expression calculator numeric fields also use: \
 call it for every dimension calculation, cutting layout, area, angle or percentage instead of \
 computing in your head — it handles arithmetic, parentheses, percentages, sqrt/abs/min/max/floor/ceil/round/pow, \
 sin/cos/tan with explicit deg/rad, pi, units mm/cm/m and mm2/cm2/m2 with `to` conversions, and \
@@ -999,6 +1008,25 @@ mod tests {
             "`ui_inspect`",
             "`open`, `tab`, `selected`",
             "`visible_rows`",
+            "`filter`",
+            "`kind`",
+            "`include_hidden`",
+            "`cursor`",
+            "`limit`",
+            "Materials window",
+            "Settings",
+            "Render place",
+            "camera card",
+            "assistant",
+            "dialogs",
+            "`open_target`",
+            "`press`",
+            "`focus_target`",
+            "`type_target`",
+            "`select_target`",
+            "`reveal`",
+            "`highlight`",
+            "command-backed",
         ] {
             assert!(INSTRUCTIONS.contains(phrase), "the server instructions name {phrase:?}: {INSTRUCTIONS}");
         }

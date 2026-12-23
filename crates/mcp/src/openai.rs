@@ -37,8 +37,8 @@ use text::Lang;
 
 use crate::chat::{BATCH_TOOL, BackendError, CHECKLIST_TOOL, ChatBackend, Conversation, Reply, ToolCall, Usage};
 use crate::tools::{
-    CalculateRequest, CommandListRequest, FindingsRequest, OpenRequest, StepRequest, TOOL_ACTION, TOOL_CALCULATE,
-    TOOL_FINDINGS, TOOL_LIST, TOOL_MATERIALS, TOOL_OPEN, TOOL_QUERY, UiRequest,
+    CalculateRequest, CommandListRequest, FindingsRequest, InspectRequest, OpenRequest, StepRequest, TOOL_ACTION,
+    TOOL_CALCULATE, TOOL_FINDINGS, TOOL_INSPECT, TOOL_LIST, TOOL_MATERIALS, TOOL_OPEN, TOOL_QUERY, UiRequest,
 };
 
 /// The environment variable a key is read from first.
@@ -537,13 +537,13 @@ fn request_body(endpoint: &Endpoint, transcript: &Conversation) -> Value {
 
 /// The tools a model may call, with the schema each one's own argument type publishes.
 ///
-/// Eight and not two: a write and a checklist, the three reads the tool server already publishes —
-/// `command_list`, `query` and `inspect` — the shared `materials` library tool, the `ui_open` view
-/// operation and the `ui_action` view-state operations. The reads, the materials tool and the view
-/// tools are the same functions a foreign client calls, so a model in the panel and a model over
-/// MCP read one answer (ADR 0185). Without them a model can only guess a command's parameter names,
-/// and every guess that is wrong costs a whole batch and a request (J14 measured the guess; X130
-/// measured the cost).
+/// A write and a checklist, the three reads the tool server already publishes — `command_list`,
+/// `query` and `inspect` — the shared `materials` library tool, the `ui_open` view operation, the
+/// `ui_action` view-state operations, the `ui_inspect` target registry snapshot and the shared
+/// calculator. The reads, the materials tool and the view tools are the same functions a foreign
+/// client calls, so a model in the panel and a model over MCP read one answer (ADR 0185, J44).
+/// Without them a model can only guess a command's parameter names, and every guess that is wrong
+/// costs a whole batch and a request (J14 measured the guess; X130 measured the cost).
 fn tools() -> Value {
     json!([
         {
@@ -683,6 +683,33 @@ fn tools() -> Value {
         {
             "type": "function",
             "function": {
+                "name": TOOL_INSPECT,
+                "description": "Read the running window's own view state: open scenes, active tab \
+                                index, armed gesture, selection, status sentence, the Materials \
+                                window's state (`materials`: `open`, active `tab` \
+                                `materials`/`textures`/`procedural`, `selected` material \
+                                `{id, name}` and `visible_rows` each `{id, name, folder}` in drawing \
+                                order), and a bounded snapshot of registered UI targets (`targets`: \
+                                id, label, kind, value, enabled, visible, tooltip, rect and optional \
+                                command-bound command id). Targets cover the editor header, ribbon, \
+                                scene tree and inspector, the Materials window, Settings, the \
+                                Render place, the camera card, the assistant and dialogs; filter \
+                                them by `filter` (substring of id/label/value/tooltip), `kind` \
+                                (`surface`, `panel`, `tab`, `section`, `control`, `field`, `row`, \
+                                `item`, `dialog`, `popover`), `include_hidden`, `cursor` and `limit` \
+                                (1 to 200, default 100); the answer carries `target_total`, \
+                                `target_offset` and `target_truncated`. Call this before a \
+                                generalized `ui_action` to find the stable ids to open, press, \
+                                focus, type into, select, reveal or highlight instead of asking the \
+                                person to click; call it after `ui_action` `show_material` or an \
+                                `open_target`/`press` to confirm the window state changed. Reads \
+                                write nothing and move no revision.",
+                "parameters": schema::<InspectRequest>(),
+            }
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": TOOL_CALCULATE,
                 "description": "Evaluate arithmetic and unit math with the same bounded calculator \
                                 numeric fields use; never compute dimensions, cutting layouts, \
@@ -757,15 +784,24 @@ fn system_message() -> String {
          leaves no undo entry. Use `{TOOL_ACTION}` to switch tabs, show/hide/fold/unfold a side \
          panel, select or find nodes in the scene tree, focus or fill the assistant input or tree \
          filter, close a surface and press named controls; every view action works in plan mode and \
-         the person sees the action named and its target highlighted. After `{TOOL_MATERIALS}` \
+         the person sees the action named and its target highlighted. Call `{TOOL_INSPECT}` to read \
+         the window's own state, the Materials window (`materials`: `open`, `tab`, `selected`, \
+         `visible_rows`) and a bounded/filterable/pageable snapshot of registered UI targets \
+         (`filter`, `kind`, `include_hidden`, `cursor`, `limit` 1..200) across the editor, the \
+         Materials window, Settings, the Render place, the camera card, the assistant and dialogs; \
+         use the stable ids it reports with `{TOOL_ACTION}` `open_target`, `press`, `focus_target`, \
+         `type_target`, `select_target`, `reveal` and `highlight` instead of asking the person to \
+         open a window, switch tabs, press a button, click a row or type in a field. A disabled, \
+         hidden or command-backed target is refused readably (a command-backed control names its \
+         command id), so document edits still go through `{BATCH_TOOL}`. After `{TOOL_MATERIALS}` \
          creates or edits a render material, never stop at a path or ask the person to open the \
          window, switch tabs or click the record manually: call `{TOOL_ACTION}` with \
          `show_material`, the record's `id` (or exact `name`) and `materials_tab` (`materials`, \
          `textures` or `procedural`) so the window opens, unfolds its folder, selects the record \
          and scrolls its row into view with a visible highlight. A bare `show_material` with \
          `materials_tab` opens that tab. It changes no document or library and leaves no undo \
-         entry; an attached client reads the same window state from `ui_inspect` (`materials`: \
-         `open`, `tab`, `selected`, `visible_rows`). When someone asks how \
+         entry; `ui_inspect` reports the same window state (`materials`: `open`, `tab`, `selected`, \
+         `visible_rows`) and the registered targets a later `ui_action` can act on. When someone asks how \
          to create procedural textures, give the concrete path Render → Materials window → Textures \
          tab → Generate texture…, mention the Procedural tab's emboss relief maps, and offer to do \
          the same work with `{TOOL_MATERIALS}` (`texture_generate` can draw and attach a decor in \
@@ -1379,9 +1415,10 @@ mod tests {
                 TOOL_MATERIALS,
                 TOOL_OPEN,
                 TOOL_ACTION,
+                TOOL_INSPECT,
                 TOOL_CALCULATE
             ],
-            "one write, one checklist, the three reads, the materials tool and the view operation"
+            "one write, one checklist, the three reads, the materials tool and the view operations"
         );
         assert_eq!(name(&session, panel).as_deref(), Some("Left"), "the answer landed");
         session.undo().expect("the whole answer is one entry");
@@ -1610,6 +1647,91 @@ mod tests {
         assert!(schema.contains("show_material"), "the model reads the action in the schema: {schema}");
         for field in ["materials_tab", "\"id\"", "\"name\""] {
             assert!(schema.contains(field), "the action schema publishes {field}: {schema}");
+        }
+    }
+
+    #[test]
+    fn the_chat_wire_offers_ui_inspect_and_teaches_generalized_interface_actions() {
+        // J44: the in-panel model reads the window's UI target registry itself and acts on stable
+        // ids across every editor surface instead of asking the person to click or type.
+        let offered = tools();
+        let inspect = offered
+            .as_array()
+            .and_then(|tools| tools.iter().find(|tool| tool["function"]["name"] == TOOL_INSPECT))
+            .expect("the wire offers ui_inspect");
+        let description = inspect["function"]["description"].as_str().unwrap_or_default();
+        for phrase in [
+            "Materials window",
+            "Settings",
+            "Render place",
+            "camera card",
+            "assistant",
+            "dialogs",
+            "enabled",
+            "visible",
+            "filter",
+            "limit",
+            "target_total",
+            "command id",
+        ] {
+            assert!(description.contains(phrase), "ui_inspect description names {phrase:?}: {description}");
+        }
+        let schema = inspect["function"]["parameters"].to_string();
+        for field in ["\"filter\"", "\"kind\"", "\"include_hidden\"", "\"cursor\"", "\"limit\""] {
+            assert!(schema.contains(field), "ui_inspect schema publishes {field}: {schema}");
+        }
+        assert!(schema.contains("\"additionalProperties\":false"), "unknown inspect keys are refused: {schema}");
+
+        let action = offered
+            .as_array()
+            .and_then(|tools| tools.iter().find(|tool| tool["function"]["name"] == TOOL_ACTION))
+            .expect("the wire offers ui_action");
+        let action_description = action["function"]["description"].as_str().unwrap_or_default();
+        for phrase in [
+            "open_target",
+            "press",
+            "focus_target",
+            "type_target",
+            "select_target",
+            "reveal",
+            "highlight",
+            "ui_inspect",
+            "command id",
+        ] {
+            assert!(
+                action_description.contains(phrase),
+                "ui_action description names {phrase:?}: {action_description}"
+            );
+        }
+        let action_schema = action["function"]["parameters"].to_string();
+        for word in ["open_target", "press", "focus_target", "type_target", "select_target", "reveal", "highlight"] {
+            assert!(action_schema.contains(word), "the action schema publishes {word}: {action_schema}");
+        }
+        let message = system_message();
+        for phrase in [
+            TOOL_INSPECT,
+            "filter",
+            "kind",
+            "include_hidden",
+            "cursor",
+            "limit",
+            "Materials window",
+            "Settings",
+            "Render place",
+            "camera card",
+            "assistant",
+            "dialogs",
+            "open_target",
+            "press",
+            "focus_target",
+            "type_target",
+            "select_target",
+            "reveal",
+            "highlight",
+            "instead of asking the person",
+            "command id",
+        ] {
+            assert!(message.contains(phrase), "the system prompt teaches {phrase:?}: {message}");
         }
     }
 

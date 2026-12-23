@@ -12348,6 +12348,200 @@ fn ui_target_registry_exposes_state_and_generalized_actions_are_view_state() {
 }
 
 #[test]
+fn the_chat_agent_inspects_the_registry_and_drives_the_materials_window_by_target_id() {
+    // J44: an in-panel chat agent reads the bounded UI target snapshot itself (`ui_inspect`) and
+    // opens the Materials window, switches tabs, selects a created record and highlights it through
+    // stable target ids — without asking the person to click and without moving the document.
+    let (mut harness, _panel) = chat_fixture("frame-chat-ui-registry");
+    harness.settle();
+    harness.app.assistant_open = true;
+    harness.app.tabs.active_mut().session.set_agent_mode(engine::AgentMode::Build);
+    let before_revision = harness.revision();
+    let before_undo = harness.app.tabs.active().session.can_undo();
+    harness.app.chat_mut().backend = Some(Box::new(mcp::Scripted::new(vec![
+        mcp::Reply::reading(
+            mcp::TOOL_MATERIALS,
+            serde_json::json!({
+                "action": "create",
+                "id": 17,
+                "name": "Procedural Oak Demo",
+                "kind": "surface",
+            }),
+        ),
+        mcp::Reply::reading(
+            mcp::TOOL_INSPECT,
+            serde_json::json!({"filter": "ui.header", "kind": "control", "limit": 5}),
+        ),
+        mcp::Reply::reading(
+            mcp::TOOL_ACTION,
+            serde_json::json!({"action": "open_target", "id": "ui.surface.materials"}),
+        ),
+        mcp::Reply::reading(mcp::TOOL_INSPECT, serde_json::json!({"filter": "ui.materials.tab.", "kind": "tab"})),
+        mcp::Reply::reading(
+            mcp::TOOL_ACTION,
+            serde_json::json!({"action": "select_target", "id": "ui.materials.tab.textures"}),
+        ),
+        mcp::Reply::reading(
+            mcp::TOOL_ACTION,
+            serde_json::json!({"action": "select_target", "id": "ui.materials.tab.materials"}),
+        ),
+        mcp::Reply::reading(
+            mcp::TOOL_ACTION,
+            serde_json::json!({"action": "select_target", "id": "ui.materials.row.17"}),
+        ),
+        mcp::Reply::reading(mcp::TOOL_INSPECT, serde_json::json!({"filter": "ui.materials", "kind": "row"})),
+        mcp::Reply::reading(
+            mcp::TOOL_ACTION,
+            serde_json::json!({"action": "highlight", "id": "ui.materials.material"}),
+        ),
+        mcp::Reply::saying("Procedural Oak Demo is selected and highlighted."),
+    ])));
+    harness.app.send_chat("create the oak material and show it".to_owned(), Lang::En);
+    drive_turn(&mut harness, 40);
+    harness.settle();
+
+    let folder = harness.path.parent().expect("the scratch folder").to_path_buf();
+    let store = materials::Store::at(folder);
+    let library = store.read().expect("the workshop library reads");
+    let id = materials::MaterialId::new(17).expect("a positive id");
+    assert_eq!(library.get(id).map(materials::Material::name), Some("Procedural Oak Demo"));
+    let tool_results: Vec<String> = harness
+        .app
+        .chat()
+        .conversation
+        .messages()
+        .iter()
+        .filter(|message| message["role"] == "tool")
+        .filter_map(|message| message["content"].as_str().map(str::to_owned))
+        .collect();
+    assert!(harness.app.material_window.is_open(), "open_target opened the Materials window");
+    assert_eq!(harness.app.material_window.tab(), ui::material_window::Tab::Materials);
+    assert_eq!(
+        harness.app.material_window.selected_material(),
+        Some(id),
+        "select_target selected the row: {tool_results:?}"
+    );
+    assert_eq!(
+        harness.app.material_window.editing().map(materials::MaterialId::get),
+        Some(17),
+        "the record card shows the selected material"
+    );
+    assert!(harness.drew("Procedural Oak Demo"), "the selected record is drawn in the window");
+    let highlight = harness.app.assistant_ui.highlighted_rect().expect("highlight marked the selected row");
+    assert!(highlight.is_positive(), "the highlight has visible geometry: {highlight:?}");
+    assert_eq!(
+        harness.app.assistant_ui.log().last().map(|line| line.action.as_str()),
+        Some("highlight ui.materials.material"),
+        "tool results: {tool_results:?}"
+    );
+    assert!(
+        tool_results.iter().any(|content| content.contains("ui.header.assistant")),
+        "ui_inspect answered header controls inside the chat turn: {tool_results:?}"
+    );
+    assert!(
+        tool_results.iter().any(|content| content.contains("ui.materials.tab.textures")),
+        "ui_inspect listed the Materials window tabs before the switch: {tool_results:?}"
+    );
+    assert!(
+        tool_results
+            .iter()
+            .any(|content| content.contains("\"selected\":{\"id\":17") && content.contains("ui.materials.row.")),
+        "ui_inspect reported the selected material and listed material rows: {tool_results:?}"
+    );
+    assert_eq!(harness.revision(), before_revision, "inspection and target actions wrote no document");
+    assert_eq!(harness.app.tabs.active().session.can_undo(), before_undo, "and left no undo entry");
+}
+
+#[test]
+fn generalized_target_actions_refuse_disabled_hidden_and_command_bound_targets_readably() {
+    // J44: `ui_inspect` publishes enabled/visible/command facts, and acting on a target that cannot
+    // be acted on answers a readable EN/RU refusal instead of pretending or mutating the document.
+    let (mut harness, _panel) = chat_fixture("frame-ui-target-refusals");
+    harness.app.tabs.active_mut().editor.select_nodes(vec![]);
+    harness.settle();
+    let inspect = |harness: &mut Harness, request: mcp::InspectRequest| {
+        let answer = harness.app.answer_channel(&mcp::Call::Inspect(request));
+        assert!(!answer.failed(), "ui_inspect answers: {:?}", answer.body());
+        serde_json::from_value::<mcp::Window>(answer.body().clone()).expect("the report is a window")
+    };
+    let inspect_limit = |harness: &mut Harness, filter: &str, kind: &str, include_hidden: bool| {
+        inspect(
+            harness,
+            mcp::InspectRequest {
+                filter: Some(filter.to_owned()),
+                kind: Some(kind.to_owned()),
+                include_hidden,
+                limit: Some(200),
+                ..Default::default()
+            },
+        )
+    };
+
+    // Find in tree is registered but disabled with no selection; pressing it refuses with its why.
+    let find = inspect_limit(&mut harness, "ui.panel.scene.find", "control", false);
+    let find_target = find.targets.iter().find(|target| target.id == "ui.panel.scene.find").expect("the control");
+    assert!(!find_target.enabled, "the control is disabled without a selected node");
+    assert!(
+        find_target.tooltip.as_deref().is_some_and(|text| !text.is_empty()),
+        "the disabled reason is published: {find_target:?}"
+    );
+    let refused = harness.app.apply_ui_action(mcp::UiRequest::Press { id: "ui.panel.scene.find".to_owned() });
+    assert!(refused.failed(), "a disabled target is refused");
+    let sentence = refused.body()["error"].as_str().unwrap_or_default();
+    assert!(sentence.contains("is disabled"), "the English refusal says why: {sentence}");
+    harness.app.settings.appearance.language = ui::settings::Language::Russian;
+    harness.settle();
+    let refused = harness.app.apply_ui_action(mcp::UiRequest::Press { id: "ui.panel.scene.find".to_owned() });
+    assert!(refused.failed(), "a disabled target is refused in Russian too");
+    assert!(
+        refused.body()["error"].as_str().is_some_and(|text| text.contains("недоступна")),
+        "the Russian refusal says why: {:?}",
+        refused.body()
+    );
+    harness.app.settings.appearance.language = ui::settings::Language::English;
+    harness.settle();
+
+    // A hidden panel is still in the snapshot with include_hidden and is refused as not visible.
+    harness.app.shell.panels.scene.visible = false;
+    harness.settle();
+    let hidden = inspect_limit(&mut harness, "ui.panel.scene", "panel", true);
+    let panel_target =
+        hidden.targets.iter().find(|target| target.id == "ui.panel.scene").expect("the hidden panel target");
+    assert!(!panel_target.visible, "the hidden panel is reported hidden");
+    let refused = harness.app.apply_ui_action(mcp::UiRequest::Press { id: "ui.panel.scene".to_owned() });
+    assert!(refused.failed(), "a hidden target is refused as not visible");
+    let sentence = refused.body()["error"].as_str().unwrap_or_default();
+    assert!(sentence.contains("not visible"), "the refusal says it is hidden: {sentence}");
+    harness.app.shell.panels.reveal_scene();
+    harness.settle();
+
+    // A command-backed control is refused in English and Russian and names its command id.
+    let all = inspect_limit(&mut harness, "ui.ribbon.tool.", "control", false);
+    let command_target =
+        all.targets.iter().find(|target| target.command.is_some()).expect("a header control is command-backed");
+    let command = command_target.command.clone().expect("a command id");
+    let refused = harness.app.apply_ui_action(mcp::UiRequest::Press { id: command_target.id.clone() });
+    assert!(refused.failed(), "a command-backed control is refused");
+    let sentence = refused.body()["error"].as_str().unwrap_or_default();
+    assert!(
+        sentence.contains("changes the document") && sentence.contains(&command),
+        "the English refusal names the command: {sentence}"
+    );
+    harness.app.settings.appearance.language = ui::settings::Language::Russian;
+    harness.settle();
+    let all = inspect_limit(&mut harness, "ui.ribbon.tool.", "control", false);
+    let command_target =
+        all.targets.iter().find(|target| target.command.is_some()).expect("a header control is command-backed");
+    let refused = harness.app.apply_ui_action(mcp::UiRequest::Press { id: command_target.id.clone() });
+    assert!(refused.failed(), "a command-backed control is refused in Russian");
+    let sentence = refused.body()["error"].as_str().unwrap_or_default();
+    assert!(
+        sentence.contains("меняет документ") && sentence.contains(&command),
+        "the Russian refusal names the command: {sentence}"
+    );
+}
+
+#[test]
 fn a_chat_turns_ui_action_is_visible_and_clears_on_stop() {
     // J37 through the real turn and frame: the model calls `ui_action`, the target is selected and
     // highlighted, the action sentence reaches the panel/status, and Stop clears the highlight. The
