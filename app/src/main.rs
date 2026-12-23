@@ -1723,8 +1723,8 @@ impl App {
         }
     }
 
-    /// Re-reads the workspace catalog after a connection changed and swaps it into every tab.
-    #[cfg(test)]
+    /// Re-reads the workspace catalog after a connection, a material-tool write or a file-manager
+    /// pick changed it and swaps it into every tab.
     fn reload_materials(&mut self) {
         let Some(store) = self.settings_store.materials() else {
             return;
@@ -2430,7 +2430,23 @@ impl App {
             mcp::Call::Materials(request) => {
                 let workshop = materials::Workshop::new(self.settings_store.materials());
                 let previewer = self.render_state.clone().map(preview::ScenePreview::new);
-                mcp::material_request(request, &workshop, previewer.as_ref().map(|p| p as &dyn mcp::Previewer))
+                let writes = !matches!(
+                    request.as_ref(),
+                    materials::MaterialRequest::List { .. }
+                        | materials::MaterialRequest::Libraries
+                        | materials::MaterialRequest::Textures { .. }
+                        | materials::MaterialRequest::Read { .. }
+                        | materials::MaterialRequest::Preview { .. }
+                );
+                let answer =
+                    mcp::material_request(request, &workshop, previewer.as_ref().map(|p| p as &dyn mcp::Previewer));
+                let dry_run = answer.body().get("dry_run").and_then(serde_json::Value::as_bool) == Some(true);
+                if writes && !answer.failed() && !dry_run {
+                    // The next `ui_action show_material` may name the record this call just wrote;
+                    // swap the fresh catalog in now instead of waiting for the watcher tick.
+                    self.reload_materials();
+                }
+                answer
             }
             mcp::Call::Open(request) => self.open_surface(request.surface),
             mcp::Call::Ui(request) => self.apply_ui_action(request.clone()),
@@ -2918,6 +2934,11 @@ impl App {
             let _ = self.open_surface(surface);
         }
         for action in actions {
+            if matches!(action, mcp::UiRequest::ShowMaterial { .. }) {
+                // A `materials` tool call earlier in this turn may have just written the record
+                // `show_material` names; carry the fresh catalog into the reveal.
+                self.reload_materials();
+            }
             let _ = self.apply_ui_action(action);
         }
     }

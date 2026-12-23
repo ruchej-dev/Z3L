@@ -630,7 +630,10 @@ fn tools() -> Value {
                                 micrometres (tile width 600 mm is 600000), angles are millidegrees \
                                 and colour channels are linear RGB 0..1. Dispatch \
                                 `node.material.set` through `command_batch` to dress a node with the \
-                                record; this tool never edits the scene.",
+                                record; this tool never edits the scene. After `create` or `edit`, \
+                                reveal the written record with `ui_action` `show_material` using its \
+                                returned id or exact name and restore it to view; never ask the person \
+                                to open the window, switch tabs or click the row manually.",
                 "parameters": schema::<MaterialRequest>(),
             }
         },
@@ -662,11 +665,14 @@ fn tools() -> Value {
                                 `find_in_tree`), or `show_material` to open the Materials window \
                                 on `materials_tab` (`materials`/`textures`/`procedural`) and \
                                 reveal/select a record by optional `id` or exact `name` with a \
-                                visible highlight. Every action is allowed in plan mode because it \
-                                changes only what the window shows; it is named in the status line \
-                                and its target is highlighted on screen for a moment. If the \
-                                answer says no window is attached, tell the person the interface \
-                                path instead.",
+                                visible highlight. After `materials` creates or edits a record, \
+                                call `show_material` yourself with that record's id or exact name \
+                                and the tab; never ask the person to open the window, switch tabs \
+                                or click the row manually. Every action is allowed in plan mode \
+                                because it changes only what the window shows; it is named in the \
+                                status line and its target is highlighted on screen for a moment. \
+                                If the answer says no window is attached, tell the person the \
+                                interface path instead.",
                 "parameters": schema::<UiRequest>(),
             }
         },
@@ -747,7 +753,15 @@ fn system_message() -> String {
          leaves no undo entry. Use `{TOOL_ACTION}` to switch tabs, show/hide/fold/unfold a side \
          panel, select or find nodes in the scene tree, focus or fill the assistant input or tree \
          filter, close a surface and press named controls; every view action works in plan mode and \
-         the person sees the action named and its target highlighted. When someone asks how \
+         the person sees the action named and its target highlighted. After `{TOOL_MATERIALS}` \
+         creates or edits a render material, never stop at a path or ask the person to open the \
+         window, switch tabs or click the record manually: call `{TOOL_ACTION}` with \
+         `show_material`, the record's `id` (or exact `name`) and `materials_tab` (`materials`, \
+         `textures` or `procedural`) so the window opens, unfolds its folder, selects the record \
+         and scrolls its row into view with a visible highlight. A bare `show_material` with \
+         `materials_tab` opens that tab. It changes no document or library and leaves no undo \
+         entry; an attached client reads the same window state from `ui_inspect` (`materials`: \
+         `open`, `tab`, `selected`, `visible_rows`). When someone asks how \
          to create procedural textures, give the concrete path Render → Materials window → Textures \
          tab → Generate texture…, mention the Procedural tab's emboss relief maps, and offer to do \
          the same work with `{TOOL_MATERIALS}` (`texture_generate` can draw and attach a decor in \
@@ -1538,6 +1552,61 @@ mod tests {
         assert!(names.contains(&TOOL_CALCULATE), "and the shared calculator: {names:?}");
         assert!(message.contains(TOOL_CALCULATE), "the prompt names the calculator");
         assert!(message.contains("mandatory"), "the prompt makes it mandatory for arithmetic");
+    }
+
+    #[test]
+    fn the_system_prompt_makes_the_agent_reveal_a_material_without_asking_the_person() {
+        // J43: after a material is created or edited the model opens, selects and highlights the
+        // record itself through show_material instead of asking the person to click in the window.
+        let message = system_message();
+        for phrase in [
+            "After `materials`",
+            "creates or edits a render material",
+            "never stop at a path or ask the person to open the window",
+            "switch tabs or click the record manually",
+            "`show_material`",
+            "`id`",
+            "`name`",
+            "`materials_tab`",
+            "`textures` or `procedural`",
+            "unfolds its folder",
+            "visible highlight",
+            "`ui_inspect`",
+            "`open`, `tab`, `selected`, `visible_rows`",
+        ] {
+            assert!(message.contains(phrase), "the system prompt teaches {phrase:?}: {message}");
+        }
+        let offered = tools();
+        let action = offered
+            .as_array()
+            .and_then(|tools| tools.iter().find(|tool| tool["function"]["name"] == TOOL_ACTION))
+            .expect("the wire offers ui_action");
+        let description = action["function"]["description"].as_str().unwrap_or_default();
+        for phrase in [
+            "After `materials` creates or edits a record",
+            "call `show_material` yourself",
+            "never ask the person to open the window",
+            "`materials_tab`",
+            "`id` or exact `name`",
+        ] {
+            assert!(description.contains(phrase), "the action tool description teaches {phrase:?}: {description}");
+        }
+        let materials = offered
+            .as_array()
+            .and_then(|tools| tools.iter().find(|tool| tool["function"]["name"] == TOOL_MATERIALS))
+            .expect("the wire offers materials");
+        let description = materials["function"]["description"].as_str().unwrap_or_default();
+        assert!(
+            description.contains("After `create` or `edit`")
+                && description.contains("`show_material`")
+                && description.contains("never ask the person"),
+            "the materials tool description says how to reveal the written record: {description}"
+        );
+        let schema = action["function"]["parameters"].to_string();
+        assert!(schema.contains("show_material"), "the model reads the action in the schema: {schema}");
+        for field in ["materials_tab", "\"id\"", "\"name\""] {
+            assert!(schema.contains(field), "the action schema publishes {field}: {schema}");
+        }
     }
 
     #[test]

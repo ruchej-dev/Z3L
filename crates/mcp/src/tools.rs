@@ -593,8 +593,12 @@ pub fn headless_definitions() -> Vec<Tool> {
              keeps the old file byte for byte as a backup and returns the same JSON body the CLI \
              prints; `dry_run` validates and writes nothing. The assistant never edits \
              `library.json`, `libraries.json` or `textures/` directly. To assign a material to a \
-             node dispatch `node.material.set` with `command_run`, and read records back with \
-             `query` (`render_materials`) or this tool's `read`/`list`. On this wire a length is \
+             node dispatch `node.material.set` with `command_run`, and after `create` or `edit` \
+             reveal the written record with `ui_action` `show_material` using its returned `id` or \
+             exact `name` (and optional `materials_tab`) so the person sees the row selected and \
+             highlighted; never ask the person to open the window, switch tabs or click a row \
+             manually. Read records back with `query` (`render_materials`) or this tool's \
+             `read`/`list`. On this wire a length is \
              an integer count of micrometres (so `scale: 400` is 0.4 mm) and a colour channel is \
              linear RGB, 0 to 1.",
             object_schema::<MaterialRequest>(),
@@ -622,7 +626,10 @@ pub fn headless_definitions() -> Vec<Tool> {
              Materials window on `materials_tab` (`materials`, `textures` or `procedural`) and, \
              when `id` or exact `name` is given, unfolds its folder, selects the record and scrolls \
              its row into view with a visible highlight (a missing material is refused readably; \
-             view state only, no library edit). Plan mode permits every view \
+             view state only, no library edit). After `materials` creates or edits a record, call \
+             `show_material` yourself with that record's id or exact name and the tab; never ask \
+             the person to open the window, switch tabs or click the row manually. Existing action \
+             shapes are unchanged and every unknown key is refused. Plan mode permits every view \
              action: opening, navigating, focusing and reading change no document, while every \
              document-mutating command stays refused by plan mode. Each action names itself in the \
              status line and shows its target on screen for a moment. A process with no window \
@@ -674,8 +681,11 @@ pub fn attached_definitions() -> Vec<Tool> {
         "Report the window a person is looking at: which scenes are open, which one is in front, its \
          path, whether it holds unsaved changes and its revision, the armed transform gesture, the \
          selected nodes, the sentence the status bar shows and the Materials window's state \
-         (`materials`: open, active tab, selected material id/name and visible rows). Call this \
-         before dispatching: a command lands in the active scene, and this says which one that is.",
+         (`materials`: `open`, active `tab` `materials`/`textures`/`procedural`, `selected` material \
+         `{id, name}` and `visible_rows` each `{id, name, folder}` in drawing order). Call this \
+         before dispatching: a command lands in the active scene, and this says which one that is. \
+         Call it after `ui_action` `show_material` to confirm the window opened, the tab switched, \
+         the record is selected and its row is listed.",
         object_schema::<InspectRequest>(),
     ));
     tools
@@ -1124,6 +1134,159 @@ mod tests {
         assert!(sentence.contains("extra"), "the sentence names the key: {sentence}");
         let unknown = parse_action(json!({"action": "teleport"})).expect_err("an unknown action is refused");
         assert!(unknown.failed());
+    }
+
+    #[test]
+    fn the_action_and_inspect_descriptions_publish_show_material_and_its_state() {
+        let headless = headless_definitions();
+        let action = headless.iter().find(|tool| tool.name.as_ref() == TOOL_ACTION).expect("ui_action is offered");
+        let action = action.description.as_deref().unwrap_or_default();
+        for phrase in [
+            "show_material",
+            "materials_tab",
+            "`id`",
+            "`name`",
+            "unfolds its folder",
+            "selects the record",
+            "visible highlight",
+            "After `materials` creates or edits a record",
+            "never ask the person to open the window",
+            "unknown key is refused",
+        ] {
+            assert!(action.contains(phrase), "ui_action description names {phrase:?}: {action}");
+        }
+        let materials =
+            headless.iter().find(|tool| tool.name.as_ref() == TOOL_MATERIALS).expect("materials is offered");
+        let materials = materials.description.as_deref().unwrap_or_default();
+        for phrase in ["show_material", "after `create` or `edit`", "never ask the person"] {
+            assert!(materials.contains(phrase), "materials description names {phrase:?}: {materials}");
+        }
+        let attached = attached_definitions();
+        let inspect = attached
+            .iter()
+            .find(|tool| tool.name.as_ref() == TOOL_INSPECT)
+            .expect("ui_inspect is offered beside the window");
+        let inspect = inspect.description.as_deref().unwrap_or_default();
+        for phrase in [
+            "`materials`",
+            "`open`",
+            "`tab`",
+            "`materials`/`textures`/`procedural`",
+            "`selected`",
+            "`visible_rows`",
+            "Call it after `ui_action` `show_material`",
+        ] {
+            assert!(inspect.contains(phrase), "ui_inspect description names {phrase:?}: {inspect}");
+        }
+    }
+
+    #[test]
+    fn show_material_round_trips_and_old_actions_stay_backward_compatible() {
+        // J43: all three selectors are optional, so an old or bare action keeps parsing while a
+        // misspelt or newer key is still refused under deny_unknown_fields.
+        let request = UiRequest::ShowMaterial {
+            id: Some(17),
+            name: Some("Procedural Oak Demo".to_owned()),
+            materials_tab: Some(MaterialsTab::Procedural),
+        };
+        let written = serde_json::to_value(&request).expect("show_material serialises");
+        assert_eq!(
+            written,
+            json!({
+                "action": "show_material",
+                "id": 17,
+                "name": "Procedural Oak Demo",
+                "materials_tab": "procedural",
+            }),
+            "the wire shape stays flat and uses the documented field names"
+        );
+        let read: UiRequest = serde_json::from_value(written).expect("show_material reads back");
+        assert_eq!(read, request, "the action round-trips unchanged");
+        for (value, expected) in [
+            (json!({"action": "show_material"}), UiRequest::ShowMaterial { id: None, name: None, materials_tab: None }),
+            (
+                json!({"action": "show_material", "id": 17}),
+                UiRequest::ShowMaterial { id: Some(17), name: None, materials_tab: None },
+            ),
+            (
+                json!({"action": "show_material", "name": "Oak"}),
+                UiRequest::ShowMaterial { id: None, name: Some("Oak".to_owned()), materials_tab: None },
+            ),
+            (
+                json!({"action": "show_material", "materials_tab": "textures"}),
+                UiRequest::ShowMaterial { id: None, name: None, materials_tab: Some(MaterialsTab::Textures) },
+            ),
+            (
+                json!({"action": "show_material", "materials_tab": "materials"}),
+                UiRequest::ShowMaterial { id: None, name: None, materials_tab: Some(MaterialsTab::Materials) },
+            ),
+        ] {
+            let parsed: UiRequest = serde_json::from_value(value).expect("an optional show_material shape parses");
+            assert_eq!(parsed, expected);
+        }
+        let unknown_key = serde_json::from_value::<UiRequest>(json!({
+            "action": "show_material", "id": 17, "unknown": true
+        }))
+        .expect_err("an unknown show_material key is refused");
+        assert!(unknown_key.to_string().contains("unknown"), "{unknown_key}");
+        let unknown_tab = serde_json::from_value::<UiRequest>(json!({
+            "action": "show_material", "materials_tab": "lighting"
+        }))
+        .expect_err("an unknown tab is refused");
+        assert!(unknown_tab.to_string().contains("lighting"), "{unknown_tab}");
+
+        // Every old action keeps its previous flat shape and still refuses an extra key.
+        let old_actions = [
+            json!({"action": "open", "surface": "materials"}),
+            json!({"action": "close", "surface": "assistant"}),
+            json!({"action": "switch_tab", "index": 1}),
+            json!({"action": "panel", "panel": "scene", "state": "fold"}),
+            json!({"action": "select", "nodes": [4]}),
+            json!({"action": "find_in_tree", "node": 4, "text": "Front"}),
+            json!({"action": "focus", "field": "assistant_input"}),
+            json!({"action": "type", "field": "tree_filter", "text": "Oak"}),
+            json!({"action": "click", "control": "assistant_stop"}),
+        ];
+        for old in old_actions {
+            let parsed: UiRequest = serde_json::from_value(old.clone()).expect("an old action parses");
+            let mut with_extra = old;
+            with_extra["future_field"] = json!(true);
+            assert!(
+                serde_json::from_value::<UiRequest>(with_extra).is_err(),
+                "an old action refuses an unknown key: {parsed:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_ui_action_schema_lists_show_material_as_optional_fields() {
+        let schema = serde_json::to_value(schemars::schema_for!(UiRequest)).expect("the schema is JSON");
+        let variants = schema.get("oneOf").and_then(Value::as_array).expect("the action variants");
+        let show = variants
+            .iter()
+            .find(|variant| {
+                let action = &variant["properties"]["action"];
+                action.get("const").and_then(Value::as_str) == Some("show_material")
+                    || action
+                        .get("enum")
+                        .and_then(Value::as_array)
+                        .is_some_and(|values| values == &[json!("show_material")])
+            })
+            .expect("the schema publishes show_material");
+        let properties = show["properties"].as_object().expect("the variant properties");
+        let mut keys: Vec<&str> = properties.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, vec!["action", "id", "materials_tab", "name"], "flat keys only: {keys:?}");
+        assert_eq!(show["additionalProperties"], json!(false), "unknown keys stay refused: {show}");
+        let required: Vec<&str> = show["required"]
+            .as_array()
+            .map(|items| items.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        assert_eq!(required, vec!["action"], "only the action tag is required: {show}");
+        let tab_schema = serde_json::to_string(&properties["materials_tab"]).expect("the tab schema");
+        for word in ["materials", "textures", "procedural"] {
+            assert!(tab_schema.contains(word), "the tab enum names {word}: {tab_schema}");
+        }
     }
 
     #[test]

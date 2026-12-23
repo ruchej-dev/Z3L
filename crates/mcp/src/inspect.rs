@@ -118,6 +118,14 @@ mod tests {
     fn the_answer_round_trips_and_names_the_active_tab() {
         let window = window();
         let written = serde_json::to_string(&window).expect("the window serialises");
+        let value: serde_json::Value = serde_json::from_str(&written).expect("the report is JSON");
+        assert_eq!(value["materials"]["open"], serde_json::json!(true));
+        assert_eq!(value["materials"]["tab"], serde_json::json!("materials"));
+        assert_eq!(value["materials"]["selected"], serde_json::json!({"id": 17, "name": "Procedural Oak Demo"}));
+        assert_eq!(
+            value["materials"]["visible_rows"],
+            serde_json::json!([{"id": 17, "name": "Procedural Oak Demo", "folder": "Wood"}])
+        );
         let read: Window = serde_json::from_str(&written).expect("and reads back");
         assert_eq!(read, window);
         assert_eq!(read.active_tab().map(|tab| tab.title.as_str()), Some("Untitled"));
