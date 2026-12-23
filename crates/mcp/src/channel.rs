@@ -47,12 +47,13 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::time::timeout;
 
 use crate::ServeError;
+use crate::blueprint::{BlueprintCheckRequest, BlueprintVerifyRequest};
 use crate::server::{result, tool_error};
 use crate::tools::{
     Answer, BatchRequest, CalculateRequest, CommandListRequest, FindingsRequest, InspectRequest, OpenRequest,
-    PreviewRequest, RunRequest, SessionsRequest, TOOL_ACTION, TOOL_BATCH, TOOL_CALCULATE, TOOL_FINDINGS, TOOL_INSPECT,
-    TOOL_LIST, TOOL_MATERIALS, TOOL_OPEN, TOOL_PREVIEW, TOOL_QUERY, TOOL_RUN, TOOL_SESSIONS, TOOL_UNDO, UiRequest,
-    UndoRequest, attached_definitions, parse,
+    PreviewRequest, RunRequest, SessionsRequest, TOOL_ACTION, TOOL_BATCH, TOOL_BLUEPRINT_CHECK, TOOL_BLUEPRINT_VERIFY,
+    TOOL_CALCULATE, TOOL_FINDINGS, TOOL_INSPECT, TOOL_LIST, TOOL_MATERIALS, TOOL_OPEN, TOOL_PREVIEW, TOOL_QUERY,
+    TOOL_RUN, TOOL_SESSIONS, TOOL_UNDO, UiRequest, UndoRequest, attached_definitions, parse,
 };
 
 /// The file the channel publishes its port and token in, inside the settings folder.
@@ -129,6 +130,10 @@ pub enum Call {
     Sessions(SessionsRequest),
     /// `calculate`: the shared expression calculator, read-only and document-free (J48).
     Calculate(CalculateRequest),
+    /// `blueprint_check`: validate a Furniture Blueprint, read-only (J53).
+    BlueprintCheck(BlueprintCheckRequest),
+    /// `blueprint_verify`: compare a Furniture Blueprint with the scene, read-only (J53).
+    BlueprintVerify(BlueprintVerifyRequest),
 }
 
 impl Call {
@@ -147,6 +152,8 @@ impl Call {
             Self::Ui(_) => "ui action",
             Self::Sessions(_) => "assistant sessions",
             Self::Calculate(_) => "calculation",
+            Self::BlueprintCheck(_) => "blueprint check",
+            Self::BlueprintVerify(_) => "blueprint verification",
         }
     }
 }
@@ -862,12 +869,19 @@ fn intent(name: &str, arguments: Option<Map<String, Value>>) -> Result<Call, Err
         TOOL_ACTION => Call::Ui(parse::<UiRequest>(TOOL_ACTION, arguments).map_err(tool_error)?),
         TOOL_SESSIONS => Call::Sessions(parse::<SessionsRequest>(TOOL_SESSIONS, arguments).map_err(tool_error)?),
         TOOL_CALCULATE => Call::Calculate(parse::<CalculateRequest>(TOOL_CALCULATE, arguments).map_err(tool_error)?),
+        TOOL_BLUEPRINT_CHECK => {
+            Call::BlueprintCheck(parse::<BlueprintCheckRequest>(TOOL_BLUEPRINT_CHECK, arguments).map_err(tool_error)?)
+        }
+        TOOL_BLUEPRINT_VERIFY => Call::BlueprintVerify(
+            parse::<BlueprintVerifyRequest>(TOOL_BLUEPRINT_VERIFY, arguments).map_err(tool_error)?,
+        ),
         other => {
             return Err(ErrorData::invalid_params(
                 format!(
                     "no tool is named `{other}`; a window offers {TOOL_INSPECT}, {TOOL_LIST}, {TOOL_RUN}, \
                      {TOOL_BATCH}, {TOOL_UNDO}, {TOOL_QUERY}, {TOOL_FINDINGS}, {TOOL_PREVIEW}, {TOOL_MATERIALS}, \
-                     {TOOL_OPEN}, {TOOL_ACTION}, {TOOL_CALCULATE}, {TOOL_SESSIONS}"
+                     {TOOL_OPEN}, {TOOL_ACTION}, {TOOL_CALCULATE}, {TOOL_SESSIONS}, {TOOL_BLUEPRINT_CHECK}, \
+                     {TOOL_BLUEPRINT_VERIFY}"
                 ),
                 None,
             ));

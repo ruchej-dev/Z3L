@@ -2459,6 +2459,10 @@ impl App {
             mcp::Call::Ui(request) => self.apply_ui_action(request.clone()),
             mcp::Call::Sessions(request) => mcp::session_request(&self.session_store, request),
             mcp::Call::Calculate(request) => mcp::calculate_answer(request),
+            mcp::Call::BlueprintCheck(request) => mcp::Answer::ok(mcp::blueprint::check_answer(&request.blueprint)),
+            mcp::Call::BlueprintVerify(request) => {
+                mcp::Answer::ok(mcp::blueprint::verify_answer(&self.tabs.active().session, request))
+            }
             mcp::Call::Dispatch(request) => {
                 // A batch that arrives while a chat turn is open lands in the turn's own edit scope,
                 // so a process that edits in several calls of one message leaves one undo entry

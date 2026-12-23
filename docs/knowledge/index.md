@@ -297,6 +297,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `map:floating-side-panels` | map | Floating side panels | `plan/map.md` |
 | `map:frame-tool` | map | Frame tool | `plan/map.md` |
 | `map:frustum-culling` | map | Frustum culling | `plan/map.md` |
+| `map:furniture-blueprint-validation` | map | Furniture Blueprint validation | `plan/map.md` |
 | `map:furniture-profile-profile-linear-member` | map | Furniture profile (profile linear member) | `plan/map.md` |
 | `map:geometry-naming` | map | Geometry naming | `plan/map.md` |
 | `map:gpu-test-lock-and-task-scoped-gate` | map | GPU test lock and task-scoped gate | `plan/map.md` |
@@ -853,6 +854,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `adr:0407` | adr | 0407. The UI target registry is a bounded per-frame view-state snapshot | `docs/decisions/0407-ui-target-registry-is-a-bounded-per-frame-view-state-snapshot.md` |
 | `adr:0408` | adr | 0408. Volumetric light is a render setting: single-scattering global fog | `docs/decisions/0408-volumetric-light-is-a-render-setting-single-scattering-global-fog.md` |
 | `adr:0409` | adr | 0409. Zero is an ordinary value, and clearing a field releases its fixation | `docs/decisions/0409-zero-is-an-ordinary-value-and-clearing-releases-fixation.md` |
+| `adr:0410` | adr | 0410. Furniture Blueprint validation and verification are programmatic and read-only | `docs/decisions/0410-furniture-blueprint-validation-is-programmatic-and-read-only.md` |
 | `domain:basis-file` | domain | The Basis-Mebelshchik files: container, documents and the objects they carry | `docs/domain/basis-file.md` |
 | `domain:basis-file#contours-and-trajectories` | domain | Contours and trajectories | `docs/domain/basis-file.md` |
 | `domain:basis-file#materials-the-catalogue-and-the-library-set` | domain | Materials, the catalogue and the library set | `docs/domain/basis-file.md` |

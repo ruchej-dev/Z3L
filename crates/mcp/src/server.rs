@@ -29,14 +29,15 @@ use text::{Lang, Message};
 use units::expression::{self, ExpressionError};
 
 use crate::SceneSink;
+use crate::blueprint::{BlueprintCheckRequest, BlueprintVerifyRequest, check_answer, verify_answer};
 use crate::preview::{MAX_BYTES, PreviewSize, Previewer, base64};
 use crate::report::{self, Write};
 use crate::sessions::{ExportFormat, SessionStore, signals};
 use crate::tools::{
     Answer, BatchRequest, CalculateRequest, CommandListRequest, FindingsRequest, NO_WINDOW_ACTION, NO_WINDOW_OPEN,
-    OpenRequest, PreviewRequest, RunRequest, SessionsRequest, StepRequest, TOOL_ACTION, TOOL_BATCH, TOOL_CALCULATE,
-    TOOL_FINDINGS, TOOL_LIST, TOOL_MATERIALS, TOOL_OPEN, TOOL_PREVIEW, TOOL_QUERY, TOOL_RUN, TOOL_SESSIONS, TOOL_UNDO,
-    UiRequest, UndoRequest, parse,
+    OpenRequest, PreviewRequest, RunRequest, SessionsRequest, StepRequest, TOOL_ACTION, TOOL_BATCH,
+    TOOL_BLUEPRINT_CHECK, TOOL_BLUEPRINT_VERIFY, TOOL_CALCULATE, TOOL_FINDINGS, TOOL_LIST, TOOL_MATERIALS, TOOL_OPEN,
+    TOOL_PREVIEW, TOOL_QUERY, TOOL_RUN, TOOL_SESSIONS, TOOL_UNDO, UiRequest, UndoRequest, parse,
 };
 
 /// What the server tells a client about the vocabulary it is about to use.
@@ -98,7 +99,11 @@ sin/cos/tan with explicit deg/rad, pi, units mm/cm/m and mm2/cm2/m2 with `to` co
 lists/variables in one call. The read-only \
 `assistant_sessions` tool lists, searches, shows and exports saved local assistant chats for analysis \
 of errors and train of thought; it writes nothing, moves no document revision and never sends data \
-anywhere.";
+anywhere. The read-only `blueprint_check` tool validates a Furniture Blueprint (`schema`, ids, \
+statuses, dimension chains, drawer/mezzanine completeness, fillers and free space) and \
+`blueprint_verify` compares it with the actual document (envelope, classes, parts, coordinates, \
+diagnostics, inspect findings) returning PASS/FAIL/UNKNOWN rows and a verdict; neither writes the \
+document, moves a revision or creates an undo entry, in Plan or Build.";
 
 /// The one session a served process dispatches into, where its document is written, and what draws
 /// its pictures.
@@ -320,11 +325,20 @@ impl CommandServer {
                 let request = parse::<CalculateRequest>(TOOL_CALCULATE, arguments).map_err(tool_error)?;
                 Ok(calculate_answer(&request))
             }
+            TOOL_BLUEPRINT_CHECK => {
+                let request = parse::<BlueprintCheckRequest>(TOOL_BLUEPRINT_CHECK, arguments).map_err(tool_error)?;
+                Ok(self.blueprint_check(&request))
+            }
+            TOOL_BLUEPRINT_VERIFY => {
+                let request = parse::<BlueprintVerifyRequest>(TOOL_BLUEPRINT_VERIFY, arguments).map_err(tool_error)?;
+                Ok(self.blueprint_verify(&request))
+            }
             other => Err(ErrorData::invalid_params(
                 format!(
                     "no tool is named `{other}`; this server offers {TOOL_LIST}, {TOOL_RUN}, {TOOL_BATCH}, \
                      {TOOL_UNDO}, {TOOL_QUERY}, {TOOL_FINDINGS}, {TOOL_PREVIEW}, {TOOL_MATERIALS}, {TOOL_OPEN}, \
-                     {TOOL_ACTION}, {TOOL_CALCULATE}, {TOOL_SESSIONS}"
+                     {TOOL_ACTION}, {TOOL_CALCULATE}, {TOOL_SESSIONS}, {TOOL_BLUEPRINT_CHECK}, \
+                     {TOOL_BLUEPRINT_VERIFY}"
                 ),
                 None,
             )),
@@ -345,6 +359,19 @@ impl CommandServer {
     pub fn findings(&self) -> Answer {
         match self.session.lock() {
             Ok(session) => Answer::ok(findings(&session)),
+            Err(_) => Answer::refused(BUSY),
+        }
+    }
+
+    /// The read-only `blueprint_check` answer: validate one Blueprint, writing nothing (J53).
+    pub fn blueprint_check(&self, request: &BlueprintCheckRequest) -> Answer {
+        Answer::ok(check_answer(&request.blueprint))
+    }
+
+    /// The read-only `blueprint_verify` answer: compare the Blueprint with the scene (J53).
+    pub fn blueprint_verify(&self, request: &BlueprintVerifyRequest) -> Answer {
+        match self.session.lock() {
+            Ok(session) => Answer::ok(verify_answer(&session, request)),
             Err(_) => Answer::refused(BUSY),
         }
     }

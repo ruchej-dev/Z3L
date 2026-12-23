@@ -35,10 +35,12 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use text::Lang;
 
+use crate::blueprint::{BlueprintCheckRequest, BlueprintVerifyRequest};
 use crate::chat::{BATCH_TOOL, BackendError, CHECKLIST_TOOL, ChatBackend, Conversation, Reply, ToolCall, Usage};
 use crate::tools::{
     CalculateRequest, CommandListRequest, FindingsRequest, InspectRequest, OpenRequest, StepRequest, TOOL_ACTION,
-    TOOL_CALCULATE, TOOL_FINDINGS, TOOL_INSPECT, TOOL_LIST, TOOL_MATERIALS, TOOL_OPEN, TOOL_QUERY, UiRequest,
+    TOOL_BLUEPRINT_CHECK, TOOL_BLUEPRINT_VERIFY, TOOL_CALCULATE, TOOL_FINDINGS, TOOL_INSPECT, TOOL_LIST,
+    TOOL_MATERIALS, TOOL_OPEN, TOOL_QUERY, UiRequest,
 };
 
 /// The environment variable a key is read from first.
@@ -734,6 +736,39 @@ fn tools() -> Value {
                 "parameters": schema::<CalculateRequest>(),
             }
         },
+        {
+            "type": "function",
+            "function": {
+                "name": TOOL_BLUEPRINT_CHECK,
+                "description": "Validate a Furniture Blueprint (`z3l.furniture-blueprint/1`) \
+                                before any CAD action: typed schema with unknown fields refused, \
+                                unique ids, statuses CONFIRMED/INFERRED/UNKNOWN/ASSUMED/ASKED, no \
+                                silent promotion of INFERRED, dimension chains closing within 0.5 mm, \
+                                complete drawers (front + 2 sides + bottom + back), mezzanines with \
+                                their own bottom and top, fillers only CONFIRMED or ASKED, no parts in \
+                                free space, registered Z3L classes and blocking questions for \
+                                unknowns. Returns `{ok, issues:[{code,path,node_id,text}]}`. Read-only \
+                                in Plan and Build: writes nothing, moves no revision and leaves no \
+                                undo entry.",
+                "parameters": schema::<BlueprintCheckRequest>(),
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": TOOL_BLUEPRINT_VERIFY,
+                "description": "Compare a Furniture Blueprint with the actual document and return \
+                                PASS/FAIL/UNKNOWN rows and an overall `verdict`: envelope sizes, node \
+                                classes, the parts table (missing and extra parts), each part's \
+                                `at_mm` against actual world bounds, stated thickness/sizes, panel \
+                                diagnostics and `inspect` findings. Never treat an empty `inspect` as \
+                                proof: a missing part, extra part or wrong coordinate fails even when \
+                                inspect reports nothing. Optional `product` (or `product_id`) names \
+                                the document product. Read-only in Plan and Build: writes nothing, \
+                                moves no revision and leaves no undo entry.",
+                "parameters": schema::<BlueprintVerifyRequest>(),
+            }
+        },
     ])
 }
 
@@ -777,7 +812,10 @@ fn system_message() -> String {
          command id and read it. `{TOOL_QUERY}` answers what the document holds — the tree, a node's \
          box or measured bounds, the parts table, the diagnostics, and the workshop's catalogue of \
          materials, which is the only place a board's id and thickness come from — and \
-         `{TOOL_FINDINGS}` answers the mistakes the rules can prove. Call both after a batch and before you say what it did. A \
+         `{TOOL_FINDINGS}` answers the mistakes the rules can prove. Call both after a batch and before you say what it did. \
+         Validate the Furniture Blueprint with `{TOOL_BLUEPRINT_CHECK}` before any CAD action, and compare it with the \
+         actual document with `{TOOL_BLUEPRINT_VERIFY}` after the batch; neither writes the document, moves a revision or \
+         creates an undo entry. A \
          refusal is an answer you can act on: its sentence names the field or the unit, so fix that and \
          call again in the same turn instead of asking the person.\n\n\
          The scene brief below is live and authoritative: it names the root container, the open product \
@@ -1438,7 +1476,9 @@ mod tests {
                 TOOL_OPEN,
                 TOOL_ACTION,
                 TOOL_INSPECT,
-                TOOL_CALCULATE
+                TOOL_CALCULATE,
+                TOOL_BLUEPRINT_CHECK,
+                TOOL_BLUEPRINT_VERIFY
             ],
             "one write, one checklist, the three reads, the materials tool and the view operations"
         );
@@ -2067,6 +2107,29 @@ mod tests {
         assert!(system.contains("visual-render-check"), "the visual check skill reaches the model");
         assert!(system.contains("node.delete.many"), "the cleanup recipe guidance reaches the model");
         assert!(system.contains("coplanar"), "the noise diagnosis reaches the model");
+    }
+
+    #[test]
+    fn the_chat_wire_offers_read_only_blueprint_check_and_verify() {
+        let offered = tools();
+        let names: Vec<&str> = offered
+            .as_array()
+            .map(|tools| tools.iter().filter_map(|tool| tool["function"]["name"].as_str()).collect())
+            .unwrap_or_default();
+        assert!(names.contains(&TOOL_BLUEPRINT_CHECK), "the wire exposes blueprint_check: {names:?}");
+        assert!(names.contains(&TOOL_BLUEPRINT_VERIFY), "the wire exposes blueprint_verify: {names:?}");
+        for name in [TOOL_BLUEPRINT_CHECK, TOOL_BLUEPRINT_VERIFY] {
+            let tool = offered
+                .as_array()
+                .and_then(|tools| tools.iter().find(|tool| tool["function"]["name"] == name))
+                .expect("the tool entry");
+            let description = tool["function"]["description"].as_str().unwrap_or_default();
+            assert!(description.contains("Read-only"), "{name} says it is read-only: {description}");
+            assert_eq!(tool["function"]["parameters"]["type"], json!("object"), "{name} publishes an object schema");
+        }
+        let message = system_message();
+        assert!(message.contains(TOOL_BLUEPRINT_CHECK), "the prompt names blueprint_check");
+        assert!(message.contains(TOOL_BLUEPRINT_VERIFY), "the prompt names blueprint_verify");
     }
 
     #[test]

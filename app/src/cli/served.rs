@@ -150,6 +150,10 @@ fn attach(args: &McpArgs) -> Result<(), CliError> {
                 mcp::Call::Ui(_) => mcp::Answer::refused(mcp::NO_WINDOW_ACTION),
                 mcp::Call::Sessions(request) => mcp::session_request(&super::assistant::store(), request),
                 mcp::Call::Calculate(request) => mcp::calculate_answer(request),
+                mcp::Call::BlueprintCheck(request) => mcp::Answer::ok(mcp::blueprint::check_answer(&request.blueprint)),
+                mcp::Call::BlueprintVerify(request) => {
+                    mcp::Answer::ok(mcp::blueprint::verify_answer(&session, request))
+                }
             };
             pending.answer(answer);
         }
