@@ -10233,6 +10233,7 @@ mod tests {
         assert!(!document.render_slot_mut(slot).is_running());
     }
 
+    #[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
     #[test]
     fn a_live_render_pane_runs_its_own_picture_and_asks_for_a_draft_on_a_camera_move() {
         // U219: a leaf's live render pane has its own stage and picture; rendering it leaves the
@@ -10278,6 +10279,7 @@ mod tests {
         place.release(&state);
     }
 
+    #[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
     #[test]
     fn a_light_mix_switch_keeps_the_documents_lights_and_session_visibility() {
         // Y27: the mix lives in the render place. Switching a light off in the kept mix recomposes

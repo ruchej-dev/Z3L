@@ -85,6 +85,9 @@ status strip above the pinned field showing state (Ready / Thinking / Waiting fo
 replies, turn/session tokens, backend-reported cost, step/checklist summary and one Stop (or Continue after an enabled reply limit); the field keeps Send
 disabled while busy, the old hidden session-info icon/panel is removed, a bounded 140 pt detail Area opens above the strip with full prompt/completion/total/
 cached usage, cost, checklist, backend and session id, and Settings › Assistant gains the Limits and control section (`turn_reply_limit` optional, soft token/
-cost warnings per turn, J45 idle timeout) with turns unlimited by default (ADR 0399); U243 Findings stays behind the header button, U246: the transcript
+cost warnings per turn, J45 idle timeout) with turns unlimited by default (ADR 0400); U243 Findings stays behind the header button, U246: the transcript
 follows only while the person is at the bottom (scrolling up pauses follow until returning to the bottom or pressing Jump latest), and an expanded reasoning
-block is bounded to 200 pt in its own non-auto-scrolling ScrollArea with its Collapse/Expand and Copy header pinned outside it
+block is bounded to 200 pt in its own non-auto-scrolling ScrollArea with its Collapse/Expand and Copy header pinned outside it; U247: the input is a framed
+pinned bottom zone with a top-edge resize handle (clamped 60–320 pt, height kept as Chat view state and a floor under 12-row auto-growth), the
+checklist/status/consent/attachment block scrolls in its own bounded area above it, the window narrows to 320 pt, and Person/Agent/Tool-Note/Reasoning
+blocks have distinct fills/edges, role captions, compact tool/note density and a 10 pt gap

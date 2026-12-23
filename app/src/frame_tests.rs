@@ -10964,6 +10964,213 @@ fn the_chat_input_is_multiline_grows_bounded_and_sends_on_enter_but_not_shift_en
 }
 
 #[test]
+fn chat_input_stays_pinned_visible_with_long_aux_content_and_both_languages() {
+    // U247: a long checklist, consent card and attachment chips stay inside a bounded scrolling
+    // auxiliary block; the framed input zone keeps its place at the bottom and inside the panel in
+    // English and Russian at 420x520 and at a smaller resized window.
+    let id = egui::Id::unique("assistant_panel");
+    for (lang, settings_lang) in
+        [(Lang::En, ui::settings::Language::English), (Lang::Ru, ui::settings::Language::Russian)]
+    {
+        let (mut harness, _panel) =
+            chat_fixture(if lang == Lang::En { "frame-chat-input-aux-en" } else { "frame-chat-input-aux-ru" });
+        harness.app.settings.appearance.language = settings_lang;
+        harness.app.assistant_open = true;
+        harness.settle();
+        let panel0 = harness.ctx.memory(|memory| memory.area_rect(id)).expect("the assistant panel drew");
+        let zone0 = harness.app.chat().last_input_zone_rect().expect("the input zone drew");
+        let field0 = harness.app.chat().last_field_rect().expect("the field drew");
+        assert!(field0.height() >= 55.0, "{lang:?}: the field opens tall enough: {field0:?}");
+        assert!(panel0.contains_rect(zone0), "{lang:?}: the input zone sits inside the panel");
+
+        harness.app.chat_mut().set_checklist_for_test(
+            (0..30).map(|n| format!("checklist step {n} with a longer instruction for the shelf")).collect(),
+        );
+        harness.app.chat_mut().request_consent("https://example.invalid/v1".to_owned());
+        for n in 0..mcp::MAX_ATTACHMENTS {
+            let path = chat_image_file(&format!("long-{lang:?}-{n}.png"), 32, 24);
+            harness.app.attach_chat_path(&path);
+        }
+        harness.settle();
+        let panel = harness.ctx.memory(|memory| memory.area_rect(id)).expect("the assistant panel drew");
+        let zone = harness.app.chat().last_input_zone_rect().expect("the input zone drew");
+        let field = harness.app.chat().last_field_rect().expect("the field drew");
+        assert!((panel.width() - panel0.width()).abs() < 0.5, "{lang:?}: the panel did not widen for aux content");
+        assert!((panel.height() - panel0.height()).abs() < 0.5, "{lang:?}: the panel did not grow for aux content");
+        assert_eq!(zone.top(), zone0.top(), "{lang:?}: the input zone did not move for aux content");
+        assert_eq!(field.top(), field0.top(), "{lang:?}: the field was not squeezed by aux content");
+        assert!(panel.contains_rect(zone), "{lang:?}: the input zone stays inside the panel: {zone:?} {panel:?}");
+        assert!(panel.contains_rect(field) && field.height() >= 55.0, "{lang:?}: the field stays visible: {field:?}");
+        for text in [
+            Message::AssistantInputHint.text(lang),
+            Message::AssistantSend.text(lang),
+            Message::AssistantCopy.text(lang),
+        ] {
+            assert!(harness.drew(text), "{lang:?}: the input row draws `{text}`: {:?}", harness.drawn);
+        }
+        assert!(
+            harness.face(Message::AssistantAttach.text(lang)).is_some(),
+            "{lang:?}: the attach button is published"
+        );
+
+        // Shrink the assistant window by its bottom-right corner and verify the same field stays
+        // inside the smaller panel with the long aux block still present.
+        let corner = egui::pos2(panel.right() - 2.0, panel.bottom() - 2.0);
+        harness.drag(corner, egui::vec2(-60.0, -100.0), egui::PointerButton::Primary);
+        let small = harness.ctx.memory(|memory| memory.area_rect(id)).expect("the assistant panel drew");
+        assert!(
+            small.width() < panel.width() - 30.0 && small.height() < panel.height() - 60.0,
+            "{lang:?}: the panel shrank: {panel:?} -> {small:?}"
+        );
+        let small_zone = harness.app.chat().last_input_zone_rect().expect("the input zone drew");
+        let small_field = harness.app.chat().last_field_rect().expect("the field drew");
+        assert!(small.contains_rect(small_zone), "{lang:?}: the zone stays inside the smaller panel: {small_zone:?}");
+        assert!(
+            small.contains_rect(small_field) && small_field.height() >= 55.0,
+            "{lang:?}: the field stays visible at the smaller size: {small_field:?} in {small:?}"
+        );
+        assert!(
+            harness.drew(Message::AssistantInputHint.text(lang)),
+            "{lang:?}: the hint stays readable at the smaller size: {:?}",
+            harness.drawn
+        );
+    }
+}
+
+#[test]
+fn chat_input_resize_handle_drags_clamps_persists_and_coexists_with_auto_growth() {
+    // U247: the handle on the top edge of the input zone grows and shrinks the field, remembers
+    // the chosen height across frames, clamps to 60–320 pt, never fights the 12-row auto-growth,
+    // leaves the document and undo history untouched and the field can still take focus.
+    let (mut harness, _panel) = chat_fixture("frame-chat-input-resize");
+    harness.app.assistant_open = true;
+    harness.app.chat_mut().backend = Some(Box::new(mcp::Scripted::new(Vec::new())));
+    harness.settle();
+    let before = harness.revision();
+    let handle = harness.app.chat().last_input_handle_rect().expect("the resize handle drew");
+    assert!(handle.width() > 200.0 && handle.height() >= 10.0, "the handle is grabbable: {handle:?}");
+    let field0 = harness.app.chat().last_field_rect().expect("the field drew");
+    let zone0 = harness.app.chat().last_input_zone_rect().expect("the input zone drew");
+    harness.hover(handle.center());
+    assert_eq!(harness.cursor, egui::CursorIcon::ResizeVertical, "the handle asks for the vertical resize cursor");
+
+    // Pull the top edge up 60 pt: the view-state height grows and the field with it.
+    harness.drag(handle.center(), egui::vec2(0.0, -60.0), egui::PointerButton::Primary);
+    let chosen = harness.app.chat().input_height();
+    assert!((chosen - 144.0).abs() <= 2.0, "the drag stored the new height: {chosen}");
+    let field1 = harness.app.chat().last_field_rect().expect("the field drew");
+    let zone1 = harness.app.chat().last_input_zone_rect().expect("the input zone drew");
+    assert!(field1.height() > field0.height() + 40.0, "the field grew with the drag: {field0:?} -> {field1:?}");
+    assert!(zone1.top() < zone0.top() - 40.0, "the input zone's top edge moved up: {zone0:?} -> {zone1:?}");
+    for _ in 0..6 {
+        harness.frame();
+        assert!((harness.app.chat().input_height() - chosen).abs() < 0.01, "the chosen height persists");
+        let field = harness.app.chat().last_field_rect().expect("the field drew");
+        assert!((field.height() - field1.height()).abs() < 0.5, "the field keeps its height between frames");
+    }
+
+    // Tapping 12 lines grows past the chosen floor; dragging the handle down while the draft is
+    // long stores the minimum but the auto-height still keeps every line readable.
+    let many = (0..12).map(|n| format!("draft line {n}")).collect::<Vec<_>>().join("\n");
+    harness.app.chat_mut().input = many;
+    harness.settle();
+    let tall = harness.app.chat().last_field_rect().expect("the field drew");
+    assert!(tall.height() > chosen + 20.0, "the field auto-grows over the chosen height: {tall:?}");
+    assert!(tall.height() <= 260.0, "the auto-growth stays bounded: {tall:?}");
+    let handle = harness.app.chat().last_input_handle_rect().expect("the resize handle drew");
+    harness.drag(handle.center(), egui::vec2(0.0, 180.0), egui::PointerButton::Primary);
+    assert!((harness.app.chat().input_height() - 60.0).abs() <= 2.0, "the handle clamps at the minimum");
+    let auto_field = harness.app.chat().last_field_rect().expect("the field drew");
+    assert!(auto_field.height() > 150.0, "auto-growth still wins over the minimum floor: {auto_field:?}");
+
+    // Clearing the draft returns the field to the stored minimum, then dragging past the ceiling
+    // clamps to 320 pt (making the window taller first so the whole height fits the budget).
+    harness.app.chat_mut().input.clear();
+    harness.settle();
+    let small = harness.app.chat().last_field_rect().expect("the field drew");
+    assert!((small.height() - 60.0).abs() <= 3.0, "the cleared field takes the stored 60 pt floor: {small:?}");
+    let id = egui::Id::unique("assistant_panel");
+    let panel = harness.ctx.memory(|memory| memory.area_rect(id)).expect("the assistant panel drew");
+    let bottom = egui::pos2(panel.center().x, panel.bottom() - 2.0);
+    harness.drag(bottom, egui::vec2(0.0, 150.0), egui::PointerButton::Primary);
+    let handle = harness.app.chat().last_input_handle_rect().expect("the resize handle drew");
+    harness.drag(handle.center(), egui::vec2(0.0, -500.0), egui::PointerButton::Primary);
+    assert!((harness.app.chat().input_height() - 320.0).abs() <= 2.0, "the handle clamps at the maximum");
+    let largest = harness.app.chat().last_field_rect().expect("the field drew");
+    assert!((largest.height() - 320.0).abs() <= 3.0, "the tallest field draws at 320 pt: {largest:?}");
+
+    // The field keeps keyboard focus by click and typing still edits the draft, not the document.
+    harness.click(largest.center(), egui::PointerButton::Primary);
+    assert!(harness.ctx.text_edit_focused(), "a click in the field takes focus");
+    harness.run(vec![egui::Event::Text("hi".to_owned())]);
+    assert_eq!(harness.app.chat().input, "hi", "typing reaches the focused field");
+    assert_eq!(harness.revision(), before, "resizing, clearing and focusing wrote no document");
+    harness.app.tabs.active_mut().session.undo().expect("the fixture creation is still the only entry");
+    assert!(panel_name(&harness, _panel).is_none(), "the resize controls left no undo entry");
+}
+
+#[test]
+fn chat_blocks_have_role_captions_visible_gaps_compact_tools_and_no_document_change() {
+    // U247: Person, Agent, Tool and Note blocks carry their own role caption, keep a readable gap
+    // between blocks and draw tool calls compact and secondary without touching the document.
+    let (mut harness, panel) = chat_fixture("frame-chat-blocks");
+    harness.app.assistant_open = true;
+    harness.app.chat_mut().backend = Some(Box::new(mcp::Scripted::new(Vec::new())));
+    harness.settle();
+    let id = egui::Id::unique("assistant_panel");
+    let opened = harness.ctx.memory(|memory| memory.area_rect(id)).expect("the assistant panel drew");
+    let bottom = egui::pos2(opened.center().x, opened.bottom() - 2.0);
+    harness.drag(bottom, egui::vec2(0.0, 100.0), egui::PointerButton::Primary);
+    let before = harness.revision();
+    {
+        let chat = harness.app.chat_mut();
+        chat.conversation.push(mcp::Speaker::Person, "person body");
+        chat.conversation.push(mcp::Speaker::Agent, "agent body");
+        chat.conversation.push(mcp::Speaker::Tool, "tool body");
+        chat.conversation.push(mcp::Speaker::Note, "note body");
+    }
+    harness.settle();
+    let window = harness.ctx.memory(|memory| memory.area_rect(id)).expect("the assistant panel drew");
+    let rect_of = |text: &str| {
+        harness
+            .drawn_rects
+            .iter()
+            .find(|(rect, drawn)| window.contains_rect(*rect) && drawn == text)
+            .map(|(rect, _)| *rect)
+            .unwrap_or_else(|| panic!("the panel drew no `{text}`: {:?}", harness.drawn))
+    };
+    let person_role = rect_of(Message::AssistantYou.text(Lang::En));
+    let person_body = rect_of("person body");
+    let agent_role = rect_of(Message::AssistantAgent.text(Lang::En));
+    let agent_body = rect_of("agent body");
+    let tool_role = rect_of(Message::AssistantTool.text(Lang::En));
+    let tool_body = rect_of("tool body");
+    let note_role = rect_of(Message::AssistantNote.text(Lang::En));
+    let note_body = rect_of("note body");
+    assert!(person_body.top() > person_role.top(), "the role caption sits above its body");
+    assert!(
+        agent_role.top() - person_body.bottom() >= 16.0,
+        "an 8–12 pt gap plus padding separates blocks: person body {person_body:?}, agent role {agent_role:?}"
+    );
+    assert!(
+        tool_role.top() - agent_body.bottom() >= 16.0,
+        "agent and tool blocks are visibly separated: {agent_body:?}, {tool_role:?}"
+    );
+    assert!(
+        note_role.top() - tool_body.bottom() >= 16.0,
+        "tool and note blocks are visibly separated: {tool_body:?}, {note_role:?}"
+    );
+    assert!(
+        tool_body.height() < person_body.height(),
+        "tool calls are compact secondary type: tool {tool_body:?}, person {person_body:?}"
+    );
+    assert!(note_body.height() >= tool_body.height(), "notes stay readable beside compact tools");
+    assert_eq!(harness.revision(), before, "drawing the conversation wrote no document");
+    harness.app.tabs.active_mut().session.undo().expect("the fixture creation is the only entry");
+    assert!(panel_name(&harness, panel).is_none(), "the conversation blocks left no undo entry");
+}
+
+#[test]
 fn assistant_reasoning_is_a_collapsible_block_separate_from_the_answer() {
     // J40: reasoning streams into its own block, collapsed by default, toggled per turn; the answer
     // stays separate and the document is untouched.

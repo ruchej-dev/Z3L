@@ -1111,6 +1111,8 @@ fn watch(progress: &Progress, stop: &AtomicBool) {
 
 /// A device and a queue with no surface behind them, or a sentence that says why there is none.
 fn device() -> Result<(wgpu::Device, wgpu::Queue), CliError> {
+    // Only a test process takes the inter-process test lock; the product command never waits on it (I11).
+    #[cfg(test)]
     crate::gpu_lock::gpu_lock().map_err(CliError::Render)?;
     let instance = wgpu::Instance::default();
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
@@ -3026,6 +3028,7 @@ mod tests {
         );
     }
 
+    #[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
     #[test]
     fn the_learned_denoiser_beats_the_wavelet_filter_on_the_kitchen_photo_scene() {
         // Y20's second fixture: the owner's kitchen-photo scene rendered through the scene's own camera

@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=- state=idle base=1bdc8d37362a8339f8bd1f01f86f99a320de001f updated=2026-12-23
+STATE: milestone=M7 phase=T task=- state=idle base=cb1f01ce6dddd213aafc56c53cf54598738badf4 updated=2026-12-23
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L import=I core=A,B,C,D,E,F,G,H,K,M,N,P,R,S,T,U,V,W,X
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -51,7 +51,7 @@ Materials and Look sections, a framed picture on a backdrop, status-strip progre
 Draft/Rendering/Settled badges and an empty state, and any viewport leaf can be switched to an
 independent live Render pane while the other leaves keep editing (U219, ADR 0387). A photon map
 behind `--photon-map` gathers diffuse indirect light and glass and metal caustics at low samples,
-off by default (Y26, ADR 0348). J45 bounds phases/idle reads, logs failures, Stop aborts; O50 humanizes registries; Y67 caches GPU scene revisions; O51 edits quotes/stock.
+off by default (Y26, ADR 0348). J45 bounds phases/idle reads, logs failures, Stop aborts; O50 humanizes registries; Y67 caches GPU scene revisions; O51 edits quotes/stock; U247 pins the chat input field; I11 frees product startup from the test GPU lock; I12 adds the task-scoped changed gate and opt-in GPU suites.
 
 ## Next
 

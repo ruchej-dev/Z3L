@@ -225,6 +225,28 @@ fn run_frame(
     ctx.tessellate(output.shapes, output.pixels_per_point)
 }
 
+/// Drives a primary-pointer press-drag-release through real frames (U247), so a shot can resize
+/// the assistant window to the size its picture records.
+fn drag_pointer(
+    app: &mut App,
+    ctx: &egui::Context,
+    render_state: &egui_wgpu::RenderState,
+    screen: egui::Rect,
+    from: egui::Pos2,
+    to: egui::Pos2,
+) {
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let _ = run_frame(app, ctx, render_state, screen, vec![egui::Event::PointerMoved(from)]);
+    let _ = run_frame(app, ctx, render_state, screen, vec![button(from, true)]);
+    let _ = run_frame(app, ctx, render_state, screen, vec![egui::Event::PointerMoved(to)]);
+    let _ = run_frame(app, ctx, render_state, screen, vec![button(to, false)]);
+}
+
 /// One frame of `app` whose un-tessellated shapes stay readable, for a shot that opens a section.
 fn run_frame_output(
     app: &mut App,
@@ -6468,8 +6490,9 @@ fn the_contact_mate_candidates_are_depth_tested_in_both_themes() {
 #[test]
 #[ignore = "needs a GPU adapter; writes target/ui-shots/chat-{dark,light}.png"]
 fn the_chat_dialogue_blocks_are_painted_offscreen_in_both_themes() {
-    // J41, U246: person, agent, tool/note and a bounded expanded reasoning block are distinct in
-    // both themes and the multi-line input, chips and hint stay inside the panel.
+    // J41, U246, U247: Person, Agent, Tool, Note and a bounded expanded reasoning block are
+    // visibly distinct with role captions and gaps, and the framed input zone with its handle,
+    // field, hint and Send/Copy/Attach row stays visible in both themes.
     let render_state = match render_state() {
         Ok(render_state) => render_state,
         Err(reason) => {
@@ -6493,16 +6516,10 @@ fn the_chat_dialogue_blocks_are_painted_offscreen_in_both_themes() {
         {
             let chat = app.chat_mut();
             chat.conversation.push(mcp::Speaker::Person, "Собери шкаф 800 × 400 × 1800");
-            let reasoning = (0..18)
-                .map(|n| format!("Проверяю размеры и зазор двери, шаг {n}: боковина 800, полка 764, зазор 2 мм."))
-                .collect::<Vec<_>>()
-                .join("\n");
+            let reasoning = ["Шаг 1: проверил зазор двери.", "Шаг 2: полка 764 мм влезает."].join("\n");
             chat.conversation.push(mcp::Speaker::Reasoning, reasoning);
             chat.expand_reasoning_for_test(1);
-            chat.conversation.push(
-                mcp::Speaker::Agent,
-                "Собрал корпус: боковины, полки и цоколь готовы.\nПроверьте полку по центру.",
-            );
+            chat.conversation.push(mcp::Speaker::Agent, "Готово: корпус собран, полка по центру.");
             chat.conversation.push(mcp::Speaker::Tool, "· command_batch · panel.create");
             chat.conversation.push(mcp::Speaker::Note, "одна запись истории");
             chat.conversation.push(
@@ -6512,6 +6529,14 @@ fn the_chat_dialogue_blocks_are_painted_offscreen_in_both_themes() {
             chat.input = "Добавь ещё одну полку\nна высоте 900".to_owned();
         }
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+        // Give the conversation enough room to show every speaker at once: drag the assistant
+        // window's top edge up 170 pt before the settled frame is painted.
+        let _ = run_frame(&mut app, &ctx, &render_state, screen, Vec::new());
+        let panel = ctx
+            .memory(|memory| memory.area_rect(egui::Id::unique("assistant_panel")))
+            .expect("the assistant panel drew");
+        let from = egui::pos2(panel.center().x, panel.top() + 2.0);
+        drag_pointer(&mut app, &ctx, &render_state, screen, from, from + egui::vec2(0.0, -170.0));
         let _ = settle(&mut app, &ctx, &render_state, screen);
         let jobs = settle(&mut app, &ctx, &render_state, screen);
         let pixels_per_point = ctx.pixels_per_point();
@@ -6525,6 +6550,7 @@ fn the_chat_dialogue_blocks_are_painted_offscreen_in_both_themes() {
         app.tabs.active_mut().release_target();
         let picture = Picture { width: size[0], height: size[1], rgba };
         assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+        println!("the chat shot is in {}", path.display());
     }
 }
 
@@ -6617,6 +6643,70 @@ fn the_chat_findings_panel_is_painted_offscreen_in_both_themes() {
         let picture = Picture { width: size[0], height: size[1], rgba };
         assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
         println!("the chat findings shot is in {}", path.display());
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/chat-small-{dark,light}.png"]
+fn the_chat_input_zone_stays_visible_at_the_small_size_in_both_themes() {
+    // U247: at a smaller window with a long checklist, consent card and attachments in Russian,
+    // the bounded auxiliary block scrolls and the framed input zone stays pinned at the bottom in
+    // both themes.
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    let catalogue = catalog::default_catalogue().expect("the starter catalogue");
+    for variant in VARIANTS {
+        let name = if variant == ThemeChoice::Dark { "dark" } else { "light" };
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let workspace = testkit::scratch_dir("ui-shots").join(format!("chat-small-workspace-{name}.json"));
+        let image = workspace.with_file_name("chat-small-plan.png");
+        testkit::write_png(&image, 2, 2, &[0xcc; 16]).expect("the attachment fixture is written");
+        let session = engine::Session::with_directory(testkit::sample_project(), catalogue.clone());
+        let mut settings = Settings::default();
+        settings.appearance.theme = variant;
+        settings.appearance.language = ui::settings::Language::Russian;
+        let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, settings, session)
+            .expect("the application builds");
+        app.assistant_open = true;
+        {
+            let chat = app.chat_mut();
+            chat.conversation.push(mcp::Speaker::Person, "Проверь шкаф 800 × 400 × 1800");
+            chat.conversation
+                .push(mcp::Speaker::Agent, "Проверил корпус: полка не помещается в проём, снимите 1 мм с длины.");
+            chat.set_checklist_for_test((0..24).map(|n| format!("пункт {n}: проверьте полку и зазор двери")).collect());
+            chat.request_consent("https://example.invalid/v1".to_owned());
+            chat.input = "Сделай полку по проёму".to_owned();
+        }
+        app.attach_chat_path(&image);
+        app.attach_chat_path(&image);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+        let _ = run_frame(&mut app, &ctx, &render_state, screen, Vec::new());
+        let panel = ctx
+            .memory(|memory| memory.area_rect(egui::Id::unique("assistant_panel")))
+            .expect("the assistant panel drew");
+        let from = egui::pos2(panel.right() - 2.0, panel.bottom() - 2.0);
+        drag_pointer(&mut app, &ctx, &render_state, screen, from, from + egui::vec2(-60.0, -100.0));
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+        let jobs = settle(&mut app, &ctx, &render_state, screen);
+        let pixels_per_point = ctx.pixels_per_point();
+        let size = [
+            (WINDOW.x * pixels_per_point).round().max(1.0) as u32,
+            (WINDOW.y * pixels_per_point).round().max(1.0) as u32,
+        ];
+        let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the small chat paints");
+        let path = directory.join(format!("chat-small-{name}.png"));
+        testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+        app.tabs.active_mut().release_target();
+        let picture = Picture { width: size[0], height: size[1], rgba };
+        assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+        println!("the small chat shot is in {}", path.display());
     }
 }
 

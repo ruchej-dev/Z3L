@@ -1,4 +1,4 @@
-# 0399. Assistant turns are unlimited by default, with optional limits and a live status strip
+# 0400. Assistant turns are unlimited by default, with optional limits and a live status strip
 
 - Status: Accepted
 - Date: 2026-12-22

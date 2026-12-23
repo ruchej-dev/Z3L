@@ -39,7 +39,6 @@ use crate::scene_build::{FrameMaterials, evaluate_with, home_camera, scene_camer
 /// One place in the shell creates a windowless device: the interface shots borrow it, the upload
 /// probe in `scene_build` borrows it, and a headless preview draws with it.
 fn create_render_state() -> Result<egui_wgpu::RenderState, String> {
-    crate::gpu_lock::gpu_lock()?;
     let configuration = egui_wgpu::WgpuConfiguration::default();
     let instance = wgpu::Instance::default();
     pollster::block_on(egui_wgpu::RenderState::create(
@@ -56,6 +55,7 @@ fn create_render_state() -> Result<egui_wgpu::RenderState, String> {
 /// own egui renderer so one test's texture ids cannot collide with another's.
 #[cfg(test)]
 pub(crate) fn render_state() -> Result<egui_wgpu::RenderState, String> {
+    crate::gpu_lock::gpu_lock()?;
     static SHARED: std::sync::OnceLock<Result<egui_wgpu::RenderState, String>> = std::sync::OnceLock::new();
     static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
     // A test runs on its own thread: holding the process-wide GPU guard in a thread-local keeper
@@ -243,6 +243,7 @@ mod tests {
         png.len() > 8 + 25 + 12 && png.windows(4).any(|chunk| chunk == b"IDAT")
     }
 
+    #[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
     #[test]
     fn a_picture_of_the_scene_has_the_size_the_tool_asked_for_and_draws_something() {
         let Some(state) = render_state().ok() else {
@@ -267,6 +268,7 @@ mod tests {
         }
     }
 
+    #[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
     #[test]
     fn the_preview_request_accepts_only_and_hide_and_refuses_an_unknown_id() {
         let session = match crate::scene_build::demo_session() {
@@ -316,6 +318,7 @@ mod tests {
         assert_ne!(shown.image(), hidden.image(), "isolating and hiding the same node draw two pictures");
     }
 
+    #[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
     #[test]
     fn a_scene_the_kernel_cannot_build_is_the_sentence_the_tool_returns() {
         // The port answers a refusal, never a panic: a session is handed over and the draw decides.
@@ -421,6 +424,7 @@ mod tests {
         total.map(|sum| sum / count.max(1.0))
     }
 
+    #[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
     #[test]
     fn a_materials_decor_picture_reaches_the_offscreen_preview() {
         // X165: the preview evaluated its frame with no picture source, so a record whose colour is
@@ -451,6 +455,7 @@ mod tests {
         assert!(red > green + 40.0 && red > blue + 40.0, "the red scan colours the preview: {red}, {green}, {blue}");
     }
 
+    #[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
     #[test]
     fn the_viewport_preview_and_the_final_render_agree_on_one_matte_board() {
         // X165: the two renderers share one light scale and one film curve. A matte board under a
@@ -556,6 +561,7 @@ mod tests {
         (session, size)
     }
 
+    #[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
     #[test]
     fn a_headless_frame_with_a_device_saves_the_active_cameras_picture_and_leaves_the_document_alone() {
         // U180: the shell's *Save viewport picture* action draws the active tab's viewport picture

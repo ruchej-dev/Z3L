@@ -91,6 +91,7 @@ mod tests {
         (scene, directory.join("view.png"))
     }
 
+    #[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
     #[test]
     fn a_viewport_picture_writes_the_requested_or_camera_size_and_never_moves_the_scene() {
         let (scene, out) = camera_scene("cli-viewport-size", 320, 200);

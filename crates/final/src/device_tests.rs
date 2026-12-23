@@ -11,11 +11,11 @@
 //! light, seen from a pinned camera. The image is small — 64 by 48 — because what is asserted is which
 //! pixel is lit, not what colour a cabinet is; a minute-long render makes a test nobody runs.
 //!
-//! The tests run in two tiers (Y56). The fast correctness tests — small frames and short sample counts —
-//! run in the ordinary `cargo xtask ci` and `cargo test -p final --lib`. The heavy tests — reference
-//! benches, converged 512/4096-sample checks, large frames, photon maps, reservoirs and spectral probes —
-//! carry `#[ignore]` and run only on demand with `cargo test -p final --lib -- --ignored` (add
-//! `--nocapture` to read the printed measurements); `docs/performance.md` §1.10 lists both tiers.
+//! Every device test carries `#[ignore]` (I12): ordinary `cargo test -p final --lib` and the CPU ci
+//! steps never open a GPU device. The opt-in GPU step runs the fast correctness suite and the heavy
+//! probes with `cargo xtask test-gpu` (or `cargo test -p final --lib -- --ignored --nocapture` for one
+//! crate); the WGSL parser test stays ordinary because it needs no device. `docs/performance.md` §1.10
+//! lists the fast and heavy sets.
 
 #![allow(clippy::expect_used)]
 
@@ -196,6 +196,7 @@ fn the_integrator_parses_as_wgsl_before_any_device_sees_it() {
     assert!(module.entry_points.iter().any(|entry| entry.name == "main"), "the pipeline names `main`");
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn a_checkpoint_shows_the_whole_frame_and_the_last_picture_is_the_written_file() {
     // Y6's contract, as a test: the picture arrives while the render runs, each one is of the whole
@@ -311,6 +312,7 @@ fn intermediate_checkpoints_are_the_scene_across_bands_and_downscaled_blocks() {
     }
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn a_hidden_shell_passes_camera_rays_and_still_casts_its_shadow() {
     // U211: a room shell marked hidden_from_camera keeps every face for light transport; a camera
@@ -371,6 +373,7 @@ fn a_hidden_shell_passes_camera_rays_and_still_casts_its_shadow() {
     assert!(through[0] < 40 && through[1] < 40, "the camera ray passes the hidden quad into its shadow: {through:?}");
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn a_render_twice_at_one_revision_builds_one_tree() {
     let (frame, _camera) = fixture();
@@ -387,6 +390,7 @@ fn a_render_twice_at_one_revision_builds_one_tree() {
     assert_eq!(faces_of(&frame).expect("the fixture flattens").faces.len(), 4, "two quads are four faces");
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn a_camera_revision_turn_rebuilds_no_bvh_and_reuses_the_run_cache() {
     let (frame, camera) = fixture();
@@ -447,6 +451,7 @@ fn a_camera_revision_turn_rebuilds_no_bvh_and_reuses_the_run_cache() {
     assert_eq!(tracer.run_build_count(), runs, "the repeated render built no new run buffers");
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn a_material_edit_keeps_the_bvh_and_a_light_edit_rebuilds_only_light_tables() {
     let (frame, camera) = fixture();
@@ -633,6 +638,7 @@ fn scene_cache_probe_reports_uploads_and_selective_rebuilds() {
     );
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn instanced_array_members_render_the_same_pixels_as_expanded_members() {
     // Y48: the instanced frame keeps one template per source and places members by rigid instance;
@@ -687,6 +693,7 @@ fn instanced_array_members_render_the_same_pixels_as_expanded_members() {
     assert_eq!(expanded_soup.faces.len(), 10, "four panels and the floor expanded");
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn a_pixel_is_lit_where_the_viewport_projects_the_panel_it_sees() {
     let (frame, camera) = fixture();
@@ -729,6 +736,7 @@ fn a_pixel_is_lit_where_the_viewport_projects_the_panel_it_sees() {
     assert_eq!(pixels.first().copied(), Some([0, 0, 0, 255]), "the empty corner is black");
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn the_entry_point_hands_back_the_image_and_the_save_writes_it() {
     let (frame, camera) = fixture();
@@ -784,6 +792,7 @@ fn the_entry_point_hands_back_the_image_and_the_save_writes_it() {
     assert_eq!(tracer.build_count(), 1, "the second render rebuilt no tree");
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn a_cancelled_render_writes_nothing_and_leaves_the_old_file() {
     let (frame, camera) = fixture();
@@ -962,6 +971,7 @@ fn the_shader_reads_its_bounce_limit_and_sample_clamp_from_the_uniform() {
     );
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn a_bounce_limit_changes_the_picture_and_a_clamp_bounds_every_sample() {
     let Some((device, queue, _guard)) = gpu_device() else {
@@ -1021,6 +1031,7 @@ fn a_bounce_limit_changes_the_picture_and_a_clamp_bounds_every_sample() {
     assert!(unclamped_brightest > 0.05, "the fixture has light above the clamp: {unclamped_brightest}");
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn a_white_sphere_in_a_white_room_disappears() {
     // The furnace, which is the one test that catches every energy error at once: with a reflectance
@@ -1200,6 +1211,7 @@ fn linear_of_texel(value: u8) -> f32 {
     if channel <= 0.04045 { channel / 12.92 } else { ((channel + 0.055) / 1.055).powf(2.4) }
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn a_boards_grain_reaches_the_filtered_picture() {
     // The clause Y9 owes the denoiser: a picture of a decor is a picture of the board, so the filter
@@ -1279,6 +1291,7 @@ fn board(side: f32) -> Arc<MeshData> {
     })
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn a_decor_shows_the_board_and_a_turn_runs_its_grain_the_other_way() {
     // The clause about the catalogue's decor: a board is drawn with the picture the shop scanned,
@@ -1429,6 +1442,7 @@ fn edge_column(linear: &[[f32; 3]], width: u32, height: u32) -> Option<u32> {
     (0..width).find(|column| mean_of(*column) > 0.5 * brightest)
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn a_pane_displaces_the_floor_it_covers_by_the_angle_it_refracts() {
     // One slab, one incidence: what is under it moves by the amount a parallel plate moves a beam,
@@ -1497,6 +1511,7 @@ fn expected_through(ior: f64, thickness: f64, incidence: f64, sigma: f64) -> f64
     expected
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn a_pane_darkens_what_is_behind_it_by_the_tint_and_the_path_it_travels_inside() {
     // Looking through a pane at the empty room is a path with no bounce and no variance: the picture is
@@ -1720,6 +1735,7 @@ fn a_frosted_pane_spreads_the_bar_behind_it_and_the_clear_one_does_not() {
     assert!(clear_noise > 0.0, "a clear pane is still a picture the sampler draws");
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn the_radiance_clamp_is_out_of_reach_and_measurably_biased_when_it_is_not() {
     // Y2 carries one clamp on what a single sample may bring, and owes its bias measured rather than
@@ -1772,6 +1788,7 @@ fn the_radiance_clamp_is_out_of_reach_and_measurably_biased_when_it_is_not() {
     assert!(huge < unclamped, "the clamp fires on a lamp this bright");
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn the_studio_is_the_render_settings_and_not_the_frames() {
     // The frame's own environment is zero here, so a picture that is not black can only come from the
@@ -1815,6 +1832,7 @@ fn the_studio_is_the_render_settings_and_not_the_frames() {
     assert_eq!((lit[0], lit[1], lit[2]), (lit[0], lit[0], lit[0]), "a neutral studio is not a colour");
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn global_light_is_the_builtin_key_and_the_studio_and_never_an_authored_sun() {
     // The render place starts with global light off: the built-in key must not light a scene whose
@@ -1991,6 +2009,7 @@ fn at_four_thousand_samples_the_filter_moves_the_picture_by_under_a_code_value()
     assert!(rms < 1.0, "a converged picture is not blurred: {rms:.4} code values RMS");
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn a_converged_pixel_stops_at_the_floor_and_the_picture_is_still_the_room() {
     // The entry's third clause, adaptive retirement: a pixel whose error bar is under the target stops
@@ -2021,6 +2040,7 @@ fn a_converged_pixel_stops_at_the_floor_and_the_picture_is_still_the_room() {
     assert!((filtered[0] - centre[0]).abs() < 1.0e-4, "a converged pixel is not moved: {centre:?} became {filtered:?}");
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn a_no_retire_render_traces_every_pixel_to_the_full_requested_count() {
     // Y39: the diagnostic switch turns early retirement off. The deterministic white room retires
@@ -2198,6 +2218,7 @@ fn a_window_lights_the_plate_under_it_by_the_irradiance_a_rectangle_gives() {
     assert!(unlit.iter().flatten().all(|channel| *channel <= 0.0), "a window of no power lights nothing");
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn a_sun_and_an_area_light_each_cast_their_own_shadow_beside_the_other() {
     // Y55: a delta sun and a rectangular softbox light the same floor, and an opaque horizontal
@@ -2344,6 +2365,7 @@ fn a_sun_and_an_area_light_each_cast_their_own_shadow_beside_the_other() {
     );
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn a_window_is_transparent_when_the_camera_stands_behind_it() {
     // The clause the defect filed after the still life: a window is a hole in the wall, not a dark
@@ -2543,6 +2565,7 @@ fn a_portal_cleans_a_window_behind_its_opening_and_keeps_the_mean_brightness() {
     );
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn a_scene_without_a_portal_renders_the_same_bytes() {
     // Y24: a scene without a portal takes no portal draw and the same two-strategy MIS, so an
@@ -2563,6 +2586,7 @@ fn a_scene_without_a_portal_renders_the_same_bytes() {
     assert_eq!(bits(&without), bits(&dropped), "a zero-area portal leaves the picture byte for byte unchanged");
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn a_render_through_a_pinhole_is_the_render_it_always_was() {
     // The clause about costing nothing: a lens of no radius is the pinhole, sample for sample, so a
@@ -2719,6 +2743,7 @@ fn a_shallow_focus_reaches_the_reference_noise_level_at_its_own_sample_count() {
     );
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn an_emitting_surface_adds_its_own_radiance_to_the_picture() {
     let Some((device, queue, _guard)) = gpu_device() else {
@@ -2744,6 +2769,7 @@ fn an_emitting_surface_adds_its_own_radiance_to_the_picture() {
     assert!(centre[0] > centre[1] * 3.0, "and keeps its colour: {centre:?}");
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn a_normal_map_tilts_the_shading_normal_toward_the_light() {
     let Some((device, queue, _guard)) = gpu_device() else {
@@ -2778,6 +2804,7 @@ fn a_normal_map_tilts_the_shading_normal_toward_the_light() {
     assert!(b[0] > a[0] * 1.1, "the tilted normal faces the light: plain {a:?}, mapped {b:?}");
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn a_texture_direction_turns_a_decor_in_the_traced_picture() {
     // U183: along the length the two stripes stand left and right; along the width they cross the
@@ -2882,6 +2909,7 @@ fn centre_of(
     linear.get(at * size as usize + at).copied().unwrap_or([0.0; 3])
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn a_directional_light_narrows_its_beam_and_keeps_its_power() {
     // The directionality narrows the emitted radiance about the face normal: on axis the lobe is
@@ -2915,6 +2943,7 @@ fn a_directional_light_narrows_its_beam_and_keeps_its_power() {
     );
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn a_two_sided_light_emits_from_the_back_of_its_face() {
     // A single-sided emitter lights only the side its winding faces; the two-sided switch lights
@@ -2965,6 +2994,7 @@ fn a_two_sided_light_emits_from_the_back_of_its_face() {
     );
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn an_emission_mask_scales_the_emission_white_lets_it_and_black_hides_it() {
     // The mask multiplies the emitted radiance: a white picture lets the whole strength through, a
@@ -2998,6 +3028,7 @@ fn an_emission_mask_scales_the_emission_white_lets_it_and_black_hides_it() {
     );
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn a_near_fade_removes_the_close_hot_spot_and_keeps_the_far_falloff() {
     // The near fade dims what an emitter casts very close to it: at or below the start the light
@@ -3045,6 +3076,7 @@ fn a_near_fade_removes_the_close_hot_spot_and_keeps_the_far_falloff() {
     );
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn a_closed_emitting_sphere_emits_outward_in_every_direction_single_sided() {
     // A closed body whose winding normals point out emits from its outside everywhere, with the
@@ -3070,6 +3102,7 @@ fn a_closed_emitting_sphere_emits_outward_in_every_direction_single_sided() {
     }
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn a_picture_is_srgb_colour_in_a_decor_slot_and_linear_data_in_a_normal_map_slot() {
     // U202: a texture asset carries no colour space — the slot decides. The same eight-bit grey
@@ -3132,6 +3165,7 @@ fn a_picture_is_srgb_colour_in_a_decor_slot_and_linear_data_in_a_normal_map_slot
     );
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn the_learned_pass_on_the_device_matches_the_host_forward() {
     let Some((device, queue, _guard)) = gpu_device() else {
@@ -3406,6 +3440,7 @@ fn four_stripes() -> (SceneFrame, Camera) {
     (frame, camera)
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn the_learned_denoiser_leaves_every_stripe_edge_column_where_the_wavelet_filter_leaves_it() {
     // Y20: the pass leaves the edge columns where the wavelet filter drew them on every join, not
@@ -3492,6 +3527,7 @@ fn the_learned_denoiser_leaves_every_stripe_edge_column_where_the_wavelet_filter
     }
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn a_tile_past_the_cap_is_a_named_refusal_on_the_device() {
     let Some((device, _queue, _guard)) = gpu_device() else {
@@ -3507,6 +3543,7 @@ fn a_tile_past_the_cap_is_a_named_refusal_on_the_device() {
     assert!(matches!(zero, FinalError::NeuralTile { .. }), "{zero}");
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn a_time_budget_stops_the_run_on_the_samples_it_has() {
     // Y21: a budget run ends cleanly after a whole sample, reports how many it took, and still draws
@@ -3584,6 +3621,7 @@ fn a_time_budget_stops_the_run_on_the_samples_it_has() {
     assert!(pictures.finished(&settings).is_ok(), "the picture is complete enough to tone");
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn a_legacy_gpu_load_value_never_pauses_and_keeps_the_picture_identical() {
     // Y64: a lower legacy load value is accepted and recorded for workspace/metadata
@@ -3690,6 +3728,7 @@ fn a_legacy_gpu_load_value_never_pauses_and_keeps_the_picture_identical() {
     assert!(done >= 1 && done < request.samples(), "the cancelled run stops on a whole sample: {done}");
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn a_tiled_sample_matches_a_single_tile_without_seams_or_drift() {
     // Y65: splitting a sample into 32 x 32 tiles (and adapting their size as the row strips go)
@@ -3735,6 +3774,7 @@ fn a_tiled_sample_matches_a_single_tile_without_seams_or_drift() {
     }
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn a_cancel_between_batches_stops_promptly_and_never_publishes_a_partial_sample() {
     // Y65: cancellation is checked after every bounded batch, not at a sample boundary. The run
@@ -4448,6 +4488,7 @@ fn environment_reference(map: &scene::EnvironmentMap, albedo: f64) -> [f64; 3] {
     [sum[0] * scale, sum[1] * scale, sum[2] * scale]
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn an_hdri_environment_lights_the_plate_and_samples_bright_texels_with_bounded_variance() {
     let Some((device, queue, _guard)) = gpu_device() else {
@@ -4510,6 +4551,7 @@ fn an_hdri_environment_lights_the_plate_and_samples_bright_texels_with_bounded_v
     );
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn a_physical_sky_lights_the_plate_and_matches_its_analytic_irradiance() {
     let Some((device, queue, _guard)) = gpu_device() else {
@@ -4572,6 +4614,7 @@ fn a_physical_sky_lights_the_plate_and_matches_its_analytic_irradiance() {
     assert!((luminance_of(mean) - luminance_of(uniform_mean)).abs() > 0.01, "the physical sky is its own light");
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn an_ies_profile_matches_its_analytic_intensity_and_the_uniform_profile_is_the_bare_lamp() {
     let Some((device, queue, _guard)) = gpu_device() else {
@@ -4626,6 +4669,7 @@ fn an_ies_profile_matches_its_analytic_intensity_and_the_uniform_profile_is_the_
     assert!((same[0] - bare[0]).abs() / bare[0] < 1.0e-3, "a uniform profile is the bare lamp: {same:?} vs {bare:?}");
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn a_render_without_an_environment_map_or_sky_is_the_old_picture_byte_for_byte() {
     let Some((device, queue, _guard)) = gpu_device() else {
@@ -4879,6 +4923,7 @@ fn a_light_mix_recombines_a_switched_light_without_tracing_and_keeps_the_all_on_
     );
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn a_light_mix_refuses_its_caps_and_incompatible_settings_by_name() {
     // Caps are computed before any device allocation: more named lights than the channel cap, and a
@@ -5154,6 +5199,7 @@ fn a_reservoir_that_is_off_is_the_same_picture_and_its_light_count_is_refused_by
 // The finish channels of Y34: bounded-diffusion subsurface, anisotropic GGX and glass dispersion.
 // ---------------------------------------------------------------------------------------------------
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn subsurface_scattering_matches_the_bounded_diffusion_furnace() {
     // A white non-absorbing diffusion is a white furnace whatever its radius; a coloured or
@@ -5258,6 +5304,7 @@ fn highlight_moments(linear: &[[f32; 3]], width: u32, height: u32) -> (f64, f64)
     ((sxx / sum - (sx / sum).powi(2)).max(0.0), (syy / sum - (sy / sum).powi(2)).max(0.0))
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn an_anisotropic_metal_stretches_its_highlight_along_the_decor_direction() {
     let Some((device, queue, _guard)) = gpu_device() else {
@@ -5547,6 +5594,7 @@ fn bumped_uniform(bump: f32) -> SceneFrame {
     frame
 }
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn a_grazing_shadow_ray_does_not_leak_through_a_bumped_panel() {
     // Y38's reproduced leak: the key light lies just below the face plane, within the tilted
@@ -6030,6 +6078,7 @@ fn metrics_refuse_a_mismatched_or_empty_pair_and_report_infinite_psnr_for_exact_
 // Y40: the diagnostic AOVs and the filter depth.
 // ---------------------------------------------------------------------------------------------------
 
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
 fn the_aov_channels_read_back_within_rounding_and_zero_levels_is_the_raw_samples() {
     let (frame, camera) = fixture();

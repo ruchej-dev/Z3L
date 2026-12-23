@@ -47,108 +47,6 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[ ]` **I12** GPU tests out of ordinary test runs: run them only when render/graphics code changed
-  Why: Owner: GPU tests currently run inside ordinary cargo test --workspace and cargo xtask ci
-   and occupy the GPU for a long time or wait on the lock; they must be removed from ordinary
-   test runs and run only when render/graphics-related code changed. Run this task only after
-   I11 completes (I11 removes the GPU lock from the product app; the lock remains for test GPU
-   runs and ci).
-  Shape: (1) Mark or convert ALL tests that create a wgpu device or draw GPU frames into opt-in
-   #[ignore] (or a feature/env gate): crates/final/src/device_tests.rs including fast
-   correctness GPU tests, crates/render device tests, app/src/ui_shots.rs, GPU-dependent
-   app/src/preview.rs/frame_tests, CLI render tests and similar; find every one through device
-   creation/gpu_lock/testkit render_state. Ordinary cargo test -p ... and cargo xtask ci must
-   not open a GPU device; CPU/BVH/math/parser tests stay ordinary. (2) In cargo xtask ci add a
-   separate gpu step: detect changed files relative to the base/HEAD/merge-base (handle stream
-   worktrees and the merge center, plan base; git diff --name-only plus uncommitted changes)
-   and run GPU tests (for example cargo test -p final --lib -- --ignored and the matching GPU
-   suites) ONLY when changes touch render/graphics paths: crates/final/, crates/render/,
-   crates/scene/ (when it affects the frame), crates/materials/ (textures/decals),
-   crates/ui/src/render_page.rs, app/src/render_place.rs, app/src/preview.rs,
-   app/src/scene_build.rs, app/src/ui_shots.rs, crates/ui/src/camera_card.rs/scene_gizmo and
-   similar — define the exact path list in the spec/ADR and cover it with xtask tests
-   (docs/plan-only change skips the gpu step; shader/final/render change runs it). Provide an
-   explicit manual flag (cargo xtask ci --gpu or cargo xtask test-gpu) and print a clear line:
-   'GPU tests: skipped (no render/graphics changes)' or 'running'. (3) Update
-   docs/performance.md §1.10 (two tiers, main ci without GPU now), AGENTS.md/test-strategy
-   skill if needed, and an ADR. (4) Add xtask tests for path detection, no wgpu device opened
-   in the ordinary ci run, and the manual flag. Keep the inter-process ci lock and test GPU
-   lock for explicit test runs.
-  Done: Ordinary cargo test and cargo xtask ci open no GPU device; every GPU test is opt-in
-   behind ignore/feature/env and still runs in the dedicated GPU step; cargo xtask ci runs the
-   GPU step only when render/graphics paths changed (at the merge center and in a stream
-   worktree), prints skipped or running, offers an explicit --gpu/test-gpu flag, and updates
-   docs/performance.md §1.10, test-strategy/AGENTS and ADR; xtask tests cover path detection,
-   no wgpu device in ordinary ci and manual gpu runs; cargo xtask ci is green.
-  `files: crates/final/src/device_tests.rs,crates/final/src/lib.rs,crates/render/src/lib.rs,app/src/ui_shots.rs,app/src/preview.rs,app/src/frame_tests.rs,app/src/cli/render.rs,crates/testkit/src/lib.rs,xtask/src/main.rs,.pi/skills/test-strategy/SKILL.md,AGENTS.md,docs/performance.md,docs/decisions,plan/notes`
-
-- `[ ]` **I11** Interactive app/product CLI must not block on the test GPU lock; restrict process lock to tests/headless test runs and keep ci lock (P0)
-  Why: P0 regression from I10: ./target/debug/z3l does not start because it hangs on 'gpu-lock:
-   another process is using the GPU; waiting for /tmp/z3l-gpu-test.lock to be released' while a
-   test binary or ci holds the process-lifetime lock. I10 put acquire_gpu_lock into normal app
-   startup (before the editor/catalogue windows in app/src/main.rs) and into
-   app/src/preview.rs::create_render_state, so an interactive app and ordinary product commands
-   wait for the test GPU lock. Only tests and headless test runs need cross-process GPU
-   serialization; the interactive app must never block on the test lock.
-  Shape: Remove gpu_lock from ordinary window startup and product preview/CLI paths: an
-   interactive app and ordinary product commands must not wait on /tmp/z3l-gpu-test.lock. Keep
-   the inter-process GPU lock only in test processes (cfg(test) device creators in
-   crates/final/src/device_tests.rs, crates/render/src/lib.rs, app frame_tests/ui_shots/preview
-   tests, examples) and in headless test runs such as ui-shots or CLI render launched from
-   tests/CI only through an explicit flag or mode. Keep the cargo xtask ci inter-process ci
-   lock unchanged. A product binary may optionally take a non-blocking try_lock and log a
-   warning, but must never wait. Update the xtask test that required the lock in
-   app/src/main.rs and app/src/preview.rs, update ADR 0397, docs/performance.md and the I10
-   notes, and add a regression test proving an ordinary launch does not block while
-   /tmp/z3l-gpu-test.lock is held (for example the command/function does not call the lock, or
-   z3l --help / a headless GPU-free command returns promptly with the lock held). cargo xtask
-   ci green.
-  Done: Normal interactive app startup and ordinary product CLI/preview never wait on the test
-   GPU lock; cross-process GPU serialization remains for test device creators and explicit
-   headless test runs, and the cargo xtask ci lock stays; xtask tests, ADR 0397, docs and a
-   regression test with a held lock pass cargo xtask ci.
-  `files: app/src/gpu_lock.rs,app/src/main.rs,app/src/preview.rs,app/src/ui_shots.rs,app/src/cli/render.rs,app/src/frame_tests.rs,crates/testkit/src/lib.rs,crates/final/src/device_tests.rs,crates/render/src/lib.rs,xtask/src/main.rs,docs/decisions/0397-gpu-use-and-ci-runs-are-serialized-across-processes-by-lock-files.md,docs/performance.md,plan/notes`
-
-- `[ ]` **U247** Chat layout: fixed visible input zone and clearly separated Person/Agent/Tool/Note/Reasoning blocks, respecting U243/U246
-  Why: Owner complaint: the chat window is inconvenient — blocks merge together and the input
-   field is hard to see. Audit: app/src/chat.rs draws all dialogue_block styles almost
-   identically (theme::chat_* fills/edges close, gap only ui.add_space(theme::STEP) = 4pt), so
-   Assistant/Reasoning/Tool/Note merge; the bottom footer Panel::bottom("assistant_footer")
-   holds Findings (up to 6 lines + more, scheduled to move to header by U243), checklist,
-   working/activity, consent, attachments and the input field, and long content stretches it,
-   pushing/squeezing the input; the TextEdit has weak contrast and small height and gets lost.
-   Must respect U243 (Findings in header) and U246 (bounded reasoning scroll/autoscroll).
-  Shape: Fix the chat layout/visual hierarchy: (1) make the input a permanently visible pinned
-   bottom zone with a clear border/background, padding, min-height 1–6 lines, clear
-   placeholder/contrast and Send/Stop/Attach/Copy in one understandable row; it must never move
-   or be squeezed by Findings/checklist/status/consent/attachments (bound the footer or make
-   the middle content scroll, keep input fixed); add a manual vertical resize handle/draggable
-   top edge (or an egui resizable area) on the input with clamped bounds (for example 1–12
-   lines / 60–320 pt) so the user can enlarge it for long text; the chosen height is stored as
-   session/window view state (never document data), coexists with line auto-growth without
-   fighting it, respects the U246/U243 layout limits and keeps the input pinned and visible;
-   give the handle a resize cursor, tooltip and accessible label; (2) clearly separate
-   conversation blocks: distinct fill/edge and 8–12pt gaps for Person vs Agent vs Tool/Note vs
-   Reasoning, a visible role caption/stamp, compact secondary tool-call cards, Reasoning as its
-   own collapsible block (U246), never merging adjacent blocks; (3) preserve/coordinate U243
-   (Findings in header) and U246 (bounded reasoning scroll/autoscroll) rather than duplicating
-   them; (4) verify at 420×520 and smaller, EN/RU, both themes; before/after ui-shots and
-   RawInput/egui tests proving the input stays visible with long
-   checklist/findings/consent/attachments, blocks have distinct gap/styles, the field can be
-   focused, and the input height handle drags within min/max and persists across frames; audit
-   and cargo xtask ci green.
-  Done: The chat input is a fixed visible bottom zone with distinct border/background/padding,
-   1–6 line min-height, clear placeholder and Send/Stop/Attach/Copy row that never moves or
-   shrinks under long checklist/findings/status/consent/attachments; its top edge has a resize
-   handle clamped (1–12 lines / 60–320 pt) with cursor/tooltip/accessibility, storing height as
-   session/window view state across frames and coexisting with line auto-growth;
-   Person/Agent/Tool/Note/Reasoning blocks are visibly distinct with role captions and 8–12pt
-   separation, tool calls compact, Reasoning collapsible/bounded per U246 and Findings in
-   header per U243; verified at 420×520 and smaller in EN/RU both themes with before/after
-   ui-shots, RawInput/egui/frame tests (including drag resize and height persistence) and cargo
-   xtask ci green.
-  `files: app/src/chat.rs,crates/ui/src/theme.rs,crates/text/src/messages.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
-
 - `[ ]` **Y68** Adaptive Interactive Preview: 320-480 px interactive, 480-960 px progressive and full-quality explicit final, with Interactive/Balanced/Maximum performance modes
   Why: Expert analysis docs/research/render-performance-Y64-Y68.md (Y68 P3: Adaptive
    Interactive Preview): a live pane currently renders one fixed heavy/full quality, so
@@ -716,6 +614,134 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/ui/src/render_page.rs,app/src/render_place.rs,app/src/main.rs,crates/text/src/messages.rs,.pi/skills/ui-design/references/surfaces.md,.pi/skills/ui-design/references/render-screen.md,app/src/ui_shots.rs,app/src/frame_tests.rs,docs/decisions`
 
 ## Done
+
+- `[x]` **I12** GPU tests out of ordinary test runs: run them only when render/graphics code changed (task-scoped changed gate + rare full ci)
+  Shape: (1) Mark or convert ALL tests that create a wgpu device or draw GPU frames into opt-in
+   #[ignore] (or a feature/env gate): crates/final/src/device_tests.rs including fast
+   correctness GPU tests, crates/render device tests, app/src/ui_shots.rs, GPU-dependent
+   app/src/preview.rs/frame_tests, CLI render tests and similar; find every one through device
+   creation/gpu_lock/testkit render_state. Ordinary cargo test -p ... and cargo xtask ci must
+   not open a GPU device; CPU/BVH/math/parser tests stay ordinary. (2) Add a separate gpu step
+   in the full cargo xtask ci and in the changed gate: detect changed files relative to
+   base/HEAD/merge-base (handle stream worktrees and the merge center, plan base; git diff
+   --name-only plus untracked/uncommitted) and run GPU tests (cargo test -p final --lib --
+   --ignored and matching GPU suites) ONLY when changes touch render/graphics paths, defined
+   precisely in the spec/ADR and covered by xtask tests; provide an explicit manual flag (cargo
+   xtask ci --gpu or cargo xtask test-gpu) and print a clear line: "GPU tests: skipped (no
+   render/graphics changes)" or "running". (3) TASK-SCOPED GATE cargo xtask ci --changed (or
+   cargo xtask check-changed): from changed files relative to base/merge-base (git diff +
+   untracked) map paths to workspace packages and test targets and run only relevant steps —
+   fmt (fast, always), clippy for affected packages plus reverse dependencies from cargo
+   metadata (compilation/lint catches API breaks), tests only for affected packages and their
+   direct consumers; meta-gates (layers/ui-rules/plan/docs/wiki/skills/kb) only when
+   corresponding paths/registries are touched; print selected packages/tests and reasons for
+   skipping. (4) PATH MAPPING: render/graphics paths -> opt-in GPU tests + render/final/app;
+   mcp/chat/assistant/text -> mcp/app/ui; catalog/catalogue -> catalog/ui/app;
+   model/engine/param/mesh/geom/units or Cargo.toml/lock -> broad/full run;
+   plan/docs/AGENTS/skills -> only meta-gates; if more than about 60% of the workspace or a
+   foundation crate is affected -> automatically run full changed coverage. (5) FULL GATE
+   POLICY: full cargo xtask ci runs ONLY before merging to main or before pushing, and manually
+   or when root/global/foundation files change as needed — NOT on every merge to dev and NOT on
+   every commit. In a stream and on a merge to dev use the task-scoped cargo xtask ci --changed
+   (affected packages/tests, GPU only when render/graphics paths changed). State this
+   unambiguously in AGENTS.md and the test-strategy skill. (6) Remove redundant global
+   serialization of all ci runs through /tmp/z3l-ci.lock for CPU-only runs: keep the
+   inter-process GPU lock only on GPU steps/tests (I10/I11), so CPU gates of different
+   workstreams run in parallel; if metadata/plan needs a lock, make it short or separate. (7)
+   Update docs/performance.md §1.10 (two tiers, main ci without GPU now),
+   AGENTS.md/test-strategy skill, and an ADR; add xtask tests for path mapping, affected
+   closure/full fallback, skipped GPU, manual flag, clear output and no wgpu device opened in
+   ordinary ci; no new heavy dependencies. Keep the test GPU lock for explicit GPU runs and ci.
+  Why: Owner: GPU tests currently run inside ordinary cargo test --workspace and cargo xtask ci
+   and occupy the GPU for a long time or wait on the lock; they must be removed from ordinary
+   test runs and run only when render/graphics-related code changed. I12 is the first entry in
+   the Now section and the next task after I11 completes in stream-import. Owner question on
+   test optimisation: think about how to optimise testing — can we split it so only tests
+   related to the task and what it could touch run at task time, with the full run only
+   occasionally?
+  Done: Ordinary cargo test and cargo xtask ci open no GPU device; every GPU test is opt-in
+   behind ignore/feature/env and still runs in the dedicated GPU step; the GPU step runs only
+   when render/graphics paths changed (at both merge center and stream worktree), prints
+   skipped or running, and offers an explicit --gpu/test-gpu flag. A task-scoped changed gate
+   maps changed paths (git diff + untracked vs base/merge-base) to packages via cargo metadata
+   and runs fmt always, clippy on affected packages plus reverse dependencies, tests only on
+   affected packages/direct consumers, meta-gates only for matching paths, with full affected
+   coverage when >60% of the workspace or a foundation crate changes; it prints selected
+   packages/tests and skip reasons. Full cargo xtask ci runs only before merging to main or
+   before pushing, or manually/for root/global/foundation changes as needed — never on every
+   merge to dev or every commit; stream work and merges to dev use cargo xtask ci --changed,
+   and AGENTS.md/test-strategy state this unambiguously. The global CPU ci lock is removed
+   while the inter-process GPU lock stays for GPU test runs; docs/performance.md §1.10 and an
+   ADR are updated; xtask tests cover path mapping, closure/full fallback, skipped/running GPU,
+   manual flag, ordinary ci with no wgpu device and clear output; cargo xtask ci is green.
+  `files: crates/final/src/device_tests.rs,crates/final/src/lib.rs,crates/render/src/lib.rs,app/src/ui_shots.rs,app/src/preview.rs,app/src/frame_tests.rs,app/src/cli/render.rs,crates/testkit/src/lib.rs,xtask/src/main.rs,.pi/skills/test-strategy/SKILL.md,AGENTS.md,docs/performance.md,docs/decisions,plan/notes` — `85dea08`
+
+- `[x]` **I11** Interactive app/product CLI must not block on the test GPU lock; restrict process lock to tests/headless test runs and keep ci lock (P0)
+  Why: P0 regression from I10: ./target/debug/z3l does not start because it hangs on 'gpu-lock:
+   another process is using the GPU; waiting for /tmp/z3l-gpu-test.lock to be released' while a
+   test binary or ci holds the process-lifetime lock. I10 put acquire_gpu_lock into normal app
+   startup (before the editor/catalogue windows in app/src/main.rs) and into
+   app/src/preview.rs::create_render_state, so an interactive app and ordinary product commands
+   wait for the test GPU lock. Only tests and headless test runs need cross-process GPU
+   serialization; the interactive app must never block on the test lock.
+  Shape: Remove gpu_lock from ordinary window startup and product preview/CLI paths: an
+   interactive app and ordinary product commands must not wait on /tmp/z3l-gpu-test.lock. Keep
+   the inter-process GPU lock only in test processes (cfg(test) device creators in
+   crates/final/src/device_tests.rs, crates/render/src/lib.rs, app frame_tests/ui_shots/preview
+   tests, examples) and in headless test runs such as ui-shots or CLI render launched from
+   tests/CI only through an explicit flag or mode. Keep the cargo xtask ci inter-process ci
+   lock unchanged. A product binary may optionally take a non-blocking try_lock and log a
+   warning, but must never wait. Update the xtask test that required the lock in
+   app/src/main.rs and app/src/preview.rs, update ADR 0397, docs/performance.md and the I10
+   notes, and add a regression test proving an ordinary launch does not block while
+   /tmp/z3l-gpu-test.lock is held (for example the command/function does not call the lock, or
+   z3l --help / a headless GPU-free command returns promptly with the lock held). cargo xtask
+   ci green.
+  Done: Normal interactive app startup and ordinary product CLI/preview never wait on the test
+   GPU lock; cross-process GPU serialization remains for test device creators and explicit
+   headless test runs, and the cargo xtask ci lock stays; xtask tests, ADR 0397, docs and a
+   regression test with a held lock pass cargo xtask ci.
+  `files: app/src/gpu_lock.rs,app/src/main.rs,app/src/preview.rs,app/src/ui_shots.rs,app/src/cli/render.rs,app/src/frame_tests.rs,crates/testkit/src/lib.rs,crates/final/src/device_tests.rs,crates/render/src/lib.rs,xtask/src/main.rs,docs/decisions/0397-gpu-use-and-ci-runs-are-serialized-across-processes-by-lock-files.md,docs/performance.md,plan/notes` — `8c81eb9`
+
+- `[x]` **U247** Chat layout: fixed visible input zone and clearly separated Person/Agent/Tool/Note/Reasoning blocks, respecting U243/U246
+  Why: Owner complaint: the chat window is inconvenient — blocks merge together and the input
+   field is hard to see. Audit: app/src/chat.rs draws all dialogue_block styles almost
+   identically (theme::chat_* fills/edges close, gap only ui.add_space(theme::STEP) = 4pt), so
+   Assistant/Reasoning/Tool/Note merge; the bottom footer Panel::bottom("assistant_footer")
+   holds Findings (up to 6 lines + more, scheduled to move to header by U243), checklist,
+   working/activity, consent, attachments and the input field, and long content stretches it,
+   pushing/squeezing the input; the TextEdit has weak contrast and small height and gets lost.
+   Must respect U243 (Findings in header) and U246 (bounded reasoning scroll/autoscroll).
+  Shape: Fix the chat layout/visual hierarchy: (1) make the input a permanently visible pinned
+   bottom zone with a clear border/background, padding, min-height 1–6 lines, clear
+   placeholder/contrast and Send/Stop/Attach/Copy in one understandable row; it must never move
+   or be squeezed by Findings/checklist/status/consent/attachments (bound the footer or make
+   the middle content scroll, keep input fixed); add a manual vertical resize handle/draggable
+   top edge (or an egui resizable area) on the input with clamped bounds (for example 1–12
+   lines / 60–320 pt) so the user can enlarge it for long text; the chosen height is stored as
+   session/window view state (never document data), coexists with line auto-growth without
+   fighting it, respects the U246/U243 layout limits and keeps the input pinned and visible;
+   give the handle a resize cursor, tooltip and accessible label; (2) clearly separate
+   conversation blocks: distinct fill/edge and 8–12pt gaps for Person vs Agent vs Tool/Note vs
+   Reasoning, a visible role caption/stamp, compact secondary tool-call cards, Reasoning as its
+   own collapsible block (U246), never merging adjacent blocks; (3) preserve/coordinate U243
+   (Findings in header) and U246 (bounded reasoning scroll/autoscroll) rather than duplicating
+   them; (4) verify at 420×520 and smaller, EN/RU, both themes; before/after ui-shots and
+   RawInput/egui tests proving the input stays visible with long
+   checklist/findings/consent/attachments, blocks have distinct gap/styles, the field can be
+   focused, and the input height handle drags within min/max and persists across frames; audit
+   and cargo xtask ci green.
+  Done: The chat input is a fixed visible bottom zone with distinct border/background/padding,
+   1–6 line min-height, clear placeholder and Send/Stop/Attach/Copy row that never moves or
+   shrinks under long checklist/findings/status/consent/attachments; its top edge has a resize
+   handle clamped (1–12 lines / 60–320 pt) with cursor/tooltip/accessibility, storing height as
+   session/window view state across frames and coexisting with line auto-growth;
+   Person/Agent/Tool/Note/Reasoning blocks are visibly distinct with role captions and 8–12pt
+   separation, tool calls compact, Reasoning collapsible/bounded per U246 and Findings in
+   header per U243; verified at 420×520 and smaller in EN/RU both themes with before/after
+   ui-shots, RawInput/egui/frame tests (including drag resize and height persistence) and cargo
+   xtask ci green.
+  `files: app/src/chat.rs,crates/ui/src/theme.rs,crates/text/src/messages.rs,app/src/ui_shots.rs,app/src/frame_tests.rs` — `c7874ba`
 
 - `[x]` **O51** Nomenclature prices/suppliers P2: manual quote and on-hand editing, expiry/removal, preferred source picker and freshness with consistent currency format (spec first)
   Why: P2 prices/suppliers findings from the nomenclature application audit
