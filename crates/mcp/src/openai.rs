@@ -2070,6 +2070,42 @@ mod tests {
     }
 
     #[test]
+    fn the_system_message_teaches_the_furniture_blueprint_and_validation_gates() {
+        // J52: the upgraded image-to-furniture skills travel in full and require the Blueprint,
+        // status ledger, pre/post-build checks and visual verdict before any success claim.
+        let message = system_message();
+        for phrase in [
+            "--- skill: image-brief ---",
+            "--- skill: furniture-blueprint ---",
+            "--- skill: furniture-components ---",
+            "--- skill: furniture-validation ---",
+            "--- skill: cad-execution ---",
+            "z3l.furniture-blueprint/1",
+            "No invented dimensions",
+            "CONFIRMED",
+            "INFERRED",
+            "UNKNOWN",
+            "Pre-build gate",
+            "12 checks pass",
+            "visual_check",
+            "Never call `command_batch`",
+            "command_batch",
+            "query",
+            "inspect",
+            "fitting_not_modelled",
+            "READY|PARTIAL|BLOCKED",
+            "findings do not prove",
+        ] {
+            assert!(message.contains(phrase), "the furniture skills teach {phrase:?}: {message}");
+        }
+        assert!(
+            crate::skills::system_section().len() <= 72 * 1024,
+            "the embedded skills keep the 72 KiB section budget: {}",
+            crate::skills::system_section().len()
+        );
+    }
+
+    #[test]
     fn a_reply_that_only_speaks_asks_for_nothing() {
         let reply = reply_from(&Reply::saying("the scene has two panels").into_wire()).expect("a spoken answer");
         assert_eq!(reply.text, "the scene has two panels");

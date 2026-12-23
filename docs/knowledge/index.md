@@ -1142,6 +1142,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `domain:technology#8-open-questions` | domain | 8. Open questions | `docs/domain/technology.md` |
 | `domain:technology#9-tests` | domain | 9. Tests | `docs/domain/technology.md` |
 | `skill:body-family/SKILL.md` | skill | A body family is one entity through every layer | `.pi/skills/body-family/SKILL.md` |
+| `skill:cad-execution/SKILL.md` | skill | Execute the furniture pipeline safely | `.pi/skills/cad-execution/SKILL.md` |
 | `skill:create-command/SKILL.md` | skill | Add a command to Z3L | `.pi/skills/create-command/SKILL.md` |
 | `skill:debugging-runbook/SKILL.md` | skill | Reproduce, isolate, fix one cause, prove the result | `.pi/skills/debugging-runbook/SKILL.md` |
 | `skill:design-operation/SKILL.md` | skill | Design one operation | `.pi/skills/design-operation/SKILL.md` |
@@ -1150,9 +1151,12 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `skill:drafting/references/lines-and-views.md` | skill | Lines and views | `.pi/skills/drafting/references/lines-and-views.md` |
 | `skill:draw-icon/SKILL.md` | skill | Draw a Z3L icon | `.pi/skills/draw-icon/SKILL.md` |
 | `skill:enforce-architecture/SKILL.md` | skill | Enforce Z3L's architecture | `.pi/skills/enforce-architecture/SKILL.md` |
+| `skill:furniture-blueprint/SKILL.md` | skill | Build the Furniture Blueprint first | `.pi/skills/furniture-blueprint/SKILL.md` |
+| `skill:furniture-components/SKILL.md` | skill | Compose components from real parts | `.pi/skills/furniture-components/SKILL.md` |
+| `skill:furniture-validation/SKILL.md` | skill | Validate completeness and the real result | `.pi/skills/furniture-validation/SKILL.md` |
 | `skill:headless-recipe-workflow/SKILL.md` | skill | A recipe is a checked edit, not a script | `.pi/skills/headless-recipe-workflow/SKILL.md` |
 | `skill:headless-recipe-workflow/references/command-units.md` | skill | Command units and recipe shape | `.pi/skills/headless-recipe-workflow/references/command-units.md` |
-| `skill:image-brief/SKILL.md` | skill | Read an attached image into a furniture brief | `.pi/skills/image-brief/SKILL.md` |
+| `skill:image-brief/SKILL.md` | skill | Read an image into an Observation Sheet | `.pi/skills/image-brief/SKILL.md` |
 | `skill:interior-assets/SKILL.md` | skill | An interior asset is one origin-zero model and a link | `.pi/skills/interior-assets/SKILL.md` |
 | `skill:interior-placement/SKILL.md` | skill | An asset sticks to its contact plane | `.pi/skills/interior-placement/SKILL.md` |
 | `skill:material-authoring/SKILL.md` | skill | Author a realistic material | `.pi/skills/material-authoring/SKILL.md` |
