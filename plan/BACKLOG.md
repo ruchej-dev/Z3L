@@ -47,44 +47,6 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[ ]` **Y60** Rework the Render window and live pane per render-screen.md: Setup and Adjust tabs, one preset system, approved UI specification first
-  Why: Owner decision after the render-window audit: rework the Render window and live render
-   pane following the new ui-design/render-screen.md. The current screen mixes pre-render setup
-   and post-render adjustment in one long rail, duplicates preset selection
-   (Draft/Preview/Final cards plus a combo with the same values), puts engineering controls
-   (samples/bounces/time budget) in the main flow, hides Save in the middle of the scroll,
-   shows HDRI as a text path/ComboBox without a preview swatch, has no consistent out-of-date
-   state for pre-render changes, and makes the live pane scrub Samples. This rework needs an
-   owner-approved UI specification before any code is written.
-  Shape: FIRST write and show the owner a UI specification in this task using the
-   render-screen.md sections — TASK, BEFORE, NEXT, FREQUENCY, SUBJECT, EXISTS, PLACE, CONTROLS,
-   LAYOUT, STATES, KEYS, FEEDBACK, UNDO, REMOVED, CHECK — and WAIT for the owner
-   answer/approval before changing code (this is a window rework, not an incremental fix).
-   Shape to specify: two tabs — Setup (camera, frame/size/region, light/environment + HDRI
-   picker with preview/swatch, scene lights, quality presets Draft/Good/Final, Advanced with
-   samples/time budget/bounces/clamp/neural; light_mix toggle stays pre-render) and Adjust
-   (exposure, curve/temperature/tint/contrast/saturation, denoise switch+strength, per-light
-   light-mix rows when a mix is kept, collapsed Effects with glare/vignette/aberration, Reset
-   adjustments); Adjust is disabled with the localized reason "Render first" when there is no
-   picture; remove the duplicate preset system (Draft/Preview/Final cards plus combo) into one
-   choice; move engineering samples/bounces/time budget into Advanced; keep Save always
-   reachable beside the picture or at the end of Adjust, not in the middle of a scroll; show an
-   out-of-date badge/state for any pre-render setting change; order the flow by scenario view
-   -> frame -> light -> try -> final -> adjust -> save; the live pane uses a compact quality
-   preset instead of Samples scrubbing; HDRI environment is a picker with preview/swatch
-   instead of a plain text ComboBox; update EN/RU messages,
-   inventory/.pi/skills/ui-design/references/surfaces.md, ui-shots and tests; follow ui-design
-   skill and record any non-reversible decisions in an ADR.
-  Done: The UI specification covering
-   TASK/BEFORE/NEXT/FREQUENCY/SUBJECT/EXISTS/PLACE/CONTROLS/LAYOUT/STATES/KEYS/FEEDBACK/UNDO/REMOVED/CHECK
-   is presented in the task and explicitly approved by the owner before code starts; after
-   approval the Render window and live pane implement the approved Setup/Adjust split with one
-   preset system, Advanced engineering controls, always-reachable Save, disabled Adjust with
-   Render first, pre-render out-of-date badge, scenario order, compact live-pane quality
-   preset, HDRI picker with preview, EN/RU messages, updated surfaces.md/ui-shots/tests and any
-   ADR; cargo xtask ci is green.
-  `files: crates/ui/src/render_page.rs,app/src/render_place.rs,app/src/main.rs,crates/text/src/messages.rs,.pi/skills/ui-design/references/surfaces.md,.pi/skills/ui-design/references/render-screen.md,app/src/ui_shots.rs,app/src/frame_tests.rs,docs/decisions`
-
 - `[ ]` **U240** Viewport depth-of-field/focus preview for the camera view (spec-first, ADR and frame-cost measurements before code)
   Why: Owner proposal (P2): preview depth of field / focus in the viewport so aperture, sensor
    height, focus distance and focal length show their effect live through a CoC/depth blur.
@@ -545,6 +507,44 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
 
 ## Done
+
+- `[x]` **Y60** Rework the Render window and live pane per render-screen.md: Setup and Adjust tabs, one preset system, approved UI specification first
+  Why: Owner decision after the render-window audit: rework the Render window and live render
+   pane following the new ui-design/render-screen.md. The current screen mixes pre-render setup
+   and post-render adjustment in one long rail, duplicates preset selection
+   (Draft/Preview/Final cards plus a combo with the same values), puts engineering controls
+   (samples/bounces/time budget) in the main flow, hides Save in the middle of the scroll,
+   shows HDRI as a text path/ComboBox without a preview swatch, has no consistent out-of-date
+   state for pre-render changes, and makes the live pane scrub Samples. This rework needs an
+   owner-approved UI specification before any code is written.
+  Shape: FIRST write and show the owner a UI specification in this task using the
+   render-screen.md sections — TASK, BEFORE, NEXT, FREQUENCY, SUBJECT, EXISTS, PLACE, CONTROLS,
+   LAYOUT, STATES, KEYS, FEEDBACK, UNDO, REMOVED, CHECK — and WAIT for the owner
+   answer/approval before changing code (this is a window rework, not an incremental fix).
+   Shape to specify: two tabs — Setup (camera, frame/size/region, light/environment + HDRI
+   picker with preview/swatch, scene lights, quality presets Draft/Good/Final, Advanced with
+   samples/time budget/bounces/clamp/neural; light_mix toggle stays pre-render) and Adjust
+   (exposure, curve/temperature/tint/contrast/saturation, denoise switch+strength, per-light
+   light-mix rows when a mix is kept, collapsed Effects with glare/vignette/aberration, Reset
+   adjustments); Adjust is disabled with the localized reason "Render first" when there is no
+   picture; remove the duplicate preset system (Draft/Preview/Final cards plus combo) into one
+   choice; move engineering samples/bounces/time budget into Advanced; keep Save always
+   reachable beside the picture or at the end of Adjust, not in the middle of a scroll; show an
+   out-of-date badge/state for any pre-render setting change; order the flow by scenario view
+   -> frame -> light -> try -> final -> adjust -> save; the live pane uses a compact quality
+   preset instead of Samples scrubbing; HDRI environment is a picker with preview/swatch
+   instead of a plain text ComboBox; update EN/RU messages,
+   inventory/.pi/skills/ui-design/references/surfaces.md, ui-shots and tests; follow ui-design
+   skill and record any non-reversible decisions in an ADR.
+  Done: The UI specification covering
+   TASK/BEFORE/NEXT/FREQUENCY/SUBJECT/EXISTS/PLACE/CONTROLS/LAYOUT/STATES/KEYS/FEEDBACK/UNDO/REMOVED/CHECK
+   is presented in the task and explicitly approved by the owner before code starts; after
+   approval the Render window and live pane implement the approved Setup/Adjust split with one
+   preset system, Advanced engineering controls, always-reachable Save, disabled Adjust with
+   Render first, pre-render out-of-date badge, scenario order, compact live-pane quality
+   preset, HDRI picker with preview, EN/RU messages, updated surfaces.md/ui-shots/tests and any
+   ADR; cargo xtask ci is green.
+  `files: crates/ui/src/render_page.rs,app/src/render_place.rs,app/src/main.rs,crates/text/src/messages.rs,.pi/skills/ui-design/references/surfaces.md,.pi/skills/ui-design/references/render-screen.md,app/src/ui_shots.rs,app/src/frame_tests.rs,docs/decisions` — `9ffda8b`
 
 - `[x]` **J46** Agent limits and live turn control: remove default MAX_CALLS, add always-visible live turn status and optional Settings → Assistant limits off by default (spec-first)
   Why: Owner decision: improve the agent mechanism — the protection was introduced when tokens

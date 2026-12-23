@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- The Render place is split into Setup and Adjust tabs with one Draft/Good/Final/Custom Quality preset system, Advanced engineering controls, an HDRI picker with previews, a single Out of date badge, honest Denoise availability (Render again when no filtered pair exists), a fixed Save/Render row, and a compact Quality preset in live panes instead of Samples scrubbing (Y60, ADR 0401).
+
 - Assistant turns are unlimited by default (the 12-reply cap is removed), with optional reply, token and cost limits disabled by default in Settings → Assistant; a live status strip shows state, elapsed time, replies, tokens, cost, current step, Stop and Continue with a bounded 140 pt expandable detail, Continue keeps history and the same undo entry, the old hidden Session info panel is gone, consent and Error blocks remain, and a broad CPU-only fallback no longer starts GPU suites by itself (J46, ADR 0400).
 
 - Render previews are now adaptive and configurable by explicit Performance modes: Interactive Preview uses 320–480 px at 1 sample, Progressive Preview reaches 480–960 px up to 16 samples or 2 s, and explicit Final Render is never reduced; Interactive/Balanced/Maximum replace the GPU load percent in workspace settings while the Final batch target stays 256 ms and Y64–Y70 behaviour is preserved (Y68).
