@@ -939,9 +939,13 @@ mod tests {
     }
 
     #[test]
-    fn the_ci_run_takes_the_ci_lock_and_every_gpu_device_creator_takes_the_gpu_lock() {
+    fn the_ci_run_takes_the_ci_lock_and_every_test_gpu_device_creator_takes_the_gpu_lock() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("the workspace root above xtask");
         let source = |relative: &str| std::fs::read_to_string(root.join(relative)).expect("the source file reads");
+        fn body<'a>(text: &'a str, needle: &str) -> &'a str {
+            let after = text.split_once(needle).map(|(_, rest)| rest).unwrap_or_else(|| panic!("{needle} exists"));
+            after.split_once("\n}").map(|(body, _)| body).unwrap_or_else(|| panic!("{needle} has a body"))
+        }
         let xtask = source("xtask/src/main.rs");
         let run_ci = xtask.split_once("fn run_ci(").map(|(_, rest)| rest).expect("the ci command exists");
         assert!(run_ci.contains("acquire_ci_lock()"), "the whole ci run holds the shared CI lock");
@@ -951,13 +955,49 @@ mod tests {
             ("crates/final/src/device_tests.rs", "testkit::gpu_lock()"),
             ("crates/final/examples/train_denoiser.rs", "testkit::gpu_lock()"),
             ("crates/render/src/lib.rs", "testkit::gpu_lock()"),
-            ("app/src/preview.rs", "crate::gpu_lock::gpu_lock()"),
             ("app/src/ui_shots.rs", "crate::gpu_lock::gpu_lock()"),
-            ("app/src/cli/render.rs", "crate::gpu_lock::gpu_lock()"),
-            ("app/src/main.rs", "acquire_gpu_lock()"),
-            ("app/src/gpu_lock.rs", "z3l-gpu-test.lock"),
         ] {
             assert!(source(path).contains(needle), "{path} must call the shared GPU lock (`{needle}`)");
         }
+
+        // I11: the product binary and its ordinary paths never take the test lock; only test
+        // builds of the preview and CLI renderer do, while the interactive windows take none.
+        let main = source("app/src/main.rs");
+        assert!(!main.contains("acquire_gpu_lock"), "ordinary window startup must never take the test GPU lock");
+        assert!(
+            main.contains("#[cfg(test)]\nmod gpu_lock;"),
+            "the shell's GPU lock helper is compiled only in a test build"
+        );
+        assert_eq!(
+            main.matches("gpu_lock::gpu_lock()").count(),
+            0,
+            "the window and catalogue startup paths never call the test GPU lock"
+        );
+        let helper = source("app/src/gpu_lock.rs");
+        assert!(helper.contains("#[cfg(test)]\npub(crate) fn gpu_lock()"), "the shell helper is test-only");
+        assert!(!helper.contains("#[cfg(not(test))]"), "no non-test shell helper remains in the product binary");
+
+        let preview = source("app/src/preview.rs");
+        let create = body(&preview, "fn create_render_state()");
+        assert!(!create.contains("gpu_lock"), "the product preview device creator must not take the test GPU lock");
+        let product_preview = body(&preview, "#[cfg(not(test))]\npub(crate) fn render_state()");
+        assert!(!product_preview.contains("gpu_lock"), "the product preview path must not take the test GPU lock");
+        let test_preview = body(&preview, "#[cfg(test)]\npub(crate) fn render_state()");
+        assert!(
+            test_preview.contains("crate::gpu_lock::gpu_lock()"),
+            "the test preview device creator must take the shared GPU lock"
+        );
+
+        let cli_render = source("app/src/cli/render.rs");
+        let device = body(&cli_render, "fn device()");
+        assert!(
+            device.contains("#[cfg(test)]\n    crate::gpu_lock::gpu_lock()"),
+            "only a test build of the CLI render device creator takes the shared GPU lock"
+        );
+        assert_eq!(
+            cli_render.matches("gpu_lock::gpu_lock()").count(),
+            1,
+            "the CLI renderer takes the GPU lock only in its cfg(test) device path"
+        );
     }
 }
