@@ -67,28 +67,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    checks; if this is only a decision/spec task, the decision and scope are recorded with no
    unapproved code changes.
   `files: crates/model/src/camera.rs,crates/ui/src/camera_card.rs,app/src/focus_gizmo.rs,app/src/document.rs,app/src/scene_gizmo.rs,app/src/render_place.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,crates/text/src/messages.rs,crates/final/src`
-- `[ ]` **Y69** Fast render overlay over the camera view aligned to the frame/passepartout, clearable/hideable, scene untouched (spec-first, owner approval)
-  Why: Owner proposal (P2, stream-render): instead of switching the view to Render, quickly
-   render the current camera frame as an overlay over the camera viewport (draft/low
-   samples/chosen quality), aligned to the view frame/passepartout, with hide/show and clearing
-   on any subsequent action or an explicit Clear render button, without modifying the scene.
-   This is a new UI mode/overlay and needs an owner-approved UI specification first.
-  Shape: FIRST present a UI specification to the owner following .pi/skills/ui-design/SKILL.md
-   and references/render-screen.md/surfaces-render.md and WAIT for approval before code: a fast
-   render overlay over the authored camera view that renders the current camera frame
-   (draft/low samples or chosen quality) and composites it aligned to the camera
-   frame/passepartout without leaving camera view; hide/show control, explicit Clear render
-   button, automatic clear on any subsequent camera/UI action, no document/scene mutation, uses
-   existing render engine/pipeline and does not break the U213 full viewport + dashed
-   future-render frame or camera aim/focus handles. Include cost/cancel/out-of-date behavior,
-   EN/RU messages, tests and both-theme ui-shots.
-  Done: Owner-approved UI specification is recorded before code; implementing later, the fast
-   render overlay renders the current camera frame aligned to the camera frame/passepartout,
-   can be hidden/shown and cleared explicitly or on the next action, leaves the scene/document
-   untouched, integrates with existing render settings/cancel and preserves U213/camera
-   handles; tests and both-theme ui-shots pass and cargo xtask ci is green. This task waits for
-   owner approval before implementation.
-  `files: app/src/render_place.rs,crates/ui/src/render_page.rs,app/src/document.rs,app/src/scene_gizmo.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,crates/text/src/messages.rs,.pi/skills/ui-design/references/surfaces-render.md,crates/final/src/job.rs`
 - `[ ]` **Y71** Research faster final-render math/algorithm approaches: unbiased acceleration candidates and separate opt-in approximate modes, baseline metrics and ADR, no default changes
   Why: Owner discussion: research faster mathematical/algorithmic approaches to the final
    render, without breaking the current renderer and without changing its default behaviour.
@@ -442,6 +420,29 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
 
 ## Done
+
+- `[x]` **Y69** Fast render overlay over the camera view aligned to the frame/passepartout, clearable/hideable, scene untouched (spec-first, owner approval)
+  Why: Owner proposal (P2, stream-render): instead of switching the view to Render, quickly
+   render the current camera frame as an overlay over the camera viewport (draft/low
+   samples/chosen quality), aligned to the view frame/passepartout, with hide/show and clearing
+   on any subsequent action or an explicit Clear render button, without modifying the scene.
+   This is a new UI mode/overlay and needs an owner-approved UI specification first.
+  Shape: FIRST present a UI specification to the owner following .pi/skills/ui-design/SKILL.md
+   and references/render-screen.md/surfaces-render.md and WAIT for approval before code: a fast
+   render overlay over the authored camera view that renders the current camera frame
+   (draft/low samples or chosen quality) and composites it aligned to the camera
+   frame/passepartout without leaving camera view; hide/show control, explicit Clear render
+   button, automatic clear on any subsequent camera/UI action, no document/scene mutation, uses
+   existing render engine/pipeline and does not break the U213 full viewport + dashed
+   future-render frame or camera aim/focus handles. Include cost/cancel/out-of-date behavior,
+   EN/RU messages, tests and both-theme ui-shots.
+  Done: Owner-approved UI specification is recorded before code; implementing later, the fast
+   render overlay renders the current camera frame aligned to the camera frame/passepartout,
+   can be hidden/shown and cleared explicitly or on the next action, leaves the scene/document
+   untouched, integrates with existing render settings/cancel and preserves U213/camera
+   handles; tests and both-theme ui-shots pass and cargo xtask ci is green. This task waits for
+   owner approval before implementation.
+  `files: app/src/render_place.rs,crates/ui/src/render_page.rs,app/src/document.rs,app/src/scene_gizmo.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,crates/text/src/messages.rs,.pi/skills/ui-design/references/surfaces-render.md,crates/final/src/job.rs` — `9c581af`
 
 - `[x]` **J47** Persist assistant chat sessions with naming, retention and analysis export
   Why: Owner reported that the assistant built a cabinet inside the program and wants sessions
