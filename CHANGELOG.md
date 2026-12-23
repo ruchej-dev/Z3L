@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- Cameras now support optional inline generic look profiles (3×3 colour matrix, tone curve, vignette, transmission/T-stop and grain) chosen from the camera card's Look section with one undo each (`camera.look.set`/`clear`); the final render and Render Adjust apply them while the realtime viewport stays untouched, and the scene format and render metadata versions were bumped so older scenes stop opening (U241, ADR 0406).
+
 - Every numeric field and the assistant now share one calculator: arithmetic, powers, percentages, parentheses, functions, pi, units and conversions, variables and readable steps work in fields and through the new `calculate` tool (MCP/ACP/OpenAI), with EN/RU errors and the assistant instructed to compute dimensions, layouts, angles and percentages with it; also restores the fast render overlay frame tests after the Y69 merge (J48, ADR 0405).
 
 - The authored camera view now has a fast render overlay inside its U213 frame with a compact strip for Fast render, Cancel, Hide/Show, Render again and Clear render, a preview-pipeline plate that auto-clears or goes Out of date on changes, first picture in 32.8 ms, done at 861 ms, 0.02 ms cancel control and 14.90 ms worst UI frame (Y69, ADR 0404).

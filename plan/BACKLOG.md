@@ -47,26 +47,6 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[ ]` **U241** Optional physical body/lens look profiles for camera presets and render: colour matrix, tone curve, vignetting, T-stop/transmission, noise (spec/decision first)
-  Why: Owner observation (P3): model::CameraPreset currently stores only
-   sensor/focal/fstop/focus/frame size, so nominally identical full-frame 50 mm f/1.8 presets
-   from Sony/Nikon/Canon are optically identical in our renderer. Brand character is not optics
-   — it is CFA/colour matrix/tonal curve/noise/vignetting/lens transmission — and the owner
-   asks to describe the possibility of optional body/lens look profiles without copying anyone
-   else data, with a specification/decision first.
-  Shape: FIRST present a specification/decision to the owner and WAIT for approval before code:
-   design optional body/lens look profile data attached to camera presets and the render
-   (colour matrix, tone curve, vignetting, T-stop/transmission, noise) kept separate from
-   optical geometry, with clean-room generic/licensed data rules (no copied brand data), how
-   presets stay optically identical when no look profile exists, metadata/schema impact, UI
-   selection/clarity, and test/render comparison criteria; do not implement until the owner
-   approves.
-  Done: Owner-approved specification/decision is recorded before code; optional look profiles
-   are separated from optical preset values, use only clean-room/licensed data, scale from
-   identity when absent, show clearly in the camera card/UI and are covered by tests and render
-   checks; if this is only a decision/spec task, the decision and scope are recorded with no
-   unapproved code changes.
-  `files: crates/model/src/camera.rs,crates/ui/src/camera_card.rs,app/src/focus_gizmo.rs,app/src/document.rs,app/src/scene_gizmo.rs,app/src/render_place.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,crates/text/src/messages.rs,crates/final/src`
 - `[ ]` **U244** MaterialWindow view-state API for agent: open on tab, reveal/select material by id or name, scroll/highlight via AssistantUi and expose inspect state
   Why: From a real owner/agent dialogue: the agent created render material "Procedural Oak
    Demo" and used ui_action open materials, the window opened, but the agent could not select
@@ -371,6 +351,27 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
 
 ## Done
+
+- `[x]` **U241** Optional physical body/lens look profiles for camera presets and render: colour matrix, tone curve, vignetting, T-stop/transmission, noise (spec/decision first)
+  Why: Owner observation (P3): model::CameraPreset currently stores only
+   sensor/focal/fstop/focus/frame size, so nominally identical full-frame 50 mm f/1.8 presets
+   from Sony/Nikon/Canon are optically identical in our renderer. Brand character is not optics
+   — it is CFA/colour matrix/tonal curve/noise/vignetting/lens transmission — and the owner
+   asks to describe the possibility of optional body/lens look profiles without copying anyone
+   else data, with a specification/decision first.
+  Shape: FIRST present a specification/decision to the owner and WAIT for approval before code:
+   design optional body/lens look profile data attached to camera presets and the render
+   (colour matrix, tone curve, vignetting, T-stop/transmission, noise) kept separate from
+   optical geometry, with clean-room generic/licensed data rules (no copied brand data), how
+   presets stay optically identical when no look profile exists, metadata/schema impact, UI
+   selection/clarity, and test/render comparison criteria; do not implement until the owner
+   approves.
+  Done: Owner-approved specification/decision is recorded before code; optional look profiles
+   are separated from optical preset values, use only clean-room/licensed data, scale from
+   identity when absent, show clearly in the camera card/UI and are covered by tests and render
+   checks; if this is only a decision/spec task, the decision and scope are recorded with no
+   unapproved code changes.
+  `files: crates/model/src/camera.rs,crates/ui/src/camera_card.rs,app/src/focus_gizmo.rs,app/src/document.rs,app/src/scene_gizmo.rs,app/src/render_place.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,crates/text/src/messages.rs,crates/final/src` — `d8db60d`
 
 - `[x]` **J48** Calculator tool for the assistant: real arithmetic/unit math instead of guessing
   Why: Owner: the assistant must have calculator tools for real computation instead of
