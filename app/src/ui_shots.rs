@@ -7091,3 +7091,121 @@ fn the_still_life_camera_selection_halo_is_painted_offscreen_in_both_themes() {
         println!("the still life camera shot is in {}", path.display());
     }
 }
+
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/chat-sessions-{dark,light}-{en,ru}.png and settings-saved-chats-*.png"]
+fn the_saved_chats_list_and_settings_saved_chats_are_painted_offscreen_in_both_themes_and_languages() {
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+    for variant in VARIANTS {
+        let theme = if variant == ThemeChoice::Dark { "dark" } else { "light" };
+        for (language, lang_name) in [(ui::settings::Language::English, "en"), (ui::settings::Language::Russian, "ru")]
+        {
+            let lang =
+                if matches!(language, ui::settings::Language::Russian) { text::Lang::Ru } else { text::Lang::En };
+            let folder = testkit::scratch_dir(&format!("ui-shots-chat-sessions-{theme}-{lang_name}"));
+            let workspace = folder.join("settings.json");
+            let store = mcp::SessionStore::at(folder.join("assistant-sessions"));
+            let now = mcp::now_millis();
+            for (index, (title, project, pinned)) in [
+                ("Flush cabinet 800", Some("/tmp/Kitchen-800.z3l"), true),
+                ("Полочка в шкаф", Some("/tmp/Shelf.z3l"), false),
+                ("Проверка корпуса", None, false),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let mut meta = mcp::SessionMeta::new(
+                    format!("chat-shot-{index}"),
+                    title,
+                    mcp::ProjectBinding::from_path(project.map(std::path::Path::new)),
+                    mcp::BackendInfo::endpoint("https://example.test/v1", "model-x"),
+                    now.saturating_sub(u64::from(index as u32) * 3_600_000),
+                );
+                meta.pinned = pinned;
+                let mut writer = store.create(meta, Vec::new()).expect("a shot session is created");
+                writer
+                    .turn_start(
+                        1,
+                        now,
+                        mcp::TurnStart {
+                            text: title.into(),
+                            attachments: Vec::new(),
+                            backend: mcp::BackendInfo::endpoint("https://example.test/v1", "model-x"),
+                            project: mcp::ProjectBinding::from_path(project.map(std::path::Path::new)),
+                            revision: Some(7),
+                        },
+                    )
+                    .expect("a shot turn starts");
+                writer
+                    .record_captured(
+                        1,
+                        mcp::Captured::Stream {
+                            speaker: mcp::StoredSpeaker::Agent,
+                            text: "Готово: корпус собран, полка по центру.".to_owned(),
+                            at: now,
+                        },
+                    )
+                    .expect("a shot answer is recorded");
+                writer.turn_end(1, now, "done", 4200, 3, mcp::StoredUsage::default()).expect("a shot turn ends");
+            }
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            ctx.all_styles_mut(|style| style.animation_time = 0.0);
+            let session = engine::Session::with_directory(
+                testkit::sample_project(),
+                catalog::default_catalogue().expect("catalogue"),
+            );
+            let mut settings = Settings::default();
+            settings.appearance.theme = variant;
+            settings.appearance.language = language;
+            let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, settings, session)
+                .expect("the application builds");
+            app.assistant_open = true;
+            {
+                let chat = app.chat_mut();
+                chat.apply_sessions(store);
+                chat.conversation.push(mcp::Speaker::Person, "Собери шкаф 800 × 400 × 1800");
+                chat.conversation.push(mcp::Speaker::Agent, "Готово: корпус собран, полка по центру.");
+                chat.input = text::Message::AssistantPlaceholder.text(lang).to_owned();
+                chat.open_sessions_for_test();
+            }
+            let _ = settle(&mut app, &ctx, &render_state, screen);
+            let jobs = settle(&mut app, &ctx, &render_state, screen);
+            let ppp = ctx.pixels_per_point();
+            let size = [(WINDOW.x * ppp).round().max(1.0) as u32, (WINDOW.y * ppp).round().max(1.0) as u32];
+            let rgba = paint(&render_state, &jobs, size, ppp).expect("the saved chats list paints");
+            let path = directory.join(format!("chat-sessions-{theme}-{lang_name}.png"));
+            testkit::write_png(&path, size[0], size[1], &rgba).expect("the list picture is written");
+            assert!(!Picture { width: size[0], height: size[1], rgba }.is_flat(), "{} draws nothing", path.display());
+            println!("the chat sessions shot is in {}", path.display());
+
+            // Settings -> Assistant: fold the groups above Saved chats so the page shows it.
+            app.settings_open = true;
+            app.settings_section = ui::settings::SettingsSection::Assistant;
+            app.assistant_open = false;
+            let _ = settle(&mut app, &ctx, &render_state, screen);
+            for header in [
+                text::Message::AssistantByAddress.text(lang),
+                text::Message::AssistantByProcess.text(lang),
+                text::Message::AssistantLimitsHeading.text(lang),
+            ] {
+                click_text(&mut app, &ctx, &render_state, screen, header);
+            }
+            let jobs = settle(&mut app, &ctx, &render_state, screen);
+            let rgba = paint(&render_state, &jobs, size, ppp).expect("the settings saved chats paint");
+            let path = directory.join(format!("settings-saved-chats-{theme}-{lang_name}.png"));
+            testkit::write_png(&path, size[0], size[1], &rgba).expect("the settings picture is written");
+            assert!(!Picture { width: size[0], height: size[1], rgba }.is_flat(), "{} draws nothing", path.display());
+            println!("the settings saved chats shot is in {}", path.display());
+            app.tabs.active_mut().release_target();
+        }
+    }
+}

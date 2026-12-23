@@ -96,7 +96,7 @@ owns, and the endpoint's model list is view state of the page), 0391 (the *Scene
 the tab dirty and saves with the scene, never in `settings.json` ); U231 fixes the modal to one 860 x 620 rectangle clamped to the screen with a 170 pt nav,
 reserved scrollbar gutter and one bounded page scroll so no section, language or scrollbar moves it, groups the nav pages (Appearance, Viewport, Scene,
 Shortcuts, Assistant) into collapsible frequent-open and rare-collapsed groups (Panels merged into Appearance, Files into Scene, Gizmo/Work
-cursor/Display/Selection/Additional folded in Viewport, consent list folded in Assistant), and uses existing `CONFIRM` /`RESTORE`/`REMOVE` icon buttons with
+cursor/Display/Selection/Additional folded in Viewport, consent list folded in Assistant; J47 adds the Saved chats section with retention controls, inline-confirmed prune, result sentence and store path), and uses existing `CONFIRM` /`RESTORE`/`REMOVE` icon buttons with
 accessible labels for Done, resets and consent actions; U234 adds the About page (`about_ui`), showing the full `build_info::line()` passed in by the shell
 
 ## Home surface

@@ -881,6 +881,25 @@ pub const MIN_SOFT_COST_LIMIT: f64 = 0.01;
 /// The largest soft turn-cost warning threshold a workspace may store (J46).
 pub const MAX_SOFT_COST_LIMIT: f64 = 1_000_000.0;
 
+/// Default retention period for saved assistant chats (J47).
+pub const DEFAULT_SESSION_RETENTION_DAYS: u32 = 90;
+/// Shortest retention period a workspace may store.
+pub const MIN_SESSION_RETENTION_DAYS: u32 = 1;
+/// Longest retention period a workspace may store.
+pub const MAX_SESSION_RETENTION_DAYS: u32 = 3650;
+/// Default maximum number of saved assistant chats (J47).
+pub const DEFAULT_SESSION_MAX_COUNT: u32 = 500;
+/// Smallest saved-chat count limit.
+pub const MIN_SESSION_MAX_COUNT: u32 = 1;
+/// Largest saved-chat count limit.
+pub const MAX_SESSION_MAX_COUNT: u32 = 100_000;
+/// Default total bytes saved assistant chats may occupy: 512 MiB (J47).
+pub const DEFAULT_SESSION_MAX_BYTES: u64 = 512 * 1024 * 1024;
+/// Smallest total-size limit: 1 MiB.
+pub const MIN_SESSION_MAX_BYTES: u64 = 1024 * 1024;
+/// Largest total-size limit: 100 GiB.
+pub const MAX_SESSION_MAX_BYTES: u64 = 100 * 1024 * 1024 * 1024;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AssistantSettings {
@@ -905,6 +924,12 @@ pub struct AssistantSettings {
     pub soft_token_limit: Option<u64>,
     /// Optional soft warning threshold on a turn's reported cost in the backend's currency.
     pub soft_cost_limit: Option<f64>,
+    /// How many days saved assistant chats are kept; `None` keeps forever (J47).
+    pub session_retention_days: Option<u32>,
+    /// Maximum number of saved assistant chats; `None` has no count cap (J47).
+    pub session_max_count: Option<u32>,
+    /// Maximum total bytes of saved assistant chats; `None` has no size cap (J47).
+    pub session_max_bytes: Option<u64>,
 }
 
 impl Default for AssistantSettings {
@@ -919,6 +944,9 @@ impl Default for AssistantSettings {
             turn_reply_limit: None,
             soft_token_limit: None,
             soft_cost_limit: None,
+            session_retention_days: Some(DEFAULT_SESSION_RETENTION_DAYS),
+            session_max_count: Some(DEFAULT_SESSION_MAX_COUNT),
+            session_max_bytes: Some(DEFAULT_SESSION_MAX_BYTES),
         }
     }
 }
@@ -1342,6 +1370,18 @@ impl Settings {
         self.assistant.soft_cost_limit = self.assistant.soft_cost_limit.and_then(|limit| {
             (limit.is_finite() && limit > 0.0).then(|| limit.clamp(MIN_SOFT_COST_LIMIT, MAX_SOFT_COST_LIMIT))
         });
+        self.assistant.session_retention_days = self
+            .assistant
+            .session_retention_days
+            .and_then(|days| (days > 0).then(|| days.clamp(MIN_SESSION_RETENTION_DAYS, MAX_SESSION_RETENTION_DAYS)));
+        self.assistant.session_max_count = self
+            .assistant
+            .session_max_count
+            .and_then(|count| (count > 0).then(|| count.clamp(MIN_SESSION_MAX_COUNT, MAX_SESSION_MAX_COUNT)));
+        self.assistant.session_max_bytes = self
+            .assistant
+            .session_max_bytes
+            .and_then(|bytes| (bytes > 0).then(|| bytes.clamp(MIN_SESSION_MAX_BYTES, MAX_SESSION_MAX_BYTES)));
         let mut seen = Vec::new();
         self.recent.retain(|path| {
             let fresh = !seen.contains(path);
@@ -1456,6 +1496,17 @@ pub struct SettingsOutcome {
     /// takes the address, lists it off the frame and hands the rows back in [`ListedModels`]
     /// (ADR 0235).
     pub list_models: Option<String>,
+    /// The *Saved chats* page asked to prune eligible sessions now (J47).
+    pub prune_sessions: bool,
+}
+
+/// Saved-chat context shown in Settings → Assistant → Saved chats (J47).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SessionsView<'a> {
+    /// The resolved local sidecar directory, shown read-only.
+    pub path: Option<&'a str>,
+    /// The last prune/error sentence, in the workspace language.
+    pub note: Option<&'a str>,
 }
 
 /// The active scene's factory material defaults and the records they choose from.
@@ -1485,6 +1536,7 @@ pub fn show(
     models: &ListedModels,
     scene: Option<SceneMaterialDefaults<'_>>,
     build: &str,
+    sessions: SessionsView<'_>,
 ) -> SettingsOutcome {
     let mut outcome = SettingsOutcome::default();
     let lang = settings.appearance.language.lang();
@@ -1553,8 +1605,15 @@ pub fn show(
                                     outcome.changed |= shortcuts_ui(ui, lang);
                                 }
                                 SettingsSection::Assistant => {
-                                    outcome.changed |=
-                                        assistant_ui(ui, settings, models, lang, &mut outcome.list_models);
+                                    outcome.changed |= assistant_ui(
+                                        ui,
+                                        settings,
+                                        models,
+                                        lang,
+                                        &mut outcome.list_models,
+                                        &mut outcome.prune_sessions,
+                                        sessions,
+                                    );
                                 }
                                 SettingsSection::About => {
                                     about_ui(ui, build, lang);
@@ -1723,12 +1782,15 @@ fn swatch(ui: &mut Ui, fill: egui::Color32) {
 }
 
 /// The *Assistant* page: address and process open, the consent list folded below (U231).
+#[allow(clippy::too_many_arguments)]
 fn assistant_ui(
     ui: &mut Ui,
     settings: &mut Settings,
     models: &ListedModels,
     lang: Lang,
     list_models: &mut Option<String>,
+    prune_sessions: &mut bool,
+    sessions: SessionsView<'_>,
 ) -> bool {
     let mut changed = false;
     ui.heading(Message::SectionAssistant.text(lang));
@@ -1839,6 +1901,14 @@ fn assistant_ui(
     .unwrap_or(false);
     changed |= crate::section::section(
         ui,
+        "settings.assistant.sessions",
+        Message::AssistantSavedChatsHeading.text(lang),
+        true,
+        |ui| sessions_ui(ui, &mut settings.assistant, lang, prune_sessions, sessions),
+    )
+    .unwrap_or(false);
+    changed |= crate::section::section(
+        ui,
         "settings.assistant.consent",
         Message::AssistantConsentList.text(lang),
         false,
@@ -1874,6 +1944,139 @@ fn assistant_ui(
         },
     )
     .unwrap_or(false);
+    changed
+}
+
+/// The *Saved chats* group of the Assistant page: retention period/count/size, manual prune and
+/// the resolved store path (J47). Every limit can be switched off with its checkbox.
+fn sessions_ui(
+    ui: &mut Ui,
+    assistant: &mut AssistantSettings,
+    lang: Lang,
+    prune: &mut bool,
+    sessions: SessionsView<'_>,
+) -> bool {
+    let mut changed = false;
+    let days_off = Message::AssistantSessionsRetentionOff.text(lang).to_owned();
+    let mut days_on = assistant.session_retention_days.is_some();
+    let mut days = assistant.session_retention_days.unwrap_or(DEFAULT_SESSION_RETENTION_DAYS);
+    if ui
+        .checkbox(&mut days_on, Message::AssistantSessionsRetention.text(lang))
+        .on_hover_text(Message::AssistantSessionsRetentionHint.text(lang))
+        .changed()
+    {
+        assistant.session_retention_days =
+            days_on.then(|| days.clamp(MIN_SESSION_RETENTION_DAYS, MAX_SESSION_RETENTION_DAYS));
+        changed = true;
+    }
+    ui.horizontal(|ui| {
+        let response = ui.add_enabled(
+            days_on,
+            Scrub::new(&mut days)
+                .range(MIN_SESSION_RETENTION_DAYS..=MAX_SESSION_RETENTION_DAYS)
+                .unit(Message::AssistantSessionsDaysUnit.text(lang))
+                .speed(0.5),
+        );
+        if !days_on {
+            let _ = response.on_disabled_hover_text(days_off.as_str());
+        } else if response.changed() {
+            assistant.session_retention_days = Some(days.clamp(MIN_SESSION_RETENTION_DAYS, MAX_SESSION_RETENTION_DAYS));
+            changed = true;
+        }
+    });
+    ui.label(
+        egui::RichText::new(Message::AssistantSessionsRetentionHint.text(lang)).small().color(theme::text_dim(ui)),
+    );
+
+    ui.add_space(theme::STEP);
+    let mut count_on = assistant.session_max_count.is_some();
+    let mut count = assistant.session_max_count.unwrap_or(DEFAULT_SESSION_MAX_COUNT);
+    if ui.checkbox(&mut count_on, Message::AssistantSessionsMaxCount.text(lang)).changed() {
+        assistant.session_max_count = count_on.then(|| count.clamp(MIN_SESSION_MAX_COUNT, MAX_SESSION_MAX_COUNT));
+        changed = true;
+    }
+    ui.horizontal(|ui| {
+        if ui
+            .add_enabled(
+                count_on,
+                Scrub::new(&mut count)
+                    .range(MIN_SESSION_MAX_COUNT..=MAX_SESSION_MAX_COUNT)
+                    .unit(Message::AssistantSessionsChatsUnit.text(lang))
+                    .speed(1.0),
+            )
+            .changed()
+            && count_on
+        {
+            assistant.session_max_count = Some(count.clamp(MIN_SESSION_MAX_COUNT, MAX_SESSION_MAX_COUNT));
+            changed = true;
+        }
+    });
+
+    ui.add_space(theme::STEP);
+    let mut size_on = assistant.session_max_bytes.is_some();
+    let mut size_mb = assistant.session_max_bytes.unwrap_or(DEFAULT_SESSION_MAX_BYTES) / (1024 * 1024);
+    let max_mb = MAX_SESSION_MAX_BYTES / (1024 * 1024);
+    let min_mb = MIN_SESSION_MAX_BYTES / (1024 * 1024);
+    if ui.checkbox(&mut size_on, Message::AssistantSessionsMaxSize.text(lang)).changed() {
+        assistant.session_max_bytes = size_on.then(|| size_mb.clamp(min_mb, max_mb) * (1024 * 1024));
+        changed = true;
+    }
+    ui.horizontal(|ui| {
+        if ui
+            .add_enabled(
+                size_on,
+                Scrub::new(&mut size_mb)
+                    .range(min_mb..=max_mb)
+                    .unit(Message::AssistantSessionsMaUnit.text(lang))
+                    .speed(1.0),
+            )
+            .changed()
+            && size_on
+        {
+            assistant.session_max_bytes = Some(size_mb.clamp(min_mb, max_mb) * (1024 * 1024));
+            changed = true;
+        }
+    });
+
+    ui.add_space(theme::STEP);
+    let confirm_id = egui::Id::unique("settings_sessions_prune_confirm");
+    let mut confirming = ui.data(|data| data.get_temp::<bool>(confirm_id)).unwrap_or(false);
+    if confirming {
+        ui.label(Message::AssistantSessionsPruneConfirm.text(lang));
+        ui.label(
+            egui::RichText::new(Message::AssistantSessionsPruneBody.text(lang)).small().color(theme::text_dim(ui)),
+        );
+        ui.horizontal(|ui| {
+            if ui.button(Message::AssistantSessionsPruneAccept.text(lang)).clicked() {
+                *prune = true;
+                confirming = false;
+                ui.data_mut(|data| data.insert_temp(confirm_id, false));
+            }
+            if ui.button(Message::AssistantSessionsPruneCancel.text(lang)).clicked() {
+                confirming = false;
+                ui.data_mut(|data| data.insert_temp(confirm_id, false));
+            }
+        });
+    } else if ui
+        .button(Message::AssistantSessionsPrune.text(lang))
+        .on_hover_text(Message::AssistantSessionsRetentionHint.text(lang))
+        .clicked()
+    {
+        ui.data_mut(|data| data.insert_temp(confirm_id, true));
+    }
+    if let Some(note) = sessions.note {
+        ui.label(egui::RichText::new(note).small().color(theme::text_dim(ui)));
+    }
+    if let Some(path) = sessions.path {
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(Message::AssistantSessionsStorePath.with(lang, [path.to_owned()]))
+                    .small()
+                    .color(theme::text_dim(ui)),
+            )
+            .wrap(),
+        );
+    }
     changed
 }
 
@@ -2610,6 +2813,9 @@ mod tests {
                 "endpoint",
                 "idle_timeout_secs",
                 "model",
+                "session_max_bytes",
+                "session_max_count",
+                "session_retention_days",
                 "soft_cost_limit",
                 "soft_token_limit",
                 "turn_reply_limit",
@@ -2639,6 +2845,33 @@ mod tests {
     }
 
     /// J46: limits are optional, off by default and clamped on read; zero/None is unlimited.
+    #[test]
+    fn assistant_session_retention_defaults_clamps_and_can_be_unlimited() {
+        let defaults = AssistantSettings::default();
+        assert_eq!(defaults.session_retention_days, Some(90));
+        assert_eq!(defaults.session_max_count, Some(500));
+        assert_eq!(defaults.session_max_bytes, Some(512 * 1024 * 1024));
+        let off = Settings::from_json(r#"{"version":1,"assistant":{"session_retention_days":null,"session_max_count":null,"session_max_bytes":null}}"#)
+            .expect("parse");
+        assert_eq!(off.assistant.session_retention_days, None);
+        assert_eq!(off.assistant.session_max_count, None);
+        assert_eq!(off.assistant.session_max_bytes, None);
+        let low = Settings::from_json(
+            r#"{"version":1,"assistant":{"session_retention_days":1,"session_max_count":1,"session_max_bytes":1}}"#,
+        )
+        .expect("parse");
+        assert_eq!(low.assistant.session_retention_days, Some(MIN_SESSION_RETENTION_DAYS));
+        assert_eq!(low.assistant.session_max_count, Some(MIN_SESSION_MAX_COUNT));
+        assert_eq!(low.assistant.session_max_bytes, Some(MIN_SESSION_MAX_BYTES));
+        let zero = Settings::from_json(
+            r#"{"version":1,"assistant":{"session_retention_days":0,"session_max_count":0,"session_max_bytes":0}}"#,
+        )
+        .expect("parse");
+        assert_eq!(zero.assistant.session_retention_days, None);
+        assert_eq!(zero.assistant.session_max_count, None);
+        assert_eq!(zero.assistant.session_max_bytes, None);
+    }
+
     #[test]
     fn assistant_limits_default_off_and_clamp_on_read() {
         let fresh = AssistantSettings::default();
@@ -2776,6 +3009,9 @@ mod tests {
                 turn_reply_limit: Some(32),
                 soft_token_limit: Some(200_000),
                 soft_cost_limit: Some(2.5),
+                session_retention_days: Some(30),
+                session_max_count: Some(80),
+                session_max_bytes: Some(64 * 1024 * 1024),
             },
             catalogue: CatalogueSettings { preferred_source: Some("erp".to_owned()) },
             render_performance: crate::render_page::PerformanceMode::Maximum,
@@ -3030,6 +3266,9 @@ mod tests {
                 "endpoint",
                 "idle_timeout_secs",
                 "model",
+                "session_max_bytes",
+                "session_max_count",
+                "session_retention_days",
                 "soft_cost_limit",
                 "soft_token_limit",
                 "turn_reply_limit",
@@ -3572,6 +3811,7 @@ mod tests {
                                 &ListedModels::default(),
                                 None,
                                 "Z3L 0.1.0 (5574772, file format 62)",
+                                SessionsView::default(),
                             );
                         });
                     output.textures_delta.clear();

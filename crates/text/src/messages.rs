@@ -3383,6 +3383,86 @@ messages! {
         "Continue the turn with a fresh reply allowance",
         "Продолжить ход с новым запасом ответов"
     ],
+    AssistantChats = ["Chats", "Чаты"],
+    AssistantChatsCount = ["Chats ({})", "Чаты ({})"],
+    AssistantChatsHint = [
+        "Saved chats — search, open, rename, pin or delete",
+        "Сохранённые чаты — поиск, открыть, переименовать, закрепить или удалить"
+    ],
+    AssistantChatSearch = ["Search chats…", "Поиск чатов…"],
+    AssistantChatSearchHint = [
+        "Search titles, projects, models and transcript text",
+        "Поиск по названию, проекту, модели и тексту переписки"
+    ],
+    AssistantChatNoMatch = ["No chats match", "Нет подходящих чатов"],
+    AssistantChatEmpty = [
+        "No saved chats yet. Chats are saved automatically.",
+        "Сохранённых чатов пока нет. Чаты сохраняются автоматически."
+    ],
+    AssistantChatCurrent = ["Current", "Текущий"],
+    AssistantChatOpen = ["Open", "Открыть"],
+    AssistantChatRename = ["Rename", "Переименовать"],
+    AssistantChatRenameHint = [
+        "Enter saves, Escape cancels; leave blank to follow the project or chat title",
+        "Enter сохраняет, Escape отменяет; пустое имя следует за проектом или названием чата"
+    ],
+    AssistantChatRenameField = ["Chat name", "Название чата"],
+    AssistantChatDelete = ["Delete", "Удалить"],
+    AssistantChatDeleteTitle = ["Delete “{}”?", "Удалить «{}»?"],
+    AssistantChatDeleteBody = [
+        "This saved chat and its transcript are removed permanently. The document is not changed.",
+        "Сохранённый чат и его переписка удаляются безвозвратно. Документ не меняется."
+    ],
+    AssistantChatDeleteConfirm = ["Delete chat", "Удалить чат"],
+    AssistantChatDeleteBusy = ["Stop the turn before deleting the current chat", "Остановите ответ перед удалением текущего чата"],
+    AssistantChatDeleteDone = ["Chat deleted", "Чат удалён"],
+    AssistantChatPin = ["Pin", "Закрепить"],
+    AssistantChatUnpin = ["Unpin", "Открепить"],
+    AssistantChatPinHint = ["Pinned chats are never pruned", "Закреплённые чаты никогда не удаляются автоматически"],
+    AssistantChatLocked = [
+        "This chat is open in another window; it is read-only here",
+        "Этот чат открыт в другом окне; здесь он только для чтения"
+    ],
+    AssistantChatBusyOpen = ["Stop the turn before switching chats", "Остановите ответ перед сменой чата"],
+    AssistantChatRestored = ["Restored the last chat", "Восстановлен последний чат"],
+    AssistantChatRecovered = [
+        "The transcript was recovered up to its last complete record",
+        "Переписка восстановлена до последней целой записи"
+    ],
+    AssistantChatProjectMismatch = [
+        "Saved with “{}”; the open project is “{}”",
+        "Сохранён с «{}»; открытый проект — «{}»"
+    ],
+    AssistantChatSaveError = ["Could not save the chat: {}", "Не удалось сохранить чат: {}"],
+    AssistantSavedChatsHeading = ["Saved chats", "Сохранённые чаты"],
+    AssistantSessionsRetention = ["Keep chats for", "Хранить чаты"],
+    AssistantSessionsRetentionOff = ["Keep forever", "Хранить всегда"],
+    AssistantSessionsRetentionHint = [
+        "Older chats are removed automatically; pinned chats are never pruned.",
+        "Старые чаты удаляются автоматически; закреплённые не удаляются."
+    ],
+    AssistantSessionsMaxCount = ["Limit saved chats to", "Ограничить число чатов"],
+    AssistantSessionsMaxSize = ["Limit stored size to", "Ограничить размер хранилища"],
+    AssistantSessionsDaysUnit = ["days", "дн."],
+    AssistantSessionsChatsUnit = ["chats", "чатов"],
+    AssistantSessionsMaUnit = ["MB", "МБ"],
+    AssistantSessionsPrune = ["Prune now", "Очистить сейчас"],
+    AssistantSessionsPruneConfirm = ["Prune eligible chats?", "Удалить подходящие чаты?"],
+    AssistantSessionsPruneBody = [
+        "Chats over the retention policy will be deleted. Pinned chats are never removed.",
+        "Чаты старше срока или сверх лимита будут удалены. Закреплённые чаты не удаляются."
+    ],
+    AssistantSessionsPruneAccept = ["Prune", "Очистить"],
+    AssistantSessionsPruneDone = [
+        "Removed {} chats ({} remaining, {} pinned)",
+        "Удалено чатов: {} (осталось {}, закреплено {})"
+    ],
+    AssistantSessionsPruneCancel = ["Cancel", "Отмена"],
+    AssistantSessionsStorePath = ["Stored in {}", "Хранилище: {}"],
+    AssistantSessionsPinnedExceeds = [
+        "Pinned chats exceed the configured limit; unpin some or raise the limit.",
+        "Закреплённые чаты превышают лимит; открепите часть или увеличьте лимит."
+    ],
     AssistantLimitsHeading = ["Limits and control", "Лимиты и управление"],
     AssistantLimitReplies = ["Limit replies per turn", "Ограничивать число ответов за ход"],
     AssistantLimitRepliesHint = [

@@ -74,8 +74,8 @@ write, so it tints a part under the floor and keeps its shadow
 
 ## Assistant panel (`Ctrl+J`)
 
-**Owner:** `app/src/chat.rs` (`Chat`, `ChatAction`, `status_strip`, `status_summary`, `detail_overlay`, `detail_open`, `threshold_warning`, `continue_turn` ), `crates/mcp/src/chat.rs` (`Turn`, `Turn::with_limit`, `Turn::resume_at_limit`, `Cost`, `Usage::cost`, `ChatBackend` ,
-`Scripted` , `Reply::saying_so_far` ), `crates/mcp/src/openai.rs` (`read_stream`), `crates/ui/src/settings.rs` (`AssistantSettings`, `limits_ui`), `app/src/main.rs` (`serve_chat`, `assistant` , `plan_mode` )
+**Owner:** `app/src/chat.rs` (`Chat`, `ChatAction`, `status_strip`, `status_summary`, `detail_overlay`, `detail_open`, `threshold_warning`, `continue_turn`, `sessions_panel`, `session_notices`, `open_saved_session`, `restore_last`, `start_prune`, `poll_prune`, `rename_active`, `set_session_pinned`, `delete_session` ), `crates/mcp/src/chat.rs` (`Turn`, `Turn::with_limit`, `Turn::resume_at_limit`, `Cost`, `Usage::cost`, `ChatBackend` ,
+`Scripted` , `Reply::saying_so_far` ), `crates/mcp/src/openai.rs` (`read_stream`), `crates/mcp/src/sessions.rs` (`SessionStore`, `SessionWriter`, `SessionMeta`, `Record`, `Event`, `Retention`, `PruneReport`, `export_jsonl`, `export_markdown`, `signals`, `auto_title`, `display_lines`, `wire_messages`), `crates/ui/src/settings.rs` (`AssistantSettings`, `limits_ui`, `sessions_ui`), `app/src/main.rs` (`serve_chat`, `assistant` , `plan_mode` ), `app/src/cli/assistant.rs` (`perform`, `store`)
 
 **Decisions:** ADR 0186 (the panel is the shell's, the port is `mcp` 's), 0187 (one message is one undo entry, the turn runs at a frame boundary, the stop is between
 calls), 0189 (the model is an OpenAI-compatible endpoint and the key is never in the settings file), 0235 (the endpoint names its own models and the Go
@@ -90,4 +90,4 @@ follows only while the person is at the bottom (scrolling up pauses follow until
 block is bounded to 200 pt in its own non-auto-scrolling ScrollArea with its Collapse/Expand and Copy header pinned outside it; U247: the input is a framed
 pinned bottom zone with a top-edge resize handle (clamped 60–320 pt, height kept as Chat view state and a floor under 12-row auto-growth), the
 checklist/status/consent/attachment block scrolls in its own bounded area above it, the window narrows to 320 pt, and Person/Agent/Tool-Note/Reasoning
-blocks have distinct fills/edges, role captions, compact tool/note density and a 10 pt gap
+blocks have distinct fills/edges, role captions, compact tool/note density and a 10 pt gap; since J47 the header's `Chats (N)` button opens an inline bounded saved-chat list with search, current marker, inline rename, pin/unpin, inline delete confirmation (irreversible; disabled for the current busy chat), restored/read-only/project-mismatch/corrupt notices, and Settings › Assistant gains `Saved chats` (retention days/count/size optional, inline-confirmed `Prune now`, result sentence and resolved store path) with EN/RU strings; the sidecar is local under the OS data directory (ADR 0402) and the list/search/export form is also `z3l assistant sessions list|show|export` and the read-only MCP `assistant_sessions` tool

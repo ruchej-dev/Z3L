@@ -33,6 +33,7 @@ use text::{Lang, Message};
 use thiserror::Error;
 
 use crate::attachment::{AttachmentError, ImageAttachment, MAX_ATTACHMENTS};
+use crate::sessions::{Captured, StoredSpeaker, now_millis};
 use crate::tools::{Answer, TOOL_BATCH};
 
 /// The tool a model calls to make one batch of changes.
@@ -133,7 +134,7 @@ impl ToolCall {
 ///
 /// It is owned by the shell, before, during and after a turn, so the backend reads the same history
 /// a person does and a stopped turn leaves the words it already said.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Conversation {
     lines: Vec<Line>,
     /// The same conversation as the wire carries it: one message per line, plus the tool calls and
@@ -160,6 +161,9 @@ pub struct Conversation {
     /// The images of the last person message, for a backend that speaks its own protocol and reads
     /// only the latest message (J38). The wire messages carry their own copies.
     last_person_images: Vec<ImageAttachment>,
+    /// Structured events captured for the local session sidecar (J47): drawn lines, streamed
+    /// snapshots and tool calls/results, drained by the shell when it saves a turn.
+    captured: Vec<Captured>,
 }
 
 impl Conversation {
@@ -172,6 +176,8 @@ impl Conversation {
     pub fn push(&mut self, speaker: Speaker, text: impl Into<String>) {
         let text = text.into();
         self.messages.push(message_of(speaker, &text));
+        let at = now_millis();
+        self.captured.push(Captured::Line { speaker: stored_speaker(speaker), text: text.clone(), at });
         self.lines.push(Line { speaker, text });
         self.open = None;
         self.open_reasoning = None;
@@ -218,6 +224,7 @@ impl Conversation {
         } else {
             format!("{text}\n[images: {}]", names.join(", "))
         };
+        self.captured.push(Captured::Line { speaker: stored_speaker(speaker), text: line.clone(), at: now_millis() });
         self.lines.push(Line { speaker, text: line });
         self.open = None;
         self.last_person_images = images.to_vec();
@@ -239,7 +246,9 @@ impl Conversation {
         if speaker != Speaker::Reasoning {
             self.open_reasoning = None;
         }
-        self.lines.push(Line { speaker, text: text.into() });
+        let text = text.into();
+        self.captured.push(Captured::Line { speaker: stored_speaker(speaker), text: text.clone(), at: now_millis() });
+        self.lines.push(Line { speaker, text });
     }
 
     /// Adds lines the backend already wrote, in their own order.
@@ -279,10 +288,30 @@ impl Conversation {
         if !reply.text.trim().is_empty() {
             self.draw_so_far(&reply.text);
         }
+        let at = now_millis();
+        if !reply.reasoning.trim().is_empty() {
+            self.captured.push(Captured::Stream {
+                speaker: StoredSpeaker::Reasoning,
+                text: reply.reasoning.clone(),
+                at,
+            });
+        }
+        if !reply.text.trim().is_empty() {
+            self.captured.push(Captured::Stream { speaker: StoredSpeaker::Agent, text: reply.text.clone(), at });
+        }
         if reply.more {
             // Nothing enters the history yet: the wire says one assistant message per answer, and
             // half a sentence is not one.
             return;
+        }
+        for call in &reply.tool_calls {
+            self.captured.push(Captured::ToolCall {
+                id: call.id.clone(),
+                name: call.name.clone(),
+                arguments: call.arguments.clone(),
+                fault: call.fault.clone(),
+                at,
+            });
         }
         self.open = None;
         self.open_reasoning = None;
@@ -331,6 +360,12 @@ impl Conversation {
 
     /// Records what one tool call answered, tied to it by the wire's id.
     pub fn push_tool_result(&mut self, call: &ToolCall, answer: &Value) {
+        self.captured.push(Captured::ToolResult {
+            id: call.id.clone(),
+            ok: answer.get("error").is_none(),
+            result: answer.clone(),
+            at: now_millis(),
+        });
         self.messages.push(json!({
             "role": "tool",
             "tool_call_id": call.id,
@@ -346,6 +381,20 @@ impl Conversation {
         self.open = None;
         self.open_reasoning = None;
         self.last_person_images.clear();
+        self.captured.clear();
+    }
+
+    /// Drains the structured events captured since the last call for the session sidecar (J47).
+    pub fn take_captured(&mut self) -> Vec<Captured> {
+        std::mem::take(&mut self.captured)
+    }
+
+    /// Restores a saved conversation for viewing and continuation (J47): drawn lines and the
+    /// rebuilt wire history, keeping the given session id when one is provided.
+    pub fn restore(&mut self, lines: Vec<Line>, messages: Vec<Value>) {
+        self.clear();
+        self.lines = lines;
+        self.messages = messages;
     }
 
     /// Whether the conversation holds nothing yet.
@@ -984,6 +1033,18 @@ impl Turn {
                 }
             }
         }
+    }
+}
+
+/// The stored spelling of a drawn speaker (J47).
+pub(crate) const fn stored_speaker(speaker: Speaker) -> StoredSpeaker {
+    match speaker {
+        Speaker::Person => StoredSpeaker::Person,
+        Speaker::Agent => StoredSpeaker::Agent,
+        Speaker::Tool => StoredSpeaker::Tool,
+        Speaker::Note => StoredSpeaker::Note,
+        Speaker::Error => StoredSpeaker::Error,
+        Speaker::Reasoning => StoredSpeaker::Reasoning,
     }
 }
 

@@ -244,6 +244,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `map:camera-frame-size` | map | Camera frame size | `plan/map.md` |
 | `map:camera-lens-depth-of-field` | map | Camera lens (depth of field) | `plan/map.md` |
 | `map:capability-inventory` | map | Capability inventory | `plan/map.md` |
+| `map:chat-sessions-local-sidecar` | map | Chat sessions (local sidecar) | `plan/map.md` |
 | `map:command-palette` | map | Command palette | `plan/map.md` |
 | `map:contact-plane-and-host-binding` | map | Contact plane and host binding | `plan/map.md` |
 | `map:contact-port` | map | Contact port | `plan/map.md` |
@@ -840,6 +841,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `adr:0399` | adr | 0399. A task-scoped changed gate, and GPU tests are opt-in | `docs/decisions/0399-task-scoped-changed-gate-and-opt-in-gpu-tests.md` |
 | `adr:0400` | adr | 0400. Assistant turns are unlimited by default, with optional limits and a live status strip | `docs/decisions/0400-assistant-turns-are-unlimited-by-default-with-optional-limits-and-a-live-status-strip.md` |
 | `adr:0401` | adr | 0401. The Render screen separates pre-render Setup from post-render Adjust with one preset system | `docs/decisions/0401-the-render-screen-separates-setup-from-adjust-with-one-preset-system.md` |
+| `adr:0402` | adr | 0402. Assistant chat sessions are local sidecars outside the document | `docs/decisions/0402-assistant-chat-sessions-are-local-sidecars-outside-the-document.md` |
 | `adr:0403` | adr | 0403. The viewport depth-of-field preview is per-view state and never touches the final render | `docs/decisions/0403-the-viewport-depth-of-field-preview-is-per-view-state.md` |
 | `domain:basis-file` | domain | The Basis-Mebelshchik files: container, documents and the objects they carry | `docs/domain/basis-file.md` |
 | `domain:basis-file#contours-and-trajectories` | domain | Contours and trajectories | `docs/domain/basis-file.md` |
