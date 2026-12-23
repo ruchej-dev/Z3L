@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- The assistant now carries a built-in `image-brief` skill: it reads attached images into a structured furniture brief before any build (image kinds, products/views, blocks/parts/fronts, dimensions marked read/assumed/asked, materials, construction facts, recipe-owned implied assemblies, blocking questions and a JSON brief), growing the system prompt by about 12.2 KiB (J49).
+
 - The in-panel assistant now gets the same `ui_inspect` target-registry snapshot and generalized `ui_action` operations (`open_target`, `press`, `focus_target`, `type_target`, `select_target`, `reveal`, `highlight`) on its chat wire, so it opens windows/tabs, presses, fills, selects and highlights across the interface with readable EN/RU refusals while old actions and `show_material` stay compatible (J44).
 
 - Final renders can add a global volumetric fog/haze in Render → Setup → Light (off by default): single scattering from the sun/key and point lamps with transmittance through glass and an HG anisotropy control, four steps, spectral+volume refused, OFF byte-identical, about +10.9% preview and +12.1% final cost (Y72, ADR 0408).
