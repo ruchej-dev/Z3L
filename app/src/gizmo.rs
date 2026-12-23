@@ -508,6 +508,7 @@ mod tests {
             operation: None,
             picker: None,
             product: None,
+            overlay: None,
         }
     }
 
@@ -530,6 +531,7 @@ mod tests {
             operation: None,
             picker: None,
             product: None,
+            overlay: None,
         }
     }
 

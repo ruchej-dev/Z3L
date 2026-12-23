@@ -77,6 +77,7 @@ mod part_source;
 mod points_gizmo;
 mod preview;
 mod render_menu;
+mod render_overlay;
 mod render_place;
 mod render_plan;
 mod rotate_gizmo;
@@ -414,6 +415,9 @@ struct App {
     /// A render the Render menu or F12 asked for, started after the place is drawn so an auto-sized
     /// draft uses the picture room's own size instead of the page's opening numbers (U167).
     pending_render: bool,
+    /// The active tab whose overlay was already synchronised this frame; a tab switch clears every
+    /// fast render overlay as the next action (Y69).
+    overlay_tab: Option<TabId>,
     /// The local control channel an agent attaches to, while the settings let it listen.
     ///
     /// The channel owns the socket, the token file and its thread; dropping it closes the door and
@@ -718,6 +722,7 @@ impl App {
             pending_question: None,
             quit_requested: false,
             pending_render: false,
+            overlay_tab: None,
             channel: None,
             mailbox: None,
             queued: Vec::new(),
@@ -3648,6 +3653,31 @@ impl App {
         }
     }
 
+    /// Performs the fast render overlay action a click in its strip asked for this frame (Y69).
+    fn handle_render_overlay_action(&mut self, ctx: &egui::Context) {
+        let Some(action) = self.tabs.active_mut().take_render_overlay_action() else {
+            return;
+        };
+        let state = self.render_state.clone();
+        match action {
+            render_overlay::OverlayAction::Fast | render_overlay::OverlayAction::Again => {
+                let mode = self.shell.mode;
+                let navigation = self.shell.cluster.navigation;
+                self.tabs.active_mut().start_render_overlay(ctx, state.as_ref(), mode, navigation);
+            }
+            render_overlay::OverlayAction::Cancel | render_overlay::OverlayAction::Clear => {
+                self.tabs.active_mut().clear_render_overlay_with(state.as_ref());
+            }
+            render_overlay::OverlayAction::Hide => {
+                self.tabs.active_mut().set_render_overlay_visible(false);
+            }
+            render_overlay::OverlayAction::Show => {
+                self.tabs.active_mut().set_render_overlay_visible(true);
+            }
+        }
+        ctx.request_repaint();
+    }
+
     /// Applies one camera gesture to a render place slot, full place or live pane alike (Y58).
     fn apply_render_camera_move(
         &mut self,
@@ -4029,6 +4059,9 @@ impl App {
     /// over the place, so the chrome it covers is empty.
     fn design_area(&mut self, ui: &mut egui::Ui) -> Chrome {
         if self.tabs.active().render_open {
+            // Leaving the camera view for the Render place is a place action: it clears and cancels
+            // any fast render overlay of this tab (Y69).
+            self.tabs.active_mut().clear_render_overlay();
             // Reserve the window's bottom status bar first: the render page takes everything left,
             // so its own progress/status/Cancel strip ends above the bar instead of under it (Y59).
             self.status_bar(ui);
@@ -4072,6 +4105,7 @@ impl App {
             operation: self.tabs.active().operation_card_rect(),
             picker: self.tabs.active().material_picker_rect(),
             product: self.product_card.rect(),
+            overlay: self.tabs.active().render_overlay_rect(),
         };
         if let Some(rect) = rects.left {
             self.assistant_ui.remember_rect("ui.panel.scene", rect);
@@ -4085,6 +4119,7 @@ impl App {
         }
         self.workspace(ui, &chrome);
         self.handle_render_pane_actions(&ctx);
+        self.handle_render_overlay_action(&ctx);
         if let Some(rect) = rects.left {
             self.scene_tree(&ctx, rect);
         }
@@ -4116,6 +4151,16 @@ impl App {
         // A scene open answers at the frame boundary, before anything this frame derives: the tab
         // lands ready to draw, or its refusal takes the opening surface's sentence (X156).
         self.poll_opening();
+        // A tab switch is a view action: clear every tab's fast render overlay before drawing (Y69).
+        let active_tab = self.tabs.active_id();
+        if self.overlay_tab != Some(active_tab) {
+            if self.overlay_tab.is_some() {
+                for (_, document) in self.tabs.iter_mut() {
+                    document.clear_render_overlay();
+                }
+            }
+            self.overlay_tab = Some(active_tab);
+        }
         // A pointer press or a key starts a new action: the status bar drops the previous action's
         // error and notices now, so a successful action replaces them instead of keeping a stale
         // sentence on the row (U224).
@@ -4177,6 +4222,7 @@ impl App {
         for (_, document) in self.tabs.iter_mut() {
             animating |= document.render_place.poll(ui.ctx(), state.as_ref());
             animating |= document.poll_render_panes(ui.ctx(), state.as_ref());
+            animating |= document.poll_render_overlay(ui.ctx(), state.as_ref());
         }
         // A camera gesture in the place asks for its own redraw: a drag at once when it lets go, the
         // wheel after its notches pause. A run of the old camera is cancelled first and the new one
@@ -4231,6 +4277,20 @@ impl App {
             if self.tabs.active().render_slot(slot).is_some_and(|place| {
                 place.has_pending_re_render() || place.has_pending_draft() || place.waiting_for_progressive()
             }) {
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+            }
+        }
+        // The fast render overlay advances its still preview to progressive accumulation on the
+        // same frame boundary (Y69).
+        {
+            let now = std::time::Instant::now();
+            if self.tabs.active_mut().take_due_overlay_progressive(now) {
+                let result = self.tabs.active_mut().start_overlay_progressive(ui.ctx(), state.as_ref());
+                if let Err(error) = result {
+                    log::warn!(target: "z3l::shell", "the overlay progressive preview did not start: {error}");
+                }
+            }
+            if self.tabs.active().render_overlay.place().waiting_for_progressive() {
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
             }
         }

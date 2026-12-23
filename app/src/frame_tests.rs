@@ -18454,4 +18454,206 @@ fn the_saved_chats_list_and_settings_controls_draw_and_rename_delete_confirm_inl
     assert!(harness.drew("Limit stored size to"));
     assert!(harness.drew("Prune now"));
     assert!(harness.drew("Stored in"));
+fn the_fast_render_overlay_lives_inside_the_camera_frame_and_writes_nothing() {
+    // Y69: the strip appears only in an authored camera view, inside the U213 dashed frame, and
+    // pressing Fast render in a headless run refuses cleanly with a sentence and no document edit.
+    let (mut harness, camera) = still_life_camera_harness("frame-overlay-idle");
+    let scene = harness.scene();
+    let camera_size = harness.app.tabs.active().session.project().camera(camera).expect("camera").size();
+    let frame = crate::scene_gizmo::camera_render_frame(scene, camera_size).expect("the U213 frame");
+    let strip = harness.app.tabs.active().render_overlay_rect().expect("the strip drew in the camera view");
+    assert!(scene.contains(strip.center()), "the strip stays inside its camera view: {strip:?} in {scene:?}");
+    assert!(
+        frame.contains(strip.min) || scene.contains(strip.min),
+        "the strip anchors inside the dashed frame or its view: {strip:?} vs {frame:?}"
+    );
+    let fast = Message::RenderOverlayFast.text(Lang::En);
+    assert!(harness.drew(fast), "the idle authored camera view offers Fast render: {:?}", harness.drawn);
+    assert!(
+        crate::scene_gizmo::camera_render_frame(scene, camera_size).is_some(),
+        "the U213 dashed frame stays beside the strip"
+    );
+
+    let revision = harness.revision();
+    let fast_rect = harness.text_rect(fast);
+    harness.click(fast_rect.center(), egui::PointerButton::Primary);
+    {
+        let document = harness.app.tabs.active();
+        assert_eq!(harness.revision(), revision, "starting a preview writes no document revision");
+        assert!(!document.session.can_undo(), "and no undo entry");
+        assert!(
+            document.render_overlay.error().is_some(),
+            "a headless run without a device refuses the preview with a sentence"
+        );
+        assert!(document.render_overlay_rect().is_some(), "the strip stays reachable after the refusal");
+        assert!(harness.drew(fast), "Fast render remains offered for a retry");
+    }
+
+    // A free view is not an authored camera view: no strip and no overlay plate.
+    harness.app.tabs.active_mut().apply_view_camera_request(ui::ViewCameraRequest::Free);
+    harness.settle();
+    assert!(harness.app.tabs.active().render_overlay_rect().is_none(), "a free view draws no overlay strip");
+    assert!(!harness.drew(fast), "and offers no Fast render");
 }
+
+#[test]
+fn the_fast_render_overlay_hides_shows_cancels_and_clears_without_touching_the_scene() {
+    // Y69: Hide keeps the result/run and leaves Show in the strip; Cancel/Escape clear the run and
+    // state with no revision, undo entry or workspace write.
+    let (mut harness, _camera) = still_life_camera_harness("frame-overlay-controls");
+    harness.app.tabs.active_mut().hold_test_render_overlay();
+    harness.settle();
+    {
+        let document = harness.app.tabs.active();
+        assert!(document.render_overlay.is_active(), "the placeholder overlay is active");
+        assert!(document.render_overlay.place().overlay_is_running(), "and running");
+        assert!(harness.drew(Message::RenderCancel.text(Lang::En)), "Cancel is the running primary action");
+        assert!(harness.drew(Message::RenderOverlayHide.text(Lang::En)), "Hide is offered while running");
+    }
+    let revision = harness.revision();
+
+    let hide = harness.text_rect(Message::RenderOverlayHide.text(Lang::En));
+    harness.click(hide.center(), egui::PointerButton::Primary);
+    harness.settle();
+    {
+        let document = harness.app.tabs.active();
+        assert!(!document.render_overlay.is_visible(), "Hide hides the plate and badge");
+        assert!(document.render_overlay.is_active(), "without dropping the kept result");
+        assert!(document.render_overlay.place().overlay_is_running(), "and without cancelling the run");
+        assert!(harness.drew(Message::RenderOverlayShow.text(Lang::En)), "Show is reachable while hidden");
+    }
+
+    let show = harness.text_rect(Message::RenderOverlayShow.text(Lang::En));
+    harness.click(show.center(), egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.app.tabs.active().render_overlay.is_visible(), "Show returns the plate");
+
+    let cancel = harness.text_rect(Message::RenderCancel.text(Lang::En));
+    harness.click(cancel.center(), egui::PointerButton::Primary);
+    harness.settle();
+    {
+        let document = harness.app.tabs.active();
+        assert!(!document.render_overlay.is_active(), "Cancel drops the overlay");
+        assert!(!document.render_overlay.place().overlay_is_running(), "and its run");
+        assert_eq!(harness.revision(), revision, "no document revision moved");
+        assert!(!document.session.can_undo(), "no undo entry was written");
+        assert!(harness.drew(Message::RenderOverlayFast.text(Lang::En)), "the strip returns to Fast render");
+    }
+
+    // Escape owns the overlay only when nothing else does: it clears a running overlay likewise.
+    harness.app.tabs.active_mut().hold_test_render_overlay();
+    harness.settle();
+    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(!harness.app.tabs.active().render_overlay.is_active(), "Escape cancels or clears the overlay");
+    assert!(!harness.app.tabs.active().render_overlay.place().overlay_is_running());
+    assert_eq!(harness.revision(), revision, "and still writes nothing");
+}
+
+#[test]
+fn the_fast_render_overlay_clears_on_view_and_scene_actions_and_marks_out_of_date() {
+    // Y69: a viewport/leaf/camera/tool action clears and cancels; a document change from another
+    // surface marks the kept plate Out of date instead of silently presenting it as current.
+    let (mut harness, camera) = still_life_camera_harness("frame-overlay-autoclear");
+    harness.app.tabs.active_mut().hold_test_render_overlay();
+    harness.settle();
+    assert!(harness.app.tabs.active().render_overlay.is_active());
+
+    // A render-setting change from another surface marks it out of date without a document edit.
+    {
+        let document = harness.app.tabs.active_mut();
+        let (settings, _, _, _) = document.render_place.page_parts();
+        settings.samples = settings.samples.saturating_add(1);
+    }
+    harness.settle();
+    {
+        let document = harness.app.tabs.active();
+        assert!(document.render_overlay.is_active());
+        assert!(document.render_overlay.is_outdated(), "a Render place setting change marks the plate out of date");
+    }
+
+    // A document edit from another surface (a direct command dispatch) marks it out of date too.
+    let value =
+        serde_json::to_value(engine::NodeRename { node: camera, name: "Renamed".to_owned() }).expect("rename params");
+    harness
+        .app
+        .tabs
+        .active_mut()
+        .session
+        .dispatch(engine::node_cmds::NODE_RENAME_ID, &value)
+        .expect("the camera renames");
+    harness.settle();
+    {
+        let document = harness.app.tabs.active();
+        assert!(document.render_overlay.is_active(), "a document edit marks the kept overlay out of date");
+        assert!(document.render_overlay.is_outdated(), "Out of date is the state");
+        assert!(harness.drew(Message::RenderOutOfDate.text(Lang::En)), "the strip prints Out of date");
+        assert!(harness.drew(Message::RenderOverlayAgain.text(Lang::En)), "and offers Render again");
+    }
+
+    // A camera/view action clears it and cancels the run.
+    harness.app.tabs.active_mut().apply_view_camera_request(ui::ViewCameraRequest::Free);
+    harness.settle();
+    {
+        let document = harness.app.tabs.active();
+        assert!(!document.render_overlay.is_active(), "leaving the camera view clears the overlay");
+        assert!(!document.render_overlay.place().overlay_is_running(), "and cancels its run");
+        assert!(!document.render_overlay.is_outdated(), "the cleared overlay has no stale state");
+    }
+
+    // A click in the scene performs its normal action and clears the overlay (no wasted click).
+    harness.app.tabs.active_mut().apply_view_camera_request(ui::ViewCameraRequest::LookFrom { camera, pinned: false });
+    harness.settle();
+    harness.app.tabs.active_mut().hold_test_render_overlay();
+    harness.settle();
+    let scene = harness.scene();
+    harness.click(scene.center(), egui::PointerButton::Primary);
+    assert!(!harness.app.tabs.active().render_overlay.is_active(), "a scene click clears the overlay");
+    assert!(!harness.app.tabs.active().render_overlay.place().overlay_is_running());
+
+    // A view action through the document methods clears it as well.
+    harness.app.tabs.active_mut().hold_test_render_overlay();
+    harness.settle();
+    harness.app.tabs.active_mut().home_view();
+    harness.settle();
+    assert!(!harness.app.tabs.active().render_overlay.is_active(), "a view action clears the overlay");
+
+    // A camera size/lens/aim edit clears the overlay because its alignment no longer holds.
+    harness.app.tabs.active_mut().apply_view_camera_request(ui::ViewCameraRequest::LookFrom { camera, pinned: false });
+    harness.settle();
+    harness.app.tabs.active_mut().hold_test_render_overlay();
+    harness.settle();
+    {
+        let size = model::CameraSize::new(2400, 1600).expect("a camera size");
+        let params = serde_json::to_value(engine::scene_cmds::CameraSizeSet { camera, size }).expect("size params");
+        let document = harness.app.tabs.active_mut();
+        document
+            .session
+            .dispatch(engine::scene_cmds::CAMERA_SIZE_SET_ID, &params)
+            .expect("the camera frame size changes");
+    }
+    harness.settle();
+    assert!(!harness.app.tabs.active().render_overlay.is_active(), "a camera size edit clears the overlay");
+}
+
+#[test]
+fn the_fast_render_overlay_strip_fits_both_languages_inside_the_frame() {
+    // Y69: the EN and RU strips stay inside the camera view/frame, and switching the language
+    // changes no camera, revision or overlay state.
+    let (mut harness, camera) = still_life_camera_harness("frame-overlay-languages");
+    let camera_size = harness.app.tabs.active().session.project().camera(camera).expect("camera").size();
+    let revision = harness.revision();
+    let camera_before = harness.camera();
+    for (language, lang) in [(ui::settings::Language::English, Lang::En), (ui::settings::Language::Russian, Lang::Ru)] {
+        harness.app.settings.appearance.language = language;
+        harness.settle();
+        let label = Message::RenderOverlayFast.text(lang);
+        assert!(harness.drew(label), "the strip draws {label:?}: {:?}", harness.drawn);
+        let text = harness.text_rect(label);
+        let scene = harness.scene();
+        let frame = crate::scene_gizmo::camera_render_frame(scene, camera_size).expect("the U213 frame");
+        assert!(scene.contains(text.center()), "the {lang:?} label stays inside the view");
+        assert!(frame.contains(text.center()), "and inside the authored camera frame");
+        assert_eq!(harness.revision(), revision, "a language switch writes no document revision");
+        assert_eq!(harness.camera().eye(), camera_before.eye(), "and moves no camera");
+        assert!(harness.app.tabs.active().render_overlay_rect().is_some(), "the strip stays recorded for chrome");
+    }}
