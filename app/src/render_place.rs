@@ -709,6 +709,8 @@ pub(crate) struct RenderPlace {
     /// The chosen authored camera's film frame, when the render is from one: its aspect shapes the
     /// render request so the picture covers the camera's passepartout instead of the window (Y61).
     camera_frame: Option<model::CameraSize>,
+    /// The chosen authored camera's physical look profile, when it carries one (U241).
+    camera_look: Option<model::CameraLook>,
     /// Whether a picture gesture inspects the frozen image or moves the render's own camera (U167).
     mode: PictureMode,
     /// The picture viewer's zoom and pan, view state of this place (U167).
@@ -796,6 +798,7 @@ impl RenderPlace {
             synced_projection: None,
             camera_choice: None,
             camera_frame: None,
+            camera_look: None,
             mode: PictureMode::View,
             view: PictureView::default(),
             pending: None,
@@ -989,6 +992,18 @@ impl RenderPlace {
     /// the camera's passepartout in the full place and a live pane alike.
     pub(crate) fn set_camera_frame(&mut self, frame: Option<model::CameraSize>) {
         self.camera_frame = frame;
+    }
+
+    /// Sets the chosen camera's physical look profile (U241); returns whether it changed.
+    pub(crate) fn set_camera_look(&mut self, look: Option<model::CameraLook>) -> bool {
+        let changed = self.camera_look != look;
+        self.camera_look = look;
+        changed
+    }
+
+    /// Sets the read-only display label of the chosen camera's look (U241).
+    pub(crate) fn set_camera_look_label(&mut self, label: Option<String>) {
+        self.settings.camera_look = label;
     }
 
     /// The settings a run actually uses: an authored camera's film aspect fits the requested size
@@ -1684,7 +1699,8 @@ impl RenderPlace {
         grade = grade.with_contrast(s.contrast).unwrap_or(grade);
         grade = grade.with_saturation(s.saturation).unwrap_or(grade);
         grade = grade.with_vignette(s.vignette).unwrap_or(grade);
-        grade.with_aberration(s.aberration).unwrap_or(grade)
+        grade = grade.with_aberration(s.aberration).unwrap_or(grade);
+        crate::scene_build::apply_camera_look(grade, self.camera_look.as_ref())
     }
 
     /// The render settings every run shares: exposure, studio, and the Denoise switch and strength
@@ -3813,6 +3829,70 @@ mod tests {
         }
         place.poll(&ctx, Some(&state));
         assert_eq!(place.tracer_builds(), builds, "the second draft reused the same worker tracer");
+        place.release(&state);
+    }
+
+    #[test]
+    fn the_grade_applies_the_camera_look_and_the_label_is_read_only() {
+        let mut place = RenderPlace::new();
+        let base = place.grade();
+        assert_eq!(base, Grade::new(), "no camera look is the neutral grade");
+        let look = model::look_preset("warm-print").expect("a profile").look().expect("a look");
+        assert!(place.set_camera_look(Some(look.clone())));
+        assert!(!place.set_camera_look(Some(look.clone())), "an unchanged look does not ask for a repaint");
+        let grade = place.grade();
+        assert_eq!(grade.color_matrix(), look.matrix());
+        assert_eq!(grade.tone_curve(), look.tone());
+        assert_eq!(grade.transmission(), look.transmission());
+        assert_eq!(grade.grain(), (look.grain().luminance(), look.grain().chroma(), look.grain().size()));
+        place.set_camera_look_label(crate::scene_build::camera_look_label(Some(&look), text::Lang::En));
+        assert_eq!(place.settings.camera_look.as_deref(), Some("Warm print"));
+        place.settings.reset_adjustments();
+        assert_eq!(
+            place.settings.camera_look.as_deref(),
+            Some("Warm print"),
+            "reset adjustments keeps the camera look"
+        );
+        assert!(place.set_camera_look(None));
+        assert_eq!(place.grade(), Grade::new(), "clearing the look returns the identity grade");
+    }
+
+    #[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
+    #[test]
+    fn a_camera_look_renders_a_different_plate_and_records_its_channels() {
+        // U241 GPU A/B: the same scene and camera with and without a look profile differs in the
+        // toned picture, while the linear radiance and the optics stay the same; metadata records
+        // the effective channels and the saved bytes match the graded picture.
+        let Ok(state) = crate::ui_shots::render_state() else {
+            println!("this machine has no GPU adapter for the camera-look A/B render");
+            return;
+        };
+        let ctx = eframe::egui::Context::default();
+        let (frame, camera) = fixture();
+        let mut place = RenderPlace::new();
+        let directory = testkit::scratch_dir("render-place-camera-look");
+        place.settings.width = 64;
+        place.settings.height = 48;
+        place.settings.samples = 1;
+        place.start(&ctx, Some(&state), frame, camera, 1).expect("the run starts");
+        place.wait(&ctx, Some(&state));
+        let plain_path = directory.join("plain.png");
+        assert!(place.save(plain_path.clone()));
+        let before = place.shown.as_ref().expect("shown").image.clone();
+        let look = model::look_preset("warm-print").expect("a profile").look().expect("a look");
+        place.set_camera_look(Some(look.clone()));
+        assert!(place.poll(&ctx, Some(&state)), "the camera look re-tones the kept picture");
+        assert_eq!(place.shown.as_ref().expect("shown").image, before, "the linear radiance did not change");
+        let looked_path = directory.join("looked.png");
+        assert!(place.save(looked_path.clone()));
+        let plain = std::fs::read(&plain_path).expect("the plain plate");
+        let looked = std::fs::read(&looked_path).expect("the looked plate");
+        assert_ne!(plain, looked, "the look visibly changes the plate");
+        let record = r#final::read_image_metadata(&looked_path).expect("reads").expect("record");
+        assert_eq!(record.look_matrix, look.matrix());
+        assert_eq!(record.look_tone, look.tone());
+        assert_eq!(record.look_transmission, look.transmission());
+        assert_eq!(record.look_grain_luminance, look.grain().luminance());
         place.release(&state);
     }
 

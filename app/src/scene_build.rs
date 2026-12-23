@@ -2652,6 +2652,67 @@ pub fn scene_camera(project: &Project, view: Camera) -> Camera {
     authored_camera(project).unwrap_or(view)
 }
 
+/// The physical look profile of the active authored camera, when it carries one (U241).
+pub fn authored_camera_look(project: &Project) -> Option<&model::CameraLook> {
+    project.active_camera().and_then(|id| project.camera(id)).and_then(model::CameraNode::look)
+}
+
+/// The physical look profile of one authored camera node, when it carries one (U241).
+pub fn camera_look_by_id(project: &Project, id: Id) -> Option<&model::CameraLook> {
+    project.camera(id).and_then(model::CameraNode::look)
+}
+
+/// Applies a document camera look to a final-render grade (U241).
+///
+/// The model and the renderer are separate layers, so the shell converts the validated document
+/// values into the renderer's own look builders here. A missing or identity look returns `base`
+/// unchanged, keeping the render byte-identical to the picture before looks existed.
+pub fn apply_camera_look(base: r#final::Look, look: Option<&model::CameraLook>) -> r#final::Look {
+    let Some(look) = look else { return base };
+    let mut grade = base;
+    if let Ok(next) = grade.with_color_matrix(look.matrix()) {
+        grade = next;
+    }
+    if let Ok(next) = grade.with_tone_curve(look.tone()) {
+        grade = next;
+    }
+    let vignette = look.vignette();
+    if let Ok(next) = grade.with_profile_vignette(vignette.strength(), vignette.radius(), vignette.falloff()) {
+        grade = next;
+    }
+    if let Ok(next) = grade.with_transmission(look.transmission()) {
+        grade = next;
+    }
+    let grain = look.grain();
+    if let Ok(next) = grade.with_grain(grain.luminance(), grain.chroma(), grain.size()) {
+        grade = next;
+    }
+    grade
+}
+
+/// The localized display name of a camera look: its matched generic profile, `Custom`, or `None`
+/// when the camera carries no look (U241).
+pub fn camera_look_label(look: Option<&model::CameraLook>, lang: text::Lang) -> Option<String> {
+    let look = look?;
+    let matched = model::LOOK_PRESETS.iter().find(|preset| {
+        look.matrix() == preset.matrix
+            && look.tone() == preset.tone
+            && look.vignette() == preset.vignette
+            && look.transmission() == preset.transmission
+            && look.grain() == preset.grain
+    });
+    let name = match matched.map(|preset| preset.id) {
+        Some("natural") => text::Message::LookProfileNatural.text(lang),
+        Some("warm-print") => text::Message::LookProfileWarmPrint.text(lang),
+        Some("cool-clear") => text::Message::LookProfileCoolClear.text(lang),
+        Some("high-contrast") => text::Message::LookProfileHighContrast.text(lang),
+        Some("muted-matte") => text::Message::LookProfileMutedMatte.text(lang),
+        Some("monochrome") => text::Message::LookProfileMonochrome.text(lang),
+        _ => text::Message::PresetCustom.text(lang),
+    };
+    Some(name.to_owned())
+}
+
 fn id(value: u64) -> Result<Id, String> {
     Id::new(value).ok_or_else(|| "ids start at one".to_owned())
 }
@@ -3519,6 +3580,47 @@ mod tests {
         assert_eq!(lensed.eye(), plain.eye());
         assert_eq!(lensed.forward(), plain.forward());
         assert_eq!(lensed.projection(), plain.projection());
+    }
+
+    #[test]
+    fn a_camera_look_is_a_separate_finishing_layer_and_never_moves_the_optics() {
+        // U241: the look is inline on the camera, separate from lens/projection/frame; the bridge
+        // converts it into the final look and a missing look returns the base grade unchanged.
+        let root = Container::new(id(1).expect("id"), "Root", Placement::IDENTITY, Vec::new());
+        let mut project = Project::new(root).expect("project");
+        let root = project.root().id();
+        let camera =
+            project.add_camera(root, "Presentation", Placement::IDENTITY, CameraProjection::DEFAULT).expect("camera");
+        project.set_active_camera(Some(camera)).expect("active camera");
+        assert!(authored_camera_look(&project).is_none());
+        let base = r#final::Look::new();
+        assert_eq!(apply_camera_look(base, authored_camera_look(&project)), base);
+        assert_eq!(camera_look_label(None, text::Lang::En), None);
+
+        let before = authored_camera(&project).expect("the camera");
+        let look = model::look_preset("warm-print").expect("a generic profile").look().expect("a look");
+        project.set_camera_look(camera, Some(look.clone())).expect("the look");
+        let after = authored_camera(&project).expect("the camera");
+        assert_eq!(authored_camera_look(&project), Some(&look));
+        assert_eq!(after.eye(), before.eye(), "a look never moves the camera");
+        assert_eq!(after.forward(), before.forward());
+        assert_eq!(after.projection(), before.projection());
+        assert_eq!(after.aperture(), before.aperture());
+        assert_eq!(after.focus(), before.focus());
+        let graded = apply_camera_look(base, authored_camera_look(&project));
+        assert_ne!(graded, base);
+        assert_eq!(graded.color_matrix(), look.matrix());
+        assert_eq!(graded.tone_curve(), look.tone());
+        assert_eq!(graded.transmission(), look.transmission());
+        assert_eq!(camera_look_label(Some(&look), text::Lang::En).as_deref(), Some("Warm print"));
+        assert_eq!(camera_look_label(Some(&look), text::Lang::Ru).as_deref(), Some("Тёплая печать"));
+        let mut custom = look.clone();
+        let mut matrix = custom.matrix();
+        matrix[0] = 1.3;
+        custom =
+            model::CameraLook::new(matrix, custom.tone(), custom.vignette(), custom.transmission(), custom.grain())
+                .expect("a custom look");
+        assert_eq!(camera_look_label(Some(&custom), text::Lang::En).as_deref(), Some("Custom"));
     }
 
     #[test]

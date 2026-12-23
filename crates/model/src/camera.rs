@@ -428,6 +428,427 @@ pub fn preset(id: &str) -> Option<&'static CameraPreset> {
     PRESETS.iter().find(|preset| preset.id == id)
 }
 
+/// The smallest accepted coefficient of a camera look's colour matrix.
+pub const LOOK_MATRIX_MIN: f32 = -2.0;
+/// The largest accepted coefficient of a camera look's colour matrix.
+pub const LOOK_MATRIX_MAX: f32 = 2.0;
+/// The number of control points in a camera look's tone curve.
+pub const LOOK_TONE_POINTS: usize = 5;
+/// The largest accepted start radius of a camera look's vignette, in normalised frame radius.
+pub const LOOK_VIGNETTE_RADIUS_MAX: f32 = 0.95;
+/// The smallest accepted falloff exponent of a camera look's vignette.
+pub const LOOK_VIGNETTE_FALLOFF_MIN: f32 = 0.5;
+/// The largest accepted falloff exponent of a camera look's vignette.
+pub const LOOK_VIGNETTE_FALLOFF_MAX: f32 = 4.0;
+/// The largest accepted luminance grain amplitude of a camera look.
+pub const LOOK_GRAIN_LUMINANCE_MAX: f32 = 0.2;
+/// The largest accepted chroma grain amplitude of a camera look.
+pub const LOOK_GRAIN_CHROMA_MAX: f32 = 0.2;
+/// The smallest accepted grain cell size of a camera look.
+pub const LOOK_GRAIN_SIZE_MIN: f32 = 0.25;
+/// The largest accepted grain cell size of a camera look.
+pub const LOOK_GRAIN_SIZE_MAX: f32 = 4.0;
+/// The largest accepted label length of a camera look, in characters.
+pub const LOOK_LABEL_MAX_CHARS: usize = 64;
+
+const fn identity_matrix() -> [f32; 9] {
+    [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+}
+
+const fn identity_tone() -> [f32; LOOK_TONE_POINTS] {
+    [0.0, 0.25, 0.5, 0.75, 1.0]
+}
+
+const fn unit_transmission() -> f32 {
+    1.0
+}
+
+const fn default_grain_size() -> f32 {
+    1.0
+}
+
+/// A camera look's radial vignette, in normalised frame radius from the centre to a corner.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CameraLookVignette {
+    #[serde(default)]
+    strength: f32,
+    #[serde(default = "default_vignette_radius")]
+    radius: f32,
+    #[serde(default = "default_vignette_falloff")]
+    falloff: f32,
+}
+
+const fn default_vignette_radius() -> f32 {
+    0.5
+}
+
+const fn default_vignette_falloff() -> f32 {
+    2.0
+}
+
+impl Default for CameraLookVignette {
+    fn default() -> Self {
+        Self { strength: 0.0, radius: 0.5, falloff: 2.0 }
+    }
+}
+
+impl CameraLookVignette {
+    /// The neutral vignette: no falloff.
+    pub const NONE: Self = Self { strength: 0.0, radius: 0.5, falloff: 2.0 };
+
+    /// Creates a vignette after checking its strength, start radius and falloff.
+    pub fn new(strength: f32, radius: f32, falloff: f32) -> Result<Self, CameraError> {
+        let vignette = Self { strength, radius, falloff };
+        if !vignette.is_valid() {
+            return Err(CameraError::InvalidLook);
+        }
+        Ok(vignette)
+    }
+
+    /// Whether every number is finite and inside its range.
+    pub fn is_valid(self) -> bool {
+        self.strength.is_finite()
+            && (0.0..=1.0).contains(&self.strength)
+            && self.radius.is_finite()
+            && (0.0..=LOOK_VIGNETTE_RADIUS_MAX).contains(&self.radius)
+            && self.falloff.is_finite()
+            && (LOOK_VIGNETTE_FALLOFF_MIN..=LOOK_VIGNETTE_FALLOFF_MAX).contains(&self.falloff)
+    }
+
+    /// The vignette strength, zero to one.
+    pub const fn strength(self) -> f32 {
+        self.strength
+    }
+
+    /// The normalised radius where the falloff starts.
+    pub const fn radius(self) -> f32 {
+        self.radius
+    }
+
+    /// The falloff exponent.
+    pub const fn falloff(self) -> f32 {
+        self.falloff
+    }
+}
+
+/// A camera look's deterministic sensor grain, applied in display-referred values after denoise.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CameraLookGrain {
+    #[serde(default)]
+    luminance: f32,
+    #[serde(default)]
+    chroma: f32,
+    #[serde(default = "default_grain_size")]
+    size: f32,
+}
+
+impl Default for CameraLookGrain {
+    fn default() -> Self {
+        Self { luminance: 0.0, chroma: 0.0, size: 1.0 }
+    }
+}
+
+impl CameraLookGrain {
+    /// The neutral grain: no noise.
+    pub const NONE: Self = Self { luminance: 0.0, chroma: 0.0, size: 1.0 };
+
+    /// Creates grain after checking its amplitudes and cell size.
+    pub fn new(luminance: f32, chroma: f32, size: f32) -> Result<Self, CameraError> {
+        let grain = Self { luminance, chroma, size };
+        if !grain.is_valid() {
+            return Err(CameraError::InvalidLook);
+        }
+        Ok(grain)
+    }
+
+    /// Whether every number is finite and inside its range.
+    pub fn is_valid(self) -> bool {
+        self.luminance.is_finite()
+            && (0.0..=LOOK_GRAIN_LUMINANCE_MAX).contains(&self.luminance)
+            && self.chroma.is_finite()
+            && (0.0..=LOOK_GRAIN_CHROMA_MAX).contains(&self.chroma)
+            && self.size.is_finite()
+            && (LOOK_GRAIN_SIZE_MIN..=LOOK_GRAIN_SIZE_MAX).contains(&self.size)
+    }
+
+    /// The luminance grain amplitude, zero to 0.2.
+    pub const fn luminance(self) -> f32 {
+        self.luminance
+    }
+
+    /// The chroma grain amplitude, zero to 0.2.
+    pub const fn chroma(self) -> f32 {
+        self.chroma
+    }
+
+    /// The grain cell size in pixels.
+    pub const fn size(self) -> f32 {
+        self.size
+    }
+}
+
+/// The optional physical body/lens look of an authored camera (U241).
+///
+/// The look is a finishing layer kept separate from the camera's optical geometry: a colour matrix
+/// (CFA/body rendering bias), a five-point tone curve, a radial vignette, a lens transmission ratio
+/// `tau` (T-stop = f / sqrt(tau), never affecting depth of field) and deterministic display-referred
+/// grain. The default is the identity look, so a camera without a look renders the picture it always
+/// did. All values are the scene's own data; the built-in profiles are generic clean-room looks, not
+/// manufacturer tables.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CameraLook {
+    #[serde(default = "identity_matrix")]
+    matrix: [f32; 9],
+    #[serde(default = "identity_tone")]
+    tone: [f32; LOOK_TONE_POINTS],
+    #[serde(default)]
+    vignette: CameraLookVignette,
+    #[serde(default = "unit_transmission")]
+    transmission: f32,
+    #[serde(default)]
+    grain: CameraLookGrain,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    label: Option<String>,
+}
+
+impl Default for CameraLook {
+    fn default() -> Self {
+        Self {
+            matrix: identity_matrix(),
+            tone: identity_tone(),
+            vignette: CameraLookVignette::NONE,
+            transmission: 1.0,
+            grain: CameraLookGrain::NONE,
+            label: None,
+        }
+    }
+}
+
+impl CameraLook {
+    /// The identity look: every stage is neutral and the render is unchanged.
+    pub const IDENTITY: Self = Self {
+        matrix: identity_matrix(),
+        tone: identity_tone(),
+        vignette: CameraLookVignette::NONE,
+        transmission: 1.0,
+        grain: CameraLookGrain::NONE,
+        label: None,
+    };
+
+    /// Creates a look after checking every channel.
+    pub fn new(
+        matrix: [f32; 9],
+        tone: [f32; LOOK_TONE_POINTS],
+        vignette: CameraLookVignette,
+        transmission: f32,
+        grain: CameraLookGrain,
+    ) -> Result<Self, CameraError> {
+        let look = Self { matrix, tone, vignette, transmission, grain, label: None };
+        look.validate()?;
+        Ok(look)
+    }
+
+    /// The same look with a provenance label (the generic profile slug it was applied from).
+    pub fn with_label(mut self, label: impl Into<String>) -> Result<Self, CameraError> {
+        self.label = Some(label.into());
+        self.validate()?;
+        Ok(self)
+    }
+
+    /// Checks every channel and the optional label.
+    pub fn validate(&self) -> Result<(), CameraError> {
+        if self.matrix.iter().any(|value| !value.is_finite() || !(LOOK_MATRIX_MIN..=LOOK_MATRIX_MAX).contains(value)) {
+            return Err(CameraError::InvalidLook);
+        }
+        if self.tone.iter().any(|value| !value.is_finite() || !(0.0..=1.0).contains(value)) {
+            return Err(CameraError::InvalidLook);
+        }
+        if self.tone.windows(2).any(|pair| pair[1] < pair[0]) {
+            return Err(CameraError::InvalidLook);
+        }
+        if !self.vignette.is_valid() || !self.grain.is_valid() {
+            return Err(CameraError::InvalidLook);
+        }
+        if !self.transmission.is_finite() || self.transmission <= 0.0 || self.transmission > 1.0 {
+            return Err(CameraError::InvalidLook);
+        }
+        if let Some(label) = &self.label {
+            let trimmed = label.trim();
+            if trimmed.is_empty()
+                || trimmed.chars().count() > LOOK_LABEL_MAX_CHARS
+                || trimmed.chars().any(char::is_control)
+            {
+                return Err(CameraError::InvalidLook);
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the look is valid.
+    pub fn is_valid(&self) -> bool {
+        self.validate().is_ok()
+    }
+
+    /// Whether every stage is neutral, which is the identity path.
+    pub fn is_identity(&self) -> bool {
+        self.matrix == identity_matrix()
+            && self.tone == identity_tone()
+            && self.vignette == CameraLookVignette::NONE
+            && self.transmission == 1.0
+            && self.grain == CameraLookGrain::NONE
+    }
+
+    /// The linear colour matrix, row-major.
+    pub const fn matrix(&self) -> [f32; 9] {
+        self.matrix
+    }
+
+    /// The five-point tone curve, sampled at 0, 0.25, 0.5, 0.75 and 1.
+    pub const fn tone(&self) -> [f32; LOOK_TONE_POINTS] {
+        self.tone
+    }
+
+    /// The radial vignette.
+    pub const fn vignette(&self) -> CameraLookVignette {
+        self.vignette
+    }
+
+    /// The lens transmission ratio `tau`, in `(0, 1]`.
+    pub const fn transmission(&self) -> f32 {
+        self.transmission
+    }
+
+    /// The deterministic sensor grain.
+    pub const fn grain(&self) -> CameraLookGrain {
+        self.grain
+    }
+
+    /// The provenance label, when the look came from a generic profile.
+    pub fn label(&self) -> Option<&str> {
+        self.label.as_deref()
+    }
+
+    /// The T-stop at `fstop`: `N / sqrt(tau)`, or `None` for a pinhole or invalid f-stop.
+    pub fn t_stop(&self, fstop: f64) -> Option<f64> {
+        if !fstop.is_finite() || fstop <= 0.0 || !self.transmission.is_finite() || self.transmission <= 0.0 {
+            return None;
+        }
+        Some(fstop / f64::from(self.transmission).sqrt())
+    }
+}
+
+/// A built-in generic look profile: a named starting point, not a manufacturer table.
+///
+/// The values are our own clean-room generic looks (U241), built from public colour-science
+/// reasoning and rounded by hand; no camera maker's matrix, DCP, LUT or film-stock table is copied.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CameraLookPreset {
+    /// Stable slug used by tests and the label stored with an applied look.
+    pub id: &'static str,
+    /// The generic English name; the interface localizes it by id.
+    pub name: &'static str,
+    /// Extra search words.
+    pub keywords: &'static str,
+    /// Row-major linear colour matrix.
+    pub matrix: [f32; 9],
+    /// Five-point tone curve.
+    pub tone: [f32; LOOK_TONE_POINTS],
+    /// Radial vignette.
+    pub vignette: CameraLookVignette,
+    /// Lens transmission ratio.
+    pub transmission: f32,
+    /// Deterministic grain.
+    pub grain: CameraLookGrain,
+}
+
+impl CameraLookPreset {
+    /// The look value this profile writes, labelled with its slug.
+    pub fn look(&self) -> Result<CameraLook, CameraError> {
+        CameraLook::new(self.matrix, self.tone, self.vignette, self.transmission, self.grain)
+            .and_then(|look| look.with_label(self.id))
+    }
+}
+
+const fn look_vignette(strength: f32, radius: f32, falloff: f32) -> CameraLookVignette {
+    CameraLookVignette { strength, radius, falloff }
+}
+
+const fn look_grain(luminance: f32, chroma: f32, size: f32) -> CameraLookGrain {
+    CameraLookGrain { luminance, chroma, size }
+}
+
+/// The built-in generic look profiles, in the order the camera card lists them.
+pub const LOOK_PRESETS: &[CameraLookPreset] = &[
+    CameraLookPreset {
+        id: "natural",
+        name: "Natural",
+        keywords: "natural standard neutral daylight",
+        matrix: [1.04, 0.0, 0.0, 0.0, 1.02, 0.0, 0.0, 0.0, 0.98],
+        tone: [0.0, 0.25, 0.51, 0.76, 1.0],
+        vignette: look_vignette(0.12, 0.55, 2.0),
+        transmission: 0.97,
+        grain: look_grain(0.008, 0.004, 1.0),
+    },
+    CameraLookPreset {
+        id: "warm-print",
+        name: "Warm print",
+        keywords: "warm print portrait tungsten",
+        matrix: [1.08, 0.02, 0.0, 0.01, 1.0, 0.0, 0.0, 0.0, 0.92],
+        tone: [0.0, 0.24, 0.5, 0.77, 1.0],
+        vignette: look_vignette(0.22, 0.5, 2.0),
+        transmission: 0.93,
+        grain: look_grain(0.016, 0.008, 1.0),
+    },
+    CameraLookPreset {
+        id: "cool-clear",
+        name: "Cool clear",
+        keywords: "cool clear daylight landscape",
+        matrix: [0.96, 0.0, 0.0, 0.0, 1.01, 0.02, 0.0, 0.02, 1.08],
+        tone: [0.0, 0.25, 0.5, 0.76, 1.0],
+        vignette: look_vignette(0.14, 0.55, 2.0),
+        transmission: 0.97,
+        grain: look_grain(0.01, 0.005, 1.0),
+    },
+    CameraLookPreset {
+        id: "high-contrast",
+        name: "High contrast",
+        keywords: "high contrast punchy studio",
+        matrix: [1.06, 0.0, 0.0, 0.0, 1.04, 0.0, 0.0, 0.0, 1.0],
+        tone: [0.0, 0.21, 0.5, 0.8, 1.0],
+        vignette: look_vignette(0.25, 0.5, 2.2),
+        transmission: 0.96,
+        grain: look_grain(0.02, 0.01, 1.0),
+    },
+    CameraLookPreset {
+        id: "muted-matte",
+        name: "Muted matte",
+        keywords: "muted matte soft pastel",
+        matrix: [0.9, 0.06, 0.02, 0.04, 0.92, 0.04, 0.02, 0.06, 0.9],
+        tone: [0.04, 0.27, 0.5, 0.73, 0.96],
+        vignette: look_vignette(0.18, 0.5, 2.0),
+        transmission: 0.95,
+        grain: look_grain(0.024, 0.012, 1.0),
+    },
+    CameraLookPreset {
+        id: "monochrome",
+        name: "Monochrome",
+        keywords: "monochrome black white grayscale",
+        matrix: [0.2126, 0.7152, 0.0722, 0.2126, 0.7152, 0.0722, 0.2126, 0.7152, 0.0722],
+        tone: [0.0, 0.22, 0.5, 0.79, 1.0],
+        vignette: look_vignette(0.3, 0.45, 2.0),
+        transmission: 0.96,
+        grain: look_grain(0.022, 0.0, 1.0),
+    },
+];
+
+/// The built-in generic look profile with `id`, or `None`.
+pub fn look_preset(id: &str) -> Option<&'static CameraLookPreset> {
+    LOOK_PRESETS.iter().find(|preset| preset.id == id)
+}
+
 /// A camera the user authored.
 ///
 /// The built-in viewport camera is a default, not a node. An authored camera is a scene object:
@@ -451,6 +872,8 @@ pub struct CameraNode {
     projection: CameraProjection,
     lens: CameraLens,
     size: CameraSize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    look: Option<CameraLook>,
 }
 
 impl CameraNode {
@@ -494,6 +917,7 @@ impl CameraNode {
             projection,
             lens: CameraLens::PINHOLE,
             size: CameraSize::DEFAULT,
+            look: None,
         })
     }
 
@@ -571,6 +995,26 @@ impl CameraNode {
         Ok(())
     }
 
+    /// The optional physical look profile the camera carries.
+    pub const fn look(&self) -> Option<&CameraLook> {
+        self.look.as_ref()
+    }
+
+    /// The same camera with `look`, or the refusal it would answer.
+    pub fn with_look(mut self, look: Option<CameraLook>) -> Result<Self, CameraError> {
+        self.set_look(look)?;
+        Ok(self)
+    }
+
+    /// Replaces or clears the look after validating it.
+    pub fn set_look(&mut self, look: Option<CameraLook>) -> Result<(), CameraError> {
+        if let Some(look) = &look {
+            look.validate()?;
+        }
+        self.look = look;
+        Ok(())
+    }
+
     /// Replaces the user-visible name; the caller has already rejected a blank one.
     pub(crate) fn set_name(&mut self, name: impl Into<String>) {
         self.name = name.into();
@@ -630,6 +1074,11 @@ pub enum CameraError {
     /// The frame's width, height or pixel count is outside its range.
     #[error("a camera's frame takes sides of 16 to 8192 pixels and at most 16 megapixels")]
     InvalidSize,
+    /// A look channel is outside its range or not a number, or its tone curve is not monotone.
+    #[error(
+        "a camera look takes a colour matrix of -2 to 2, a monotone tone curve in 0 to 1, a vignette strength of 0 to 1 with radius 0 to 0.95 and falloff 0.5 to 4, a transmission ratio in (0, 1] and grain amplitudes of 0 to 0.2 with size 0.25 to 4"
+    )]
+    InvalidLook,
 }
 
 /// Serialized form of [`CameraNode`]; validation happens in its `TryFrom` implementation.
@@ -646,6 +1095,8 @@ struct CameraNodeWire {
     projection: CameraProjection,
     lens: CameraLens,
     size: CameraSize,
+    #[serde(default)]
+    look: Option<CameraLook>,
 }
 
 impl TryFrom<CameraNodeWire> for CameraNode {
@@ -661,6 +1112,9 @@ impl TryFrom<CameraNodeWire> for CameraNode {
         if !wire.size.is_valid() {
             return Err(CameraError::InvalidSize);
         }
+        if let Some(look) = &wire.look {
+            look.validate()?;
+        }
         Ok(Self {
             id: wire.id,
             name: wire.name,
@@ -670,6 +1124,7 @@ impl TryFrom<CameraNodeWire> for CameraNode {
             projection: wire.projection,
             lens: wire.lens,
             size: wire.size,
+            look: wire.look,
         })
     }
 }
@@ -709,6 +1164,92 @@ mod tests {
         assert_eq!(preset("sony-a7-iv-50").map(|p| p.name), Some("Sony A7 IV · 50 mm f/1.8"));
         assert_eq!(preset("unknown-camera"), None, "an unknown slug answers None");
         assert!(!PRESETS.is_empty());
+    }
+
+    #[test]
+    fn every_generic_look_profile_is_valid_and_its_channels_stay_inside_their_ranges() {
+        use std::collections::BTreeSet;
+        let mut ids = BTreeSet::new();
+        for preset in LOOK_PRESETS {
+            assert!(ids.insert(preset.id), "the look profile id {} is repeated", preset.id);
+            assert!(!preset.name.trim().is_empty(), "a look profile has a name");
+            let look = preset.look().expect("a built-in look profile is valid");
+            assert_eq!(look.label(), Some(preset.id));
+            assert!(!look.is_identity(), "{} is a deliberate look", preset.id);
+            assert!(look.is_valid());
+        }
+        assert!(look_preset("warm-print").is_some());
+        assert!(look_preset("no-such-look").is_none());
+        // Bounds: every hostile channel is refused by value, by the node and on the wire.
+        assert!(CameraLook::default().is_identity());
+        assert!(CameraLook::IDENTITY.validate().is_ok());
+        let bad_matrix =
+            CameraLook::new([9.0; 9], identity_tone(), CameraLookVignette::NONE, 1.0, CameraLookGrain::NONE);
+        assert_eq!(bad_matrix, Err(CameraError::InvalidLook));
+        let bad_tone = CameraLook::new(
+            identity_matrix(),
+            [0.0, 0.6, 0.5, 0.75, 1.0],
+            CameraLookVignette::NONE,
+            1.0,
+            CameraLookGrain::NONE,
+        );
+        assert_eq!(bad_tone, Err(CameraError::InvalidLook), "a non-monotone tone curve is refused");
+        assert_eq!(CameraLookVignette::new(1.2, 0.5, 2.0), Err(CameraError::InvalidLook));
+        assert_eq!(CameraLookVignette::new(0.2, 0.96, 2.0), Err(CameraError::InvalidLook));
+        assert_eq!(CameraLookVignette::new(0.2, 0.5, 5.0), Err(CameraError::InvalidLook));
+        assert_eq!(CameraLookGrain::new(0.3, 0.0, 1.0), Err(CameraError::InvalidLook));
+        assert_eq!(CameraLookGrain::new(0.0, 0.3, 1.0), Err(CameraError::InvalidLook));
+        assert_eq!(CameraLookGrain::new(0.0, 0.0, 5.0), Err(CameraError::InvalidLook));
+        for tau in [0.0, -0.1, 1.1, f32::NAN] {
+            assert_eq!(
+                CameraLook::new(
+                    identity_matrix(),
+                    identity_tone(),
+                    CameraLookVignette::NONE,
+                    tau,
+                    CameraLookGrain::NONE
+                ),
+                Err(CameraError::InvalidLook),
+                "transmission {tau} is refused"
+            );
+        }
+        let labelled = CameraLook::IDENTITY.with_label("   ").expect_err("a blank label is refused");
+        assert_eq!(labelled, CameraError::InvalidLook);
+        // T-stop is f / sqrt(tau), and a pinhole or invalid f-stop has none.
+        let half =
+            CameraLook::new(identity_matrix(), identity_tone(), CameraLookVignette::NONE, 0.25, CameraLookGrain::NONE)
+                .expect("tau 0.25");
+        assert!((half.t_stop(2.8).expect("a T-stop") - 5.6).abs() < 1.0e-9);
+        assert_eq!(half.t_stop(0.0), None);
+        assert_eq!(CameraLook::IDENTITY.t_stop(2.8), Some(2.8));
+    }
+
+    #[test]
+    fn a_camera_look_round_trips_inline_and_is_refused_when_hostile() {
+        let mut project = sample_project();
+        let root = project.root().id();
+        let camera =
+            project.add_camera(root, "Camera", Placement::IDENTITY, CameraProjection::DEFAULT).expect("add camera");
+        assert!(project.camera(camera).expect("camera").look().is_none(), "a camera is born with no look");
+        let text = serde_json::to_string(&project).expect("serialize");
+        assert!(!text.contains("\"look\""), "an absent look is not written: {text}");
+
+        let look = look_preset("warm-print").expect("a profile").look().expect("a look");
+        let before = project.revision();
+        let after = project.set_camera_look(camera, Some(look.clone())).expect("look on a camera");
+        assert_eq!(after, before.checked_next().expect("one revision"), "a look is one edit");
+        assert_eq!(project.camera(camera).expect("camera").look(), Some(&look));
+        let text = serde_json::to_string(&project).expect("serialize");
+        assert!(text.contains("\"look\":{"), "the look is inline on the camera: {text}");
+        let decoded: Project = serde_json::from_str(&text).expect("deserialize");
+        assert_eq!(decoded.camera(camera).expect("camera").look(), Some(&look));
+
+        // A hostile channel on disk is refused, and clearing writes nothing but the clear.
+        let mut broken: serde_json::Value = serde_json::from_str(&text).expect("json");
+        broken["root"]["children"][0]["camera"]["look"]["transmission"] = serde_json::json!(2.0);
+        assert!(serde_json::from_value::<Project>(broken).is_err(), "transmission above one is refused on load");
+        project.set_camera_look(camera, None).expect("clear the look");
+        assert!(project.camera(camera).expect("camera").look().is_none());
     }
 
     #[test]

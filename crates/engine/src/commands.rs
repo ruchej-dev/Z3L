@@ -447,6 +447,8 @@ static COMMANDS: &[CommandSpec] = &[
     scene_cmds::SCENE_ACTIVE_CAMERA_SET,
     scene_cmds::CAMERA_PROJECTION_SET,
     scene_cmds::CAMERA_LENS_SET,
+    scene_cmds::CAMERA_LOOK_SET,
+    scene_cmds::CAMERA_LOOK_CLEAR,
     scene_cmds::CAMERA_SIZE_SET,
     scene_cmds::SCENE_ROOM_CREATE,
     scene_cmds::SCENE_ENVIRONMENT_SET,
@@ -1060,6 +1062,10 @@ mod tests {
         // (Y11, ADR 0249).
         let lens = registry.get("camera.lens.set").expect("camera.lens.set is registered");
         assert_eq!(lens.label().text(Lang::En), "Set camera lens");
+        let look = registry.get("camera.look.set").expect("camera.look.set is registered");
+        assert_eq!(look.label().text(Lang::En), "Set camera look");
+        let clear = registry.get("camera.look.clear").expect("camera.look.clear is registered");
+        assert_eq!(clear.label().text(Lang::En), "Clear camera look");
         // A camera's frame size is its own field and command too (U167).
         let frame = registry.get("camera.size.set").expect("camera.size.set is registered");
         assert_eq!(frame.label().text(Lang::En), "Set camera frame size");
@@ -1134,7 +1140,7 @@ mod tests {
         // V7 adds the parameterised cylinder alias beside the box alias.
         let cylinder = registry.get("object.cylinder.create").expect("object.cylinder.create is registered");
         assert_eq!(cylinder.label().text(Lang::En), "Cylinder");
-        assert_eq!(registry.specs().len(), 145);
+        assert_eq!(registry.specs().len(), 147);
     }
 
     #[test]
