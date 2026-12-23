@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- After creating or editing a material the assistant now reveals it itself: its instructions require calling `ui_action show_material` and reading the open tab, selected material and visible rows through `ui_inspect` instead of asking the person to open folders or click rows, and the catalogue is refreshed immediately after a material write so the revealed record is current — view state only, no document or library edit (J43).
+
 - The assistant can now bring an exact material record into view in the Materials window (`show_material` with id or exact name and optional tab) and read the window's open tab, selected material and visible rows through `ui_inspect`, with the selected row/card/preview highlighted — view state only, no document or library edit (U244).
 
 - The camera view's top-centre camera badge is now the clickable Quick render button (camera icon plus a compact lock when pinned) and the idle text strip is gone; the running/kept/out-of-date strip uses 28 px icon-only controls (Cancel, Hide/Show, Render again, Clear render) with tooltips, accessible names and keyboard activation, while all Y69 overlay behaviour is unchanged (Y73, ADR 0404).
