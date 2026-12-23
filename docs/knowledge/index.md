@@ -853,6 +853,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `adr:0407` | adr | 0407. The UI target registry is a bounded per-frame view-state snapshot | `docs/decisions/0407-ui-target-registry-is-a-bounded-per-frame-view-state-snapshot.md` |
 | `adr:0408` | adr | 0408. Volumetric light is a render setting: single-scattering global fog | `docs/decisions/0408-volumetric-light-is-a-render-setting-single-scattering-global-fog.md` |
 | `adr:0409` | adr | 0409. Zero is an ordinary value, and clearing a field releases its fixation | `docs/decisions/0409-zero-is-an-ordinary-value-and-clearing-releases-fixation.md` |
+| `adr:0410` | adr | 0410. Interference findings use the contact/shape port and command results carry warnings | `docs/decisions/0410-interference-findings-use-the-contact-port-and-command-results-carry-warnings.md` |
 | `domain:basis-file` | domain | The Basis-Mebelshchik files: container, documents and the objects they carry | `docs/domain/basis-file.md` |
 | `domain:basis-file#contours-and-trajectories` | domain | Contours and trajectories | `docs/domain/basis-file.md` |
 | `domain:basis-file#materials-the-catalogue-and-the-library-set` | domain | Materials, the catalogue and the library set | `docs/domain/basis-file.md` |
@@ -912,6 +913,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `domain:document#5-4-an-instance-whose-item-or-part-document-is-absent` | domain | 5.4. An instance whose item or part document is absent | `docs/domain/document.md` |
 | `domain:document#5-missing-material` | domain | 5. Missing material | `docs/domain/document.md` |
 | `domain:document#6-material-changes` | domain | 6. Material changes | `docs/domain/document.md` |
+| `domain:document#7-1-interference-findings-and-non-blocking-command-warnings` | domain | 7.1. Interference findings and non-blocking command warnings | `docs/domain/document.md` |
 | `domain:document#7-diagnostics` | domain | 7. Diagnostics | `docs/domain/document.md` |
 | `domain:document#8-schema-and-migrations` | domain | 8. Schema and migrations | `docs/domain/document.md` |
 | `domain:document#9-commands-and-undo` | domain | 9. Commands and undo | `docs/domain/document.md` |
@@ -1062,6 +1064,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `domain:panels#6-2-bent-panels` | domain | 6.2 Bent panels | `docs/domain/panels.md` |
 | `domain:panels#6-end-bevels` | domain | 6. End bevels | `docs/domain/panels.md` |
 | `domain:panels#7-1-derived-holes` | domain | 7.1. Derived holes | `docs/domain/panels.md` |
+| `domain:panels#7-2-panel-shape-for-interference` | domain | 7.2. Panel shape for interference | `docs/domain/panels.md` |
 | `domain:panels#7-machining-and-cutouts` | domain | 7. Machining and cutouts | `docs/domain/panels.md` |
 | `domain:panels#8-1-colours` | domain | 8.1. Colours | `docs/domain/panels.md` |
 | `domain:panels#8-2-panel-diagnostics` | domain | 8.2. Panel diagnostics | `docs/domain/panels.md` |

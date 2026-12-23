@@ -249,6 +249,52 @@ impl AgentMode {
     }
 }
 
+/// The node ids a command changed in a way that can move, reshape or place a body: creation, a
+/// changed world box, or a changed panel/object/instance geometry payload. A rename or a material
+/// swap produces none.
+fn changed_geometry_ids(before: &Project, after: &Project, outcome: &CommandOutcome) -> HashSet<Id> {
+    let mut ids = HashSet::new();
+    if let Some(id) = outcome.created_id() {
+        ids.insert(id);
+    }
+    let after_ids = after.query(&model::NodeQuery::any());
+    for id in after_ids {
+        let Some(node_after) = after.node(id) else {
+            continue;
+        };
+        let Some(node_before) = before.node(id) else {
+            ids.insert(id);
+            continue;
+        };
+        let box_changed = before.world_box(id) != after.world_box(id);
+        let payload_changed = match (before.panel(id), after.panel(id)) {
+            (Some(a), Some(b)) => {
+                a.nominal_size() != b.nominal_size()
+                    || a.outline() != b.outline()
+                    || a.machining() != b.machining()
+                    || a.bevels() != b.bevels()
+                    || a.bend() != b.bend()
+                    || a.trims() != b.trims()
+                    || a.edge_profiles() != b.edge_profiles()
+                    || a.edge_banding() != b.edge_banding()
+            }
+            (None, None) => match (before.object(id), after.object(id)) {
+                (Some(a), Some(b)) => a.geometry() != b.geometry(),
+                (None, None) => match (before.instance(id), after.instance(id)) {
+                    (Some(a), Some(b)) => a.placement() != b.placement() || a.item() != b.item(),
+                    _ => false,
+                },
+                _ => true,
+            },
+            _ => true,
+        };
+        if node_before != node_after && (box_changed || payload_changed) {
+            ids.insert(id);
+        }
+    }
+    ids
+}
+
 impl Session {
     /// Creates a clean session around a document with an empty catalogue.
     pub fn new(project: Project) -> Self {
@@ -454,7 +500,20 @@ impl Session {
     /// (ADR 0191). It is a derivation like [`Session::panel_diagnostics`]: no revision moves and the
     /// history never sees it.
     pub fn inspect(&self) -> Vec<crate::inspect::Finding> {
-        crate::inspect::inspect(&self.project, &self.catalogue, &self.profile, &*self.contact, &*self.shapes)
+        crate::inspect::inspect_with(
+            &self.project,
+            &self.catalogue,
+            &self.profile,
+            &*self.contact,
+            &*self.shapes,
+            Some(self.instances.answer()),
+        )
+    }
+
+    /// Resolves the instances first, then answers the scene's findings.
+    pub fn inspect_resolved(&mut self) -> Vec<crate::inspect::Finding> {
+        self.resolve_instances();
+        self.inspect()
     }
 
     /// The one open product, or `None` when every product is closed (ADR 0098).
@@ -1175,7 +1234,23 @@ impl Session {
         working.sync_arrays()?;
         let previous = std::mem::replace(&mut self.project, working);
         self.follow_created_product(&outcome);
-        Ok((outcome, previous))
+        let changed = changed_geometry_ids(&previous, &self.project, &outcome);
+        let warnings = if changed.is_empty() {
+            Vec::new()
+        } else {
+            if !reads_instances {
+                self.resolve_instances();
+            }
+            crate::interference::command_warnings(
+                &self.project,
+                &self.catalogue,
+                Some(self.instances.answer()),
+                &*self.contact,
+                &*self.shapes,
+                &changed,
+            )
+        };
+        Ok((outcome.with_warnings(warnings), previous))
     }
 
     /// Points the session at the product a command just created, in the same act (ADR 0100).
@@ -4192,10 +4267,10 @@ mod tests {
     }
 
     #[test]
-    fn a_placement_that_sinks_a_board_into_its_neighbour_is_refused_and_writes_nothing() {
-        // X72: the rule lives in the document, so a typed distance, a palette command or a batch is
-        // refused with a sentence naming the part in the way — and nothing is written, so the
-        // revision does not move and the history gains no entry.
+    fn a_placement_that_sinks_a_board_into_its_neighbour_lands_with_a_warning() {
+        // U249, ADR 0410: a manual place, resize or create lands and reports a structured warning
+        // naming both bodies and the world location; the drag rule still stops at contact, and the
+        // structurally invalid operations still refuse.
         let mut project = sample_project();
         let root = project.root().id();
         let loose = project
@@ -4211,53 +4286,38 @@ mod tests {
         let mut session = Session::with_directory(project, sample_catalog());
         let shelf = Id::new(2).expect("shelf id");
         let front = Id::new(4).expect("front id");
-        // The sample scene holds the shelf and the drawer's front in one box, which no rule polices
-        // after the fact; pulling the shelf clear is a legal move out of that overlap.
         let clear = NodePlacementSet { node: shelf, placement: placement(1000.0, 0.0, 0.0), unmeasured: false };
         session.dispatch("node.placement.set", &json_params(&clear)).expect("the shelf comes clear");
         let revision = session.project().revision();
 
-        // 500 puts 200 mm of the shelf inside the front, which is more than the nothing it shared.
         let sinking = NodePlacementSet { node: shelf, placement: placement(500.0, 0.0, 0.0), unmeasured: false };
-        let error = session
-            .dispatch("node.placement.set", &json_params(&sinking))
-            .expect_err("a board may not come to rest inside another");
-        let CommandError::RestingInTheWay { moved, standing, .. } = &error else {
-            panic!("the refusal names both parts: {error:?}");
-        };
-        assert_eq!((moved.as_str(), standing.as_str()), ("Shelf", "Front"), "the sentence names the part in the way");
-        assert_eq!(session.project().revision(), revision, "a refusal writes nothing");
-        assert_eq!(
-            session.project().panel(shelf).expect("panel").placement(),
-            placement(1000.0, 0.0, 0.0),
-            "and the board stands where it was"
-        );
+        let outcome =
+            session.dispatch("node.placement.set", &json_params(&sinking)).expect("the edit lands instead of refusing");
+        assert_eq!(session.project().panel(shelf).expect("panel").placement(), placement(500.0, 0.0, 0.0));
+        assert!(session.project().revision() > revision, "one edit bumps the revision");
+        let warning = outcome.warnings().first().expect("the overlap is a non-blocking warning");
+        assert_eq!(warning.code, crate::Code::BodyOverlap);
+        assert_eq!(warning.severity, crate::Severity::Warning);
+        assert!(warning.nodes.contains(&shelf) && warning.nodes.contains(&front));
+        assert!(warning.objects.iter().any(|object| object.name == "Shelf"));
+        assert!(warning.location.is_some(), "the warning carries its world location");
 
-        // The batch asks the same rule, so a selection cannot smuggle an overlap past it: the second
-        // entry is a legal move and it is refused with the first, because a batch is one change.
         let batch = NodePlacementSetMany {
             unmeasured: false,
             placements: vec![
-                NodePlacement { node: shelf, placement: placement(500.0, 0.0, 0.0) },
+                NodePlacement { node: shelf, placement: placement(600.0, 0.0, 0.0) },
                 NodePlacement { node: loose, placement: placement(2500.0, 0.0, 0.0) },
             ],
         };
-        assert!(matches!(
-            session.dispatch("node.placement.set_many", &json_params(&batch)),
-            Err(CommandError::RestingInTheWay { .. })
-        ));
-        assert_eq!(session.project().revision(), revision, "and the whole batch is refused, not half of it");
-        assert_eq!(
-            session.project().panel(loose).expect("panel").placement(),
-            placement(2000.0, 0.0, 0.0),
-            "the entry that was legal did not land either"
-        );
-
-        // One undo takes the shelf's own move back and nothing follows it: the refusals made no entry.
-        session.undo().expect("undo the move out of the overlap");
-        assert_eq!(session.project().panel(shelf).expect("panel").placement(), Placement::IDENTITY);
-        assert!(!session.can_undo(), "a refusal records no history");
-        assert_ne!(front, loose);
+        let report =
+            session.dispatch("node.placement.set_many", &json_params(&batch)).expect("the batch lands as one edit");
+        assert!(!report.warnings().is_empty(), "the batch carries the step's warning");
+        assert_eq!(session.project().panel(shelf).expect("panel").placement(), placement(600.0, 0.0, 0.0));
+        assert_eq!(session.project().panel(loose).expect("panel").placement(), placement(2500.0, 0.0, 0.0));
+        session.undo().expect("one undo takes the whole batch back");
+        assert_eq!(session.project().panel(shelf).expect("panel").placement(), placement(500.0, 0.0, 0.0));
+        session.undo().expect("one undo takes the sinking move back");
+        assert_eq!(session.project().panel(shelf).expect("panel").placement(), placement(1000.0, 0.0, 0.0));
     }
 
     #[test]
@@ -6188,43 +6248,43 @@ mod contact_tests {
     }
 
     #[test]
-    fn the_write_refuses_a_place_the_box_around_the_body_covers() {
+    fn the_write_lands_with_a_warning_when_the_box_around_the_body_covers_the_place() {
         let (mut session, ball) = ball_and_block(Arc::new(NoContact));
         let params = json!({ "node": ball, "placement": grazing() });
-        assert!(
-            session.dispatch(NODE_PLACEMENT_SET_ID, &params).is_err(),
-            "a session with no adapter measures the box, and the box puts the ball inside the block"
-        );
-        assert_eq!(session.project().world_placement(ball), Some(Placement::IDENTITY), "nothing was written");
+        let outcome = session
+            .dispatch(NODE_PLACEMENT_SET_ID, &params)
+            .expect("a manual move lands even when the coarse box overlaps");
+        assert_eq!(session.project().world_placement(ball), Some(grazing()), "the place is written");
+        let warning = outcome.warnings().first().expect("the box overlap is a warning");
+        assert_eq!(warning.severity, crate::Severity::Warning);
+        assert!(warning.location.as_ref().is_some_and(|location| location.approximate), "the box fallback is marked");
     }
 
     #[test]
-    fn the_write_grants_the_place_the_body_itself_leaves_free() {
+    fn the_write_grants_the_place_the_body_itself_leaves_free_without_a_warning() {
         let (mut session, ball) = ball_and_block(Arc::new(contact_parry::Parry));
         let params = json!({ "node": ball, "placement": grazing() });
-        session.dispatch(NODE_PLACEMENT_SET_ID, &params).expect("the ball's own surface passes the block's corner");
+        let outcome =
+            session.dispatch(NODE_PLACEMENT_SET_ID, &params).expect("the ball's own surface passes the block's corner");
+        assert!(outcome.warnings().is_empty(), "no real overlap, no warning: {:?}", outcome.warnings());
         assert_eq!(session.project().world_placement(ball), Some(grazing()), "and the place is written");
         assert!(session.project().world_box(ball).is_some(), "and the document holds the ball");
     }
 
     #[test]
-    fn the_makers_own_hand_is_not_refused() {
-        // A free move or a rotation writes what the gesture showed: the same placement the guard
-        // refuses is granted when the write says it was not measured (ADR 0180).
+    fn a_measured_and_an_unmeasured_write_both_land_and_warn_on_an_overlap() {
         let (mut session, ball) = ball_and_block(Arc::new(contact_parry::Parry));
-        let measured = json!({ "node": ball, "placement": Placement::IDENTITY.with_translation(millimetres(0), Length::ZERO, Length::ZERO).expect("a place") });
-        assert!(session.dispatch(NODE_PLACEMENT_SET_ID, &measured).is_ok(), "a zero move is no change");
         let inside =
             Placement::IDENTITY.with_translation(millimetres(300), Length::ZERO, Length::ZERO).expect("a place");
         let asked = json!({ "node": ball, "placement": inside });
-        assert!(
-            session.dispatch(NODE_PLACEMENT_SET_ID, &asked).is_err(),
-            "a measured write is refused inside the block"
-        );
-
-        let unmeasured = json!({ "node": ball, "placement": inside, "unmeasured": true });
-        session.dispatch(NODE_PLACEMENT_SET_ID, &unmeasured).expect("the hand is not refused");
-        assert_eq!(session.project().world_placement(ball), Some(inside), "and the place is written");
+        let outcome = session.dispatch(NODE_PLACEMENT_SET_ID, &asked).expect("a measured write lands with a warning");
+        assert!(!outcome.warnings().is_empty(), "the real overlap warns");
+        let deeper =
+            Placement::IDENTITY.with_translation(millimetres(320), Length::ZERO, Length::ZERO).expect("a place");
+        let unmeasured = json!({ "node": ball, "placement": deeper, "unmeasured": true });
+        let again = session.dispatch(NODE_PLACEMENT_SET_ID, &unmeasured).expect("the hand is not refused");
+        assert!(!again.warnings().is_empty(), "the hand's overlap warns too");
+        assert_eq!(session.project().world_placement(ball), Some(deeper), "and the place is written");
     }
 
     #[test]

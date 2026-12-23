@@ -95,6 +95,12 @@ pub mod ids {
     pub const PRODUCT_CARD: &str = "ui.product_card";
     /// The status bar.
     pub const STATUS_BAR: &str = "ui.status_bar";
+    /// The header Check scene action (U249).
+    pub const CONTROL_CHECK_SCENE: &str = "ui.header.check_scene";
+    /// The Findings panel surface (U249).
+    pub const SURFACE_FINDINGS: &str = "ui.findings";
+    /// The Findings panel's Check scene button (U249).
+    pub const CONTROL_FINDINGS_CHECK: &str = "ui.findings.check";
 }
 
 /// What sort of UI target a registered entry is.

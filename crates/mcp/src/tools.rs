@@ -577,12 +577,15 @@ pub fn headless_definitions() -> Vec<Tool> {
              envelope, two bodies that share volume, a shelf that does not fit the opening between \
              its uprights, a hanging rail in the wrong place, a visible edge with no banding or a \
              hidden one that carries it, a front whose gap or width is wrong, a part larger than the \
-             sheet it is cut from, a fastener run that does not fit its board, a joint whose panel \
+             sheet it is cut from, a fastener run that does not fit its board, hardware crossing a \
+             panel outside declared machining (`hardware_inside_panel`), two hardware or fastener \
+             bodies colliding (`hardware_overlap`), a joint whose panel \
              is gone, two joints stacked on one end or one whose contact patch is empty, two panels \
              whose broad faces lie in one world plane and overlap (`coplanar_faces`), and the scene's \
              import leftovers — closed paths, meshes under 5 mm, flat fragments, degenerate \
              extrusions and empty containers — counted once (`import_leftover`). The answer is one \
              list ordered by severity then code: every finding names the document ids it blames, \
+             its `objects` (id, name, class, kind) and a world `location` when geometric, \
              says in one sentence what a person would see, and carries the commands a fix would \
              dispatch (an empty list when the fix is a decision rather than a command). The pass \
              writes nothing and moves no revision. Read this before explaining a scene: the rules \

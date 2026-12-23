@@ -38,7 +38,7 @@ mod snap;
 mod surface;
 mod wire;
 
-pub use contact_shape::ShapeProvider;
+pub use contact_shape::{ShapeProvider, shape_of_node_with_cutters};
 pub use drilling_cmds::{AxisPanel, DrillingAt};
 pub use error::ProjectError;
 pub use fill::{

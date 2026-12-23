@@ -7300,6 +7300,8 @@ fn the_chat_findings_panel_is_painted_offscreen_in_both_themes() {
             message: text::Message::FindingConnectionLost,
             args: vec!["7".to_owned(), "8".to_owned()],
             suggested_commands: Vec::new(),
+            objects: Vec::new(),
+            location: None,
         });
     }
     for n in 0..15 {
@@ -7317,6 +7319,8 @@ fn the_chat_findings_panel_is_painted_offscreen_in_both_themes() {
             } else {
                 Vec::new()
             },
+            objects: Vec::new(),
+            location: None,
         });
     }
     for n in 0..5 {
@@ -7327,6 +7331,8 @@ fn the_chat_findings_panel_is_painted_offscreen_in_both_themes() {
             message: text::Message::FindingEdgeMissing,
             args: vec!["Panel".to_owned(), "1".to_owned()],
             suggested_commands: Vec::new(),
+            objects: Vec::new(),
+            location: None,
         });
     }
     for variant in VARIANTS {

@@ -83,6 +83,9 @@ impl Tools for MessageDoor<'_> {
     }
 
     fn read(&mut self, call: &ToolCall) -> Answer {
+        if call.name == TOOL_FINDINGS {
+            self.session.resolve_instances();
+        }
         match call.name.as_str() {
             TOOL_MATERIALS => {
                 let request = match serde_json::from_value::<MaterialRequest>(call.arguments.clone()) {

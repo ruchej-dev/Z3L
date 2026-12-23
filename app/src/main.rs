@@ -774,6 +774,26 @@ impl App {
         &mut self.tabs.active_mut().chat
     }
 
+    /// Runs the scene check and opens/highlights the Findings list: the explicit Check scene
+    /// action, its header button, key and assistant button all land here (U249).
+    fn check_scene(&mut self) {
+        let document = self.tabs.active_mut();
+        document.last_error = None;
+        document.session.resolve_instances();
+        document.chat.check_findings(&document.session);
+        let nodes = document.chat.primary_finding_nodes();
+        if !nodes.is_empty() {
+            document.editor.select_nodes(nodes);
+            if let Err(error) = document.sync_selection() {
+                document.last_error = Some(error);
+            }
+            document.find_in_tree();
+            self.shell.panels.reveal_scene();
+        }
+        self.assistant_open = true;
+        self.assistant_ui.clear();
+    }
+
     /// Shows the assistant panel, or puts it away without touching any tab's conversation.
     ///
     /// The header's cell and `Ctrl+J` are one act, so both ask here rather than each writing the
@@ -1972,6 +1992,7 @@ impl App {
             // The assistant's cell and its key are one act: the panel is the shell's, and the mode
             // switch inside it is the person's (ADR 0190, ADR 0222).
             HeaderAction::Assistant => self.toggle_assistant(),
+            HeaderAction::CheckScene => self.check_scene(),
             HeaderAction::CollapsePanels => self.shell.panels.toggle_collapse_all(),
             HeaderAction::HidePanels => self.shell.panels.toggle_hide_all(),
             HeaderAction::ToggleRibbon => {
@@ -2812,6 +2833,16 @@ impl App {
                     "highlighted": false,
                 }));
             }
+            ids::CONTROL_CHECK_SCENE | ids::CONTROL_FINDINGS_CHECK => {
+                self.check_scene();
+                return self.target_answer(
+                    action,
+                    id,
+                    assistant_ui::FeedbackKind::Click,
+                    None,
+                    serde_json::json!({"control": "check_scene"}),
+                );
+            }
             ids::CONTROL_FIND_IN_TREE => {
                 let found = self.tabs.active_mut().find_in_tree();
                 if !found {
@@ -3053,6 +3084,32 @@ impl App {
             return self.missing_target(id);
         }
         let action = text::Message::UiActionSelectTarget.with(lang, [id.to_owned()]);
+        if id.starts_with("ui.findings.row.")
+            && let Some(value) = target.as_ref().and_then(|target| target.value.as_deref())
+            && let Some(raw) = value.strip_prefix("nodes:")
+        {
+            let nodes: Vec<model::Id> =
+                raw.split(',').filter_map(|part| part.parse::<u64>().ok().and_then(model::Id::new)).collect();
+            let project = self.tabs.active().session.project();
+            if nodes.is_empty() || nodes.iter().any(|node| !project.contains_node(*node)) {
+                return mcp::Answer::refused("the finding row names no node present in the scene");
+            }
+            let document = self.tabs.active_mut();
+            document.editor.select_nodes(nodes.clone());
+            if let Err(error) = document.sync_selection() {
+                return mcp::Answer::refused(error);
+            }
+            document.find_in_tree();
+            self.shell.panels.reveal_scene();
+            let selected: Vec<u64> = nodes.iter().map(|id| id.get()).collect();
+            return self.target_answer(
+                action,
+                id,
+                assistant_ui::FeedbackKind::Navigate,
+                None,
+                serde_json::json!({"selection": selected}),
+            );
+        }
         if let Some(raw) = id.strip_prefix("ui.tree.node.") {
             let Some(node) = raw.parse::<u64>().ok().and_then(model::Id::new) else {
                 return self.missing_target(id);
@@ -3744,6 +3801,7 @@ impl App {
                 let document = self.tabs.active_mut();
                 document.chat.open_saved_session(&id, lang);
             }
+            ChatAction::CheckScene => self.check_scene(),
             ChatAction::SuggestedFix(commands) => {
                 let steps: Vec<engine::BatchStep> = commands
                     .iter()
@@ -5293,6 +5351,9 @@ impl App {
             if shortcuts.find_in_tree && self.tabs.active_mut().find_in_tree() {
                 self.shell.panels.reveal_scene();
                 ui.ctx().request_repaint();
+            }
+            if shortcuts.check_scene {
+                self.check_scene();
             }
             if shortcuts.shadows {
                 self.tabs.active_mut().toggle_shadows();

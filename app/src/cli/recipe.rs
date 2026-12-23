@@ -306,6 +306,14 @@ fn performed(steps: &[Step], report: &BatchReport, echoes: &[ParamEcho], dry_run
                     Some(id) => format!("{line}: {} created {id}", source.command()),
                     None => format!("{line}: {} ok", source.command()),
                 });
+                for warning in outcome.warnings() {
+                    lines.push(format!(
+                        "{line}: {} warning {}: {}",
+                        source.command(),
+                        warning.code.id(),
+                        warning.message.with(text::Lang::En, &warning.args)
+                    ));
+                }
             }
             Step::Material { line, record } => {
                 let outcome = if dry_run { "would override" } else { "overrides" };
@@ -529,11 +537,16 @@ mod tests {
             panic!("the line names a run");
         };
         let lines = perform(&args).expect("the recipe runs");
-        assert_eq!(lines.len(), 4, "one line per step and one for the write: {lines:?}");
-        assert!(lines.first().is_some_and(|line| line.starts_with("1: panel.create")), "{lines:?}");
+        let steps: Vec<&String> = lines.iter().filter(|line| !line.contains(" warning ")).collect();
+        assert_eq!(steps.len(), 4, "one line per step and one for the write: {lines:?}");
+        assert!(steps.first().is_some_and(|line| line.starts_with("1: panel.create")), "{lines:?}");
         assert!(
-            lines.get(1).is_some_and(|line| line.starts_with("3: panel.create")),
+            steps.get(1).is_some_and(|line| line.starts_with("3: panel.create")),
             "the blank line keeps the recipe's own numbering: {lines:?}"
+        );
+        assert!(
+            lines.iter().any(|line| line.contains("warning body_overlap")),
+            "a landed overlap warning is printed beside its step: {lines:?}"
         );
 
         let written = SceneFile::read(&path).expect("the scene is written back");
@@ -690,11 +703,12 @@ mod tests {
             check_geometry: true,
         };
         let lines = perform(&args).expect("the recipe runs");
+        let steps: Vec<&String> = lines.iter().filter(|line| !line.contains(" warning ")).collect();
         assert!(
-            lines.first().is_some_and(|line| line.starts_with("1: panel.create created")),
+            steps.first().is_some_and(|line| line.starts_with("1: panel.create created")),
             "the first line names the id it created: {lines:?}"
         );
-        assert!(lines.get(1).is_some_and(|line| line == "2: panel.edge_banding.set ok"), "{lines:?}");
+        assert!(steps.get(1).is_some_and(|line| line.as_str() == "2: panel.edge_banding.set ok"), "{lines:?}");
 
         let written = SceneFile::read(&path).expect("the scene is written back");
         let project = written.document();

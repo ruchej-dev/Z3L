@@ -620,17 +620,14 @@ fn ask(client: &mut Client, question: Value) -> Value {
     answer.body["answer"].clone()
 }
 
-/// Scenario 5 of ADR 0193: put it in a niche 820 × 2140 × 580.
+/// Scenario 5 of ADR 0193, as narrowed by ADR 0410: put it in a niche 820 × 2140 × 580.
 ///
 /// The niche is made as a frame of its own — an authored box that reserves the space — and the piece
-/// is then put inside that box. The write refuses it, and that refusal is the scenario's finding: a
-/// piece comes to rest inside a case only when it is that case's child, and no command makes the
-/// wardrobe a child of the niche (`product.create` puts one in the root or a plain group, and nothing
-/// reparents an authored piece). So the surface answers the person's sentence with the sentence that
-/// says why, the batch takes back the niche it had made in the same turn, and the document is exactly
-/// what it was. `plan/notes/J13.md` records what the scenario would need.
+/// is then moved into it. The write lands instead of refusing and reports the overlap of the two
+/// product shells as a non-blocking warning; one undo restores the piece's place, then the niche
+/// comes out and then the build, so a manual edit stays one entry and never rolls a turn back.
 #[test]
-fn the_cabinet_is_offered_a_niche_and_the_write_says_why_it_cannot_rest_there() {
+fn the_cabinet_is_offered_a_niche_and_the_write_lands_with_a_warning() {
     let workshop = Workshop::new("niche", "wardrobe-start.z3l");
     let mut client = Client::start(&workshop);
 
@@ -666,9 +663,8 @@ fn the_cabinet_is_offered_a_niche_and_the_write_says_why_it_cannot_rest_there() 
     let cell = client.call("query", json!({"kind": "niche", "at": [1200.0, 200.0, 1000.0]}));
     assert!(!cell.failed, "the probe measures the space inside the niche: {}", cell.body);
 
-    // The piece, moved into that space: the write says no, and names both of them.
+    // The piece, moved into that space: the edit lands with a warning, not a refusal.
     let piece = ask(&mut client, json!({"kind": "bounds", "node": 2}));
-    let before = client.parts();
     let turn = play(
         &mut client,
         &[(
@@ -681,15 +677,9 @@ fn the_cabinet_is_offered_a_niche_and_the_write_says_why_it_cannot_rest_there() 
             ]}),
         )],
     );
-    assert_eq!(turn.refusals.len(), 1, "the write refused: {turn:?}");
-    let sentence = &turn.refusals[0];
-    assert!(sentence.contains("Ниша"), "the refusal names the case it would rest in: {sentence}");
-    assert!(sentence.contains("Распашной шкаф"), "and the piece it blames: {sentence}");
-    assert_eq!(client.parts(), before, "and the document is exactly what it was");
-
-    // The piece never left where it stood: its box is the one the build gave it.
+    assert!(turn.refusals.is_empty(), "the manual placement lands: {turn:?}");
     let after = ask(&mut client, json!({"kind": "bounds", "node": 2}));
-    assert_eq!(after, piece, "a refused write moves nothing");
+    assert_ne!(after, piece, "the piece moved into the reserved space");
     let corner: Vec<f64> = after["world_min_mm"]
         .as_array()
         .map(Vec::as_slice)
@@ -697,13 +687,19 @@ fn the_cabinet_is_offered_a_niche_and_the_write_says_why_it_cannot_rest_there() 
         .iter()
         .filter_map(Value::as_f64)
         .collect();
-    assert!(corner.iter().all(|value| value.abs() < 0.001), "the piece stands where the recipe put it: {corner:?}");
+    assert!(
+        (corner.first().copied().unwrap_or_default() - 920.0).abs() < 0.001,
+        "the typed place is written: {corner:?}"
+    );
     assert!(
         after["world_max_mm"][2].as_f64().unwrap_or_default() > origin.get(2).copied().unwrap_or_default() + 2140.0,
         "and it is 2200 tall against a niche of 2140: the space is the niche's, the height is the piece's"
     );
 
-    // The rewind, one entry per turn: the niche, and then the build.
+    // The rewind, one entry per turn: the placement, the niche, and then the build.
+    let undone = client.call("undo", json!({}));
+    assert!(!undone.failed, "the placement is one entry: {}", undone.body);
+    assert_eq!(ask(&mut client, json!({"kind": "bounds", "node": 2})), piece, "one undo restores the piece");
     let undone = client.call("undo", json!({}));
     assert!(!undone.failed, "the niche is one entry: {}", undone.body);
     assert_eq!(products(&mut client).len(), 1, "the niche is gone and the piece stays");

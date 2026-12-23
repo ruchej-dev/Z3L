@@ -9,7 +9,8 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use geom::Shape;
-use model::{Constructive, Panel, ShapeProvider};
+use model::{Constructive, ItemId, Panel, ShapeProvider};
+use units::Length;
 
 /// The shape provider every session of this shell measures a panel or constructive body with.
 #[derive(Clone)]
@@ -42,11 +43,15 @@ impl ShapeProvider for TruckShapes {
     }
 
     fn panel_shape(&self, panel: &Panel) -> Option<Shape> {
+        self.panel_shape_with(panel, &|_| None)
+    }
+
+    fn panel_shape_with(&self, panel: &Panel, cutters: &dyn Fn(ItemId) -> Option<Length>) -> Option<Shape> {
         let mut kernel = match self.kernel.lock() {
             Ok(kernel) => kernel,
             Err(poisoned) => PoisonError::into_inner(poisoned),
         };
-        mesh::panel_shape(panel, &mut *kernel)
+        mesh::panel_shape_with(panel, &mut *kernel, cutters)
     }
 
     fn constructive_shape(&self, constructive: &Constructive) -> Option<Shape> {
