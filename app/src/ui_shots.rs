@@ -6756,8 +6756,6 @@ fn the_live_status_and_assistant_limits_are_painted_offscreen_in_both_themes() {
         app.assistant_open = true;
         {
             let chat = app.chat_mut();
-            chat.set_progress_for_test("panel.create", &["проверить размеры", "создать боковины", "проверить полку"]);
-            chat.open_details_for_test();
             let usage = mcp::Usage {
                 prompt_tokens: Some(120),
                 completion_tokens: Some(40),
@@ -6765,13 +6763,21 @@ fn the_live_status_and_assistant_limits_are_painted_offscreen_in_both_themes() {
                 cached_tokens: Some(30),
                 cost: Some(mcp::Cost { amount: 0.25, currency: "USD".to_owned() }),
             };
-            let piece =
-                mcp::Reply {
-                    text: "Собираю корпус…".to_owned(), more: true, usage: Some(usage), ..Default::default()
-                };
+            let piece = mcp::Reply {
+                text: "Собираю корпус…".to_owned(),
+                checklist: vec![
+                    "проверить размеры".to_owned(),
+                    "создать боковины".to_owned(),
+                    "проверить полку".to_owned(),
+                ],
+                more: true,
+                usage: Some(usage),
+                ..Default::default()
+            };
             chat.backend = Some(Box::new(LiveBackend(Some(piece))));
         }
         app.send_chat("Собери корпус".to_owned(), text::Lang::Ru);
+        app.chat_mut().open_details_for_test();
         for _ in 0..5 {
             let _ = run_frame(&mut app, &ctx, &render_state, screen, Vec::new());
         }

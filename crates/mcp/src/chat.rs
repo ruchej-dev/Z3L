@@ -929,6 +929,9 @@ impl Turn {
             self.usage.accumulate(usage);
         }
         if reply.more {
+            if !reply.checklist.is_empty() {
+                self.checklist = reply.checklist;
+            }
             self.streaming = true;
             self.asked = true;
             return;

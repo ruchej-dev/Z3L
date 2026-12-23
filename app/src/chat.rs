@@ -1091,13 +1091,6 @@ impl Chat {
         }
     }
 
-    /// Sets the progress the status strip draws for a headless shot (J46).
-    #[cfg(test)]
-    pub(crate) fn set_progress_for_test(&mut self, step: &str, checklist: &[&str]) {
-        self.step = Some(step.to_owned());
-        self.checklist = checklist.iter().map(|item| (*item).to_owned()).collect();
-    }
-
     /// Opens the bounded turn detail for a headless shot (J46).
     #[cfg(test)]
     pub(crate) fn open_details_for_test(&mut self) {
@@ -1584,27 +1577,23 @@ impl Chat {
         let step = self.step.as_deref().or_else(|| self.turn.as_ref().and_then(Turn::current));
         let show_step = self.is_busy() || self.is_paused_at_limit() || step.is_some() || !self.checklist.is_empty();
         if notice.is_some() || warning.is_some() || show_step {
-            ui.horizontal(|ui| {
-                if let Some((text, ink)) = notice {
-                    ui.add(egui::Label::new(RichText::new(text).small().color(ink)).truncate());
-                } else if let Some((text, ink)) = warning {
-                    ui.add(egui::Label::new(RichText::new(text).small().color(ink)).truncate());
-                } else {
-                    let mut parts = Vec::new();
-                    if let Some(step) = step {
-                        parts.push(Message::AssistantWorkingStep.with(lang, [step.to_owned()]));
-                    } else {
-                        parts.push(Message::AssistantStatusNoStep.text(lang).to_owned());
-                    }
-                    if !self.checklist.is_empty() {
-                        parts.push(Message::AssistantStatusChecklist.with(lang, [self.checklist.len().to_string()]));
-                    }
-                    ui.add(
-                        egui::Label::new(RichText::new(parts.join(" · ")).small().color(theme::text_dim(ui)))
-                            .truncate(),
-                    );
-                }
-            });
+            let lead = notice.map(|(text, _)| text).or_else(|| warning.map(|(text, _)| text));
+            let mut parts = Vec::new();
+            if let Some(text) = &lead {
+                parts.push(text.clone());
+            }
+            if let Some(step) = step {
+                parts.push(Message::AssistantWorkingStep.with(lang, [step.to_owned()]));
+            } else if lead.is_none() {
+                parts.push(Message::AssistantStatusNoStep.text(lang).to_owned());
+            }
+            if !self.checklist.is_empty() {
+                parts.push(Message::AssistantStatusChecklist.with(lang, [self.checklist.len().to_string()]));
+            }
+            if !parts.is_empty() {
+                let ink = if lead.is_some() { theme::warn(ui) } else { theme::text_dim(ui) };
+                ui.add(egui::Label::new(RichText::new(parts.join(" · ")).small().color(ink)).truncate());
+            }
         }
     }
 

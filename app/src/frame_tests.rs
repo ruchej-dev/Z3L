@@ -12367,7 +12367,13 @@ fn the_live_strip_shows_usage_cost_warning_and_detail_without_inventing_absent_v
         cached_tokens: Some(30),
         cost: Some(mcp::Cost { amount: 0.25, currency: "USD".to_owned() }),
     };
-    let piece = mcp::Reply { text: "working".to_owned(), more: true, usage: Some(usage), ..Default::default() };
+    let piece = mcp::Reply {
+        text: "working".to_owned(),
+        checklist: vec!["create sides".to_owned(), "fit shelf".to_owned()],
+        more: true,
+        usage: Some(usage),
+        ..Default::default()
+    };
     harness.app.chat_mut().backend = Some(Box::new(Reporting(Some(piece))));
     harness.app.send_chat("do the long job".to_owned(), Lang::En);
     harness.frame();
@@ -12384,10 +12390,12 @@ fn the_live_strip_shows_usage_cost_warning_and_detail_without_inventing_absent_v
     );
     assert!(harness.drew(Message::AssistantStop.text(Lang::En)), "Stop stays available");
 
+    assert!(harness.drew("checklist 2"), "the compact strip summarises the checklist: {:?}", harness.drawn);
     let details = assistant_button(&harness, Message::AssistantDetailsExpand);
     harness.click(details, egui::PointerButton::Primary);
     assert!(harness.drew("Turn tokens: 120 prompt, 40 completion, 160 total, 30 cached"), "{:?}", harness.drawn);
     assert!(harness.drew("Turn cost: USD 0.25"), "{:?}", harness.drawn);
+    assert!(harness.drew("create sides"), "the expanded detail lists the checklist: {:?}", harness.drawn);
     let detail_rect = harness
         .ctx
         .memory(|memory| memory.area_rect(egui::Id::unique("assistant_detail")))
