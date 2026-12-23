@@ -18747,6 +18747,7 @@ fn the_fast_render_overlay_strip_fits_both_languages_inside_the_frame() {
         }
         assert_eq!(harness.revision(), revision, "a language switch writes no document revision");
         assert_eq!(harness.camera().eye(), camera_before.eye(), "and moves no camera");
+        assert!(harness.app.tabs.active().render_overlay_rect().is_some(), "the strip stays recorded for chrome");
         harness.app.tabs.active_mut().clear_render_overlay();
         harness.settle();
     }
