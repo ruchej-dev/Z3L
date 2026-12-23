@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- Every numeric field and the assistant now share one calculator: arithmetic, powers, percentages, parentheses, functions, pi, units and conversions, variables and readable steps work in fields and through the new `calculate` tool (MCP/ACP/OpenAI), with EN/RU errors and the assistant instructed to compute dimensions, layouts, angles and percentages with it; also restores the fast render overlay frame tests after the Y69 merge (J48, ADR 0405).
+
 - The authored camera view now has a fast render overlay inside its U213 frame with a compact strip for Fast render, Cancel, Hide/Show, Render again and Clear render, a preview-pipeline plate that auto-clears or goes Out of date on changes, first picture in 32.8 ms, done at 861 ms, 0.02 ms cancel control and 14.90 ms worst UI frame (Y69, ADR 0404).
 
 - Assistant chat sessions are now saved as local sidecar files in the data directory with full transcript, reasoning, tool calls, errors and usage; names follow a manual title, the saved project name or a local chat title, retention defaults to 90 days / 500 chats / 512 MiB with pinned sessions exempt, the last session restores and continues after restart, Chats lists/searches/renames/pins/deletes sessions, CLI/MCP export JSONL or Markdown for local analysis, and nothing is uploaded or written into the document (J47, ADR 0402).

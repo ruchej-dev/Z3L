@@ -14,6 +14,7 @@
 //! `query` is the read model, `inspect` is the mistakes the rules prove and `render_preview` is the
 //! scene as one picture. Two tools per command id would be a hundred names for no gain.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use engine::Query;
@@ -50,6 +51,8 @@ pub const TOOL_OPEN: &str = "ui_open";
 pub const TOOL_ACTION: &str = "ui_action";
 /// The read-only tool that lists, searches, shows and exports saved assistant sessions (J47).
 pub const TOOL_SESSIONS: &str = "assistant_sessions";
+/// The shared expression calculator every numeric field also uses (J48).
+pub const TOOL_CALCULATE: &str = "calculate";
 
 /// The sentence `ui_open` answers with in a process that has no window to open a surface in.
 pub const NO_WINDOW_OPEN: &str = "this process serves a document without a window: `ui_open` asks the window a person is looking \
@@ -102,6 +105,48 @@ const fn default_width() -> u32 {
 /// The height a call that names none asks for.
 const fn default_height() -> u32 {
     480
+}
+
+/// The arguments of `calculate`: one expression or a list of them, with named inputs (J48).
+///
+/// The same evaluator a numeric field uses, extended with units, functions and a program of
+/// statements. `lang` chooses the language of a refusal sentence (`en` or `ru`, default `en`) so a
+/// person and a model read the identical text the field shows.
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CalculateRequest {
+    /// One expression or a `;`-separated list of expressions and `name = expression` assignments.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expression: Option<String>,
+    /// Several expressions evaluated in order in one shared variable scope.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expressions: Vec<String>,
+    /// Named input values, each a number or an expression string (including units, e.g. `10 cm`).
+    #[serde(default, deserialize_with = "variables_of")]
+    pub variables: BTreeMap<String, String>,
+    /// The refusal language: `en` (default) or `ru`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lang: Option<String>,
+}
+
+/// Reads variable values as numbers or strings so a model may send either shape.
+fn variables_of<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<BTreeMap<String, String>, D::Error> {
+    use serde::Deserialize;
+    let raw = BTreeMap::<String, Value>::deserialize(deserializer)?;
+    let mut variables = BTreeMap::new();
+    for (name, value) in raw {
+        let text = match value {
+            Value::String(text) => text,
+            Value::Number(number) => number.to_string(),
+            _ => {
+                return Err(serde::de::Error::custom(format!(
+                    "variable `{name}` must be a number or an expression string"
+                )));
+            }
+        };
+        variables.insert(name, text);
+    }
+    Ok(variables)
 }
 
 /// The arguments of `inspect`: none.
@@ -581,6 +626,24 @@ pub fn headless_definitions() -> Vec<Tool> {
             object_schema::<UiRequest>(),
         ),
         Tool::new(
+            TOOL_CALCULATE,
+            "Evaluate arithmetic and unit math with the same calculator numeric fields use. Never \
+             calculate dimensions, cutting layouts, areas, angles or percentages mentally: pass the \
+             expression here. Supports + - * / ^, parentheses, unary minus, decimal comma, exponent \
+             notation, postfix % (50% = 0.5), the functions sqrt/abs/min/max/floor/ceil/round/pow \
+             and sin/cos/tan with an explicit angle (`sin(90 deg)`, `sin((pi/2) rad)`), the constant \
+             pi, and units mm/cm/m, mm2/cm2/m2, deg/rad with explicit conversions (`1 m to cm`). \
+             `expression` is one expression or a ;-separated list of expressions and assignments \
+             (`a = 100; b = 2*a; b + 5`); `expressions` is a list evaluated in order sharing \
+             variables; `variables` supplies named inputs (numbers or strings with units). The \
+             answer carries the formatted result, every result, the remaining variables and one \
+             readable step per statement. Errors name division by zero, non-finite results, \
+             unknown functions/variables/units, mismatched units, bad arguments and the input/depth \
+             limits; `lang` (`en` or `ru`) picks the refusal language. This tool writes nothing and \
+             moves no revision.",
+            object_schema::<CalculateRequest>(),
+        ),
+        Tool::new(
             TOOL_SESSIONS,
             "Read saved assistant chat sessions for local analysis: list, search, show or export one \
              session. The store is the local sidecar under the OS data directory; nothing is written, \
@@ -894,6 +957,7 @@ mod tests {
                 TOOL_MATERIALS,
                 TOOL_OPEN,
                 TOOL_ACTION,
+                TOOL_CALCULATE,
                 TOOL_SESSIONS,
             ]
         );
@@ -912,11 +976,31 @@ mod tests {
                 TOOL_MATERIALS,
                 TOOL_OPEN,
                 TOOL_ACTION,
+                TOOL_CALCULATE,
                 TOOL_SESSIONS,
                 TOOL_INSPECT,
             ],
             "an attached channel adds the window's own report to the same tools"
         );
+    }
+
+    #[test]
+    fn the_calculate_tool_reads_numbers_strings_expressions_and_refuses_a_stray_key() {
+        let arguments = serde_json::from_value::<JsonObject>(json!({
+            "expression": "sqrt(9)",
+            "variables": { "width": 1200, "depth": "600 mm" },
+            "lang": "ru",
+        }))
+        .expect("an arguments object");
+        let request: CalculateRequest = parse(TOOL_CALCULATE, Some(arguments)).expect("calculate parses");
+        assert_eq!(request.expression.as_deref(), Some("sqrt(9)"));
+        assert_eq!(request.variables.get("width").map(String::as_str), Some("1200"));
+        assert_eq!(request.variables.get("depth").map(String::as_str), Some("600 mm"));
+        assert_eq!(request.lang.as_deref(), Some("ru"));
+
+        let stray = serde_json::from_value::<JsonObject>(json!({ "expression": "1+1", "nope": true }))
+            .expect("an arguments object");
+        assert!(parse::<CalculateRequest>(TOOL_CALCULATE, Some(stray)).is_err(), "an unknown key is refused");
     }
 
     #[test]

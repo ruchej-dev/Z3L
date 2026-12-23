@@ -259,7 +259,7 @@ when transmission is below one and a final-render-only hint; the Render place Ad
 active look read-only and Reset adjustments never clears it. The final render applies the look as
 a camera-owned base layer before the user's Adjust trims (matrix and transmission in linear light,
 tone curve after the filmic curve, vignette, then deterministic display-referred grain after
-denoise); the realtime viewport stays linear and untouched (`ADR 0405`). The Render metadata
+denoise); the realtime viewport stays linear and untouched (`ADR 0406`). The Render metadata
 (version 3) records the effective look channels.
 
 A viewport leaf also chooses what it shows: the editable scene, or a live render pane. The pane is

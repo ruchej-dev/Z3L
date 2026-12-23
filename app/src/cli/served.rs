@@ -149,6 +149,7 @@ fn attach(args: &McpArgs) -> Result<(), CliError> {
                 mcp::Call::Open(_) => mcp::Answer::refused(mcp::NO_WINDOW_OPEN),
                 mcp::Call::Ui(_) => mcp::Answer::refused(mcp::NO_WINDOW_ACTION),
                 mcp::Call::Sessions(request) => mcp::session_request(&super::assistant::store(), request),
+                mcp::Call::Calculate(request) => mcp::calculate_answer(request),
             };
             pending.answer(answer);
         }

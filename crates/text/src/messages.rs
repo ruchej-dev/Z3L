@@ -1241,6 +1241,23 @@ messages! {
     NumberInvalid = ["enter a number", "введите число"],
     NumberDivideByZero = ["cannot divide by zero", "деление на ноль невозможно"],
     NumberOverflow = ["the result is too large", "результат слишком велик"],
+    NumberNonFinite = ["the result is not a finite number", "результат не является конечным числом"],
+    ExpressionUnknownFunction = ["unknown function", "неизвестная функция"],
+    ExpressionUnknownVariable = ["unknown variable", "неизвестная переменная"],
+    ExpressionUnknownUnit = ["unknown unit", "неизвестная единица"],
+    ExpressionUnitMismatch = ["the units do not match", "единицы несовместимы"],
+    ExpressionArguments = ["wrong number of arguments", "неверное число аргументов"],
+    ExpressionTooLong = ["the expression is too long", "слишком длинное выражение"],
+    ExpressionTooDeep = ["the expression is too deeply nested", "слишком глубокая вложенность выражения"],
+    ExpressionTooMany = ["too many expressions or variables", "слишком много выражений или переменных"],
+    ExpressionDomain = [
+        "the calculation is outside the function's domain",
+        "вычисление вне области определения функции"
+    ],
+    ExpressionAngleUnit = [
+        "sin, cos and tan need an angle in deg or rad",
+        "sin, cos и tan требуют угол в deg или rad"
+    ],
     Pivot = ["Pivot", "Точка вращения"],
     PivotNotEditable = ["The stored pivot is not editable.", "Сохранённую точку вращения нельзя редактировать."],
     Center = ["Center", "Центр"],

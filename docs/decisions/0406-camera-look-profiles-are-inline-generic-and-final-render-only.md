@@ -1,4 +1,4 @@
-# 0405. Camera look profiles are inline, generic and final-render-only
+# 0406. Camera look profiles are inline, generic and final-render-only
 
 - Status: Accepted
 - Date: 2026-12-23
