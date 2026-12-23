@@ -913,13 +913,13 @@ grid, `wait_tile` sliced poll, no pause/readback), `final::job::tests::a_final_r
 ignored 4/8/16/32/64-target probe now defaults to all five targets plus 256 ms and measures the
 heavy final-target cancel.
 
-### 1.16 Inter-process GPU and CI locks (I10)
+### 1.16 Inter-process GPU and CI locks (I10, narrowed by I11)
 
 Y62 serialized GPU tests inside one test binary with a process-local mutex and one shared device,
-but separate test binaries, examples, the app window, `z3l render` and concurrent
-`cargo xtask ci` runs in different worktrees could still touch the GPU together; that recurred as
-an NVRM GSP/ctxBufPool GPU hang. Since I10 every real wgpu device creator takes one shared
-inter-process lock before its first device:
+but separate test binaries, examples and concurrent `cargo xtask ci` runs in different worktrees
+could still touch the GPU together; that recurred as an NVRM GSP/ctxBufPool GPU hang. Since I10
+test processes take one shared inter-process lock before their first device; since I11 product
+paths never wait on that test lock:
 
 - `testkit::gpu_lock()` opens `std::env::temp_dir()/z3l-gpu-test.lock`, takes an exclusive
   `std::fs::File::lock` (MSRV 1.95) and keeps the open `File` in a `OnceLock` for the life of the
@@ -928,25 +928,28 @@ inter-process lock before its first device:
   `lock()`. There is no timeout: the OS releases the lock when the process exits or unwinds, so a
   panic cannot strand it, and a nested device request in one process reuses the `OnceLock` rather
   than deadlocking on itself.
-- Callers: `final::device_tests::gpu_device()`, `render::tests::gpu_device()`,
-  `final/examples/train_denoiser.rs::gpu_device()`, the shell's single windowless device creator
-  `app/src/preview.rs::create_render_state()` (used by `ui_shots`, preview, viewport/material CLI
-  and `ScenePreview::headless`), `app/src/cli/render.rs::device()`, and the editor/catalogue windows
-  before `eframe` creates their device. The product binary carries the same tiny helper in
-  `app/src/gpu_lock.rs` because `testkit` is dev-only; its test build delegates to `testkit` so one
-  process has one `OnceLock`. `render`'s NOOP-backend test device stays unlocked: it never touches
-  a real GPU and would otherwise hold the GPU lock through non-GPU render tests.
+- Callers are test processes and test builds only: `final::device_tests::gpu_device()`,
+  `render::tests::gpu_device()`, `final/examples/train_denoiser.rs::gpu_device()`, the `#[cfg(test)]`
+  preview device at `app/src/preview.rs::render_state()`, `app/src/ui_shots.rs::render_state()`,
+  and the `#[cfg(test)]` branch of `app/src/cli/render.rs::device()`. The interactive editor and
+  catalogue windows in `app/src/main.rs`, the non-test `create_render_state()` and the product
+  `z3l render` command take no lock; I11 reduced `app/src/gpu_lock.rs` to a `#[cfg(test)]` delegate
+  to `testkit` that the product binary does not compile. `render`'s NOOP-backend test device stays
+  unlocked: it never touches a real GPU and would otherwise hold
+  the GPU lock through non-GPU render tests.
 - `cargo xtask ci` takes a separate `std::env::temp_dir()/z3l-ci.lock` for the whole run (a
   different file so `ci` cannot deadlock against its own test processes that take the GPU lock).
   A competing run prints `ci: waiting for another process to release ...` and waits; the lock is
   released on return, unwind or exit.
 
-Cost: the GPU lock is process-lifetime, so the first GPU use in a process holds it until exit; a
-second GPU process waits instead of running concurrently. No timeout or stale-lock reclaim is
-needed because a dead holder's OS lock is released automatically. Tests:
+Cost: the GPU lock is process-lifetime, so the first GPU use in a test process holds it until exit;
+another test process waits instead of running concurrently, while product windows and commands
+never block on it. No timeout or stale-lock reclaim is needed because a dead holder's OS lock is
+released automatically. Tests:
 `testkit::tests::the_gpu_lock_serializes_two_processes_and_is_released_when_the_holder_exits`,
-`xtask::tests::the_ci_lock_serializes_two_processes_and_is_released_when_the_holder_exits` and
-`xtask::tests::the_ci_run_takes_the_ci_lock_and_every_gpu_device_creator_takes_the_gpu_lock`.
+`xtask::tests::the_ci_lock_serializes_two_processes_and_is_released_when_the_holder_exits`,
+`xtask::tests::the_ci_run_takes_the_ci_lock_and_every_test_gpu_device_creator_takes_the_gpu_lock`
+and `app/tests/gpu_lock_launch.rs::an_ordinary_product_command_does_not_wait_on_the_test_gpu_lock`.
 ADR 0397 records the decision.
 
 ### 1.17 GPU scene cache and selective invalidation (Y67)

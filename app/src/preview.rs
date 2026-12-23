@@ -39,7 +39,6 @@ use crate::scene_build::{FrameMaterials, evaluate_with, home_camera, scene_camer
 /// One place in the shell creates a windowless device: the interface shots borrow it, the upload
 /// probe in `scene_build` borrows it, and a headless preview draws with it.
 fn create_render_state() -> Result<egui_wgpu::RenderState, String> {
-    crate::gpu_lock::gpu_lock()?;
     let configuration = egui_wgpu::WgpuConfiguration::default();
     let instance = wgpu::Instance::default();
     pollster::block_on(egui_wgpu::RenderState::create(
@@ -56,6 +55,7 @@ fn create_render_state() -> Result<egui_wgpu::RenderState, String> {
 /// own egui renderer so one test's texture ids cannot collide with another's.
 #[cfg(test)]
 pub(crate) fn render_state() -> Result<egui_wgpu::RenderState, String> {
+    crate::gpu_lock::gpu_lock()?;
     static SHARED: std::sync::OnceLock<Result<egui_wgpu::RenderState, String>> = std::sync::OnceLock::new();
     static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
     // A test runs on its own thread: holding the process-wide GPU guard in a thread-local keeper
