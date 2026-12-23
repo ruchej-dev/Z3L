@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- A typed `0` in a distance, coordinate, length or row-count field is now an ordinary value: a zero gap places a panel face flush on its wall (0 mm), a zero coordinate or length locks at 0 and a zero contour length collapses, instead of snapping back to the pointer; a typed fixation is released by clearing the field (Enter or blur) or clicking its lock glyph, with Escape keeping release-then-leave (X171, ADR 0409).
+
 - The assistant now checks the chat mode as the first step of every turn: in Plan mode it never calls `command_batch`/`undo` or any document-changing command and does not try to bypass the refusal, instead it studies the task, prepares the plan with reads/view actions, presents it and asks the person to switch the chat to Build in the assistant panel (Ctrl+J); in Build it works as before (J50).
 
 - The assistant now carries a built-in `image-brief` skill: it reads attached images into a structured furniture brief before any build (image kinds, products/views, blocks/parts/fronts, dimensions marked read/assumed/asked, materials, construction facts, recipe-owned implied assemblies, blocking questions and a JSON brief), growing the system prompt by about 12.2 KiB (J49).
