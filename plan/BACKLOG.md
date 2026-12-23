@@ -47,36 +47,6 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[ ]` **U245** UI target registry foundation for full agent control: stable control ids/state, ui_inspect snapshot, generalized open/press/focus/type/select/reveal/highlight actions and migration of existing UiRequest
-  Why: Owner direction after the material/UI audit: build the foundation for the agent to own
-   the whole interface — a runtime registry of UI targets/controls with stable ids and state,
-   so an agent can open any surface/tab/section, click any registered control by id, focus/fill
-   any field, select a list row/item, reveal/scroll, and highlight via AssistantUi without
-   asking the owner to click. Today UiRequest/Surface/UiControl/UiField are ad-hoc per-surface
-   lists and ui_inspect exposes only a partial snapshot; new surfaces are not discoverable.
-  Shape: Build U245 UI target registry foundation: a runtime registry of UI targets/controls
-   for all editor surfaces (header, ribbon, scene tree, inspector cards, side panels, tool
-   cards, render page, camera card, material window, settings, assistant, dialogs, popovers)
-   with stable ids and fields label/kind/value/enabled/visible/tooltip/rect; ui_inspect returns
-   a snapshot of visible surfaces/tabs/controls/fields/rows; ui_action can open any
-   surface/tab/section, press any registered control by id, focus/fill any field, select a
-   row/item, reveal/scroll/hide/show and highlight the target via AssistantUi; everything is
-   view state and any document-changing action goes only through an existing command id and
-   explicit confirmation; migrate existing ad-hoc UiRequest/Surface/UiControl/UiField onto the
-   registry without breaking old actions or clients; start with editor, material window,
-   settings, render page and camera card; document the limitation/decision for the separate
-   nomenclature window process if not in this process. Add EN/RU messages, headless/egui tests
-   and both-theme ui-shots, audit and full ci.
-  Done: U245 provides a runtime UI target/control registry with stable ids and
-   label/kind/value/enabled/visible/tooltip/rect for editor surfaces, material window,
-   settings, render page, camera card, assistant and dialogs; ui_inspect returns the visible
-   snapshot; ui_action can open surfaces/tabs/sections, press controls by id, focus/fill
-   fields, select rows/items, reveal/scroll/hide/show and highlight via AssistantUi; all
-   actions are view state with document changes only through existing command ids/confirmation;
-   existing UiRequest/Surface/UiControl/UiField actions migrate without regression;
-   nomenclature-window limitation is documented/decided; tests/ui-shots/audit and cargo xtask
-   ci are green.
-  `files: crates/ui/src/inventory.rs,crates/ui/src/lib.rs,crates/ui/src/material_window.rs,crates/ui/src/settings.rs,crates/ui/src/render_page.rs,crates/ui/src/camera_card.rs,crates/ui/src/editor,crates/ui/src/toolbars.rs,crates/ui/src/scene_tree.rs,app/src/main.rs,app/src/document.rs,app/src/assistant_ui.rs,app/src/chat.rs,crates/mcp/src/tools.rs,crates/mcp/src/openai.rs,crates/mcp/src/server.rs,crates/mcp/src/lib.rs,app/src/ui_shots.rs,app/src/frame_tests.rs,crates/text/src/messages.rs`
 - `[ ]` **J44** MCP contract on U245 registry: inspect all controls/rows, generalized open/press/focus/type/select/reveal/highlight actions and system prompt for full interface assistance
   Why: Owner direction after the agent/material dialogue audit: the assistant should be a full
    interface helper, not one that answers “I cannot select rows, click yourself”. Building on
@@ -257,6 +227,37 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
 
 ## Done
+
+- `[x]` **U245** UI target registry foundation for full agent control: stable control ids/state, ui_inspect snapshot, generalized open/press/focus/type/select/reveal/highlight actions and migration of existing UiRequest
+  Why: Owner direction after the material/UI audit: build the foundation for the agent to own
+   the whole interface — a runtime registry of UI targets/controls with stable ids and state,
+   so an agent can open any surface/tab/section, click any registered control by id, focus/fill
+   any field, select a list row/item, reveal/scroll, and highlight via AssistantUi without
+   asking the owner to click. Today UiRequest/Surface/UiControl/UiField are ad-hoc per-surface
+   lists and ui_inspect exposes only a partial snapshot; new surfaces are not discoverable.
+  Shape: Build U245 UI target registry foundation: a runtime registry of UI targets/controls
+   for all editor surfaces (header, ribbon, scene tree, inspector cards, side panels, tool
+   cards, render page, camera card, material window, settings, assistant, dialogs, popovers)
+   with stable ids and fields label/kind/value/enabled/visible/tooltip/rect; ui_inspect returns
+   a snapshot of visible surfaces/tabs/controls/fields/rows; ui_action can open any
+   surface/tab/section, press any registered control by id, focus/fill any field, select a
+   row/item, reveal/scroll/hide/show and highlight the target via AssistantUi; everything is
+   view state and any document-changing action goes only through an existing command id and
+   explicit confirmation; migrate existing ad-hoc UiRequest/Surface/UiControl/UiField onto the
+   registry without breaking old actions or clients; start with editor, material window,
+   settings, render page and camera card; document the limitation/decision for the separate
+   nomenclature window process if not in this process. Add EN/RU messages, headless/egui tests
+   and both-theme ui-shots, audit and full ci.
+  Done: U245 provides a runtime UI target/control registry with stable ids and
+   label/kind/value/enabled/visible/tooltip/rect for editor surfaces, material window,
+   settings, render page, camera card, assistant and dialogs; ui_inspect returns the visible
+   snapshot; ui_action can open surfaces/tabs/sections, press controls by id, focus/fill
+   fields, select rows/items, reveal/scroll/hide/show and highlight via AssistantUi; all
+   actions are view state with document changes only through existing command ids/confirmation;
+   existing UiRequest/Surface/UiControl/UiField actions migrate without regression;
+   nomenclature-window limitation is documented/decided; tests/ui-shots/audit and cargo xtask
+   ci are green.
+  `files: crates/ui/src/inventory.rs,crates/ui/src/lib.rs,crates/ui/src/material_window.rs,crates/ui/src/settings.rs,crates/ui/src/render_page.rs,crates/ui/src/camera_card.rs,crates/ui/src/editor,crates/ui/src/toolbars.rs,crates/ui/src/scene_tree.rs,app/src/main.rs,app/src/document.rs,app/src/assistant_ui.rs,app/src/chat.rs,crates/mcp/src/tools.rs,crates/mcp/src/openai.rs,crates/mcp/src/server.rs,crates/mcp/src/lib.rs,app/src/ui_shots.rs,app/src/frame_tests.rs,crates/text/src/messages.rs` — `cdd493a`
 
 - `[x]` **J43** Agent contract: ui_action show_material (id/name, materials tab) and ui_inspect Materials window state; system prompt makes the agent select/highlight materials itself
   Why: From a real owner/agent dialogue: after creating the "Procedural Oak Demo" material and
