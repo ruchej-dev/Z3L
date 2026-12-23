@@ -97,29 +97,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    200+ panels with broadphase/cache/caps; ADR/docs/kb/map updated; cargo xtask ci --changed
    green.
   `files: crates/geom/src/contact.rs,crates/contact-parry/src/lib.rs,crates/model/src/project/contact_shape.rs,crates/engine/src/inspect.rs,crates/engine/src/batch.rs,crates/mcp/src/report.rs,app/src/document.rs,app/src/chat.rs`
-- `[ ]` **J52** Install upgraded image-to-furniture skills into .pi/skills and embed them in the assistant (J51 TZ-1/TZ-2/TZ-7)
-  Why: Owner expects the upgraded image-to-furniture skills to be live, not only planned. J51
-   merged docs/research/Z3L_DeepSeek_Flash_Skills_Upgrade_v1.md with the full extractable
-   SKILL.md texts (TZ-1,TZ-2,TZ-7) but production .pi/skills files and the embedded SKILLS list
-   were deliberately left unchanged.
-  Shape: Follow sections 5-7 and TZ-1/TZ-2/TZ-7 of
-   docs/research/Z3L_DeepSeek_Flash_Skills_Upgrade_v1.md: install the full updated
-   .pi/skills/image-brief/SKILL.md and new furniture-blueprint, furniture-components,
-   furniture-validation and cad-execution SKILL.md files verbatim from the deliverable;
-   register all five in crates/mcp/src/skills.rs via include_str! (9 embedded skills total);
-   update skills tests for names, line/byte budgets, key contract phrases and referential
-   integrity of class codes/command ids against model::registry()/engine::CommandRegistry;
-   update system-message tests in crates/mcp/src/openai.rs for the new skills and
-   Blueprint/Validation gates; keep system_section <= 72*1024 bytes; update plan/map.md
-   assistant row and regenerate docs/knowledge/index.md (cargo xtask kb --write). Do not add
-   CAD commands, classes, schema/document fields or new dependencies; do not implement
-   TZ-3..TZ-6 programmatic tools here.
-  Done: All five SKILL.md files exist under .pi/skills with valid frontmatter and budgets;
-   crates/mcp/src/skills.rs embeds 9 skills and system_section stays under the 72 KiB test cap;
-   mcp skill/system tests and reference-integrity test pass; cargo xtask skills, cargo xtask kb
-   --check, cargo xtask map/docs as needed and cargo xtask ci --changed green; committed in
-   stream/agent with note and close marker.
-  `files: .pi/skills,crates/mcp/src/skills.rs,crates/mcp/src/openai.rs,plan/map.md`
 - `[ ]` **J53** Programmatic Furniture Blueprint validation and read-only blueprint_verify against the scene (J51 TZ-3/TZ-4)
   Why: Owner's external expert analysis: programmatic code must guarantee what can be checked
    automatically (dimension chains, completeness, coordinates, collisions), not rely on LLM
@@ -277,6 +254,30 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
 
 ## Done
+
+- `[x]` **J52** Install upgraded image-to-furniture skills into .pi/skills and embed them in the assistant (J51 TZ-1/TZ-2/TZ-7)
+  Why: Owner expects the upgraded image-to-furniture skills to be live, not only planned. J51
+   merged docs/research/Z3L_DeepSeek_Flash_Skills_Upgrade_v1.md with the full extractable
+   SKILL.md texts (TZ-1,TZ-2,TZ-7) but production .pi/skills files and the embedded SKILLS list
+   were deliberately left unchanged.
+  Shape: Follow sections 5-7 and TZ-1/TZ-2/TZ-7 of
+   docs/research/Z3L_DeepSeek_Flash_Skills_Upgrade_v1.md: install the full updated
+   .pi/skills/image-brief/SKILL.md and new furniture-blueprint, furniture-components,
+   furniture-validation and cad-execution SKILL.md files verbatim from the deliverable;
+   register all five in crates/mcp/src/skills.rs via include_str! (9 embedded skills total);
+   update skills tests for names, line/byte budgets, key contract phrases and referential
+   integrity of class codes/command ids against model::registry()/engine::CommandRegistry;
+   update system-message tests in crates/mcp/src/openai.rs for the new skills and
+   Blueprint/Validation gates; keep system_section <= 72*1024 bytes; update plan/map.md
+   assistant row and regenerate docs/knowledge/index.md (cargo xtask kb --write). Do not add
+   CAD commands, classes, schema/document fields or new dependencies; do not implement
+   TZ-3..TZ-6 programmatic tools here.
+  Done: All five SKILL.md files exist under .pi/skills with valid frontmatter and budgets;
+   crates/mcp/src/skills.rs embeds 9 skills and system_section stays under the 72 KiB test cap;
+   mcp skill/system tests and reference-integrity test pass; cargo xtask skills, cargo xtask kb
+   --check, cargo xtask map/docs as needed and cargo xtask ci --changed green; committed in
+   stream/agent with note and close marker.
+  `files: .pi/skills,crates/mcp/src/skills.rs,crates/mcp/src/openai.rs,plan/map.md` — `320fe11`
 
 - `[x]` **J51** Assistant image-to-furniture skills v2: full upgrade deliverable with Sketch-to-Blueprint pipeline and new SKILL.md files
   Why: Owner brief /home/alx/brief.md (2026-12-23): DeepSeek Flash built a wardrobe from a
