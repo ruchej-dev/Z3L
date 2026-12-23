@@ -352,6 +352,11 @@ pub(crate) struct Leaf {
     /// says where a picture repeats, which is a question about the material and not about the
     /// document, so it is view state like the shadow's switch and the display style beside it.
     decor_grid: bool,
+    /// Whether this leaf previews the authored camera's depth of field in its viewport (U240).
+    ///
+    /// View state like the shadow and tiling switches beside it; off by default and active only
+    /// while this leaf looks through an authored perspective camera with a non-pinhole lens.
+    dof_preview: bool,
     /// Whether this leaf shows the editable scene or a live render pane (U219).
     content: LeafContent,
     /// Whether a person has framed or navigated this view, which makes it theirs.
@@ -433,6 +438,16 @@ impl Leaf {
     /// Flips this view's tiling-grid switch.
     pub(crate) fn toggle_decor_grid(&mut self) {
         self.decor_grid = !self.decor_grid;
+    }
+
+    /// Whether this view previews the authored camera's depth of field (U240).
+    pub(crate) const fn dof_preview(&self) -> bool {
+        self.dof_preview
+    }
+
+    /// Sets this view's depth-of-field preview switch (U240).
+    pub(crate) fn set_dof_preview(&mut self, preview: bool) {
+        self.dof_preview = preview;
     }
 
     /// What this leaf shows: the editable scene or a live render pane (U219).
@@ -763,6 +778,7 @@ impl LayoutState {
                 style,
                 shadows: ContactShadows::default().visible,
                 decor_grid: false,
+                dof_preview: false,
                 content: LeafContent::Scene,
                 framed: false,
             };
@@ -958,6 +974,16 @@ impl Layout {
     /// Flips the tiling-grid switch of the active leaf alone (Y16).
     pub(crate) fn toggle_active_decor_grid(&mut self) {
         self.active_leaf_mut().toggle_decor_grid();
+    }
+
+    /// Whether the active leaf previews the authored camera's depth of field (U240).
+    pub(crate) fn active_dof_preview(&self) -> bool {
+        self.active_leaf().dof_preview
+    }
+
+    /// Sets the active leaf's depth-of-field preview switch (U240).
+    pub(crate) fn set_active_dof_preview(&mut self, preview: bool) {
+        self.active_leaf_mut().set_dof_preview(preview);
     }
 
     /// What the active leaf shows (U219).

@@ -49,7 +49,7 @@ pub mod ray;
 pub use band::{BandCoverage, NdcRect};
 pub use camera::{
     Camera, CameraError, DEFAULT_FOV_Y, MAX_DISTANCE_MM, MAX_PITCH, MIN_DISTANCE_MM, MIN_PITCH, POLE_TOLERANCE,
-    Projection, ProjectionToggle, canonical_up,
+    Projection, ProjectionToggle, canonical_up, circle_of_confusion, confusion_in_pixels, confusion_scale,
 };
 pub use decor::{
     Decor, DecorDirection, DecorError, DecorId, DecorImage, DecorMapping, DecorProjection, Faced, FibreAxis,

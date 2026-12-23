@@ -103,38 +103,9 @@ fn focus_distance(camera: Camera, direction: geom::DVec3) -> Option<f64> {
     (distance.is_finite() && distance > 0.0).then_some(distance)
 }
 
-/// The diameter of the blur a point at `distance` gets from a lens, in millimetres of the world at
-/// that distance.
-///
-/// Two rays from opposite sides of a lens of radius `a` converge on the focal plane and cross there, so
-/// a point at `distance` is spread over `2 a |distance - focus| / focus`. It is the thin-lens circle of
-/// confusion, and the device test measures the picture against it rather than trusting the algebra
-/// (Y5).
-pub fn circle_of_confusion(aperture: f64, focus: f64, distance: f64) -> f64 {
-    if !aperture.is_finite() || !focus.is_finite() || !distance.is_finite() || focus <= 0.0 || aperture <= 0.0 {
-        return 0.0;
-    }
-    2.0 * aperture * (distance - focus).abs() / focus
-}
-
-/// The diameter of that blur measured in image pixels, which is what a picture shows.
-///
-/// The image covers `2 · distance · tan(fov/2)` millimetres at the point's own depth over `height`
-/// pixels, so the world blur divided by that scale is the blur a person counts. An orthographic view
-/// has no depth of field and answers zero.
-pub fn confusion_in_pixels(camera: Camera, distance: f64, height: u32) -> f64 {
-    let scene::Projection::Perspective { fov_y } = camera.projection() else {
-        return 0.0;
-    };
-    if height == 0 || !distance.is_finite() || distance <= 0.0 {
-        return 0.0;
-    }
-    let covered = 2.0 * distance * (fov_y * 0.5).tan();
-    if !covered.is_finite() || covered <= 0.0 {
-        return 0.0;
-    }
-    circle_of_confusion(camera.aperture(), camera.focus(), distance) / covered * f64::from(height)
-}
+/// The thin-lens circle of confusion and its image-pixel diameter, shared with the viewport
+/// depth-of-field preview through `scene` so both renderers read one formula (Y5, U240).
+pub use scene::{circle_of_confusion, confusion_in_pixels};
 
 #[cfg(test)]
 mod tests {

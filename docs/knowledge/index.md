@@ -842,6 +842,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `adr:0400` | adr | 0400. Assistant turns are unlimited by default, with optional limits and a live status strip | `docs/decisions/0400-assistant-turns-are-unlimited-by-default-with-optional-limits-and-a-live-status-strip.md` |
 | `adr:0401` | adr | 0401. The Render screen separates pre-render Setup from post-render Adjust with one preset system | `docs/decisions/0401-the-render-screen-separates-setup-from-adjust-with-one-preset-system.md` |
 | `adr:0402` | adr | 0402. Assistant chat sessions are local sidecars outside the document | `docs/decisions/0402-assistant-chat-sessions-are-local-sidecars-outside-the-document.md` |
+| `adr:0403` | adr | 0403. The viewport depth-of-field preview is per-view state and never touches the final render | `docs/decisions/0403-the-viewport-depth-of-field-preview-is-per-view-state.md` |
 | `domain:basis-file` | domain | The Basis-Mebelshchik files: container, documents and the objects they carry | `docs/domain/basis-file.md` |
 | `domain:basis-file#contours-and-trajectories` | domain | Contours and trajectories | `docs/domain/basis-file.md` |
 | `domain:basis-file#materials-the-catalogue-and-the-library-set` | domain | Materials, the catalogue and the library set | `docs/domain/basis-file.md` |

@@ -5954,7 +5954,89 @@ mod tests {
             "and the countertop owns the click"
         );
     }
-    /// A real-adapter probe of the owner's kitchen: one panel edit re-uploads it and not the
+    /// Measures the viewport depth-of-field preview's per-frame cost and interaction inFPS (U240).
+    ///
+    /// The reference is the demonstration scene at 1280 x 800, best of repeated completed frames;
+    /// the off view is the same frame with no request and runs zero DoF passes. Ignored: it needs a
+    /// real adapter and a wall clock. Run with `cargo test -p app --bin z3l -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "needs a GPU adapter; measures viewport DoF frame cost and inFPS"]
+    fn the_viewport_dof_preview_costs_a_bounded_gather_per_frame() {
+        use std::time::{Duration, Instant};
+        let Ok(render_state) = crate::ui_shots::render_state() else {
+            println!("this machine has no GPU adapter to measure the DoF preview with");
+            return;
+        };
+        let session = demo_session().expect("the demonstration scene");
+        let mut cache = EvaluationCache::new();
+        let mut kernel = TruckKernel::new();
+        let mut frame = evaluate(&mut cache, &mut kernel, &session, &ViewFlags::default(), None)
+            .expect("the demonstration scene evaluates")
+            .frame;
+        let camera =
+            scene_camera(session.project(), scene::Camera::default()).with_lens(25.0, 500.0).expect("a preview lens");
+        frame.camera = camera;
+        let mut renderer = render::ViewportRenderer::new(&render_state.device, 1280, 800);
+        renderer.upload(&render_state.device, &render_state.queue, &frame).expect("the frame uploads");
+        let region = render::ViewRegion { x: 0, y: 0, width: 1280, height: 800 };
+        fn measure(
+            renderer: &mut render::ViewportRenderer,
+            render_state: &eframe::egui_wgpu::RenderState,
+            frame: &SceneFrame,
+            camera: scene::Camera,
+            region: render::ViewRegion,
+            dof: Option<render::DepthOfField>,
+            passes: u32,
+        ) -> Duration {
+            let view = |dof| render::ViewSpec {
+                camera,
+                region,
+                shading: scene::ShadingStyle::ShadedWithEdges,
+                shadows: frame.contact_shadows,
+                decor_grid: None,
+                dof,
+            };
+            let mut best = Duration::MAX;
+            for _ in 0..20 {
+                let started = Instant::now();
+                for _ in 0..passes {
+                    renderer.render_views(
+                        &render_state.device,
+                        &render_state.queue,
+                        frame,
+                        &frame.lighting,
+                        &[view(dof)],
+                    );
+                    let _ = render_state.device.poll(eframe::wgpu::PollType::wait_indefinitely());
+                }
+                best = best.min(started.elapsed() / passes);
+            }
+            best
+        }
+        // Warm the lazily built DoF pipeline and targets before timing either side.
+        let _ = measure(&mut renderer, &render_state, &frame, camera, region, Some(render::DepthOfField::new(12.0)), 2);
+        let off = measure(&mut renderer, &render_state, &frame, camera, region, None, 1);
+        let passes_off = renderer.dof_passes();
+        let on =
+            measure(&mut renderer, &render_state, &frame, camera, region, Some(render::DepthOfField::new(12.0)), 1);
+        let passes_on = renderer.dof_passes();
+        let added = on.saturating_sub(off);
+        let in_fps = |duration: Duration| 1.0 / duration.as_secs_f64();
+        println!(
+            "viewport DoF at 1280x800: off {off:?} ({:.1} inFPS), on {on:?} ({:.1} inFPS), added {added:?}",
+            in_fps(off),
+            in_fps(on)
+        );
+        println!(
+            "DoF passes: off run {passes_off} (expected unchanged from warm-up), on run {}",
+            passes_on - passes_off
+        );
+        assert_eq!(passes_off, 40, "the warm-up ran 2 passes x 20 frames and the off frames none");
+        assert_eq!(passes_on - passes_off, 20, "each on frame runs exactly one DoF pass");
+        assert!(added < Duration::from_millis(15), "the preview keeps the frame interactive: added {added:?}");
+    }
+
+    /// A real-adapter probe of the owner's kitchen: one panel edit re-uploads it and not the    /// A real-adapter probe of the owner's kitchen: one panel edit re-uploads it and not the
     /// 927-drawable scene, and a group preview rebuilds only the transformed drawables (X158).
     #[test]
     #[ignore = "needs a GPU adapter and Z3L_SCENE; measures kitchen upload reuse"]

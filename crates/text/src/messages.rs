@@ -3764,6 +3764,19 @@ messages! {
     LensFStop = ["F-stop", "Диафрагма"],
     LensSensor = ["Sensor height", "Высота сенсора"],
     LensFocus = ["Focus distance", "Дистанция фокуса"],
+    DepthOfFieldPreview = ["Depth-of-field preview", "Предпросмотр глубины резкости"],
+    DepthOfFieldLookThrough = [
+        "Look through this camera to preview depth of field.",
+        "Смотрите через эту камеру, чтобы увидеть глубину резкости."
+    ],
+    DepthOfFieldPerspective = [
+        "Depth-of-field preview needs a perspective camera.",
+        "Для предпросмотра глубины резкости нужна перспективная камера."
+    ],
+    DepthOfFieldPinhole = [
+        "A closed aperture (f-stop 0) blurs nothing.",
+        "Закрытая диафрагма (f/0) ничего не размывает."
+    ],
     FocusAuto = ["Auto-focus", "Автофокус"],
     SectionPresets = ["Camera presets", "Пресеты камер"],
     PresetSearch = ["Search presets", "Поиск пресетов"],

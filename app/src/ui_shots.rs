@@ -5768,6 +5768,98 @@ fn the_camera_view_draws_the_render_field_as_a_dashed_frame() {
     println!("the camera view is in {}", path.display());
 }
 
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/camera-dof-{on,off}-{dark,light}.png"]
+fn the_viewport_dof_preview_is_painted_offscreen_in_both_themes() {
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    use geom::{DQuat, DVec3};
+    use model::{CameraProjection, CameraSize, Placement};
+
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    for variant in VARIANTS {
+        let name = if variant == ThemeChoice::Dark { "dark" } else { "light" };
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let workspace = testkit::scratch_dir("ui-shots").join(format!("camera-dof-{name}.json"));
+        let mut session = engine::Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
+        let root = session.project().root().id();
+        let target = [testkit::millimetres(450), testkit::millimetres(100), testkit::millimetres(400)];
+        let create = serde_json::to_value(engine::CameraCreate {
+            parent: root,
+            name: "Camera".to_owned(),
+            placement: Placement::new(DVec3::new(450.0, 900.0, 1000.0), DQuat::IDENTITY).expect("a placement"),
+            projection: CameraProjection::DEFAULT,
+            look_at: Some(target),
+        })
+        .expect("the camera creation parameters");
+        let camera = session
+            .dispatch(engine::scene_cmds::CAMERA_CREATE_ID, &create)
+            .expect("the camera is created")
+            .created_id()
+            .expect("a camera id");
+        let lens = model::CameraLens::with_sensor_height(
+            testkit::millimetres(25),
+            testkit::millimetres(500),
+            testkit::millimetres(24),
+        )
+        .expect("a lens");
+        let lens_params = serde_json::to_value(engine::CameraLensSet { camera, lens }).expect("lens params");
+        session.dispatch(engine::scene_cmds::CAMERA_LENS_SET_ID, &lens_params).expect("the lens is set");
+        let mut settings = Settings::default();
+        settings.appearance.theme = variant;
+        settings.appearance.panel_opacity = 0;
+        let mut app =
+            App::test_app(&ctx, Some(render_state.clone()), workspace, settings, session).expect("the app builds");
+        let active = app.tabs.active_mut().layout.active();
+        app.tabs
+            .active_mut()
+            .layout
+            .leaf_mut(active)
+            .expect("the active leaf exists")
+            .set_camera_mode(crate::view_layout::CameraMode::Authored(camera));
+        app.tabs.active_mut().editor.select_nodes(vec![camera]);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+        let pixels_per_point = ctx.pixels_per_point();
+        let size = [
+            (WINDOW.x * pixels_per_point).round().max(1.0) as u32,
+            (WINDOW.y * pixels_per_point).round().max(1.0) as u32,
+        ];
+        let mut pictures = Vec::new();
+        for on in [false, true] {
+            app.tabs.active_mut().layout.set_active_dof_preview(on);
+            let jobs = settle(&mut app, &ctx, &render_state, screen);
+            let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the camera view paints");
+            let suffix = if on { "on" } else { "off" };
+            let path = directory.join(format!("camera-dof-{suffix}-{name}.png"));
+            testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+            let picture = Picture { width: size[0], height: size[1], rgba };
+            assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+            println!("the DoF preview is in {}", path.display());
+            pictures.push(picture);
+        }
+        assert!(
+            pictures[0].differing_pixels(&pictures[1]) > 100,
+            "the on preview visibly blurs the scene: {} pixels differ",
+            pictures[0].differing_pixels(&pictures[1])
+        );
+        // The U213 frame rectangle stays legitimate while the preview is on.
+        let frame = crate::scene_gizmo::camera_render_frame(
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 840.0)),
+            CameraSize::new(1920, 1080).expect("high definition"),
+        )
+        .expect("a film frame");
+        assert!((frame.min.y - 60.0).abs() < 1.0e-6);
+        app.tabs.active_mut().release_target();
+    }
+}
+
 /// Draws the camera focus overlay — the aim reticle, draggable cube and readable distance — in
 /// camera view in both themes (U227), with the U238 focus-under-cursor button/hint in the card and
 /// no vertical dashed guide above the cube. The card beside it stays on the same camera so the

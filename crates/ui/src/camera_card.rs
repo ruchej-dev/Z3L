@@ -68,6 +68,11 @@ pub struct ViewCameraState {
     pub pinned: bool,
     /// The camera whose next viewport click picks the focus distance, when pick mode is armed.
     pub focus_pick: Option<Id>,
+    /// Whether the active view's depth-of-field preview is on (U240).
+    pub dof_preview: bool,
+    /// Whether this card is the viewport inspector's card, where the preview switch lives. The
+    /// Render place's camera settings draw the same lens fields without it (U240).
+    pub dof_preview_available: bool,
 }
 
 /// What the camera card asks the shell to do to a camera's focus (U227).
@@ -100,6 +105,8 @@ pub struct CameraCardOutcome {
     pub view: Option<ViewCameraRequest>,
     /// A focus action from the Lens section.
     pub focus: Option<CameraFocusRequest>,
+    /// The depth-of-field preview switch's new value (U240), view state only.
+    pub dof_preview: Option<bool>,
 }
 
 /// What the camera card asks the shell to do to the active view's camera mode (U184).
@@ -312,6 +319,7 @@ impl CameraCard {
         let mut size_commit = None;
         let mut aim_commit = None;
         let mut focus_request = None;
+        let mut dof_request = None;
         let aim_fresh = session.edit_scope();
         let mut cancelled = Vec::new();
         let mut refused = None;
@@ -450,6 +458,34 @@ impl CameraCard {
             } else {
                 Message::LensOrthographic.text(lang)
             });
+            if view.dof_preview_available {
+                ui.separator();
+                let looking = view.camera == Some(camera_id);
+                let enabled = looking && draft.perspective;
+                let mut preview = view.dof_preview;
+                let response =
+                    ui.add_enabled(enabled, egui::Checkbox::new(&mut preview, Message::DepthOfFieldPreview.text(lang)));
+                if enabled && response.changed() {
+                    dof_request = Some(preview);
+                }
+                if !looking {
+                    ui.label(
+                        egui::RichText::new(Message::DepthOfFieldLookThrough.text(lang))
+                            .small()
+                            .color(theme::text_dim(ui)),
+                    );
+                } else if !draft.perspective {
+                    ui.label(
+                        egui::RichText::new(Message::DepthOfFieldPerspective.text(lang))
+                            .small()
+                            .color(theme::text_dim(ui)),
+                    );
+                } else if preview && draft.aperture_mm <= 0.0 {
+                    ui.label(
+                        egui::RichText::new(Message::DepthOfFieldPinhole.text(lang)).small().color(theme::text_dim(ui)),
+                    );
+                }
+            }
         });
 
         // Keep the derived photographic numbers in step with the canonical ones: a typed focal
@@ -683,7 +719,7 @@ impl CameraCard {
                 }
             });
         });
-        CameraCardOutcome { view: requested, focus: focus_request }
+        CameraCardOutcome { view: requested, focus: focus_request, dof_preview: dof_request }
     }
 }
 
@@ -1224,6 +1260,157 @@ mod tests {
             output.drop_without_applying_deltas();
         }
         assert_eq!(request, Some(ViewCameraRequest::LookFrom { camera, pinned: true }));
+    }
+
+    #[test]
+    fn the_depth_of_field_preview_row_is_viewport_only_and_asks_for_view_state() {
+        use egui::{Event, Modifiers, PointerButton, RawInput, Rect, pos2, vec2};
+        fn frame(
+            ctx: &egui::Context,
+            session: &mut Session,
+            card: &mut CameraCard,
+            camera: Id,
+            screen: Rect,
+            view: ViewCameraState,
+            events: Vec<Event>,
+        ) -> (egui::FullOutput, CameraCardOutcome) {
+            let mut outcome = CameraCardOutcome::default();
+            let output = ctx.run_ui(RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                ui.set_width(300.0);
+                outcome = card.show(ui, session, camera, view);
+            });
+            (output, outcome)
+        }
+        fn label_center(output: &egui::FullOutput, label: &str) -> Option<egui::Pos2> {
+            let update = output.platform_output.accesskit_update.as_ref()?;
+            update.nodes.iter().find_map(|(_, node)| {
+                if !node.label()?.contains(label) {
+                    return None;
+                }
+                let bounds = node.bounds()?;
+                Some(egui::pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32))
+            })
+        }
+        fn texts(output: &egui::FullOutput) -> Vec<String> {
+            fn walk(shape: &egui::Shape, out: &mut Vec<String>) {
+                match shape {
+                    egui::Shape::Text(text) => out.push(text.galley.text().to_owned()),
+                    egui::Shape::Vec(shapes) => {
+                        for shape in shapes {
+                            walk(shape, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let mut out = Vec::new();
+            for clipped in &output.shapes {
+                walk(&clipped.shape, &mut out);
+            }
+            out
+        }
+        let (mut session, camera) = camera_session();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        crate::theme::install(&ctx);
+        crate::set_language(&ctx, crate::Lang::En);
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(340.0, 1700.0));
+        let mut card = CameraCard::default();
+        let opened = crate::section::opening::card(&ctx, screen, |ui| {
+            ui.set_width(300.0);
+            let _ = card.show(ui, &mut session, camera, ViewCameraState::default());
+        });
+        opened.drop_without_applying_deltas();
+        let before = session.project().revision();
+
+        // The viewport inspector's card draws the switch and asks the shell for a view-state value.
+        let view = ViewCameraState {
+            camera: Some(camera),
+            pinned: false,
+            focus_pick: None,
+            dof_preview: false,
+            dof_preview_available: true,
+        };
+        let (output, _) = frame(&ctx, &mut session, &mut card, camera, screen, view, Vec::new());
+        let at = label_center(&output, Message::DepthOfFieldPreview.text(crate::Lang::En))
+            .expect("the viewport card offers Depth-of-field preview");
+        output.drop_without_applying_deltas();
+        let press = |pressed| Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let mut requested = None;
+        for events in [vec![Event::PointerMoved(at)], vec![press(true)], vec![press(false)]] {
+            let (output, asked) = frame(&ctx, &mut session, &mut card, camera, screen, view, events);
+            if asked.dof_preview.is_some() {
+                requested = asked.dof_preview;
+            }
+            output.drop_without_applying_deltas();
+        }
+        assert_eq!(requested, Some(true), "the checkbox asks for the preview to turn on");
+        assert_eq!(session.project().revision(), before, "the preview switch writes no document");
+
+        // Render place hosts the same card without the row (it renders the final physical lens).
+        let render_view = ViewCameraState { camera: Some(camera), ..ViewCameraState::default() };
+        let (output, _) = frame(&ctx, &mut session, &mut card, camera, screen, render_view, Vec::new());
+        assert!(
+            !texts(&output).iter().any(|text| text.contains(Message::DepthOfFieldPreview.text(crate::Lang::En))),
+            "the Render place camera settings omit the viewport preview row"
+        );
+        output.drop_without_applying_deltas();
+
+        // Free view / another camera disables it with the look-through sentence and ignores a press.
+        let free = ViewCameraState { camera: None, dof_preview_available: true, ..ViewCameraState::default() };
+        let (output, _) = frame(&ctx, &mut session, &mut card, camera, screen, free, Vec::new());
+        let drawn = texts(&output);
+        assert!(
+            drawn.iter().any(|text| text.contains(Message::DepthOfFieldLookThrough.text(crate::Lang::En))),
+            "the disabled row says to look through this camera"
+        );
+        let at_disabled = label_center(&output, Message::DepthOfFieldPreview.text(crate::Lang::En))
+            .expect("the disabled row is still drawn");
+        output.drop_without_applying_deltas();
+        let press_at = |pressed| Event::PointerButton {
+            pos: at_disabled,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let mut ignored = None;
+        for events in [vec![Event::PointerMoved(at_disabled)], vec![press_at(true)], vec![press_at(false)]] {
+            let (output, asked) = frame(&ctx, &mut session, &mut card, camera, screen, free, events);
+            if asked.dof_preview.is_some() {
+                ignored = asked.dof_preview;
+            }
+            output.drop_without_applying_deltas();
+        }
+        assert_eq!(ignored, None, "a disabled preview switch asks nothing");
+
+        // A pinhole lens with the switch on shows the inactive hint; no blur is promised.
+        let pinhole = ViewCameraState { dof_preview: true, ..view };
+        let (output, _) = frame(&ctx, &mut session, &mut card, camera, screen, pinhole, Vec::new());
+        assert!(
+            texts(&output).iter().any(|text| text.contains(Message::DepthOfFieldPinhole.text(crate::Lang::En))),
+            "a closed aperture is named when the preview is on"
+        );
+        output.drop_without_applying_deltas();
+
+        // Orthographic disables it with its own sentence.
+        let _ = apply_projection(
+            &mut session,
+            camera,
+            CameraProjection::Orthographic { height: Length::from_millimetres(500).expect("height") },
+            None,
+        );
+        let (output, _) = frame(&ctx, &mut session, &mut card, camera, screen, view, Vec::new());
+        assert!(
+            texts(&output).iter().any(|text| text.contains(Message::DepthOfFieldPerspective.text(crate::Lang::En))),
+            "an orthographic camera names why depth of field is unavailable"
+        );
+        output.drop_without_applying_deltas();
     }
 
     #[test]
