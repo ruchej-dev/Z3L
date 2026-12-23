@@ -47,6 +47,67 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
+- `[ ]` **I12** GPU tests out of ordinary test runs: run them only when render/graphics code changed (task-scoped changed gate + rare full ci)
+  Shape: (1) Mark or convert ALL tests that create a wgpu device or draw GPU frames into opt-in
+   #[ignore] (or a feature/env gate): crates/final/src/device_tests.rs including fast
+   correctness GPU tests, crates/render device tests, app/src/ui_shots.rs, GPU-dependent
+   app/src/preview.rs/frame_tests, CLI render tests and similar; find every one through device
+   creation/gpu_lock/testkit render_state. Ordinary cargo test -p ... and cargo xtask ci must
+   not open a GPU device; CPU/BVH/math/parser tests stay ordinary. (2) Add a separate gpu step
+   in the full cargo xtask ci and in the changed gate: detect changed files relative to
+   base/HEAD/merge-base (handle stream worktrees and the merge center, plan base; git diff
+   --name-only plus untracked/uncommitted) and run GPU tests (cargo test -p final --lib --
+   --ignored and matching GPU suites) ONLY when changes touch render/graphics paths, defined
+   precisely in the spec/ADR and covered by xtask tests; provide an explicit manual flag (cargo
+   xtask ci --gpu or cargo xtask test-gpu) and print a clear line: "GPU tests: skipped (no
+   render/graphics changes)" or "running". (3) TASK-SCOPED GATE cargo xtask ci --changed (or
+   cargo xtask check-changed): from changed files relative to base/merge-base (git diff +
+   untracked) map paths to workspace packages and test targets and run only relevant steps —
+   fmt (fast, always), clippy for affected packages plus reverse dependencies from cargo
+   metadata (compilation/lint catches API breaks), tests only for affected packages and their
+   direct consumers; meta-gates (layers/ui-rules/plan/docs/wiki/skills/kb) only when
+   corresponding paths/registries are touched; print selected packages/tests and reasons for
+   skipping. (4) PATH MAPPING: render/graphics paths -> opt-in GPU tests + render/final/app;
+   mcp/chat/assistant/text -> mcp/app/ui; catalog/catalogue -> catalog/ui/app;
+   model/engine/param/mesh/geom/units or Cargo.toml/lock -> broad/full run;
+   plan/docs/AGENTS/skills -> only meta-gates; if more than about 60% of the workspace or a
+   foundation crate is affected -> automatically run full changed coverage. (5) FULL GATE
+   POLICY: full cargo xtask ci runs ONLY before merging to main or before pushing, and manually
+   or when root/global/foundation files change as needed — NOT on every merge to dev and NOT on
+   every commit. In a stream and on a merge to dev use the task-scoped cargo xtask ci --changed
+   (affected packages/tests, GPU only when render/graphics paths changed). State this
+   unambiguously in AGENTS.md and the test-strategy skill. (6) Remove redundant global
+   serialization of all ci runs through /tmp/z3l-ci.lock for CPU-only runs: keep the
+   inter-process GPU lock only on GPU steps/tests (I10/I11), so CPU gates of different
+   workstreams run in parallel; if metadata/plan needs a lock, make it short or separate. (7)
+   Update docs/performance.md §1.10 (two tiers, main ci without GPU now),
+   AGENTS.md/test-strategy skill, and an ADR; add xtask tests for path mapping, affected
+   closure/full fallback, skipped GPU, manual flag, clear output and no wgpu device opened in
+   ordinary ci; no new heavy dependencies. Keep the test GPU lock for explicit GPU runs and ci.
+  Why: Owner: GPU tests currently run inside ordinary cargo test --workspace and cargo xtask ci
+   and occupy the GPU for a long time or wait on the lock; they must be removed from ordinary
+   test runs and run only when render/graphics-related code changed. I12 is the first entry in
+   the Now section and the next task after I11 completes in stream-import. Owner question on
+   test optimisation: think about how to optimise testing — can we split it so only tests
+   related to the task and what it could touch run at task time, with the full run only
+   occasionally?
+  Done: Ordinary cargo test and cargo xtask ci open no GPU device; every GPU test is opt-in
+   behind ignore/feature/env and still runs in the dedicated GPU step; the GPU step runs only
+   when render/graphics paths changed (at both merge center and stream worktree), prints
+   skipped or running, and offers an explicit --gpu/test-gpu flag. A task-scoped changed gate
+   maps changed paths (git diff + untracked vs base/merge-base) to packages via cargo metadata
+   and runs fmt always, clippy on affected packages plus reverse dependencies, tests only on
+   affected packages/direct consumers, meta-gates only for matching paths, with full affected
+   coverage when >60% of the workspace or a foundation crate changes; it prints selected
+   packages/tests and skip reasons. Full cargo xtask ci runs only before merging to main or
+   before pushing, or manually/for root/global/foundation changes as needed — never on every
+   merge to dev or every commit; stream work and merges to dev use cargo xtask ci --changed,
+   and AGENTS.md/test-strategy state this unambiguously. The global CPU ci lock is removed
+   while the inter-process GPU lock stays for GPU test runs; docs/performance.md §1.10 and an
+   ADR are updated; xtask tests cover path mapping, closure/full fallback, skipped/running GPU,
+   manual flag, ordinary ci with no wgpu device and clear output; cargo xtask ci is green.
+  `files: crates/final/src/device_tests.rs,crates/final/src/lib.rs,crates/render/src/lib.rs,app/src/ui_shots.rs,app/src/preview.rs,app/src/frame_tests.rs,app/src/cli/render.rs,crates/testkit/src/lib.rs,xtask/src/main.rs,.pi/skills/test-strategy/SKILL.md,AGENTS.md,docs/performance.md,docs/decisions,plan/notes`
+
 - `[ ]` **I11** Interactive app/product CLI must not block on the test GPU lock; restrict process lock to tests/headless test runs and keep ci lock (P0)
   Why: P0 regression from I10: ./target/debug/z3l does not start because it hangs on 'gpu-lock:
    another process is using the GPU; waiting for /tmp/z3l-gpu-test.lock to be released' while a
@@ -73,46 +134,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    headless test runs, and the cargo xtask ci lock stays; xtask tests, ADR 0397, docs and a
    regression test with a held lock pass cargo xtask ci.
   `files: app/src/gpu_lock.rs,app/src/main.rs,app/src/preview.rs,app/src/ui_shots.rs,app/src/cli/render.rs,app/src/frame_tests.rs,crates/testkit/src/lib.rs,crates/final/src/device_tests.rs,crates/render/src/lib.rs,xtask/src/main.rs,docs/decisions/0397-gpu-use-and-ci-runs-are-serialized-across-processes-by-lock-files.md,docs/performance.md,plan/notes`
-
-- `[ ]` **U247** Chat layout: fixed visible input zone and clearly separated Person/Agent/Tool/Note/Reasoning blocks, respecting U243/U246
-  Why: Owner complaint: the chat window is inconvenient — blocks merge together and the input
-   field is hard to see. Audit: app/src/chat.rs draws all dialogue_block styles almost
-   identically (theme::chat_* fills/edges close, gap only ui.add_space(theme::STEP) = 4pt), so
-   Assistant/Reasoning/Tool/Note merge; the bottom footer Panel::bottom("assistant_footer")
-   holds Findings (up to 6 lines + more, scheduled to move to header by U243), checklist,
-   working/activity, consent, attachments and the input field, and long content stretches it,
-   pushing/squeezing the input; the TextEdit has weak contrast and small height and gets lost.
-   Must respect U243 (Findings in header) and U246 (bounded reasoning scroll/autoscroll).
-  Shape: Fix the chat layout/visual hierarchy: (1) make the input a permanently visible pinned
-   bottom zone with a clear border/background, padding, min-height 1–6 lines, clear
-   placeholder/contrast and Send/Stop/Attach/Copy in one understandable row; it must never move
-   or be squeezed by Findings/checklist/status/consent/attachments (bound the footer or make
-   the middle content scroll, keep input fixed); add a manual vertical resize handle/draggable
-   top edge (or an egui resizable area) on the input with clamped bounds (for example 1–12
-   lines / 60–320 pt) so the user can enlarge it for long text; the chosen height is stored as
-   session/window view state (never document data), coexists with line auto-growth without
-   fighting it, respects the U246/U243 layout limits and keeps the input pinned and visible;
-   give the handle a resize cursor, tooltip and accessible label; (2) clearly separate
-   conversation blocks: distinct fill/edge and 8–12pt gaps for Person vs Agent vs Tool/Note vs
-   Reasoning, a visible role caption/stamp, compact secondary tool-call cards, Reasoning as its
-   own collapsible block (U246), never merging adjacent blocks; (3) preserve/coordinate U243
-   (Findings in header) and U246 (bounded reasoning scroll/autoscroll) rather than duplicating
-   them; (4) verify at 420×520 and smaller, EN/RU, both themes; before/after ui-shots and
-   RawInput/egui tests proving the input stays visible with long
-   checklist/findings/consent/attachments, blocks have distinct gap/styles, the field can be
-   focused, and the input height handle drags within min/max and persists across frames; audit
-   and cargo xtask ci green.
-  Done: The chat input is a fixed visible bottom zone with distinct border/background/padding,
-   1–6 line min-height, clear placeholder and Send/Stop/Attach/Copy row that never moves or
-   shrinks under long checklist/findings/status/consent/attachments; its top edge has a resize
-   handle clamped (1–12 lines / 60–320 pt) with cursor/tooltip/accessibility, storing height as
-   session/window view state across frames and coexisting with line auto-growth;
-   Person/Agent/Tool/Note/Reasoning blocks are visibly distinct with role captions and 8–12pt
-   separation, tool calls compact, Reasoning collapsible/bounded per U246 and Findings in
-   header per U243; verified at 420×520 and smaller in EN/RU both themes with before/after
-   ui-shots, RawInput/egui/frame tests (including drag resize and height persistence) and cargo
-   xtask ci green.
-  `files: app/src/chat.rs,crates/ui/src/theme.rs,crates/text/src/messages.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
 
 - `[ ]` **Y68** Adaptive Interactive Preview: 320-480 px interactive, 480-960 px progressive and full-quality explicit final, with Interactive/Balanced/Maximum performance modes
   Why: Expert analysis docs/research/render-performance-Y64-Y68.md (Y68 P3: Adaptive
@@ -482,33 +503,42 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    RawInput/ui-shots, CLI/export and cargo xtask ci is green.
   `files: crates/mcp/src/chat.rs,crates/mcp/src/openai.rs,crates/mcp/src/tools.rs,crates/mcp/src/lib.rs,crates/mcp/src/server.rs,app/src/chat.rs,app/src/main.rs,crates/ui/src/settings.rs,app/src/settings_store.rs,crates/text/src/messages.rs,app/src/ui_shots.rs,app/src/frame_tests.rs,app/src/cli,plan/notes`
 - `[ ]` **J48** Calculator tool for the assistant: real arithmetic/unit math instead of guessing
-  Why: Owner: the assistant must have calculator tools for real mathematical computation
-   instead of inventing results and wasting tokens; the agent should calculate dimensions and
-   arithmetic with a tool, not in its head.
-  Shape: Add a built-in MCP/assistant tool (for example calculate/calculator) with a safe
-   expression parser in pure Rust and no new C dependencies: a small Pratt/recursive-descent
-   parser or an existing permitted pure-Rust library with justification. Support arithmetic + -
-   * / ^, parentheses, unary minus, percentages/fractions, functions sqrt, abs, min, max,
-   floor, ceil, round, pow, sin/cos/tan with degrees and/or radians stated explicitly, constant
-   pi, a list of expressions/variables in one call, units through units where appropriate
-   (mm/cm/m, deg/rad, explicit conversions), and a precise or formatted result with
-   intermediate steps. Errors must be clear (division by zero, non-numeric result, unknown
-   function or variable). Bound input length, nesting depth and exponent magnitude against DoS,
-   with no panics or unwrap on input. Describe in the assistant system prompt when the
-   calculator is mandatory (any dimension arithmetic, cutting layouts, areas, angles,
-   percentages). Add the schema to the OpenAI wire and to
-   crates/mcp/src/tools.rs/server/reads.rs/channel/ACP as needed. Tests cover parser,
-   precision, errors, DoS limits and integration in a turn/batch; the tool is available both in
-   the in-app assistant and through MCP; EN/RU messages where UI text exists; cargo xtask ci
-   green.
-  Done: The assistant and MCP expose a documented calculator tool with a safe pure-Rust parser
-   covering arithmetic, parentheses, unary minus, percentages,
-   sqrt/abs/min/max/floor/ceil/round/pow and trigonometry with explicit angle units, pi,
-   lists/variables, unit-aware conversions and clear errors with no panics on hostile input;
-   input/depth/exponent limits are tested; the OpenAI schema, system prompt and turn/batch
-   integration call it for dimension arithmetic; tests and EN/RU UI messages where needed pass
-   cargo xtask ci.
-  `files: crates/mcp/src/tools.rs,crates/mcp/src/openai.rs,crates/mcp/src/server.rs,crates/mcp/src/reads.rs,crates/mcp/src/chat.rs,crates/mcp/src/acp.rs,crates/mcp/src/lib.rs,app/src/main.rs,crates/units,crates/text/src/messages.rs,docs/decisions,plan/notes`
+  Why: Owner: the assistant must have calculator tools for real computation instead of
+   inventing results and wasting tokens; the agent should calculate dimensions and arithmetic
+   with a tool, not in its head. Owner clarification: the current calculator for numeric fields
+   and the planned assistant calculator are ONE AND THE SAME TOOL — do not write a second
+   parser.
+  Shape: Reuse and extract, do not duplicate: move the existing calculator/expression evaluator
+   from `crates/ui/src/scrub.rs` (`parse_number`/`expression`, U138/U206) into a shared
+   lower-layer module, for example `crates/units/src/expression.rs` (L0 crate with no
+   dependency on ui; justify the chosen crate by the layer map), with one API for values,
+   units, typed errors and formatting. `Scrub::parse` and all its wrappers (every numeric
+   card/inspector/tool-card/tool field) and the new MCP/assistant `calculate` tool must call
+   the same evaluator. Extend the grammar once so both fields and the agent get `%`/fractions,
+   sqrt/abs/min/max/floor/ceil/round/pow, sin/cos/tan with explicit degrees/radians, pi,
+   variables/lists in one call, and units through `units` where appropriate (mm/cm/m, deg/rad,
+   explicit conversions), with formatted results and intermediate steps in the tool result.
+   Keep all existing U138/U206 capabilities (`+ - * /`, parentheses, unary minus, decimal
+   comma, exponent notation, refusal of division by zero/overflow, no panics, bounded input
+   length/depth/exponent magnitude against DoS) and widen the field text filter so new
+   functions/operators/units can be typed. Errors must be readable and identical in EN/RU
+   between field and tool (division by zero, non-numeric result, unknown function/variable, bad
+   unit), with no panics or unwrap on input. Add a built-in MCP/assistant tool
+   (`calculate`/`calculator`) and OpenAI schema, wire it through
+   `crates/mcp/src/tools.rs`/server/reads/channel/ACP as needed, and state in the assistant
+   system prompt when the calculator is mandatory (any dimension arithmetic, cutting layouts,
+   areas, angles, percentages). Tests: the same expressions give the same result in the field
+   and in the tool; errors read the same in EN/RU; fields accept the new functions and units;
+   all old U138 tests pass unchanged; parser precision, errors, DoS limits and turn/batch
+   integration; tool available in the in-app assistant and through MCP; cargo xtask ci green.
+  Done: The owner-approved shared calculator exists: the expression evaluator is extracted from
+   crates/ui/src/scrub.rs into a lower-layer units module without a ui dependency, Scrub::parse
+   and the MCP/assistant calculate tool call the same evaluator and produce identical results
+   and errors, the extended grammar and units work in both numeric fields and the agent tool,
+   all U138/U206 behaviours remain, hostile input is bounded without panics, the OpenAI schema
+   and system prompt integrate it, field/tool parity and EN/RU error tests pass, and cargo
+   xtask ci is green.
+  `files: crates/units/src,crates/ui/src/scrub.rs,crates/ui/src,crates/mcp/src/tools.rs,crates/mcp/src/openai.rs,crates/mcp/src/server.rs,crates/mcp/src/reads.rs,crates/mcp/src/chat.rs,crates/mcp/src/acp.rs,crates/mcp/src/lib.rs,app/src/main.rs,crates/text/src/messages.rs,docs/decisions,plan/notes`
 - `[ ]` **U248** Research: furniture interference/buildability checks on the contact/shape port (how it should work and how to implement)
   Why: Owner: when building furniture it is critical to detect intersections between furniture
    elements at all: panels, panel vs hardware (for example a handle entering the panel body
@@ -519,7 +549,13 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    already has the object contact/overlap tool — a second collision engine is not the answer.
    Owner clarified this first must be a research task: determine how interference/buildability
    checking should work and how to implement it on the existing contact/shape port, before any
-   implementation task.
+   implementation task. Owner feedback requirement: when a person manually sets panel
+   placements and dimensions and a second panel intersects the first (or a panel/hardware or
+   other pair intersects), the program must emit a WARNING, not refuse or block the command;
+   this is critical for feedback to the assistant through MCP, so command/batch/panel-creation
+   results must carry structured non-blocking warnings or an immediately available
+   inspect/finding the agent sees in the MCP result without rolling back or rejecting the
+   creation.
   Shape: RESEARCH ONLY (spec/research first): write the research report in plan/notes/U248.md
    and WAIT for the report and owner decision; NO code in U248, no task start while paused. (1)
    Inventory what exists: the contact port `geom::Contact`/`overlap`, `contact_shape.rs`
@@ -531,18 +567,30 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    primitives/meshes, hardware/instances/fasteners (joints, machining, hardware
    records/instances) and what is missing for the installation geometry of handles and
    hardware. (3) Semantics of correct construction: what is allowed contact/seating
-   (panel-panel joint, fastener in a hole/bore, handle in a cutout/groove), what is an error
-   (penetration without subtracting the operation, handle body inside the panel body,
-   hardware-hardware, fastener-fastener), tolerances and units. (4) Implementation options on
-   the existing port: extending ShapeProvider/Contact with operation-subtracted shapes and
-   hardware shapes, accuracy (mesh/convex/CSG/analytical), performance/BVH, which layer owns
-   the computation (model/engine/param/kernel), new Finding codes/severity/data. (5) Classify
-   defects as real manufacturing defects or impossible assembly, and what belongs to the MVP
-   versus later. (6) Integration with inspect/query/Findings UI/MCP/assistant/CLI. (7) Test
-   fixtures and verification plan, questions for the owner with defaults, and proposed ADRs.
-   (8) Separately state what implementation task should be filed after the research is
+   (panel-panel joint, fastener in a hole/bore, handle in a cutout/groove), what is an
+   error/defect (penetration without subtracting the operation, handle body inside the panel
+   body, hardware-hardware, fastener-fastener), tolerances and units. (4) Implementation
+   options on the existing port: extending ShapeProvider/Contact with operation-subtracted
+   shapes and hardware shapes, accuracy (mesh/convex/CSG/analytical), performance/BVH, which
+   layer owns the computation (model/engine/param/kernel), new Finding codes/severity/data. (5)
+   Classify defects as real manufacturing defects or impossible assembly, and what belongs to
+   the MVP versus later. (6) Integration with inspect/query/Findings UI/MCP/assistant/CLI. (7)
+   Test fixtures and verification plan, questions for the owner with defaults, and proposed
+   ADRs. (8) Separately state what implementation task should be filed after the research is
    approved. The research must build on the existing contact/shape port, not a second collision
-   engine.
+   engine. MUST RESEARCH WARNING vs REFUSAL FEEDBACK: when a person manually sets positions or
+   dimensions of panels and a panel intersects another panel or hardware (and similar pairs),
+   the program must issue a structured non-blocking WARNING rather than refuse/block/roll back
+   the command; the warning must name the objects (id, name, class) and where the intersection
+   is (coordinates/region/depth/points or intersection bounding box). This is critical for the
+   assistant over MCP: command, batch and panel creation responses must return structured
+   warnings (code, severity Warning, objects, location/intersection) or an inspect/finding
+   available immediately in the MCP call result that the agent sees, without reversing or
+   rejecting creation. Research how to fit this into the existing command/batch/MCP response
+   (`BatchReport`, `Answer`, `Finding`, `inspect`) without breaking the contract and without
+   document mutation; in the UI it must appear as a status-bar/Findings warning, never a modal
+   refusal. Cover the data format for MCP, when warnings are emitted (on creation, move,
+   dimension change and/or inspect) and the performance cost.
   Done: The research report is written in plan/notes/U248.md covering the eight required
    sections: existing contact/shape port, inspect Findings and U243 UI inventory; real model
    entities and missing installation geometry; allowed contact versus error semantics with
@@ -550,8 +598,14 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    including accuracy, performance, ownership and Finding codes; defect classification and MVP
    scope; inspect/query/UI/MCP/assistant/CLI integration; fixtures, verification plan, owner
    questions with defaults and proposed ADRs; and the recommended follow-up implementation
-   task. No code is written in U248, the owner decides next, and the report proposes the
-   implementation task to file after approval.
+   task. It also specifies warning-versus-refusal semantics for manual placement/dimension
+   edits: structured non-blocking warning data (code, severity Warning, objects by
+   id/name/class, intersection coordinates/region/depth/points or bounding box), how
+   command/batch/panel-create results expose it to MCP agents through
+   BatchReport/Answer/Finding/inspect without rejecting or rolling back or mutating the
+   document, emission timing (create/move/resize and/or inspect) and performance, and
+   status-bar/Findings presentation instead of a modal refusal. No code is written in U248, the
+   owner decides next, and the report proposes the implementation task to file after approval.
   `files: crates/geom/src,crates/model/src,crates/engine/src/inspect.rs,crates/engine/src/diagnostics.rs,crates/engine/src/session.rs,crates/mesh/src,crates/kernel/src,app/src/chat.rs,crates/mcp/src/reads.rs,crates/text/src/messages.rs,docs/domain,plan/notes`
 
 ## Bugs
@@ -648,6 +702,46 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/ui/src/render_page.rs,app/src/render_place.rs,app/src/main.rs,crates/text/src/messages.rs,.pi/skills/ui-design/references/surfaces.md,.pi/skills/ui-design/references/render-screen.md,app/src/ui_shots.rs,app/src/frame_tests.rs,docs/decisions`
 
 ## Done
+
+- `[x]` **U247** Chat layout: fixed visible input zone and clearly separated Person/Agent/Tool/Note/Reasoning blocks, respecting U243/U246
+  Why: Owner complaint: the chat window is inconvenient — blocks merge together and the input
+   field is hard to see. Audit: app/src/chat.rs draws all dialogue_block styles almost
+   identically (theme::chat_* fills/edges close, gap only ui.add_space(theme::STEP) = 4pt), so
+   Assistant/Reasoning/Tool/Note merge; the bottom footer Panel::bottom("assistant_footer")
+   holds Findings (up to 6 lines + more, scheduled to move to header by U243), checklist,
+   working/activity, consent, attachments and the input field, and long content stretches it,
+   pushing/squeezing the input; the TextEdit has weak contrast and small height and gets lost.
+   Must respect U243 (Findings in header) and U246 (bounded reasoning scroll/autoscroll).
+  Shape: Fix the chat layout/visual hierarchy: (1) make the input a permanently visible pinned
+   bottom zone with a clear border/background, padding, min-height 1–6 lines, clear
+   placeholder/contrast and Send/Stop/Attach/Copy in one understandable row; it must never move
+   or be squeezed by Findings/checklist/status/consent/attachments (bound the footer or make
+   the middle content scroll, keep input fixed); add a manual vertical resize handle/draggable
+   top edge (or an egui resizable area) on the input with clamped bounds (for example 1–12
+   lines / 60–320 pt) so the user can enlarge it for long text; the chosen height is stored as
+   session/window view state (never document data), coexists with line auto-growth without
+   fighting it, respects the U246/U243 layout limits and keeps the input pinned and visible;
+   give the handle a resize cursor, tooltip and accessible label; (2) clearly separate
+   conversation blocks: distinct fill/edge and 8–12pt gaps for Person vs Agent vs Tool/Note vs
+   Reasoning, a visible role caption/stamp, compact secondary tool-call cards, Reasoning as its
+   own collapsible block (U246), never merging adjacent blocks; (3) preserve/coordinate U243
+   (Findings in header) and U246 (bounded reasoning scroll/autoscroll) rather than duplicating
+   them; (4) verify at 420×520 and smaller, EN/RU, both themes; before/after ui-shots and
+   RawInput/egui tests proving the input stays visible with long
+   checklist/findings/consent/attachments, blocks have distinct gap/styles, the field can be
+   focused, and the input height handle drags within min/max and persists across frames; audit
+   and cargo xtask ci green.
+  Done: The chat input is a fixed visible bottom zone with distinct border/background/padding,
+   1–6 line min-height, clear placeholder and Send/Stop/Attach/Copy row that never moves or
+   shrinks under long checklist/findings/status/consent/attachments; its top edge has a resize
+   handle clamped (1–12 lines / 60–320 pt) with cursor/tooltip/accessibility, storing height as
+   session/window view state across frames and coexisting with line auto-growth;
+   Person/Agent/Tool/Note/Reasoning blocks are visibly distinct with role captions and 8–12pt
+   separation, tool calls compact, Reasoning collapsible/bounded per U246 and Findings in
+   header per U243; verified at 420×520 and smaller in EN/RU both themes with before/after
+   ui-shots, RawInput/egui/frame tests (including drag resize and height persistence) and cargo
+   xtask ci green.
+  `files: app/src/chat.rs,crates/ui/src/theme.rs,crates/text/src/messages.rs,app/src/ui_shots.rs,app/src/frame_tests.rs` — `c7874ba`
 
 - `[x]` **O51** Nomenclature prices/suppliers P2: manual quote and on-hand editing, expiry/removal, preferred source picker and freshness with consistent currency format (spec first)
   Why: P2 prices/suppliers findings from the nomenclature application audit

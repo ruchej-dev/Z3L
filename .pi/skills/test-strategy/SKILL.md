@@ -61,9 +61,11 @@ A green test alone cannot establish geometry, pixel or interaction quality.
 ## 3. GPU: do not run the expensive tier blindly
 
 Current source: `crates/final/src/device_tests.rs`; measured split in `docs/performance.md` §1.10
-(Y56). Ordinary CI includes the fast correctness tier; it is **not** universally GPU-free.
-Some device tests return early and print a skip when no adapter is available. Report this as
-skipped/unverified, not rendered successfully. Keep the heavy ignored cases intact.
+(Y56). I12 moves GPU tests out of ordinary test runs into opt-in `#[ignore]`/flag runs; the
+task-scoped changed gate runs the GPU step only when render/graphics paths changed, and the full
+gate runs it only on a render/graphics change. Some device tests return early and print a skip
+when no adapter is available. Report this as skipped/unverified, not rendered successfully. Keep
+the heavy ignored cases intact.
 
 ```sh
 cargo test -p final --lib device_tests -- --nocapture
@@ -80,15 +82,19 @@ For performance claims, select the exact probe from docs/performance.md, use the
 build profile, machine and settings before/after, capture counters/timing, and separate missing
 private scene data from measured results. Do not run every ignored shell/GPU probe routinely.
 
-## 4. Final gate and documentation
+## 4. Gate by context and documentation
 
-Once narrow tests pass, finish with `cargo xtask ci`, not a guessed replacement for it.
-The source is `xtask/src/main.rs` (CI_STEPS and run_ci). Current order:
+Once narrow tests pass, finish with the gate that matches the context, not a guessed replacement:
+in a stream or on a merge to `dev` use the task-scoped `cargo xtask ci --changed` (affected
+packages/tests; GPU step only when render/graphics paths changed). The full `cargo xtask ci` runs
+only before a merge to `main` or before a push, or manually/when root/global/foundation files
+change as needed — never on every merge to `dev` or every commit.
+The source is `xtask/src/main.rs` (CI_STEPS and run_ci). The full order:
 fmt check → clippy workspace/all targets (-D warnings) → workspace lib/tests (not all doctests)
 → state-contract doctest → layers → ui-rules → plan → knowledge index check → docs → wiki → skills.
-It stops at the first failure. Fix that reason; rerun the narrow relevant check, then final gate.
+It stops at the first failure. Fix that reason; rerun the narrow relevant check, then the gate.
 Regenerate the index with `cargo xtask kb --write` when needed. A post-green commit touching only
-plan files needs the plan gate per AGENTS.md §1.5, not a second full gate.
+plan files needs the plan gate per AGENTS.md §1.5, not another gate.
 
 ## Done report
 

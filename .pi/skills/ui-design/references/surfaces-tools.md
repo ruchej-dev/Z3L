@@ -85,4 +85,8 @@ progress line carrying the seconds, the request count and the step the turn last
 undo entry*; U246: the transcript follows only while the person is at the bottom (scrolling up pauses
 follow until returning to the bottom or pressing Jump latest), and an expanded reasoning block is
 bounded to 200 pt in its own non-auto-scrolling ScrollArea with its Collapse/Expand and Copy header
-pinned outside it
+pinned outside it; U247: the input is a framed pinned bottom zone with a top-edge resize handle
+(clamped 60–320 pt, height kept as Chat view state and a floor under 12-row auto-growth), the
+checklist/status/consent/attachment block scrolls in its own bounded area above it, the window
+narrows to 320 pt, and Person/Agent/Tool-Note/Reasoning blocks have distinct fills/edges, role
+captions, compact tool/note density and a 10 pt gap
