@@ -1309,6 +1309,38 @@ messages! {
         "Проведите прямоугольник, чтобы задать область рендера; колесо приближает, правая кнопка двигает картинку"
     ],
     RenderDraftBadge = ["Draft preview", "Черновик"],
+    RenderOverlayFast = ["Fast render", "Быстрый рендер"],
+    RenderOverlayFastHint = [
+        "Draw a quick preview of this camera frame inside the view; the scene and the document are not changed",
+        "Быстро построить превью этого кадра камеры прямо в виде; сцена и документ не изменяются"
+    ],
+    RenderOverlayAgain = ["Render again", "Перерисовать"],
+    RenderOverlayAgainHint = [
+        "Draw the current scene and render settings again inside this camera frame",
+        "Заново построить текущую сцену и настройки рендера в этом кадре камеры"
+    ],
+    RenderOverlayHide = ["Hide", "Скрыть"],
+    RenderOverlayHideHint = [
+        "Hide the preview plate and badge; the picture and a running render are kept",
+        "Скрыть изображение и метку превью; картинка и идущий расчёт сохраняются"
+    ],
+    RenderOverlayShow = ["Show", "Показать"],
+    RenderOverlayShowHint = [
+        "Show the kept preview plate again without rendering it",
+        "Показать сохранённое превью снова без повторного расчёта"
+    ],
+    RenderOverlayClear = ["Clear render", "Очистить рендер"],
+    RenderOverlayClearHint = [
+        "Cancel the preview and remove its plate, returning to the plain camera view",
+        "Отменить превью и убрать изображение, вернувшись к обычному виду камеры"
+    ],
+    RenderOverlayReady = ["Ready", "Готово"],
+    RenderOverlayProgress = ["Rendering… {}", "Рендер… {}"],
+    RenderOverlayOutOfDate = [
+        "The scene or render settings changed — Render again redraws this preview.",
+        "Сцена или настройки рендера изменились — «Перерисовать» обновит это превью."
+    ],
+    RenderOverlayFailed = ["The preview stopped: {}", "Превью остановлено: {}"],
     RenderDraftNote = [
         "Draft preview while the camera moves; release to redraw the full picture",
         "Черновик для наведения камеры; после отпускания изображение перерисуется полностью"

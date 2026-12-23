@@ -67,75 +67,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    checks; if this is only a decision/spec task, the decision and scope are recorded with no
    unapproved code changes.
   `files: crates/model/src/camera.rs,crates/ui/src/camera_card.rs,app/src/focus_gizmo.rs,app/src/document.rs,app/src/scene_gizmo.rs,app/src/render_place.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,crates/text/src/messages.rs,crates/final/src`
-- `[ ]` **Y69** Fast render overlay over the camera view aligned to the frame/passepartout, clearable/hideable, scene untouched (spec-first, owner approval)
-  Why: Owner proposal (P2, stream-render): instead of switching the view to Render, quickly
-   render the current camera frame as an overlay over the camera viewport (draft/low
-   samples/chosen quality), aligned to the view frame/passepartout, with hide/show and clearing
-   on any subsequent action or an explicit Clear render button, without modifying the scene.
-   This is a new UI mode/overlay and needs an owner-approved UI specification first.
-  Shape: FIRST present a UI specification to the owner following .pi/skills/ui-design/SKILL.md
-   and references/render-screen.md/surfaces-render.md and WAIT for approval before code: a fast
-   render overlay over the authored camera view that renders the current camera frame
-   (draft/low samples or chosen quality) and composites it aligned to the camera
-   frame/passepartout without leaving camera view; hide/show control, explicit Clear render
-   button, automatic clear on any subsequent camera/UI action, no document/scene mutation, uses
-   existing render engine/pipeline and does not break the U213 full viewport + dashed
-   future-render frame or camera aim/focus handles. Include cost/cancel/out-of-date behavior,
-   EN/RU messages, tests and both-theme ui-shots.
-  Done: Owner-approved UI specification is recorded before code; implementing later, the fast
-   render overlay renders the current camera frame aligned to the camera frame/passepartout,
-   can be hidden/shown and cleared explicitly or on the next action, leaves the scene/document
-   untouched, integrates with existing render settings/cancel and preserves U213/camera
-   handles; tests and both-theme ui-shots pass and cargo xtask ci is green. This task waits for
-   owner approval before implementation.
-  `files: app/src/render_place.rs,crates/ui/src/render_page.rs,app/src/document.rs,app/src/scene_gizmo.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,crates/text/src/messages.rs,.pi/skills/ui-design/references/surfaces-render.md,crates/final/src/job.rs`
-- `[ ]` **Y71** Research faster final-render math/algorithm approaches: unbiased acceleration candidates and separate opt-in approximate modes, baseline metrics and ADR, no default changes
-  Why: Owner discussion: research faster mathematical/algorithmic approaches to the final
-   render, without breaking the current renderer and without changing its default behaviour.
-   New ideas are allowed only as an opt-in second backend/mode compared against the current
-   reference. This is a research-first task: study and measure candidate exact/unbiased
-   accelerations (QMC/blue-noise/stratification, better light/BSDF sampling and MIS,
-   variance-based adaptive sampling, wavefront path tracing vs megakernel, ray
-   ordering/grouping by material/hit, BVH/stack/data-layout optimisation, early termination,
-   shared geometry/instancing, GPU scene cache coordinated with Y67, ReSTIR DI/GI/reservoir,
-   path guiding/caches) to speed medium/small-sample renders while preserving the
-   integral/converged result; and separately evaluate approximate approaches (guide-aware
-   denoise, lightmap/irradiance cache, screen-space/GI asymptotic, neural radiance cache) that
-   change the image and may only be an opt-in mode checked against a converged reference for
-   PSNR/SSIM/time/artifacts/seams/motion. Additionally research temporal/spatial reprojection
-   of already computed data while the camera moves, and a world-space radiance/irradiance
-   cache.
-  Shape: Research-first, no changes to the current renderer default: build an experiment plan
-   and baseline metrics (first-frame time, throughput Msample-px/s, p50/p95/p99 GPU batch,
-   image quality at 1/4/16/32 samples vs a high-sample reference, memory) on the reference
-   scene/fixtures; separate exact/unbiased acceleration candidates from image-changing
-   approximate approaches; document methodology, fixtures, seeds, sample counts, metrics and
-   failure/artifact criteria. Include an explicit workstream on temporal/spatial reprojection
-   of previous frames while the camera moves: preserve a G-buffer (world position, depth,
-   normal, material id, split diffuse/specular/indirect), warp the diffuse part to the new
-   view, re-trace only disocclusion/edge/specular/transparent regions and blend with a fast
-   trace; separately evaluate a world-space radiance/irradiance cache keyed by
-   surfaces/patches, and document why old pixels cannot be used directly as radiance for new
-   pixels (direction/view dependence, specular/glass, new geometry entering the frame). All of
-   this only as an opt-in preview/mode (never changing the current renderer default), verified
-   against a converged reference with PSNR/SSIM/time/artifacts/seams/motion metrics; coordinate
-   scene-cache/BVH work with Y67 and render states with Y66/Y70; record measurable wins/losses
-   and tradeoffs in docs/performance.md, plan/notes and an ADR with a recommendation for the
-   owner; do not change defaults without the owner decision. Preserve Y54–Y70 fixes and the
-   existing render comparison gates.
-  Done: A documented experiment plan and baseline metrics exist on the reference fixtures;
-   exact/unbiased candidates and image-changing approximate approaches are explicitly separated
-   with measured throughput, first-frame, batch timing distributions, memory and quality vs
-   converged reference (PSNR/SSIM/artifacts/seams/motion); the temporal/spatial reprojection
-   study (G-buffer with world position/depth/normal/material id/split
-   diffuse-specular-indirect, warp diffuse, retrace disocclusion/edge/specular/transparent,
-   blend, and why previous pixels cannot be used directly as radiance) and the world-space
-   radiance/irradiance cache are evaluated separately as opt-in preview/mode ideas; any
-   prototype lives only behind an opt-in second mode/backend and leaves the current
-   renderer/default untouched; findings and a clear recommendation/ADR are recorded in
-   docs/performance.md, plan/notes and docs/decisions, with no default change without owner
-   approval.
-  `files: crates/final/src/gpu/mod.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/job.rs,crates/final/src/lib.rs,crates/final/src/device_tests.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,docs/performance.md,docs/decisions,plan/notes`
 - `[ ]` **U244** MaterialWindow view-state API for agent: open on tab, reveal/select material by id or name, scroll/highlight via AssistantUi and expose inspect state
   Why: From a real owner/agent dialogue: the agent created render material "Procedural Oak
    Demo" and used ui_action open materials, the window opened, but the agent could not select
@@ -249,82 +180,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    compatibility and the material create → open Materials → switch tab → select/show/highlight
    scenario; EN/RU messages and cargo xtask ci are green.
   `files: crates/mcp/src/tools.rs,crates/mcp/src/openai.rs,crates/mcp/src/server.rs,crates/mcp/src/lib.rs,crates/mcp/src/reads.rs,app/src/main.rs,crates/text/src/messages.rs,app/src/frame_tests.rs`
-- `[ ]` **Y72** Volumetric light in final render: fog/haze scattering and light shafts through glazing (spec-first, ADR question in plan/notes/Y72.md)
-  Why: Owner decision: the first volumetric-light version should be simple and cheap in render
-   time, but structured so it can grow later. The owner wants to use it to see volume with
-   light coming through a window or from a lamp. Today the final render is a GPU ray tracer
-   (BVH, glass Fresnel/absorption Y37) with no participating media/volume. The spec remains
-   spec-first in plan/notes/Y72.md (no code before owner approval).
-  Shape: SPEC-FIRST: write/update the specification in plan/notes/Y72.md and wait for owner
-   approval before code. Owner decision for the MVP: a simple cheap global fog/haze volume with
-   single scattering — direct light from the sun (including light that passed through a
-   window/glass with Fresnel/absorption transmittance) and from point/lamp lights; minimal
-   parameters (on/off, density, colour/brightness, optionally anisotropy) and no heavy
-   multi-scattering. Use cheap deterministic sampling (fixed small number of steps or an
-   analytic/clamped evaluation along the ray, jitter/blue-noise, no noisy expensive fallback).
-   Put the volume in a separate module/parameters struct with extensible points designed for
-   future height falloff, bounded volume box, multiple scattering and denoise, but do not
-   implement those now. Add Render page controls (EN/RU, default OFF so existing scenes are
-   unchanged, preview and final). Measure the time cost and do not break Y70/Y67/Y68/Y69. The
-   spec covers the MVP model, parameter/API structures for future extension, performance
-   budget, compatibility, GPU opt-in and CPU math tests and UI audit; questions for the owner
-   are light shafts vs general fog, bounded vs global (default global), and acceptable
-   render-time cost.
-  Done: The owner-approved Y72 specification in plan/notes/Y72.md defines the simple cheap
-   global fog/haze MVP (single scattering from sun including glass transmittance and point/lamp
-   lights; on/off, density, colour/brightness, optional anisotropy; no heavy multi-scattering),
-   cheap deterministic fixed-step/analytic jittered sampling, a separate volume
-   module/parameter API with documented extension points (height falloff, bounded volume,
-   multiple scattering, denoise) left unimplemented, Render page controls EN/RU default OFF for
-   preview/final, measured cost budget and compatibility with Y70/Y67/Y68/Y69, plus GPU
-   opt-in/CPU math tests and UI audit; no code starts until the owner approves the spec.
-  `files: crates/final/src/gpu/mod.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/lib.rs,crates/final/src/job.rs,crates/final/src/device_tests.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,crates/model/src/environment.rs,docs/decisions,plan/notes`
-- `[ ]` **J47** Persist assistant chat sessions with naming, retention and analysis export
-  Why: Owner reported that the assistant built a cabinet inside the program and wants sessions
-   saved over a period: a session's name comes from the saved project when there is one, or is
-   named by the person, or is chosen from the meaning of the chat; the goal is that the
-   assistant can later analyse problems, its train of thought and how it built furniture or
-   carried out tasks, and learn from that.
-  Shape: SPEC-FIRST: first write and show the owner a full specification in plan/notes/J47.md
-   (storage, record schema, naming, UI, retention, export/analysis, tests, EN/RU strings, UI
-   audit, open questions with defaults) and WAIT for owner approval before code. Persist
-   assistant chat sessions in a sidecar store outside the document and repository, following
-   ADR 0028 / AGENTS 4.11: conversations never enter a .z3l file, git or a log, and no keys or
-   secrets are stored; default under the OS data directory such as
-   ~/.local/share/z3l/assistant/sessions/<id>/ with transcript.jsonl plus meta.json and
-   attachments. Save the complete turn: Person/Agent/Reasoning/Tool calls and
-   results/Error/Note, timestamps, model and backend, usage and cost, duration,
-   Stop/limit/errors, project binding (path and name) and document revisions; autosave during
-   and at the end of a turn; restore a session after restart and open/view/continue an old
-   session in the chat. Session name priority: explicit human name (locked) > name of the saved
-   project (stem of the .z3l file, following a rename until a manual name is set) > automatic
-   short title from the meaning of the first message or chat (specify the heuristic or model
-   rule). UI: session list in the assistant window with search, rename, delete, optional pin
-   and current/archive state, inline delete confirmation, EN/RU messages and a UI audit.
-   Retention: configurable period (default about 90 days) and/or count/size limit, prune in
-   background/on start and manually, clear Settings -> Assistant controls, pinned sessions
-   never pruned, attachment limits and size accounting. Analysis/learning: local export of a
-   session (JSONL/Markdown) and a CLI/tool such as z3l assistant sessions list|show|export plus
-   an MCP tool for reading/searching sessions so the assistant can post-analyse its errors and
-   train of thought; no automatic sending outside and no document change; describe how lessons
-   and errors are extracted from sessions for future learning. Tests: full transcript
-   save/restore including reasoning/tool/error, name priority and project rename,
-   retention/prune and pinned, no keys/secrets in files, RawInput/egui and both-theme ui-shots,
-   CLI/export, cargo xtask ci green. Questions for the owner with defaults: storage path,
-   default retention period/limit, automatic naming heuristic vs model, whether to store
-   attachments, whether sessions can be deleted/exported, whether automatic analysis is wanted.
-  Done: The owner-approved J47 specification is recorded in plan/notes/J47.md before any code;
-   sessions persist outside the document/repo/log without keys or secrets, save and restore the
-   complete transcript with model/backend, usage/cost, duration, errors, project and revisions,
-   and can be opened, searched, renamed, deleted (with confirmation), pinned and continued;
-   naming follows explicit locked name > saved project stem following renames > automatic title
-   by chat meaning; retention and owned settings controls prune by period/count/size with
-   pinned sessions exempt and attachments within limits; local JSONL/Markdown export, z3l
-   assistant sessions list|show|export and an MCP read/search tool support post-analysis with
-   no automatic external send and no document change, and the note describes extracting
-   lessons/errors; tests cover restoration, naming, retention/pinning, secret absence,
-   RawInput/ui-shots, CLI/export and cargo xtask ci is green.
-  `files: crates/mcp/src/chat.rs,crates/mcp/src/openai.rs,crates/mcp/src/tools.rs,crates/mcp/src/lib.rs,crates/mcp/src/server.rs,app/src/chat.rs,app/src/main.rs,crates/ui/src/settings.rs,app/src/settings_store.rs,crates/text/src/messages.rs,app/src/ui_shots.rs,app/src/frame_tests.rs,app/src/cli,plan/notes`
 - `[ ]` **J48** Calculator tool for the assistant: real arithmetic/unit math instead of guessing
   Why: Owner: the assistant must have calculator tools for real computation instead of
    inventing results and wasting tokens; the agent should calculate dimensions and arithmetic
@@ -430,6 +285,71 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    status-bar/Findings presentation instead of a modal refusal. No code is written in U248, the
    owner decides next, and the report proposes the implementation task to file after approval.
   `files: crates/geom/src,crates/model/src,crates/engine/src/inspect.rs,crates/engine/src/diagnostics.rs,crates/engine/src/session.rs,crates/mesh/src,crates/kernel/src,app/src/chat.rs,crates/mcp/src/reads.rs,crates/text/src/messages.rs,docs/domain,plan/notes`
+- `[ ]` **Y73** Y69 UI refinement: camera-icon quick-render button in camera view and icon-only overlay strip controls
+  Why: Owner: after Y69 the UI is disputed — the passive camera icon at the top centre is not
+   functional and has a text button 'Fast render' under it, and after a render there is a whole
+   text bar 'Render again / Hide / Clear render'. Owner guidance: if an action is clear from an
+   icon, make it an icon and put details in a tooltip; the central camera icon must be
+   functional and understandable. Priority render refinement after the current Y71; spec/UI
+   audit required.
+  Shape: SPEC/UI AUDIT REQUIRED (plan/notes/Y73.md plus before/after both-theme shots; wait for
+   owner approval where the spec changes intent). (1) Inspect the current UI:
+   `paint_view_camera_modes` passive camera/pin chip, `render_overlay.rs::show_strip` text
+   buttons and `view_cluster::camera_picker` corner icon. (2) Replace the top-centre passive
+   camera chip in the authored camera view with a clickable quick-render icon button
+   (photo-camera/shutter icon, tooltip EN/RU 'Quick render / Быстрый рендер' plus explanation,
+   keep the compact lock indicator for pinned and the camera-mode clarity); the click runs the
+   same fast render action with no document mutation. Remove the duplicate text 'Fast render'
+   button from the idle strip. (3) Make the running/ready/outdated strip icon-only: Cancel
+   (danger X), Hide/Show (eye/eye-off), Render again (icon), Clear render (bin/eraser), no text
+   labels on buttons — only progress/status/badge/Out of date text remains; tooltips and
+   accessible names, 24–28 px buttons, correct hit rects, Tab/Enter/Space/Escape; preserve
+   existing actions/states/auto-clear/Out-of-date/measurements. (4) Add or reuse icons
+   following assets/icons/STYLE_GUIDE.md and assets/README.md (new SVG only when necessary,
+   theme table row, empty-file fallback test, role ink, 24 grid); update
+   surfaces-render/surfaces and Y69 note/ADR addendum if needed. (5) Tests: frame/ui_shots for
+   icons/tooltips/clicks EN/RU both themes 640×480 and 200% UI scale, and cargo xtask ci
+   --changed. Result: the top-centre camera icon is a working quick-render button and the strip
+   has no text buttons, all controls clear icons with tooltips.
+  Done: The top-centre camera icon in the authored camera view is a working quick-render button
+   with EN/RU tooltip and clear pinned indicator, the idle duplicate text Fast render button is
+   gone, and the running/ready/outdated overlay strip is icon-only (Cancel, Hide/Show, Render
+   again, Clear render) with accessible names/tooltips, 24–28 px targets, keyboard operation,
+   preserved states/auto-clear/Out-of-date and measurements; icons follow the icon style
+   guide/README with fallback tests; surfaces-render/surfaces and ADR addendum updated;
+   frame/ui_shots cover both themes/languages/640×480/200% and cargo xtask ci --changed is
+   green.
+  `files: app/src/render_overlay.rs,app/src/document.rs,app/src/main.rs,app/src/view_cluster.rs,app/src/ui_shots.rs,app/src/frame_tests.rs,crates/ui/src/icons.rs,assets/icons,assets/README.md,assets/icons/STYLE_GUIDE.md,assets/icons/AUDIT.md,crates/text/src/messages.rs,.pi/skills/ui-design/references/surfaces-render.md,.pi/skills/ui-design/references/surfaces.md,docs/decisions/0404-a-fast-render-overlays-the-authored-camera-view-without-leaving-it.md,plan/notes`
+- `[ ]` **Y72** Volumetric light in final render: fog/haze scattering and light shafts through glazing (spec-first, ADR question in plan/notes/Y72.md)
+  Why: Owner decision: the first volumetric-light version should be simple and cheap in render
+   time, but structured so it can grow later. The owner wants to use it to see volume with
+   light coming through a window or from a lamp. Today the final render is a GPU ray tracer
+   (BVH, glass Fresnel/absorption Y37) with no participating media/volume. The spec remains
+   spec-first in plan/notes/Y72.md (no code before owner approval).
+  Shape: SPEC-FIRST: write/update the specification in plan/notes/Y72.md and wait for owner
+   approval before code. Owner decision for the MVP: a simple cheap global fog/haze volume with
+   single scattering — direct light from the sun (including light that passed through a
+   window/glass with Fresnel/absorption transmittance) and from point/lamp lights; minimal
+   parameters (on/off, density, colour/brightness, optionally anisotropy) and no heavy
+   multi-scattering. Use cheap deterministic sampling (fixed small number of steps or an
+   analytic/clamped evaluation along the ray, jitter/blue-noise, no noisy expensive fallback).
+   Put the volume in a separate module/parameters struct with extensible points designed for
+   future height falloff, bounded volume box, multiple scattering and denoise, but do not
+   implement those now. Add Render page controls (EN/RU, default OFF so existing scenes are
+   unchanged, preview and final). Measure the time cost and do not break Y70/Y67/Y68/Y69. The
+   spec covers the MVP model, parameter/API structures for future extension, performance
+   budget, compatibility, GPU opt-in and CPU math tests and UI audit; questions for the owner
+   are light shafts vs general fog, bounded vs global (default global), and acceptable
+   render-time cost.
+  Done: The owner-approved Y72 specification in plan/notes/Y72.md defines the simple cheap
+   global fog/haze MVP (single scattering from sun including glass transmittance and point/lamp
+   lights; on/off, density, colour/brightness, optional anisotropy; no heavy multi-scattering),
+   cheap deterministic fixed-step/analytic jittered sampling, a separate volume
+   module/parameter API with documented extension points (height falloff, bounded volume,
+   multiple scattering, denoise) left unimplemented, Render page controls EN/RU default OFF for
+   preview/final, measured cost budget and compatibility with Y70/Y67/Y68/Y69, plus GPU
+   opt-in/CPU math tests and UI audit; no code starts until the owner approves the spec.
+  `files: crates/final/src/gpu/mod.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/lib.rs,crates/final/src/job.rs,crates/final/src/device_tests.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,crates/model/src/environment.rs,docs/decisions,plan/notes`
 
 ## Bugs
 
@@ -488,6 +408,124 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
 
 ## Done
+
+- `[x]` **Y71** Research faster final-render math/algorithm approaches: unbiased acceleration candidates and separate opt-in approximate modes, baseline metrics and ADR, no default changes
+  Why: Owner discussion: research faster mathematical/algorithmic approaches to the final
+   render, without breaking the current renderer and without changing its default behaviour.
+   New ideas are allowed only as an opt-in second backend/mode compared against the current
+   reference. This is a research-first task: study and measure candidate exact/unbiased
+   accelerations (QMC/blue-noise/stratification, better light/BSDF sampling and MIS,
+   variance-based adaptive sampling, wavefront path tracing vs megakernel, ray
+   ordering/grouping by material/hit, BVH/stack/data-layout optimisation, early termination,
+   shared geometry/instancing, GPU scene cache coordinated with Y67, ReSTIR DI/GI/reservoir,
+   path guiding/caches) to speed medium/small-sample renders while preserving the
+   integral/converged result; and separately evaluate approximate approaches (guide-aware
+   denoise, lightmap/irradiance cache, screen-space/GI asymptotic, neural radiance cache) that
+   change the image and may only be an opt-in mode checked against a converged reference for
+   PSNR/SSIM/time/artifacts/seams/motion. Additionally research temporal/spatial reprojection
+   of already computed data while the camera moves, and a world-space radiance/irradiance
+   cache.
+  Shape: Research-first, no changes to the current renderer default: build an experiment plan
+   and baseline metrics (first-frame time, throughput Msample-px/s, p50/p95/p99 GPU batch,
+   image quality at 1/4/16/32 samples vs a high-sample reference, memory) on the reference
+   scene/fixtures; separate exact/unbiased acceleration candidates from image-changing
+   approximate approaches; document methodology, fixtures, seeds, sample counts, metrics and
+   failure/artifact criteria. Include an explicit workstream on temporal/spatial reprojection
+   of previous frames while the camera moves: preserve a G-buffer (world position, depth,
+   normal, material id, split diffuse/specular/indirect), warp the diffuse part to the new
+   view, re-trace only disocclusion/edge/specular/transparent regions and blend with a fast
+   trace; separately evaluate a world-space radiance/irradiance cache keyed by
+   surfaces/patches, and document why old pixels cannot be used directly as radiance for new
+   pixels (direction/view dependence, specular/glass, new geometry entering the frame). All of
+   this only as an opt-in preview/mode (never changing the current renderer default), verified
+   against a converged reference with PSNR/SSIM/time/artifacts/seams/motion metrics; coordinate
+   scene-cache/BVH work with Y67 and render states with Y66/Y70; record measurable wins/losses
+   and tradeoffs in docs/performance.md, plan/notes and an ADR with a recommendation for the
+   owner; do not change defaults without the owner decision. Preserve Y54–Y70 fixes and the
+   existing render comparison gates.
+  Done: A documented experiment plan and baseline metrics exist on the reference fixtures;
+   exact/unbiased candidates and image-changing approximate approaches are explicitly separated
+   with measured throughput, first-frame, batch timing distributions, memory and quality vs
+   converged reference (PSNR/SSIM/artifacts/seams/motion); the temporal/spatial reprojection
+   study (G-buffer with world position/depth/normal/material id/split
+   diffuse-specular-indirect, warp diffuse, retrace disocclusion/edge/specular/transparent,
+   blend, and why previous pixels cannot be used directly as radiance) and the world-space
+   radiance/irradiance cache are evaluated separately as opt-in preview/mode ideas; any
+   prototype lives only behind an opt-in second mode/backend and leaves the current
+   renderer/default untouched; findings and a clear recommendation/ADR are recorded in
+   docs/performance.md, plan/notes and docs/decisions, with no default change without owner
+   approval.
+  `files: crates/final/src/gpu/mod.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/job.rs,crates/final/src/lib.rs,crates/final/src/device_tests.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,docs/performance.md,docs/decisions,plan/notes` — `0dec18c`
+
+- `[x]` **Y69** Fast render overlay over the camera view aligned to the frame/passepartout, clearable/hideable, scene untouched (spec-first, owner approval)
+  Why: Owner proposal (P2, stream-render): instead of switching the view to Render, quickly
+   render the current camera frame as an overlay over the camera viewport (draft/low
+   samples/chosen quality), aligned to the view frame/passepartout, with hide/show and clearing
+   on any subsequent action or an explicit Clear render button, without modifying the scene.
+   This is a new UI mode/overlay and needs an owner-approved UI specification first.
+  Shape: FIRST present a UI specification to the owner following .pi/skills/ui-design/SKILL.md
+   and references/render-screen.md/surfaces-render.md and WAIT for approval before code: a fast
+   render overlay over the authored camera view that renders the current camera frame
+   (draft/low samples or chosen quality) and composites it aligned to the camera
+   frame/passepartout without leaving camera view; hide/show control, explicit Clear render
+   button, automatic clear on any subsequent camera/UI action, no document/scene mutation, uses
+   existing render engine/pipeline and does not break the U213 full viewport + dashed
+   future-render frame or camera aim/focus handles. Include cost/cancel/out-of-date behavior,
+   EN/RU messages, tests and both-theme ui-shots.
+  Done: Owner-approved UI specification is recorded before code; implementing later, the fast
+   render overlay renders the current camera frame aligned to the camera frame/passepartout,
+   can be hidden/shown and cleared explicitly or on the next action, leaves the scene/document
+   untouched, integrates with existing render settings/cancel and preserves U213/camera
+   handles; tests and both-theme ui-shots pass and cargo xtask ci is green. This task waits for
+   owner approval before implementation.
+  `files: app/src/render_place.rs,crates/ui/src/render_page.rs,app/src/document.rs,app/src/scene_gizmo.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,crates/text/src/messages.rs,.pi/skills/ui-design/references/surfaces-render.md,crates/final/src/job.rs` — `9c581af`
+
+- `[x]` **J47** Persist assistant chat sessions with naming, retention and analysis export
+  Why: Owner reported that the assistant built a cabinet inside the program and wants sessions
+   saved over a period: a session's name comes from the saved project when there is one, or is
+   named by the person, or is chosen from the meaning of the chat; the goal is that the
+   assistant can later analyse problems, its train of thought and how it built furniture or
+   carried out tasks, and learn from that.
+  Shape: SPEC-FIRST: first write and show the owner a full specification in plan/notes/J47.md
+   (storage, record schema, naming, UI, retention, export/analysis, tests, EN/RU strings, UI
+   audit, open questions with defaults) and WAIT for owner approval before code. Persist
+   assistant chat sessions in a sidecar store outside the document and repository, following
+   ADR 0028 / AGENTS 4.11: conversations never enter a .z3l file, git or a log, and no keys or
+   secrets are stored; default under the OS data directory such as
+   ~/.local/share/z3l/assistant/sessions/<id>/ with transcript.jsonl plus meta.json and
+   attachments. Save the complete turn: Person/Agent/Reasoning/Tool calls and
+   results/Error/Note, timestamps, model and backend, usage and cost, duration,
+   Stop/limit/errors, project binding (path and name) and document revisions; autosave during
+   and at the end of a turn; restore a session after restart and open/view/continue an old
+   session in the chat. Session name priority: explicit human name (locked) > name of the saved
+   project (stem of the .z3l file, following a rename until a manual name is set) > automatic
+   short title from the meaning of the first message or chat (specify the heuristic or model
+   rule). UI: session list in the assistant window with search, rename, delete, optional pin
+   and current/archive state, inline delete confirmation, EN/RU messages and a UI audit.
+   Retention: configurable period (default about 90 days) and/or count/size limit, prune in
+   background/on start and manually, clear Settings -> Assistant controls, pinned sessions
+   never pruned, attachment limits and size accounting. Analysis/learning: local export of a
+   session (JSONL/Markdown) and a CLI/tool such as z3l assistant sessions list|show|export plus
+   an MCP tool for reading/searching sessions so the assistant can post-analyse its errors and
+   train of thought; no automatic sending outside and no document change; describe how lessons
+   and errors are extracted from sessions for future learning. Tests: full transcript
+   save/restore including reasoning/tool/error, name priority and project rename,
+   retention/prune and pinned, no keys/secrets in files, RawInput/egui and both-theme ui-shots,
+   CLI/export, cargo xtask ci green. Questions for the owner with defaults: storage path,
+   default retention period/limit, automatic naming heuristic vs model, whether to store
+   attachments, whether sessions can be deleted/exported, whether automatic analysis is wanted.
+  Done: The owner-approved J47 specification is recorded in plan/notes/J47.md before any code;
+   sessions persist outside the document/repo/log without keys or secrets, save and restore the
+   complete transcript with model/backend, usage/cost, duration, errors, project and revisions,
+   and can be opened, searched, renamed, deleted (with confirmation), pinned and continued;
+   naming follows explicit locked name > saved project stem following renames > automatic title
+   by chat meaning; retention and owned settings controls prune by period/count/size with
+   pinned sessions exempt and attachments within limits; local JSONL/Markdown export, z3l
+   assistant sessions list|show|export and an MCP read/search tool support post-analysis with
+   no automatic external send and no document change, and the note describes extracting
+   lessons/errors; tests cover restoration, naming, retention/pinning, secret absence,
+   RawInput/ui-shots, CLI/export and cargo xtask ci is green.
+  `files: crates/mcp/src/chat.rs,crates/mcp/src/openai.rs,crates/mcp/src/tools.rs,crates/mcp/src/lib.rs,crates/mcp/src/server.rs,app/src/chat.rs,app/src/main.rs,crates/ui/src/settings.rs,app/src/settings_store.rs,crates/text/src/messages.rs,app/src/ui_shots.rs,app/src/frame_tests.rs,app/src/cli,plan/notes` — `4792a1e`
 
 - `[x]` **U240** Viewport depth-of-field/focus preview for the camera view (spec-first, ADR and frame-cost measurements before code)
   Why: Owner proposal (P2): preview depth of field / focus in the viewport so aperture, sensor

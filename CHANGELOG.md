@@ -22,6 +22,10 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- The authored camera view now has a fast render overlay inside its U213 frame with a compact strip for Fast render, Cancel, Hide/Show, Render again and Clear render, a preview-pipeline plate that auto-clears or goes Out of date on changes, first picture in 32.8 ms, done at 861 ms, 0.02 ms cancel control and 14.90 ms worst UI frame (Y69, ADR 0404).
+
+- Assistant chat sessions are now saved as local sidecar files in the data directory with full transcript, reasoning, tool calls, errors and usage; names follow a manual title, the saved project name or a local chat title, retention defaults to 90 days / 500 chats / 512 MiB with pinned sessions exempt, the last session restores and continues after restart, Chats lists/searches/renames/pins/deletes sessions, CLI/MCP export JSONL or Markdown for local analysis, and nothing is uploaded or written into the document (J47, ADR 0402).
+
 - The authored camera view now has a per-leaf viewport depth-of-field preview switch (off by default): a 16-tap gather capped at 12 pt blurs only that view for authored/pinned perspective cameras, leaves the final render untouched and adds about 136 µs per frame (U240, ADR 0403).
 
 - The Render place is split into Setup and Adjust tabs with one Draft/Good/Final/Custom Quality preset system, Advanced engineering controls, an HDRI picker with previews, a single Out of date badge, honest Denoise availability (Render again when no filtered pair exists), a fixed Save/Render row, and a compact Quality preset in live panes instead of Samples scrubbing (Y60, ADR 0401).

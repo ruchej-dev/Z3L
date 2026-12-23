@@ -86,6 +86,7 @@ const HOST_OWNERS: &[Owner] = &[
     Owner { path: "app/src/contour_gizmo.rs", owns: "the numeric entry beside a contour grip" },
     Owner { path: "app/src/file_menu.rs", owns: "the destructive question a close, a quit or a delete asks" },
     Owner { path: "app/src/main.rs", owns: "the window skeleton: the central workspace and the header band" },
+    Owner { path: "app/src/render_overlay.rs", owns: "the fast render overlay strip inside the authored camera view" },
     Owner { path: "app/src/side_panels.rs", owns: "the two floating side panels" },
     Owner { path: "app/src/status_bar.rs", owns: "the status row" },
     Owner { path: "app/src/strip.rs", owns: "the floating ribbon strip" },

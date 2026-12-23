@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=- state=idle base=57be1070dcec163df4f3a00734735f5e53543c3e updated=2026-12-23
+STATE: milestone=M7 phase=T task=- state=idle base=bf9efd70b412d79a44faa84ce2d5805adc5db849 updated=2026-12-23
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L import=I core=A,B,C,D,E,F,G,H,K,M,N,P,R,S,T,U,V,W,X
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -51,7 +51,7 @@ Materials and Look sections, a framed picture on a backdrop, status-strip progre
 Draft/Rendering/Settled badges and an empty state, and any viewport leaf can be switched to an
 independent live Render pane while the other leaves keep editing (U219, ADR 0387). A photon map
 behind `--photon-map` gathers diffuse indirect light and glass and metal caustics at low samples,
-off by default (Y26, ADR 0348). J45 bounds phases/idle reads, logs failures, Stop aborts; O50 humanizes registries; Y67 caches GPU scene revisions; O51 edits quotes/stock; U247 pins the chat input field; I11 frees product startup from the test GPU lock; I12 adds the task-scoped changed gate and opt-in GPU suites; Y68 adds adaptive previews and performance modes; J46 makes turns unlimited with optional limits and live status; Y60 splits Render into Setup and Adjust; U240 adds a per-view viewport depth-of-field preview.
+off by default (Y26, ADR 0348). J45 bounds phases/idle reads, logs failures, Stop aborts; O50 humanizes registries; Y67 caches GPU scene revisions; O51 edits quotes/stock; U247 pins the chat input field; I11 frees product startup from the test GPU lock; I12 adds the task-scoped changed gate and opt-in GPU suites; Y68 adds adaptive previews and performance modes; J46 makes turns unlimited with optional limits and live status; Y60 splits Render into Setup and Adjust; U240 adds a per-view viewport depth-of-field preview; J47 persists assistant chat sessions with retention and export; Y69 adds a fast render overlay in the camera view; Y71 records faster final-render research.
 
 ## Next
 
