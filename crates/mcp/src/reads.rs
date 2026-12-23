@@ -17,12 +17,13 @@
 use engine::{BatchOptions, BatchReport, BatchStep, EditScope, Session};
 use materials::{MaterialRequest, Workshop};
 
+use crate::blueprint::{BlueprintCheckRequest, BlueprintVerifyRequest, check_answer, verify_answer};
 use crate::chat::{BATCH_TOOL, CHECKLIST_TOOL, ToolCall, Tools};
 use crate::server::{asking, calculate_answer, findings, listing, material_request};
 use crate::tools::{
     Answer, CalculateRequest, CommandListRequest, FindingsRequest, InspectRequest, NO_WINDOW_ACTION, NO_WINDOW_INSPECT,
-    NO_WINDOW_OPEN, OpenRequest, Surface, TOOL_ACTION, TOOL_CALCULATE, TOOL_FINDINGS, TOOL_INSPECT, TOOL_LIST,
-    TOOL_MATERIALS, TOOL_OPEN, TOOL_QUERY, UiRequest,
+    NO_WINDOW_OPEN, OpenRequest, Surface, TOOL_ACTION, TOOL_BLUEPRINT_CHECK, TOOL_BLUEPRINT_VERIFY, TOOL_CALCULATE,
+    TOOL_FINDINGS, TOOL_INSPECT, TOOL_LIST, TOOL_MATERIALS, TOOL_OPEN, TOOL_QUERY, UiRequest,
 };
 
 /// The door one chat message is: the session it edits, the scope every batch of it lands in, and
@@ -214,12 +215,20 @@ pub fn answer(session: &Session, call: &ToolCall) -> Answer {
             Ok(request) => calculate_answer(&request),
             Err(error) => Answer::refused(format!("`{}` cannot read its arguments: {error}", call.name)),
         },
+        TOOL_BLUEPRINT_CHECK => match serde_json::from_value::<BlueprintCheckRequest>(call.arguments.clone()) {
+            Ok(request) => Answer::ok(check_answer(&request.blueprint)),
+            Err(error) => Answer::refused(format!("`{}` cannot read its arguments: {error}", call.name)),
+        },
+        TOOL_BLUEPRINT_VERIFY => match serde_json::from_value::<BlueprintVerifyRequest>(call.arguments.clone()) {
+            Ok(request) => Answer::ok(verify_answer(session, &request)),
+            Err(error) => Answer::refused(format!("`{}` cannot read its arguments: {error}", call.name)),
+        },
         BATCH_TOOL | CHECKLIST_TOOL => {
             Answer::refused(format!("`{}` is the turn's own call and is not read", call.name))
         }
         other => Answer::refused(format!(
             "`{other}` is not a read the assistant makes: it knows `{TOOL_LIST}`, `{TOOL_QUERY}`, \
-             `{TOOL_FINDINGS}` and `{TOOL_CALCULATE}`"
+             `{TOOL_FINDINGS}`, `{TOOL_CALCULATE}`, `{TOOL_BLUEPRINT_CHECK}` and `{TOOL_BLUEPRINT_VERIFY}`"
         )),
     }
 }
@@ -488,9 +497,54 @@ mod tests {
         assert!(sentence.contains(TOOL_LIST), "the refusal names what it may read: {sentence}");
         assert!(sentence.contains(TOOL_QUERY) && sentence.contains(TOOL_FINDINGS), "{sentence}");
         assert!(sentence.contains(TOOL_CALCULATE), "{sentence}");
+        assert!(sentence.contains(TOOL_BLUEPRINT_CHECK) && sentence.contains(TOOL_BLUEPRINT_VERIFY), "{sentence}");
 
         let mistyped = answer(&session(), &ToolCall::new("c2", TOOL_QUERY, json!({ "kind": "everythin" })));
         assert!(mistyped.failed(), "a misspelt kind is refused instead of guessed");
+    }
+
+    #[test]
+    fn blueprint_check_and_verify_answer_read_only_in_plan_and_build() {
+        use crate::blueprint::{BLUEPRINT_SCHEMA, BlueprintCheckRequest, BlueprintVerifyRequest};
+        let mut session = session();
+        let blueprint = json!({
+            "schema": BLUEPRINT_SCHEMA,
+            "units": "mm",
+            "products": [{
+                "id": "P1", "name": "Cabinet", "class": "70.01",
+                "envelope": {"x": 600, "y": 560, "z": 720, "status": "CONFIRMED"}
+            }]
+        });
+        for mode in [engine::AgentMode::Build, engine::AgentMode::Plan] {
+            session.set_agent_mode(mode);
+            let before = session.project().revision().get();
+            let checked =
+                answer(&session, &ToolCall::new("c1", TOOL_BLUEPRINT_CHECK, json!({ "blueprint": blueprint })));
+            assert!(!checked.failed(), "blueprint_check answers in {mode:?}: {:?}", checked.body());
+            assert_eq!(checked.body()["ok"], json!(true));
+            assert_eq!(checked.body()["issues"], json!([]));
+            let verified =
+                answer(&session, &ToolCall::new("c2", TOOL_BLUEPRINT_VERIFY, json!({ "blueprint": blueprint })));
+            assert!(!verified.failed(), "blueprint_verify answers in {mode:?}: {:?}", verified.body());
+            assert_eq!(verified.body()["revision_moved"], json!(false));
+            assert!(verified.body().get("verdict").and_then(serde_json::Value::as_str).is_some());
+            assert_eq!(session.project().revision().get(), before, "neither tool moves the revision in {mode:?}");
+            assert!(!session.can_undo(), "neither tool creates an undo entry");
+        }
+        let stray = answer(
+            &session,
+            &ToolCall::new("c3", TOOL_BLUEPRINT_CHECK, json!({ "blueprint": blueprint, "extra": true })),
+        );
+        assert!(stray.failed(), "an unknown request field is refused");
+        let mut bad = blueprint.clone();
+        bad["parts"] = json!([{
+            "id": "p1", "role": "shelf", "class": "10.11", "status": "CONFIRMED", "unexpected": 1
+        }]);
+        let bad_issue = answer(&session, &ToolCall::new("c4", TOOL_BLUEPRINT_CHECK, json!({ "blueprint": bad })));
+        assert!(bad_issue.failed(), "an unknown Blueprint field is refused by the schema");
+        let _: BlueprintCheckRequest = serde_json::from_value(json!({ "blueprint": blueprint })).expect("parses");
+        let _: BlueprintVerifyRequest =
+            serde_json::from_value(json!({ "blueprint": blueprint, "product_id": 1 })).expect("parses alias");
     }
 
     #[test]

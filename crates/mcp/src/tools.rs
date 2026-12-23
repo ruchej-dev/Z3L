@@ -19,6 +19,8 @@ use std::sync::Arc;
 
 use engine::Query;
 use materials::MaterialRequest;
+
+use crate::blueprint::{BlueprintCheckRequest, BlueprintVerifyRequest};
 use model::Id;
 use rmcp::model::{JsonObject, Tool};
 use schemars::JsonSchema;
@@ -53,6 +55,10 @@ pub const TOOL_ACTION: &str = "ui_action";
 pub const TOOL_SESSIONS: &str = "assistant_sessions";
 /// The shared expression calculator every numeric field also uses (J48).
 pub const TOOL_CALCULATE: &str = "calculate";
+/// The read-only Furniture Blueprint validator (J53).
+pub const TOOL_BLUEPRINT_CHECK: &str = "blueprint_check";
+/// The read-only Blueprint-versus-scene verifier (J53).
+pub const TOOL_BLUEPRINT_VERIFY: &str = "blueprint_verify";
 
 /// The sentence `ui_open` answers with in a process that has no window to open a surface in.
 pub const NO_WINDOW_OPEN: &str = "this process serves a document without a window: `ui_open` asks the window a person is looking \
@@ -714,6 +720,30 @@ pub fn headless_definitions() -> Vec<Tool> {
              usage/cost, durations, project and revision binding are included; keys and secrets never are.",
             object_schema::<SessionsRequest>(),
         ),
+        Tool::new(
+            TOOL_BLUEPRINT_CHECK,
+            "Validate a Furniture Blueprint (`z3l.furniture-blueprint/1`) before any CAD action. \
+             Checks the typed schema (unknown keys refused), unique ids, statuses CONFIRMED/INFERRED/\
+             UNKNOWN/ASSUMED/ASKED, no silent promotion of INFERRED, dimension chains closing within \
+             0.5 mm, complete drawers (front + 2 sides + bottom + back), mezzanines with their own \
+             bottom and top, fillers only CONFIRMED or ASKED, no parts in free space, registered Z3L \
+             classes, blocking questions for unknowns and unclosed chains. Returns `{ok, issues}` where \
+             each issue is `{code, path, node_id, text}`. Read-only in Plan and Build: writes no \
+             document field, moves no revision and leaves no undo entry.",
+            object_schema::<BlueprintCheckRequest>(),
+        ),
+        Tool::new(
+            TOOL_BLUEPRINT_VERIFY,
+            "Compare a Furniture Blueprint with the actual document and return a PASS/FAIL/UNKNOWN \
+             table and an overall `verdict`: the product envelope, node classes, the order package's \
+             parts table (missing and extra parts), each Blueprint part's `at_mm` against world bounds, \
+             stated sizes and thickness, panel diagnostics and `inspect` findings. An empty `inspect` \
+             is never proof: a missing part, extra part or wrong coordinate fails even when the \
+             inspector reports nothing. Pass an optional document `product` id (or `product_id`); \
+             absent matches by name or the only product. Read-only in Plan and Build: writes nothing, \
+             moves no revision and leaves no undo entry.",
+            object_schema::<BlueprintVerifyRequest>(),
+        ),
     ]
 }
 
@@ -1120,6 +1150,8 @@ mod tests {
                 TOOL_ACTION,
                 TOOL_CALCULATE,
                 TOOL_SESSIONS,
+                TOOL_BLUEPRINT_CHECK,
+                TOOL_BLUEPRINT_VERIFY,
             ]
         );
         let offered = attached_definitions();
@@ -1139,6 +1171,8 @@ mod tests {
                 TOOL_ACTION,
                 TOOL_CALCULATE,
                 TOOL_SESSIONS,
+                TOOL_BLUEPRINT_CHECK,
+                TOOL_BLUEPRINT_VERIFY,
                 TOOL_INSPECT,
             ],
             "an attached channel adds the window's own report to the same tools"

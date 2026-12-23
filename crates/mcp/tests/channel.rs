@@ -81,6 +81,8 @@ fn answer(session: &mut Session, call: &Call) -> Answer {
             mcp::session_request(&mcp::SessionStore::at("/tmp/z3l-channel-test-no-sessions"), request)
         }
         Call::Calculate(request) => mcp::calculate_answer(request),
+        Call::BlueprintCheck(request) => Answer::ok(mcp::blueprint::check_answer(&request.blueprint)),
+        Call::BlueprintVerify(request) => Answer::ok(mcp::blueprint::verify_answer(session, request)),
     }
 }
 
@@ -128,7 +130,13 @@ async fn a_token_reaches_the_commands_and_a_request_without_one_never_does() {
     assert!(names.contains(&mcp::TOOL_ACTION), "and it acts on the window's view state: {names:?}");
     assert!(names.contains(&mcp::TOOL_CALCULATE), "and it evaluates shared math: {names:?}");
     assert!(names.contains(&mcp::TOOL_SESSIONS), "and it reads saved assistant chats: {names:?}");
-    assert_eq!(names.len(), 13, "the coarse tools, the two view tools, calculate, sessions and the window report");
+    assert!(names.contains(&mcp::TOOL_BLUEPRINT_CHECK), "and it validates a Blueprint read-only: {names:?}");
+    assert!(names.contains(&mcp::TOOL_BLUEPRINT_VERIFY), "and it verifies a Blueprint read-only: {names:?}");
+    assert_eq!(
+        names.len(),
+        15,
+        "the coarse tools, the two view tools, calculate, sessions, blueprint checks and the window report"
+    );
 
     // `command_list` is answered by the host, at the moment a frame would answer it.
     let body = called(&mut client, CallToolRequestParams::new(TOOL_LIST), &mut mailbox, &mut session).await;
