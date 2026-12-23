@@ -216,7 +216,10 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    cargo xtask ci --changed green; ADR/docs/domain/plan/map/kb updated as needed; committed in
    stream/render.
   `files: crates/final/src/gpu/mod.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/job.rs,crates/final/src/lib.rs,app/src/render_place.rs,app/src/render_overlay.rs,crates/ui/src/render_page.rs,crates/text/src/messages.rs,docs/decisions`
-- `[ ]` **Y75** Fix the global volume's unit mismatch: extinction is per metre and distances are millimetres, so fog is opaque and floods the picture
+
+## Done
+
+- `[x]` **Y75** Fix the global volume's unit mismatch: extinction is per metre and distances are millimetres, so fog is opaque and floods the picture
   Why: Owner turned the Y72 Volume on in the kitchen scene and the whole picture became a flat
    solid colour. The shader uses camera.volume.y (density in 1/m, default 0.05) against
    millimetre path lengths: exp(-0.05 × 3000 mm) = exp(-150) ≈ 0, so `through` kills the traced
@@ -240,9 +243,7 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    plus off/zero-density identity and existing validation/phase tests; fmt, clippy and cargo
    test -p final --lib --tests (non-ignored, no GPU) and relevant meta gates green; note
    records the owner's GPU-test constraint; committed in stream/render.
-  `files: crates/final/src/gpu/shader.wgsl,crates/final/src/volume.rs,crates/final/src/device_tests.rs,docs/decisions/0408-volumetric-light-is-a-render-setting-single-scattering-global-fog.md,docs/performance.md,plan/map.md`
-
-## Done
+  `files: crates/final/src/gpu/shader.wgsl,crates/final/src/volume.rs,crates/final/src/device_tests.rs,docs/decisions/0408-volumetric-light-is-a-render-setting-single-scattering-global-fog.md,docs/performance.md,plan/map.md` — `e674931`
 
 - `[x]` **J53** Programmatic Furniture Blueprint validation and read-only blueprint_verify against the scene (J51 TZ-3/TZ-4)
   Why: Owner's external expert analysis: programmatic code must guarantee what can be checked

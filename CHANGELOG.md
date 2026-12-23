@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- Turning on the final render's volumetric fog no longer floods the picture with a flat colour: density in 1/m is converted to 1/mm for millimetre path lengths, so 0.05 1/m over 3 m is a light haze (~0.86 transmittance) instead of an opaque wall while off/zero-density output stays identical (Y75, ADR 0408).
+
 - The assistant can now validate a Furniture Blueprint and verify a built scene against it with the read-only `blueprint_check` and `blueprint_verify` tools: typed strict schema/observation validation, dimension chains, class/status rules, blocking questions, and a PASS/FAIL/UNKNOWN comparison against the product envelope, node classes, order-package parts and bounds, with no document or undo change (J53, ADR 0411).
 
 - Manual placements, resizes, creations and insertions now land instead of being refused when solids intersect, and report non-blocking warnings naming the objects and where the overlap is; a scene-wide interference check (header Check scene / Ctrl+Shift+K, status-bar chip and Findings rows) catches panel-panel, hardware-in-panel without matching machining and hardware-hardware overlaps on the existing contact/shape port (U249, ADR 0410).

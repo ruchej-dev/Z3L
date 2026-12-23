@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=- state=idle base=564608c37431ed90a8b62d9efceb0078ec403d11 updated=2026-12-24
+STATE: milestone=M7 phase=T task=- state=idle base=e674931416c8ab0fa354845278776875fb09a8e8 updated=2026-12-24
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L import=I core=A,B,C,D,E,F,G,H,K,M,N,P,R,S,T,U,V,W,X
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -14,6 +14,7 @@ metal caustics at low samples, off by default (Y26, ADR 0348). J45 bounds phases
 forbids Plan-mode edit attempts. Typing 0 in a numeric field now sets 0 and clearing the field or clicking its lock glyph releases the fixation (X171, ADR 0409). J51 records the v2 assistant image-to-furniture skills upgrade deliverable. J52 installs and embeds the upgraded furniture skills in the assistant.
 U249 finds solid interference on the contact/shape port and carries non-blocking warnings.
 J53 validates Furniture Blueprints and verifies scenes against them with read-only MCP tools.
+J53 validates Furniture Blueprints; Y75 fixes the volumetric fog unit conversion.
 
 ## Next
 
