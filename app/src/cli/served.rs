@@ -62,8 +62,12 @@ pub(super) fn perform(args: &McpArgs) -> Result<(), CliError> {
             None => "a document that is not written".to_owned(),
         }
     );
-    mcp::serve_stdio(mcp::serve_session(session, sink, previewer()).with_workshop(workshop()))
-        .map_err(|error| CliError::Mcp(error.to_string()))
+    mcp::serve_stdio(
+        mcp::serve_session(session, sink, previewer())
+            .with_workshop(workshop())
+            .with_sessions(super::assistant::store()),
+    )
+    .map_err(|error| CliError::Mcp(error.to_string()))
 }
 
 /// The workshop material library beside the settings file, or an empty workshop when this build
@@ -144,6 +148,7 @@ fn attach(args: &McpArgs) -> Result<(), CliError> {
                 mcp::Call::Materials(request) => mcp::material_request(request, &workshop, previewer.as_deref()),
                 mcp::Call::Open(_) => mcp::Answer::refused(mcp::NO_WINDOW_OPEN),
                 mcp::Call::Ui(_) => mcp::Answer::refused(mcp::NO_WINDOW_ACTION),
+                mcp::Call::Sessions(request) => mcp::session_request(&super::assistant::store(), request),
             };
             pending.answer(answer);
         }

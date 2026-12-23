@@ -18214,3 +18214,157 @@ fn a_new_action_clears_the_stale_status_error_and_fit_notice() {
     harness.press(egui::Key::Escape, egui::Modifiers::NONE);
     assert!(!harness.drew(Message::StatusFitted.text(Lang::En)), "the next action clears the fit notice");
 }
+
+#[test]
+fn a_chat_turn_is_saved_with_its_transcript_restored_and_continued_without_extra_revision() {
+    let (mut harness, panel) = chat_fixture("frame-sessions-save");
+    harness.app.assistant_open = true;
+    harness.app.tabs.active_mut().session.set_agent_mode(engine::AgentMode::Build);
+    let reply = mcp::Reply {
+        text: "Renaming the side".to_owned(),
+        reasoning: "The person asked for a rename".to_owned(),
+        calls: vec![rename_step(panel, "Left")],
+        tool_calls: vec![mcp::ToolCall::new("c1", "command_batch", serde_json::json!({"steps": []}))],
+        ..Default::default()
+    };
+    harness.app.chat_mut().backend = Some(Box::new(mcp::Scripted::new(vec![reply, mcp::Reply::saying("Done")])));
+    harness.app.send_chat("Rename the side please".to_owned(), Lang::En);
+    drive_turn(&mut harness, 24);
+    harness.frame();
+
+    let store = mcp::SessionStore::at(harness.path.parent().expect("folder").join("assistant-sessions"));
+    let list = store.list().expect("list saved sessions");
+    assert_eq!(list.len(), 1, "one turn saved one session: {list:?}");
+    let id = list[0].id.clone();
+    let loaded = store.load(&id).expect("load saved session");
+    assert_eq!(loaded.meta.turns, 1);
+    assert!(loaded.meta.display_name().starts_with("Rename the side"), "{}", loaded.meta.display_name());
+    let text = store.export(&id, mcp::ExportFormat::Markdown).expect("export");
+    assert!(text.contains("Reasoning") && text.contains("Renaming the side"), "{text}");
+    assert!(loaded.records.iter().any(|record| matches!(record.event, mcp::Event::ToolCall { .. })));
+
+    // Naming priority: project stem follows save/rename until a manual name is set; clearing the
+    // manual name returns to the project stem.
+    harness.app.chat_mut().set_project_path(Some(std::path::Path::new("/tmp/Saved-project.z3l")));
+    assert_eq!(harness.app.chat().session_name().as_deref(), Some("Saved-project"));
+    harness.app.chat_mut().rename_active(Some("My chat"));
+    assert_eq!(harness.app.chat().session_name().as_deref(), Some("My chat"));
+    harness.app.chat_mut().rename_active(None);
+    assert_eq!(harness.app.chat().session_name().as_deref(), Some("Saved-project"));
+    harness.app.chat_mut().set_session_pinned(&id, true);
+    assert!(store.load(&id).expect("pin saved").meta.pinned);
+
+    let settings_path = harness.path.clone();
+    let store_root = harness.path.parent().expect("folder").join("assistant-sessions");
+    drop(harness);
+    let store = mcp::SessionStore::at(store_root);
+    let id = store.list().expect("list after restart").first().expect("one saved session").id.clone();
+    let ctx = egui::Context::default();
+    let mut fresh = App::headless(
+        &ctx,
+        settings_path,
+        Settings::default(),
+        crate::scene_build::demo_session().expect("a fresh scene"),
+    )
+    .expect("a second run restores the shell");
+    let fresh_session = crate::scene_build::demo_session().expect("a fresh scene");
+    assert_eq!(
+        fresh_session.project().revision().get(),
+        fresh.tabs.active().session.project().revision().get(),
+        "restoring a chat moves no document revision"
+    );
+    assert!(fresh.chat().conversation.lines().len() >= 3, "the restored transcript is visible");
+    assert_eq!(fresh.chat().session_name().as_deref(), Some("Saved-project"));
+    assert_eq!(fresh.chat().session().turns, 1, "the restored metadata is the one saved");
+
+    // Continuing the restored endpoint conversation appends a second turn to the same session,
+    // with the reconstructed wire history and no new active id.
+    fresh.chat_mut().backend = Some(Box::new(mcp::Scripted::new(vec![mcp::Reply::saying("continued answer")])));
+    let before_revision = fresh.tabs.active().session.project().revision().get();
+    fresh.send_chat("one more thing".to_owned(), Lang::En);
+    for _ in 0..4 {
+        fresh.serve_chat(Lang::En);
+    }
+    assert_eq!(fresh.tabs.active().session.project().revision().get(), before_revision, "chat writes no document");
+    let loaded = store.load(&id).expect("continued session loads");
+    assert_eq!(loaded.meta.turns, 2, "the continued turn is appended to the same saved session");
+    assert!(mcp::display_lines(&loaded.records).iter().any(|line| line.text == "continued answer"));
+    assert_eq!(store.list().expect("list").len(), 1, "no second session was created");
+}
+
+#[test]
+fn the_saved_chats_list_and_settings_controls_draw_and_rename_delete_confirm_inline() {
+    let (mut harness, panel) = chat_fixture("frame-sessions-ui");
+    harness.app.assistant_open = true;
+    harness.app.tabs.active_mut().session.set_agent_mode(engine::AgentMode::Build);
+    harness.app.chat_mut().backend = Some(Box::new(mcp::Scripted::new(vec![
+        mcp::Reply::calling(vec![rename_step(panel, "Left")]),
+        mcp::Reply::saying("first chat"),
+    ])));
+    harness.app.send_chat("First saved chat".to_owned(), Lang::En);
+    drive_turn(&mut harness, 24);
+    harness.frame();
+
+    // The header's Chats button opens the inline list.
+    let chats = harness.text_rect("Chats");
+    harness.click(chats.center(), egui::PointerButton::Primary);
+    harness.frame();
+    assert!(harness.drew("First saved chat"), "the list draws the saved title: {:?}", harness.drawn);
+    assert!(harness.drew("Current"), "the active session is marked current");
+    assert!(harness.drew("Rename") && harness.drew("Delete"), "row actions are labelled");
+
+    // Search with no match shows the no-match sentence.
+    harness.app.chat_mut().search_sessions_for_test("no-such-chat-anywhere");
+    harness.frame();
+    assert!(harness.drew("No chats match"), "search says no chats match");
+
+    // Clear the search; click Rename, then Escape cancels the inline field.
+    harness.app.chat_mut().search_sessions_for_test("");
+    harness.frame();
+    let rename = harness.text_rect("Rename");
+    harness.click(rename.center(), egui::PointerButton::Primary);
+    harness.frame();
+    assert!(harness.drew("Enter saves"), "inline rename hint is drawn");
+    harness.run(vec![egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }]);
+    harness.frame();
+    assert!(!harness.drew("Enter saves"), "Escape cancels the inline rename");
+
+    // Click Delete, confirm is inline, Escape cancels without deleting.
+    let delete = harness.text_rect("Delete");
+    harness.click(delete.center(), egui::PointerButton::Primary);
+    harness.frame();
+    assert!(harness.drew("Delete “First saved chat”?"), "the confirmation names the chat: {:?}", harness.drawn);
+    harness.run(vec![egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }]);
+    harness.frame();
+    assert!(!harness.drew("Delete “First saved chat”?"), "Escape cancels delete");
+    let store = mcp::SessionStore::at(harness.path.parent().expect("folder").join("assistant-sessions"));
+    assert_eq!(store.list().expect("list").len(), 1, "the cancelled delete kept the chat");
+
+    // Settings -> Assistant -> Saved chats draws the new retention controls and path.
+    harness.app.settings_open = true;
+    harness.app.settings_section = ui::settings::SettingsSection::Assistant;
+    harness.settle();
+    for header in ["Connect by address", "Run an agent process (advanced)", "Limits and control"] {
+        let at = harness.text_rect(header).center();
+        harness.click(at, egui::PointerButton::Primary);
+        harness.settle();
+    }
+    assert!(harness.drew("Saved chats"), "{:?}", harness.drawn);
+    assert!(harness.drew("Keep chats for"));
+    assert!(harness.drew("Limit saved chats to"));
+    assert!(harness.drew("Limit stored size to"));
+    assert!(harness.drew("Prune now"));
+    assert!(harness.drew("Stored in"));
+}

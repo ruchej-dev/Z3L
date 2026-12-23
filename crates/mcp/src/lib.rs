@@ -47,6 +47,7 @@ pub mod preview;
 pub mod reads;
 mod report;
 pub mod server;
+pub mod sessions;
 pub mod skills;
 pub mod tools;
 
@@ -74,14 +75,20 @@ pub use reads::MessageDoor;
 pub use report::PLAN_NOTE;
 pub use server::{
     CommandServer, Door, LIST_BUDGET_BYTES, asking, dispatch, findings, listing, material_request, preview,
-    serve_session, undo,
+    serve_session, session_request, undo,
+};
+pub use sessions::{
+    AttachmentMeta, BackendInfo, Captured, EXPORT_FORMAT, EXPORT_VERSION, Event, ExportFormat, LoadedSession,
+    MAX_RESULT_BYTES, NameKind, NameState, ProjectBinding, PruneReport, Record, Retention, SESSION_VERSION,
+    SessionMeta, SessionStore, SessionSummary, SessionWriter, StoreError, StoredSpeaker, StoredUsage, TurnStart,
+    display_lines, now_millis, signals, wire_messages,
 };
 pub use skills::{SKILLS, Skill, system_section as skills_section};
 pub use tools::{
     Answer, BatchRequest, CommandListRequest, FindingsRequest, InspectRequest, NO_WINDOW_ACTION, NO_WINDOW_OPEN,
-    OpenRequest, PreviewRequest, RunRequest, StepRequest, Surface, TOOL_ACTION, TOOL_BATCH, TOOL_FINDINGS,
-    TOOL_INSPECT, TOOL_LIST, TOOL_MATERIALS, TOOL_OPEN, TOOL_PREVIEW, TOOL_QUERY, TOOL_RUN, TOOL_UNDO, UiControl,
-    UiField, UiPanel, UiPanelState, UiRequest, UndoRequest,
+    OpenRequest, PreviewRequest, RunRequest, SessionsRequest, StepRequest, Surface, TOOL_ACTION, TOOL_BATCH,
+    TOOL_FINDINGS, TOOL_INSPECT, TOOL_LIST, TOOL_MATERIALS, TOOL_OPEN, TOOL_PREVIEW, TOOL_QUERY, TOOL_RUN,
+    TOOL_SESSIONS, TOOL_UNDO, UiControl, UiField, UiPanel, UiPanelState, UiRequest, UndoRequest,
 };
 
 /// Where a served session writes the document a batch changed.

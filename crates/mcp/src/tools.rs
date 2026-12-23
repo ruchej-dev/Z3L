@@ -48,6 +48,8 @@ pub const TOOL_OPEN: &str = "ui_open";
 /// The tool that acts on the running window's view state: tabs, panels, selection, fields and named
 /// controls (J37).
 pub const TOOL_ACTION: &str = "ui_action";
+/// The read-only tool that lists, searches, shows and exports saved assistant sessions (J47).
+pub const TOOL_SESSIONS: &str = "assistant_sessions";
 
 /// The sentence `ui_open` answers with in a process that has no window to open a surface in.
 pub const NO_WINDOW_OPEN: &str = "this process serves a document without a window: `ui_open` asks the window a person is looking \
@@ -117,6 +119,32 @@ pub struct FindingsRequest {}
 #[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UndoRequest {}
+
+/// The read-only assistant-session request (J47): list, search, show or export a local sidecar.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SessionsRequest {
+    /// The operation: `list`, `search`, `show` or `export`.
+    pub action: String,
+    /// The session id for `show` and `export`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// The text matched by `search` against names, projects, models and transcript words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+    /// Restrict list/search to pinned sessions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned: Option<bool>,
+    /// The export format: `jsonl` (default) or `markdown`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
+    /// Zero-based offset into the bounded rows or records.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<u32>,
+    /// Maximum rows (at most 50) or records (at most 200) returned per call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
 
 /// The arguments of `command_list`: nothing, or the one command whose schema the answer carries.
 ///
@@ -552,6 +580,18 @@ pub fn headless_definitions() -> Vec<Tool> {
              attached refuses it and says so.",
             object_schema::<UiRequest>(),
         ),
+        Tool::new(
+            TOOL_SESSIONS,
+            "Read saved assistant chat sessions for local analysis: list, search, show or export one \
+             session. The store is the local sidecar under the OS data directory; nothing is written, \
+             no file is changed, no document revision or undo entry moves, and nothing is sent off the \
+             machine. `list` and `search` return bounded summaries (at most 50), `show` returns metadata, \
+             deterministic signals and a bounded transcript record page (at most 200 records), and \
+             `export` returns JSONL or Markdown text (bounded; use the CLI `z3l assistant sessions export` \
+             for very large sessions). Reasoning, tool calls and results, errors, notes, timestamps, model, \
+             usage/cost, durations, project and revision binding are included; keys and secrets never are.",
+            object_schema::<SessionsRequest>(),
+        ),
     ]
 }
 
@@ -854,6 +894,7 @@ mod tests {
                 TOOL_MATERIALS,
                 TOOL_OPEN,
                 TOOL_ACTION,
+                TOOL_SESSIONS,
             ]
         );
         let offered = attached_definitions();
@@ -871,6 +912,7 @@ mod tests {
                 TOOL_MATERIALS,
                 TOOL_OPEN,
                 TOOL_ACTION,
+                TOOL_SESSIONS,
                 TOOL_INSPECT,
             ],
             "an attached channel adds the window's own report to the same tools"

@@ -30,10 +30,12 @@ use text::Lang;
 use crate::SceneSink;
 use crate::preview::{MAX_BYTES, PreviewSize, Previewer, base64};
 use crate::report::{self, Write};
+use crate::sessions::{ExportFormat, SessionStore, signals};
 use crate::tools::{
     Answer, BatchRequest, CommandListRequest, FindingsRequest, NO_WINDOW_ACTION, NO_WINDOW_OPEN, OpenRequest,
-    PreviewRequest, RunRequest, StepRequest, TOOL_ACTION, TOOL_BATCH, TOOL_FINDINGS, TOOL_LIST, TOOL_MATERIALS,
-    TOOL_OPEN, TOOL_PREVIEW, TOOL_QUERY, TOOL_RUN, TOOL_UNDO, UiRequest, UndoRequest, parse,
+    PreviewRequest, RunRequest, SessionsRequest, StepRequest, TOOL_ACTION, TOOL_BATCH, TOOL_FINDINGS, TOOL_LIST,
+    TOOL_MATERIALS, TOOL_OPEN, TOOL_PREVIEW, TOOL_QUERY, TOOL_RUN, TOOL_SESSIONS, TOOL_UNDO, UiRequest, UndoRequest,
+    parse,
 };
 
 /// What the server tells a client about the vocabulary it is about to use.
@@ -74,7 +76,10 @@ micrometres on the wire, its angles integer millidegrees, and its colour channel
 0..=1. `ui_open` opens the Materials window, the Render place, Settings or the assistant panel in \
 a running window as view state, and `ui_action` switches tabs, shows or hides panels, selects and \
 reveals nodes, focuses or fills fields and presses named controls — all view state, allowed in plan \
-mode and visible on screen; a process with no window refuses both and names the reason.";
+mode and visible on screen; a process with no window refuses both and names the reason. The read-only \
+`assistant_sessions` tool lists, searches, shows and exports saved local assistant chats for analysis \
+of errors and train of thought; it writes nothing, moves no document revision and never sends data \
+anywhere.";
 
 /// The one session a served process dispatches into, where its document is written, and what draws
 /// its pictures.
@@ -84,6 +89,7 @@ pub struct CommandServer {
     sink: Option<Arc<dyn SceneSink>>,
     previewer: Option<Arc<dyn Previewer>>,
     workshop: Workshop,
+    sessions: SessionStore,
 }
 
 impl std::fmt::Debug for CommandServer {
@@ -116,7 +122,19 @@ impl CommandServer {
         sink: Option<Arc<dyn SceneSink>>,
         previewer: Option<Arc<dyn Previewer>>,
     ) -> Self {
-        Self { session, sink, previewer, workshop: Workshop::default() }
+        Self { session, sink, previewer, workshop: Workshop::default(), sessions: SessionStore::discover() }
+    }
+
+    /// Hands the server the local assistant-session store to read (J47); tests point it at a
+    /// scratch directory so no developer session is read.
+    pub fn with_sessions(mut self, sessions: SessionStore) -> Self {
+        self.sessions = sessions;
+        self
+    }
+
+    /// The session store this server reads.
+    pub const fn sessions_store(&self) -> &SessionStore {
+        &self.sessions
     }
 
     /// The same server over a workshop material library, so the `materials` tool edits the same
@@ -275,15 +293,24 @@ impl CommandServer {
                 let _: UiRequest = parse::<UiRequest>(TOOL_ACTION, arguments).map_err(tool_error)?;
                 Ok(Answer::refused(NO_WINDOW_ACTION))
             }
+            TOOL_SESSIONS => {
+                let request = parse::<SessionsRequest>(TOOL_SESSIONS, arguments).map_err(tool_error)?;
+                Ok(self.assistant_sessions(&request))
+            }
             other => Err(ErrorData::invalid_params(
                 format!(
                     "no tool is named `{other}`; this server offers {TOOL_LIST}, {TOOL_RUN}, {TOOL_BATCH}, \
                      {TOOL_UNDO}, {TOOL_QUERY}, {TOOL_FINDINGS}, {TOOL_PREVIEW}, {TOOL_MATERIALS}, {TOOL_OPEN}, \
-                     {TOOL_ACTION}"
+                     {TOOL_ACTION}, {TOOL_SESSIONS}"
                 ),
                 None,
             )),
         }
+    }
+
+    /// The read-only `assistant_sessions` answer (J47): list/search/show/export local sidecars.
+    pub fn assistant_sessions(&self, request: &SessionsRequest) -> Answer {
+        session_request(&self.sessions, request)
     }
 
     /// The `materials` answer: performs one shared material-library request (J34).
@@ -422,6 +449,106 @@ fn unknown_command(id: &str) -> String {
     let registry = CommandRegistry::new();
     let ids: Vec<&str> = registry.specs().iter().map(|spec| spec.id()).collect();
     format!("unknown command `{id}`: this build dispatches {} commands — {}", ids.len(), ids.join(", "))
+}
+
+/// Answers one `assistant_sessions` request without touching the document (J47).
+pub fn session_request(store: &SessionStore, request: &SessionsRequest) -> Answer {
+    const MAX_LIST: u32 = 50;
+    const MAX_RECORDS: u32 = 200;
+    const MAX_RECORD_BYTES: usize = 128 * 1024;
+    const MAX_EXPORT_BYTES: usize = 256 * 1024;
+    let limit = request.limit.unwrap_or(MAX_LIST).clamp(1, MAX_LIST) as usize;
+    let cursor = request.cursor.unwrap_or(0) as usize;
+    match request.action.as_str() {
+        "list" | "search" => {
+            let pinned = request.pinned.unwrap_or(false);
+            let rows = if request.action == "search" {
+                match store.search(request.query.as_deref().unwrap_or(""), pinned, 1000) {
+                    Ok(rows) => rows,
+                    Err(error) => return Answer::refused(error.to_string()),
+                }
+            } else {
+                match store.list() {
+                    Ok(rows) => rows.into_iter().filter(|row| !pinned || row.pinned).collect(),
+                    Err(error) => return Answer::refused(error.to_string()),
+                }
+            };
+            let total = rows.len();
+            let page: Vec<_> = rows.into_iter().skip(cursor).take(limit).collect();
+            let next = cursor.saturating_add(page.len());
+            Answer::ok(json!({
+                "sessions": page,
+                "total": total,
+                "next_cursor": if next < total { Some(next) } else { None::<usize> },
+            }))
+        }
+        "show" => {
+            let Some(id) = request.id.as_deref() else {
+                return Answer::refused("`assistant_sessions` show needs `id`");
+            };
+            let loaded = match store.load(id) {
+                Ok(loaded) => loaded,
+                Err(error) => return Answer::refused(error.to_string()),
+            };
+            let record_limit = request.limit.unwrap_or(100).clamp(1, MAX_RECORDS) as usize;
+            let mut page = Vec::new();
+            let mut bytes = 0usize;
+            for record in loaded.records.iter().skip(cursor) {
+                if page.len() >= record_limit {
+                    break;
+                }
+                let value = serde_json::to_value(record).unwrap_or(Value::Null);
+                let size = value.to_string().len();
+                if !page.is_empty() && bytes.saturating_add(size) > MAX_RECORD_BYTES {
+                    break;
+                }
+                bytes = bytes.saturating_add(size);
+                page.push(value);
+            }
+            let next = cursor.saturating_add(page.len());
+            Answer::ok(json!({
+                "session": loaded.meta,
+                "signals": signals(&loaded),
+                "records": page,
+                "total_records": loaded.records.len(),
+                "next_cursor": if next < loaded.records.len() { Some(next) } else { None::<usize> },
+                "recovered_tail": loaded.recovered_tail,
+            }))
+        }
+        "export" => {
+            let Some(id) = request.id.as_deref() else {
+                return Answer::refused("`assistant_sessions` export needs `id`");
+            };
+            let format = match request.format.as_deref().map(ExportFormat::parse) {
+                None => ExportFormat::Jsonl,
+                Some(Some(format)) => format,
+                Some(None) => return Answer::refused("`format` must be `jsonl` or `markdown`"),
+            };
+            let content = match store.export(id, format) {
+                Ok(content) => content,
+                Err(error) => return Answer::refused(error.to_string()),
+            };
+            if content.len() > MAX_EXPORT_BYTES {
+                return Answer::refused(format!(
+                    "the export is {} bytes, over the {MAX_EXPORT_BYTES}-byte tool bound: use `z3l assistant sessions export {id} --out <path>`",
+                    content.len()
+                ));
+            }
+            let name = match format {
+                ExportFormat::Jsonl => "jsonl",
+                ExportFormat::Markdown => "markdown",
+            };
+            Answer::ok(json!({
+                "id": id,
+                "format": name,
+                "bytes": content.len(),
+                "content": content,
+            }))
+        }
+        other => Answer::refused(format!(
+            "`{other}` is not an assistant session action; name `list`, `search`, `show` or `export`"
+        )),
+    }
 }
 
 /// The `command_run` and `command_batch` answer: the report of one batch, and what the file holds.

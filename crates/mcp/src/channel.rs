@@ -49,9 +49,9 @@ use tokio::time::timeout;
 use crate::ServeError;
 use crate::server::{result, tool_error};
 use crate::tools::{
-    Answer, BatchRequest, CommandListRequest, FindingsRequest, OpenRequest, PreviewRequest, RunRequest, TOOL_ACTION,
-    TOOL_BATCH, TOOL_FINDINGS, TOOL_INSPECT, TOOL_LIST, TOOL_MATERIALS, TOOL_OPEN, TOOL_PREVIEW, TOOL_QUERY, TOOL_RUN,
-    TOOL_UNDO, UiRequest, UndoRequest, attached_definitions, parse,
+    Answer, BatchRequest, CommandListRequest, FindingsRequest, OpenRequest, PreviewRequest, RunRequest,
+    SessionsRequest, TOOL_ACTION, TOOL_BATCH, TOOL_FINDINGS, TOOL_INSPECT, TOOL_LIST, TOOL_MATERIALS, TOOL_OPEN,
+    TOOL_PREVIEW, TOOL_QUERY, TOOL_RUN, TOOL_SESSIONS, TOOL_UNDO, UiRequest, UndoRequest, attached_definitions, parse,
 };
 
 /// The file the channel publishes its port and token in, inside the settings folder.
@@ -124,6 +124,8 @@ pub enum Call {
     /// `ui_action`: one view-state operation on the window — tabs, panels, selection, fields and
     /// named controls (J37).
     Ui(UiRequest),
+    /// `assistant_sessions`: read-only list/search/show/export of local assistant chats (J47).
+    Sessions(SessionsRequest),
 }
 
 impl Call {
@@ -140,6 +142,7 @@ impl Call {
             Self::Materials(_) => "material",
             Self::Open(_) => "open surface",
             Self::Ui(_) => "ui action",
+            Self::Sessions(_) => "assistant sessions",
         }
     }
 }
@@ -836,12 +839,13 @@ fn intent(name: &str, arguments: Option<Map<String, Value>>) -> Result<Call, Err
         }
         TOOL_OPEN => Call::Open(parse::<OpenRequest>(TOOL_OPEN, arguments).map_err(tool_error)?),
         TOOL_ACTION => Call::Ui(parse::<UiRequest>(TOOL_ACTION, arguments).map_err(tool_error)?),
+        TOOL_SESSIONS => Call::Sessions(parse::<SessionsRequest>(TOOL_SESSIONS, arguments).map_err(tool_error)?),
         other => {
             return Err(ErrorData::invalid_params(
                 format!(
                     "no tool is named `{other}`; a window offers {TOOL_INSPECT}, {TOOL_LIST}, {TOOL_RUN}, \
                      {TOOL_BATCH}, {TOOL_UNDO}, {TOOL_QUERY}, {TOOL_FINDINGS}, {TOOL_PREVIEW}, {TOOL_MATERIALS}, \
-                     {TOOL_OPEN}, {TOOL_ACTION}"
+                     {TOOL_OPEN}, {TOOL_ACTION}, {TOOL_SESSIONS}"
                 ),
                 None,
             ));

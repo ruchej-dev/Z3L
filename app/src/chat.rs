@@ -348,6 +348,8 @@ pub(crate) enum ChatAction {
     SelectNodes(Vec<model::Id>),
     /// Run these suggested commands after the person confirmed them (U243).
     SuggestedFix(Vec<SuggestedCommand>),
+    /// Open a saved chat session by id (J47).
+    OpenSession(String),
 }
 
 /// The assistant's panel state: what a person typed, what was said and the turn in flight.
@@ -467,6 +469,44 @@ pub(crate) struct Chat {
     line_times: Vec<u64>,
     /// The last person prompt and its images, for Retry (J42).
     last_prompt: Option<(String, Vec<mcp::ImageAttachment>)>,
+    /// The local sidecar store, handed in by the shell; absent in unit tests without persistence.
+    session_store: Option<mcp::SessionStore>,
+    /// The saved project path of the document this chat is attached to (J47).
+    project_path: Option<std::path::PathBuf>,
+    /// The live sidecar writer of the current session, if saving is enabled.
+    saved: Option<mcp::SessionWriter>,
+    /// A readable sentence when the last sidecar write failed; shown once, never as a log key.
+    saved_error: Option<String>,
+    /// Whether the restored transcript had a damaged final line recovered (J47).
+    recovered_notice: bool,
+    /// The saved project name and open project name when they differ (J47).
+    project_mismatch: Option<(String, String)>,
+    /// The open turn index used in transcript records (J47).
+    turn_number: u32,
+    /// The wall-clock time the open turn started (J47).
+    turn_started_at: Option<u64>,
+    /// Whether a TurnStart record is open and awaiting TurnEnd.
+    saved_turn_open: bool,
+    /// Whether the saved-chat list panel is open in the assistant window (J47).
+    sessions_open: bool,
+    /// The last loaded saved-chat summaries for the list panel.
+    session_list: Vec<mcp::SessionSummary>,
+    /// The list search field (J47).
+    session_search: String,
+    /// Whether the list needs a refresh after search or a sidecar change.
+    session_search_dirty: bool,
+    /// Inline rename target and draft text (J47).
+    rename_session: Option<(String, String)>,
+    /// Inline delete confirmation target (J47).
+    confirm_delete_session: Option<String>,
+    /// The last prune/delete sentence shown in the list/settings (J47).
+    sessions_note: Option<String>,
+    /// A background prune finishing through this channel (J47).
+    prune_rx: Option<std::sync::mpsc::Receiver<Result<mcp::PruneReport, String>>>,
+    /// The retention policy last applied from workspace settings (J47).
+    retention: mcp::Retention,
+    /// Whether the next prune result should be shown as a sentence (manual) or kept quiet (startup).
+    prune_note_wanted: bool,
 }
 
 impl Default for Chat {
@@ -529,6 +569,25 @@ impl Chat {
             jump_to_latest: false,
             line_times: Vec::new(),
             last_prompt: None,
+            session_store: None,
+            project_path: None,
+            saved: None,
+            saved_error: None,
+            recovered_notice: false,
+            project_mismatch: None,
+            turn_number: 0,
+            turn_started_at: None,
+            saved_turn_open: false,
+            sessions_open: false,
+            session_list: Vec::new(),
+            session_search: String::new(),
+            session_search_dirty: false,
+            rename_session: None,
+            confirm_delete_session: None,
+            sessions_note: None,
+            prune_rx: None,
+            retention: mcp::Retention::default(),
+            prune_note_wanted: false,
         }
     }
 
@@ -621,6 +680,754 @@ impl Chat {
         self.configured_reply_limit = assistant.turn_reply_limit;
         self.configured_token_warning = assistant.soft_token_limit;
         self.configured_cost_warning = assistant.soft_cost_limit;
+        self.retention.days = assistant.session_retention_days;
+        self.retention.max_count = assistant.session_max_count;
+        self.retention.max_bytes = assistant.session_max_bytes;
+        self.retention.active = self.saved.as_ref().map(|writer| writer.id().to_owned());
+    }
+
+    /// Hands this chat the shell's sidecar store and attaches it to the current document path (J47).
+    pub(crate) fn apply_sessions(&mut self, store: mcp::SessionStore) {
+        if self.session_store.as_ref() != Some(&store) {
+            self.session_store = Some(store);
+            self.refresh_sessions();
+            self.session_search_dirty = true;
+        }
+    }
+
+    /// Remembers the active document's saved path and keeps a project-named session following
+    /// save-as/rename while it is not manually named (J47).
+    pub(crate) fn set_project_path(&mut self, path: Option<&std::path::Path>) {
+        let next = path.map(std::path::Path::to_path_buf);
+        if self.project_path == next {
+            return;
+        }
+        let previous_had_path = self.project_path.is_some();
+        let was_unsaved = self.project_path.is_none();
+        self.project_path = next;
+        let binding = mcp::ProjectBinding::from_path(self.project_path.as_deref());
+        let Some(writer) = self.saved.as_mut().filter(|writer| !writer.is_read_only()) else {
+            return;
+        };
+        if let Some(old_name) = writer.meta.project.name.clone()
+            && binding.name.as_deref().is_some_and(|name| name != old_name)
+            && was_unsaved
+        {
+            let open_name = binding.name.clone().unwrap_or_default();
+            self.project_mismatch = Some((old_name, open_name));
+            return;
+        }
+        if writer.meta.project != binding && !(was_unsaved && writer.meta.project.name.is_some()) {
+            if let Err(error) = writer.set_project(binding, mcp::sessions::now_millis()) {
+                self.saved_error = Some(error.to_string());
+            } else {
+                self.project_mismatch = None;
+                self.session_search_dirty = true;
+            }
+        }
+        let _ = previous_had_path;
+    }
+
+    /// The localized current session name, if one is attached (J47).
+    pub(crate) fn session_name(&self) -> Option<String> {
+        self.saved.as_ref().map(|writer| writer.meta.display_name())
+    }
+
+    /// The open saved session's metadata, for tests and the shell's own checks (J47).
+    #[cfg(test)]
+    pub(crate) fn session(&self) -> &mcp::SessionMeta {
+        &self.saved.as_ref().expect("a saved session").meta
+    }
+
+    /// Opens the saved-chat list for an offscreen shot or frame test (J47).
+    #[cfg(test)]
+    pub(crate) fn open_sessions_for_test(&mut self) {
+        self.sessions_open = true;
+        self.session_search_dirty = true;
+    }
+
+    /// Types a search string into the saved-chat list, for a headless frame test (J47).
+    #[cfg(test)]
+    pub(crate) fn search_sessions_for_test(&mut self, text: &str) {
+        self.session_search = text.to_owned();
+        self.session_search_dirty = true;
+    }
+
+    /// Whether the current session is open read-only because another window holds its lock (J47).
+    pub(crate) fn session_locked(&self) -> bool {
+        self.saved.as_ref().is_some_and(|writer| writer.is_read_only())
+    }
+
+    /// The backend identity stored with a turn (J47); endpoint URLs are sanitised.
+    fn backend_info(&self) -> mcp::BackendInfo {
+        if let Some(program) = &self.agent {
+            mcp::BackendInfo::process(&program.program, &program.args)
+        } else if let Some(endpoint) = &self.model {
+            mcp::BackendInfo::endpoint(endpoint.base_url(), endpoint.model())
+        } else {
+            mcp::BackendInfo::none()
+        }
+    }
+
+    /// Exact key values to redact from sidecar records, read from the key's two homes (J47).
+    fn redactions(&self) -> Vec<String> {
+        mcp::key(self.key_folder.as_deref()).map(|key| vec![key]).unwrap_or_default()
+    }
+
+    /// Refreshes the saved-chat list when the panel is open and the search or sidecars changed.
+    pub(crate) fn refresh_sessions(&mut self) {
+        let Some(store) = self.session_store.clone() else {
+            self.session_list.clear();
+            return;
+        };
+        let query = self.session_search.trim().to_owned();
+        let rows = if query.is_empty() { store.list() } else { store.search(&query, false, 200) };
+        self.session_list = rows.unwrap_or_else(|error| {
+            self.saved_error = Some(error.to_string());
+            Vec::new()
+        });
+        self.session_search_dirty = false;
+    }
+
+    /// Opens a saved session for viewing/continuation; refused while a turn is running (J47).
+    pub(crate) fn open_saved_session(&mut self, id: &str, lang: Lang) -> bool {
+        if self.is_busy() {
+            self.note(Message::AssistantChatBusyOpen.text(lang).to_owned());
+            return false;
+        }
+        let Some(store) = self.session_store.clone() else {
+            return false;
+        };
+        let loaded = match store.load(id) {
+            Ok(loaded) => loaded,
+            Err(error) => {
+                self.note(error.to_string());
+                return false;
+            }
+        };
+        let _ = self.sync_captured();
+        let writer = match store.open_writer(id, self.redactions()) {
+            Ok(writer) => writer,
+            Err(mcp::StoreError::Locked(_)) => match store.open_read_only(id) {
+                Ok(writer) => writer,
+                Err(error) => {
+                    self.note(error.to_string());
+                    return false;
+                }
+            },
+            Err(error) => {
+                self.note(error.to_string());
+                return false;
+            }
+        };
+        self.saved = Some(writer);
+        self.saved_error = None;
+        self.recovered_notice = loaded.recovered_tail;
+        self.project_mismatch = None;
+        let saved_project = loaded.meta.project.name.clone();
+        let open_project = mcp::ProjectBinding::from_path(self.project_path.as_deref()).name;
+        if let (Some(saved), Some(open)) = (saved_project, open_project)
+            && saved != open
+        {
+            self.project_mismatch = Some((saved, open));
+        }
+        let display = mcp::display_lines(&loaded.records);
+        let lines: Vec<mcp::Line> = display
+            .iter()
+            .map(|line| mcp::Line {
+                speaker: match line.speaker {
+                    mcp::StoredSpeaker::Person => mcp::Speaker::Person,
+                    mcp::StoredSpeaker::Agent => mcp::Speaker::Agent,
+                    mcp::StoredSpeaker::Tool => mcp::Speaker::Tool,
+                    mcp::StoredSpeaker::Note => mcp::Speaker::Note,
+                    mcp::StoredSpeaker::Error => mcp::Speaker::Error,
+                    mcp::StoredSpeaker::Reasoning => mcp::Speaker::Reasoning,
+                },
+                text: line.text.clone(),
+            })
+            .collect();
+        let messages = mcp::wire_messages(&loaded.records);
+        self.conversation.restore(lines, messages);
+        self.line_times = display.iter().map(|line| line.at / 1000).collect();
+        self.reasoning_open.clear();
+        self.turn_number = loaded.meta.turns.saturating_add(1);
+        self.turn_started_at = None;
+        self.saved_turn_open = false;
+        self.turns = loaded.meta.turns;
+        self.session_usage = mcp::Usage {
+            prompt_tokens: loaded.meta.usage.prompt_tokens,
+            completion_tokens: loaded.meta.usage.completion_tokens,
+            total_tokens: loaded.meta.usage.total_tokens,
+            cached_tokens: loaded.meta.usage.cached_tokens,
+            cost: match (loaded.meta.usage.cost_amount, loaded.meta.usage.cost_currency.clone()) {
+                (Some(amount), Some(currency)) => Some(mcp::Cost { amount, currency }),
+                _ => None,
+            },
+        };
+        self.last_turn_usage = None;
+        self.last_elapsed = None;
+        self.outcome = Outcome::Ready;
+        self.at_bottom = true;
+        self.scroll_offset = 0.0;
+        self.jump_to_latest = true;
+        self.sessions_open = false;
+        self.rename_session = None;
+        self.confirm_delete_session = None;
+        if self.saved.as_ref().is_some_and(|writer| !writer.is_read_only()) {
+            let _ = store.set_last_active(id);
+        }
+        self.session_search_dirty = true;
+        true
+    }
+
+    /// Restores the last active session on startup, without calling a model (J47).
+    pub(crate) fn restore_last(&mut self, lang: Lang) {
+        let Some(store) = self.session_store.clone() else {
+            return;
+        };
+        let Some(id) = store.last_active_id() else {
+            return;
+        };
+        if store.load(&id).is_ok() && self.open_saved_session(&id, lang) && self.saved.is_some() {
+            self.sessions_note = Some(Message::AssistantChatRestored.text(lang).to_owned());
+        }
+    }
+
+    /// Writes captured conversation events into the active sidecar writer (J47).
+    fn sync_captured(&mut self) -> Result<(), String> {
+        let captured = self.conversation.take_captured();
+        let Some(writer) = self.saved.as_mut() else {
+            return Ok(());
+        };
+        if writer.is_read_only() {
+            return Ok(());
+        }
+        let turn = self.turn_number;
+        for event in captured {
+            writer.record_captured(turn, event).map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    }
+
+    /// Flushes pending streamed text once per second while a turn is open (J47).
+    fn tick_sessions(&mut self) {
+        let Some(writer) = self.saved.as_mut().filter(|writer| !writer.is_read_only()) else {
+            return;
+        };
+        if let Err(error) = writer.tick(mcp::sessions::now_millis()) {
+            self.saved_error = Some(error.to_string());
+        }
+    }
+
+    /// Ensures a saved session exists and writes the open TurnStart record (J47).
+    fn start_saved_turn(&mut self, session: &Session, text: &str, images: &[mcp::ImageAttachment], now: u64) {
+        if self.saved.is_none() {
+            let Some(store) = self.session_store.clone() else {
+                return;
+            };
+            let project = mcp::ProjectBinding::from_path(self.project_path.as_deref());
+            let meta = mcp::SessionMeta::new(mcp::sessions::new_session_id(), text, project, self.backend_info(), now);
+            match store.create(meta, self.redactions()) {
+                Ok(writer) => {
+                    let id = writer.id().to_owned();
+                    let _ = store.set_last_active(&id);
+                    self.saved = Some(writer);
+                    self.saved_error = None;
+                }
+                Err(error) => {
+                    self.saved_error = Some(error.to_string());
+                    return;
+                }
+            }
+        }
+        let backend = self.backend_info();
+        let project = mcp::ProjectBinding::from_path(self.project_path.as_deref());
+        let revision = Some(session.project().revision().get());
+        let turn = self
+            .saved
+            .as_ref()
+            .map_or(self.turn_number.saturating_add(1), |writer| writer.meta.turns.saturating_add(1));
+        self.turn_number = turn;
+        self.turn_started_at = Some(now);
+        self.saved_turn_open = true;
+        let attachments: Vec<mcp::AttachmentMeta> = images.iter().map(mcp::AttachmentMeta::of).collect();
+        let Some(writer) = self.saved.as_mut() else {
+            return;
+        };
+        if writer.is_read_only() {
+            return;
+        }
+        if let Err(error) = writer.turn_start(
+            turn,
+            now,
+            mcp::TurnStart { text: text.to_owned(), attachments, backend, project, revision },
+        ) {
+            self.saved_error = Some(error.to_string());
+        }
+    }
+
+    /// Writes the TurnEnd record for the open turn and closes it (J47).
+    fn finish_saved_turn(&mut self, outcome: &str, usage: &mcp::Usage) {
+        let _ = self.sync_captured();
+        if !self.saved_turn_open {
+            return;
+        }
+        self.saved_turn_open = false;
+        let duration_ms =
+            self.turn_started_at.take().map(|started| mcp::sessions::now_millis().saturating_sub(started)).unwrap_or(0);
+        let calls = self.last_turn_calls;
+        let stored = mcp::StoredUsage::from_usage(usage);
+        if let Some(writer) = self.saved.as_mut().filter(|writer| !writer.is_read_only())
+            && let Err(error) =
+                writer.turn_end(self.turn_number, mcp::sessions::now_millis(), outcome, duration_ms, calls, stored)
+        {
+            self.saved_error = Some(error.to_string());
+        }
+        self.session_search_dirty = true;
+    }
+
+    /// Renames the active session manually (or clears the manual name), through its live writer.
+    pub(crate) fn rename_active(&mut self, name: Option<&str>) {
+        if let Some(writer) = self.saved.as_mut().filter(|writer| !writer.is_read_only()) {
+            if let Err(error) = writer.rename(name, mcp::sessions::now_millis()) {
+                self.saved_error = Some(error.to_string());
+            }
+            self.session_search_dirty = true;
+        }
+    }
+
+    /// Pins or unpins any saved session (J47).
+    pub(crate) fn set_session_pinned(&mut self, id: &str, pinned: bool) {
+        let now = mcp::sessions::now_millis();
+        if self.saved.as_ref().is_some_and(|writer| writer.id() == id && !writer.is_read_only()) {
+            if let Some(writer) = self.saved.as_mut()
+                && let Err(error) = writer.set_pinned(pinned, now)
+            {
+                self.saved_error = Some(error.to_string());
+            }
+        } else if let Some(store) = self.session_store.clone()
+            && let Err(error) = store.set_pinned(id, pinned)
+        {
+            self.saved_error = Some(error.to_string());
+        }
+        self.session_search_dirty = true;
+    }
+
+    /// Deletes a saved session; deleting the current idle chat clears the panel to a new chat (J47).
+    pub(crate) fn delete_session(&mut self, id: &str, lang: Lang) -> bool {
+        let current = self.saved.as_ref().is_some_and(|writer| writer.id() == id);
+        if current && self.is_busy() {
+            self.sessions_note = Some(Message::AssistantChatDeleteBusy.text(lang).to_owned());
+            return false;
+        }
+        let Some(store) = self.session_store.clone() else {
+            return false;
+        };
+        if current {
+            let _ = self.sync_captured();
+            self.saved = None;
+            self.saved_turn_open = false;
+            let _ = store.set_last_active("");
+        }
+        match store.delete(id) {
+            Ok(()) => {
+                self.sessions_note = Some(Message::AssistantChatDeleteDone.text(lang).to_owned());
+                if current {
+                    self.reset_after_current_delete();
+                }
+                self.session_search_dirty = true;
+                true
+            }
+            Err(error) => {
+                self.saved_error = Some(error.to_string());
+                false
+            }
+        }
+    }
+
+    fn reset_after_current_delete(&mut self) {
+        self.conversation.clear();
+        self.input.clear();
+        self.checklist.clear();
+        self.step = None;
+        self.started = None;
+        self.attachments.clear();
+        self.attachment_notice = None;
+        self.session_usage = mcp::Usage::default();
+        self.last_turn_usage = None;
+        self.turns = 0;
+        self.last_turn_calls = 0;
+        self.last_elapsed = None;
+        self.reasoning_open.clear();
+        self.line_times.clear();
+        self.last_prompt = None;
+        self.turn_number = 0;
+        self.turn_started_at = None;
+        self.saved_turn_open = false;
+        self.outcome = Outcome::Ready;
+        self.project_mismatch = None;
+        self.recovered_notice = false;
+        self.sessions_open = true;
+        self.session_search_dirty = true;
+    }
+
+    /// Spawns the startup background prune without leaving a result sentence in Settings (J47).
+    pub(crate) fn start_startup_prune(&mut self) {
+        self.prune_note_wanted = false;
+        self.spawn_prune();
+    }
+
+    /// Spawns a background prune with the workspace's retention policy (J47).
+    pub(crate) fn start_prune(&mut self) {
+        self.prune_note_wanted = true;
+        self.spawn_prune();
+    }
+
+    fn spawn_prune(&mut self) {
+        let Some(store) = self.session_store.clone() else {
+            return;
+        };
+        let mut policy = self.retention.clone();
+        policy.active = self.saved.as_ref().map(|writer| writer.id().to_owned());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let result = store.prune(&policy, mcp::sessions::now_millis()).map_err(|error| error.to_string());
+            let _ = tx.send(result);
+        });
+        self.prune_rx = Some(rx);
+    }
+
+    /// Polls a background prune once per frame and keeps its sentence (J47).
+    pub(crate) fn poll_prune(&mut self, lang: Lang) {
+        let Some(rx) = &self.prune_rx else {
+            return;
+        };
+        let result = match rx.try_recv() {
+            Ok(result) => result,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err("the prune worker stopped".to_owned()),
+        };
+        self.prune_rx = None;
+        match result {
+            Ok(report) => {
+                if self.prune_note_wanted || report.pinned_exceeds {
+                    let mut sentence = Message::AssistantSessionsPruneDone.with(
+                        lang,
+                        [report.removed.to_string(), report.kept.to_string(), report.kept_pinned.to_string()],
+                    );
+                    if report.pinned_exceeds {
+                        sentence.push_str(" · ");
+                        sentence.push_str(Message::AssistantSessionsPinnedExceeds.text(lang));
+                    }
+                    self.sessions_note = Some(sentence);
+                }
+                self.session_search_dirty = true;
+            }
+            Err(error) => self.saved_error = Some(error),
+        }
+    }
+
+    /// The last sessions sentence for Settings (J47).
+    pub(crate) fn sessions_note(&self) -> Option<&str> {
+        self.sessions_note.as_deref().or(self.saved_error.as_deref())
+    }
+
+    /// Renames any saved session; the active one goes through its live writer (J47).
+    pub(crate) fn rename_session_by_id(&mut self, id: &str, name: Option<&str>) {
+        if self.saved.as_ref().is_some_and(|writer| writer.id() == id) {
+            self.rename_active(name);
+            return;
+        }
+        if let Some(store) = self.session_store.clone() {
+            match store.rename(id, name) {
+                Ok(_) => {
+                    self.session_search_dirty = true;
+                    self.saved_error = None;
+                }
+                Err(error) => self.saved_error = Some(error.to_string()),
+            }
+        }
+    }
+
+    /// Draws the inline saved-chat list, search, inline rename and delete confirmation (J47).
+    fn sessions_panel(&mut self, ui: &mut Ui, lang: Lang, action: &mut ChatAction) {
+        if !self.sessions_open {
+            return;
+        }
+        if self.rename_session.is_some() || self.confirm_delete_session.is_some() {
+            let escape = ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+            if escape {
+                self.rename_session = None;
+                self.confirm_delete_session = None;
+                ui.ctx().request_repaint();
+                return;
+            }
+        }
+        ui.add_space(theme::STEP);
+        let mut open_id: Option<String> = None;
+        let mut pinned: Option<(String, bool)> = None;
+        let mut begin_rename: Option<(String, String)> = None;
+        let mut commit_rename: Option<(String, String)> = None;
+        let mut cancel_rename = false;
+        let mut ask_delete: Option<String> = None;
+        let mut confirm_delete: Option<String> = None;
+        let mut cancel_delete = false;
+        egui::Frame::new()
+            .fill(theme::control(ui))
+            .stroke(egui::Stroke::new(1.0, theme::line(ui)))
+            .corner_radius(egui::CornerRadius::same(theme::RADIUS))
+            .inner_margin(egui::Margin::same(6))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                let search_changed = ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.session_search)
+                            .hint_text(Message::AssistantChatSearch.text(lang))
+                            .desired_width(ui.available_width()),
+                    )
+                    .on_hover_text(Message::AssistantChatSearchHint.text(lang))
+                    .changed();
+                if search_changed {
+                    self.session_search_dirty = true;
+                }
+                if self.session_search_dirty {
+                    self.refresh_sessions();
+                }
+                let list = self.session_list.clone();
+                if list.is_empty() {
+                    let sentence = if self.session_search.trim().is_empty() {
+                        Message::AssistantChatEmpty.text(lang).to_owned()
+                    } else {
+                        Message::AssistantChatNoMatch.text(lang).to_owned()
+                    };
+                    ui.label(RichText::new(sentence).small().color(theme::text_dim(ui)));
+                    return;
+                }
+                let mut rename = self.rename_session.take();
+                egui::ScrollArea::vertical()
+                    .id_salt("assistant_sessions_scroll")
+                    .max_height(220.0)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        for row in &list {
+                            let current = self.saved.as_ref().is_some_and(|writer| writer.id() == row.id);
+                            if self.confirm_delete_session.as_deref() == Some(row.id.as_str()) {
+                                ui.label(
+                                    RichText::new(
+                                        Message::AssistantChatDeleteTitle.with(lang, [row.display_name.clone()]),
+                                    )
+                                    .strong(),
+                                );
+                                ui.label(
+                                    RichText::new(Message::AssistantChatDeleteBody.text(lang))
+                                        .small()
+                                        .color(theme::text_dim(ui)),
+                                );
+                                ui.horizontal(|ui| {
+                                    let busy = current && self.is_busy();
+                                    let button = ui.add_enabled(
+                                        !busy,
+                                        egui::Button::new(Message::AssistantChatDeleteConfirm.text(lang)),
+                                    );
+                                    let button = if busy {
+                                        button.on_disabled_hover_text(Message::AssistantChatDeleteBusy.text(lang))
+                                    } else {
+                                        button
+                                    };
+                                    if button.clicked() {
+                                        confirm_delete = Some(row.id.clone());
+                                    }
+                                    if ui.button(Message::AssistantSessionsPruneCancel.text(lang)).clicked() {
+                                        cancel_delete = true;
+                                    }
+                                });
+                                ui.separator();
+                                continue;
+                            }
+                            if rename.as_ref().is_some_and(|(id, _)| id == &row.id) {
+                                let Some((rid, mut draft)) = rename.clone() else { continue };
+                                let mut done: Option<bool> = None;
+                                ui.horizontal(|ui| {
+                                    let response = ui.add(
+                                        egui::TextEdit::singleline(&mut draft)
+                                            .hint_text(Message::AssistantChatRenameField.text(lang))
+                                            .desired_width((ui.available_width() - 120.0).max(80.0)),
+                                    );
+                                    response.request_focus();
+                                    let enter = ui.input(|input| {
+                                        input.events.iter().any(|event| {
+                                            matches!(
+                                                event,
+                                                egui::Event::Key { key: egui::Key::Enter, pressed: true, .. }
+                                            )
+                                        })
+                                    });
+                                    let escape = ui.input(|input| {
+                                        input.events.iter().any(|event| {
+                                            matches!(
+                                                event,
+                                                egui::Event::Key { key: egui::Key::Escape, pressed: true, .. }
+                                            )
+                                        })
+                                    });
+                                    let ok = ui.button(Message::Done.text(lang)).clicked();
+                                    let cancel = ui.button(Message::AssistantSessionsPruneCancel.text(lang)).clicked();
+                                    if enter || ok {
+                                        done = Some(true);
+                                    } else if escape || cancel {
+                                        done = Some(false);
+                                    }
+                                });
+                                if done == Some(true) {
+                                    commit_rename = Some((rid, draft));
+                                    rename = None;
+                                } else if done == Some(false) {
+                                    cancel_rename = true;
+                                    rename = None;
+                                } else {
+                                    rename = Some((rid, draft));
+                                }
+                                ui.label(
+                                    RichText::new(Message::AssistantChatRenameHint.text(lang))
+                                        .small()
+                                        .color(theme::text_dim(ui)),
+                                );
+                                ui.separator();
+                                continue;
+                            }
+                            ui.horizontal(|ui| {
+                                let pin_label =
+                                    if row.pinned { Message::AssistantChatUnpin } else { Message::AssistantChatPin };
+                                let pin = ui::icons::icon_button_sized(
+                                    ui,
+                                    ui::icons::actions::PIN,
+                                    20.0,
+                                    ui::icons::ICON_POINT_SIZE,
+                                    pin_label.text(lang),
+                                    true,
+                                    row.pinned,
+                                );
+                                if pin.clicked() {
+                                    pinned = Some((row.id.clone(), !row.pinned));
+                                }
+                                let title = if current {
+                                    format!("{} · {}", row.display_name, Message::AssistantChatCurrent.text(lang))
+                                } else {
+                                    row.display_name.clone()
+                                };
+                                let row_response = ui
+                                    .add_enabled(
+                                        !self.is_busy() || current,
+                                        egui::Button::new(RichText::new(title).strong()).frame(false),
+                                    )
+                                    .on_hover_text(format!(
+                                        "{} · {} · {} · {}",
+                                        row.id,
+                                        mcp::sessions::timestamp_of(row.last_activity_at),
+                                        if row.model.is_empty() { "—" } else { &row.model },
+                                        row.turns
+                                    ));
+                                if row_response.clicked() && !current {
+                                    open_id = Some(row.id.clone());
+                                }
+                                if !current && self.is_busy() {
+                                    let _ =
+                                        row_response.on_disabled_hover_text(Message::AssistantChatBusyOpen.text(lang));
+                                }
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if self.is_busy() && current {
+                                        // Delete of the current busy chat is disabled with a reason.
+                                    } else if ui.small_button(Message::AssistantChatDelete.text(lang)).clicked() {
+                                        ask_delete = Some(row.id.clone());
+                                    }
+                                    if (!self.session_locked() || !current)
+                                        && ui
+                                            .add(
+                                                egui::Button::new(
+                                                    RichText::new(Message::AssistantChatRename.text(lang)).small(),
+                                                )
+                                                .frame(false),
+                                            )
+                                            .clicked()
+                                    {
+                                        begin_rename = Some((row.id.clone(), row.display_name.clone()));
+                                    }
+                                });
+                            });
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} · {} · {}",
+                                    mcp::sessions::timestamp_of(row.last_activity_at),
+                                    row.project_name.as_deref().unwrap_or("—"),
+                                    if row.model.is_empty() { "—" } else { &row.model }
+                                ))
+                                .small()
+                                .color(theme::text_dim(ui)),
+                            );
+                            ui.separator();
+                        }
+                    });
+                if !cancel_rename && commit_rename.is_none() {
+                    self.rename_session = rename;
+                }
+            });
+        if let Some((id, pinned)) = pinned {
+            self.set_session_pinned(&id, pinned);
+        }
+        if let Some((id, name)) = begin_rename {
+            self.rename_session = Some((id, name));
+            self.confirm_delete_session = None;
+        }
+        if let Some((id, name)) = commit_rename {
+            let trimmed = name.trim();
+            self.rename_session_by_id(&id, (!trimmed.is_empty()).then_some(trimmed));
+            self.rename_session = None;
+        }
+        if cancel_rename {
+            self.rename_session = None;
+        }
+        if let Some(id) = ask_delete {
+            self.confirm_delete_session = Some(id);
+            self.rename_session = None;
+        }
+        if let Some(id) = confirm_delete {
+            self.delete_session(&id, lang);
+            self.confirm_delete_session = None;
+        }
+        if cancel_delete {
+            self.confirm_delete_session = None;
+        }
+        if let Some(id) = open_id {
+            *action = ChatAction::OpenSession(id);
+        }
+        if let Some(note) = self.sessions_note() {
+            ui.label(RichText::new(note.to_owned()).small().color(theme::text_dim(ui)));
+        }
+        ui.add_space(theme::STEP);
+    }
+
+    /// Small notices about the current saved session (J47).
+    fn session_notices(&self, ui: &mut Ui, lang: Lang) {
+        if self.session_locked() {
+            ui.label(RichText::new(Message::AssistantChatLocked.text(lang)).small().color(theme::warn(ui)));
+        }
+        if let Some((saved, open)) = &self.project_mismatch {
+            ui.label(
+                RichText::new(Message::AssistantChatProjectMismatch.with(lang, [saved.clone(), open.clone()]))
+                    .small()
+                    .color(theme::warn(ui)),
+            );
+        }
+        if self.recovered_notice {
+            ui.label(RichText::new(Message::AssistantChatRecovered.text(lang)).small().color(theme::warn(ui)));
+        }
+        if let Some(error) = &self.saved_error {
+            ui.label(
+                RichText::new(Message::AssistantChatSaveError.with(lang, [error.clone()]))
+                    .small()
+                    .color(theme::warn(ui)),
+            );
+        }
     }
 
     /// Whether the panel is asking an endpoint rather than a process, which the shell asks before it
@@ -665,6 +1472,9 @@ impl Chat {
     /// reads in the panel they typed in, not a modal and not silence.
     pub(crate) fn note(&mut self, text: String) {
         self.conversation.push(Speaker::Note, text);
+        if let Err(error) = self.sync_captured() {
+            self.saved_error = Some(error);
+        }
     }
 
     /// The findings the panel last read, in the report's own order.
@@ -806,6 +1616,22 @@ impl Chat {
         if self.is_busy() {
             return false;
         }
+        if self.saved_turn_open {
+            let usage = self.last_turn_usage.clone().unwrap_or_default();
+            self.finish_saved_turn("stopped", &usage);
+        }
+        let _ = self.sync_captured();
+        if let Some(store) = self.session_store.clone() {
+            let _ = store.set_last_active("");
+        }
+        self.saved = None;
+        self.saved_turn_open = false;
+        self.turn_number = 0;
+        self.turn_started_at = None;
+        self.project_mismatch = None;
+        self.recovered_notice = false;
+        self.sessions_note = None;
+        self.session_search_dirty = true;
         self.turn = None;
         self.scope = None;
         self.conversation.clear();
@@ -1152,28 +1978,40 @@ impl Chat {
         // scope closes, and the new message starts its own scope (J46, ADR 0187).
         if let Some(turn) = self.turn.take() {
             let usage = turn.usage();
+            let outcome = if turn.is_paused_at_limit() { "limit" } else { "done" };
             if !usage.is_empty() {
                 self.session_usage.accumulate(usage.clone());
-                self.last_turn_usage = Some(usage);
+                self.last_turn_usage = Some(usage.clone());
             }
             self.turns = self.turns.saturating_add(1);
             self.last_turn_calls = turn.calls();
             if let Some(started) = self.started {
                 self.last_elapsed = Some(started.elapsed());
             }
+            let _ = self.sync_captured();
+            self.finish_saved_turn(outcome, &usage);
             session.end_edit();
             self.scope = None;
             self.started = None;
             self.outcome = Outcome::Done;
         }
+        let was_locked = self.session_locked();
+        let now = mcp::sessions::now_millis();
         let images = std::mem::take(&mut self.attachments);
         self.attachment_notice = None;
         self.last_prompt = Some((text.clone(), images.clone()));
-        if let Err(error) = self.conversation.push_with_images(Speaker::Person, text, &images) {
+        if was_locked {
+            self.note(Message::AssistantChatLocked.text(lang).to_owned());
+            return;
+        }
+        if let Err(error) = self.conversation.push_with_images(Speaker::Person, text.clone(), &images) {
             self.attachments = images;
             self.attachment_notice = Some(error.to_string());
             return;
         }
+        self.start_saved_turn(session, &text, &images, now);
+        let _ = self.sync_captured();
+        self.tick_sessions();
         self.input.clear();
         if self.backend.is_none() {
             let sentence = match self.problem {
@@ -1181,6 +2019,8 @@ impl Chat {
                 None => Message::AssistantNotConfigured.text(lang).to_owned(),
             };
             self.conversation.push(Speaker::Note, sentence);
+            let _ = self.sync_captured();
+            self.finish_saved_turn("error", &mcp::Usage::default());
             return;
         }
         // The live scene is the model's map: the root id, the open product and the nodes. It is
@@ -1274,6 +2114,8 @@ impl Chat {
         surfaces: &mut Vec<mcp::Surface>,
         actions: &mut Vec<mcp::UiRequest>,
     ) {
+        self.tick_sessions();
+        self.poll_prune(lang);
         let Some(mut turn) = self.turn.take() else {
             return;
         };
@@ -1305,13 +2147,14 @@ impl Chat {
             self.turn = Some(turn);
             return;
         }
+        let _ = self.sync_captured();
         if turn.is_done() {
             let stopped = turn.is_stopped();
             let failed = turn.is_failed();
             let usage = turn.usage();
             if !usage.is_empty() {
                 self.session_usage.accumulate(usage.clone());
-                self.last_turn_usage = Some(usage);
+                self.last_turn_usage = Some(usage.clone());
             }
             self.turns = self.turns.saturating_add(1);
             self.last_turn_calls = turn.calls();
@@ -1325,6 +2168,14 @@ impl Chat {
             } else {
                 Outcome::Done
             };
+            let outcome = if stopped {
+                "stopped"
+            } else if failed {
+                "error"
+            } else {
+                "done"
+            };
+            self.finish_saved_turn(outcome, &usage);
             session.end_edit();
             self.scope = None;
             self.started = None;
@@ -1387,6 +2238,8 @@ impl Chat {
     fn body(&mut self, ui: &mut Ui, mode: AgentMode, lang: Lang, held: bool) -> ChatAction {
         let mut action = ChatAction::None;
         self.header_controls(ui, lang, &mut action);
+        self.sessions_panel(ui, lang, &mut action);
+        self.session_notices(ui, lang);
         self.mode_switch(ui, mode, lang, &mut action);
         if self.findings_view.open {
             ui.add_space(theme::STEP);
@@ -1634,6 +2487,23 @@ impl Chat {
     /// and the method itself refuses too, so no click can cut an answer in half.
     fn header_controls(&mut self, ui: &mut Ui, lang: Lang, action: &mut ChatAction) {
         ui.horizontal(|ui| {
+            let chats_label = if self.session_list.is_empty() {
+                Message::AssistantChats.text(lang).to_owned()
+            } else {
+                Message::AssistantChatsCount.with(lang, [self.session_list.len().to_string()])
+            };
+            let fill = if self.sessions_open { theme::accent_fill(ui) } else { theme::control(ui) };
+            let hint = match self.session_name() {
+                Some(name) => format!("{} · {name}", Message::AssistantChatsHint.text(lang)),
+                None => Message::AssistantChatsHint.text(lang).to_owned(),
+            };
+            let chats = ui.add(egui::Button::new(RichText::new(chats_label).small()).fill(fill)).on_hover_text(hint);
+            if chats.clicked() {
+                self.sessions_open = !self.sessions_open;
+                self.session_search_dirty = true;
+                self.confirm_delete_session = None;
+                self.rename_session = None;
+            }
             if !self.at_bottom && !self.conversation.is_empty() {
                 let jump = ui
                     .button(Message::AssistantJumpLatest.text(lang))

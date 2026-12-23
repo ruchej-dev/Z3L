@@ -341,6 +341,13 @@ struct Watching {
     materials: materials_watch::Watch,
 }
 
+/// The local stores the shell composes around one window: the watched workshop folders and the
+/// assistant chat sidecar (J47).
+struct Stores {
+    watching: Watching,
+    sessions: mcp::SessionStore,
+}
+
 struct App {
     /// The open scenes, in the order the tab row draws them. Never empty.
     tabs: Tabs<Document>,
@@ -353,6 +360,8 @@ struct App {
     settings: Settings,
     /// Where [`Settings`] is read from and written to.
     settings_store: SettingsStore,
+    /// The local sidecar store for saved assistant chats (J47).
+    session_store: mcp::SessionStore,
     /// The workers that hand over a newer nomenclature directory and render material library, and
     /// their channels to this frame.
     ///
@@ -522,7 +531,16 @@ impl App {
             .with_materials(materials.library)
             .with_profile(standards.standards.profile.clone());
         let watching = Watching { catalogue: catalogue_watch, materials: materials_watch };
-        let mut app = Self::build(ctx, render_state, settings_store, loaded, standards, session, watching)?;
+        let session_store = mcp::SessionStore::discover();
+        let mut app = Self::build(
+            ctx,
+            render_state,
+            settings_store,
+            loaded,
+            standards,
+            session,
+            Stores { watching, sessions: session_store },
+        )?;
         app.apply_channel(ctx);
         if let Some(refusal) = start.refusal {
             log::warn!("the workshop directory could not be read; the starter rows are in use: {refusal}");
@@ -598,7 +616,7 @@ impl App {
         theme::install_with(ctx, preference, preset, accent);
         ctx.set_zoom_factor(ui_scale::factor(settings.appearance.ui_scale));
         let loaded = crate::settings_store::Loaded { settings, notice: None };
-        let settings_store = SettingsStore::at(settings_path);
+        let settings_store = SettingsStore::at(settings_path.clone());
         // The standards beside the test's own settings file: a test plants the file it wants the
         // shell to read, and never touches the developer's own (O2).
         let standards_store = StandardsStore::beside(&settings_store);
@@ -621,6 +639,12 @@ impl App {
         let session =
             if session.materials().is_empty() { session.with_materials(start.library.clone()) } else { session };
         let materials = materials_watch::Watch::start(store.clone(), start.revision);
+        let session_store = mcp::SessionStore::at(
+            settings_path
+                .parent()
+                .map(|folder| folder.join("assistant-sessions"))
+                .unwrap_or_else(|| std::env::temp_dir().join("z3l-test-assistant-sessions")),
+        );
         let mut app = Self::build(
             ctx,
             render_state,
@@ -628,7 +652,7 @@ impl App {
             loaded,
             standards,
             session,
-            Watching { catalogue: directory, materials },
+            Stores { watching: Watching { catalogue: directory, materials }, sessions: session_store },
         )?;
         app.apply_library_refusal(start.refusal);
         Ok(app)
@@ -645,9 +669,10 @@ impl App {
         loaded: crate::settings_store::Loaded,
         standards: crate::settings_store::StandardsLoaded,
         session: engine::Session,
-        watching: Watching,
+        stores: Stores,
     ) -> Result<Self, String> {
         let settings = loaded.settings;
+        let Stores { watching, sessions: session_store } = stores;
         let shell = Shell {
             panels: Panels::from_settings(&settings.panels),
             colors: theme::scene_colors(ctx.theme()),
@@ -668,12 +693,13 @@ impl App {
             .catalogue_root()
             .map(|root| catalog::FolderSource::at(root).packages().unwrap_or_default())
             .unwrap_or_default();
-        Ok(Self {
+        let mut app = Self {
             tabs: Tabs::new(document),
             render_state,
             shell,
             settings,
             settings_store,
+            session_store,
             watching,
             asset_packages,
             settings_section: SettingsSection::default(),
@@ -712,7 +738,19 @@ impl App {
             pick_normal: false,
             pick_texture: false,
             pick_mask: false,
-        })
+        };
+        let store = app.session_store.clone();
+        let lang = app.settings.appearance.language.lang();
+        {
+            let document = app.tabs.active_mut();
+            let path = document.path().map(std::path::Path::to_path_buf);
+            document.chat.apply_sessions(store);
+            document.chat.set_project_path(path.as_deref());
+            document.chat.apply_limits(&app.settings.assistant);
+            document.chat.restore_last(lang);
+            document.chat.start_startup_prune();
+        }
+        Ok(app)
     }
 
     /// The active tab's assistant state: the conversation, the backend and the turn.
@@ -2385,6 +2423,7 @@ impl App {
             }
             mcp::Call::Open(request) => self.open_surface(request.surface),
             mcp::Call::Ui(request) => self.apply_ui_action(request.clone()),
+            mcp::Call::Sessions(request) => mcp::session_request(&self.session_store, request),
             mcp::Call::Dispatch(request) => {
                 // A batch that arrives while a chat turn is open lands in the turn's own edit scope,
                 // so a process that edits in several calls of one message leaves one undo entry
@@ -2777,6 +2816,9 @@ impl App {
         let folder = self.settings_store.folder().map(std::path::Path::to_path_buf);
         let channel_open = self.channel.is_some();
         for (_, document) in self.tabs.iter_mut() {
+            let path = document.path().map(std::path::Path::to_path_buf);
+            document.chat.apply_sessions(self.session_store.clone());
+            document.chat.set_project_path(path.as_deref());
             document.chat.apply_agent(program.clone(), channel_open);
             document.chat.apply_problem(problem);
             document.chat.apply_model(endpoint.clone(), folder.clone(), assistant.idle_timeout());
@@ -2886,6 +2928,10 @@ impl App {
                     document.find_in_tree();
                     self.shell.panels.reveal_scene();
                 }
+            }
+            ChatAction::OpenSession(id) => {
+                let document = self.tabs.active_mut();
+                document.chat.open_saved_session(&id, lang);
             }
             ChatAction::SuggestedFix(commands) => {
                 let steps: Vec<engine::BatchStep> = commands
@@ -3310,6 +3356,8 @@ impl App {
             (active.session.catalogue_shared(), active.session.materials_shared())
         };
         let build = build_info::line();
+        let session_path = self.session_store.root().map(|root| root.display().to_string());
+        let session_note = self.chat().sessions_note().map(str::to_owned);
         let outcome = ui::settings::show(
             ctx,
             &mut self.settings,
@@ -3321,7 +3369,11 @@ impl App {
                 materials: &materials,
             }),
             &build,
+            ui::settings::SessionsView { path: session_path.as_deref(), note: session_note.as_deref() },
         );
+        if outcome.prune_sessions {
+            self.chat_mut().start_prune();
+        }
         if let Some(rect) = outcome.rect {
             self.assistant_ui.remember_rect("ui.surface.settings", rect);
         }
