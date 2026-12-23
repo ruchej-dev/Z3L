@@ -112,6 +112,8 @@ pub struct Settings {
     /// The target wall time of one bounded GPU batch (Y70); an explicit final render defaults to
     /// [`crate::FINAL_BATCH_TARGET`], and a preview sets its own interactive/progressive target.
     batch_target: Duration,
+    /// The global fog/haze volume (Y72); off by default so every existing picture is unchanged.
+    volume: crate::Volume,
 }
 
 impl Settings {
@@ -149,6 +151,7 @@ impl Settings {
             denoise_levels: crate::denoise::LEVELS,
             aovs: Vec::new(),
             batch_target: crate::FINAL_BATCH_TARGET,
+            volume: crate::Volume::default(),
         })
     }
 
@@ -270,6 +273,22 @@ impl Settings {
     pub fn with_batch_target(mut self, target: Duration) -> Self {
         self.batch_target = target;
         self
+    }
+
+    /// The same render with the global fog/haze volume (Y72).
+    ///
+    /// The volume is validated by name and kept as a render setting only; off is the default and
+    /// leaves the path tracer of before byte for byte. A spectral render refuses it because the
+    /// RGB single-scattering volume has no wavelength channel.
+    pub fn with_volume(mut self, volume: crate::Volume) -> Result<Self, FinalError> {
+        volume.validate()?;
+        self.volume = volume;
+        Ok(self)
+    }
+
+    /// The global volume this render uses.
+    pub fn volume(&self) -> &crate::Volume {
+        &self.volume
     }
 
     /// The target wall time of one GPU batch.
@@ -596,7 +615,9 @@ fn check_combinations(settings: &Settings) -> Result<(), FinalError> {
         return Err(FinalError::ReservoirIncompatible { feature: "a light mix" });
     }
     if settings.spectral {
-        let refused = if settings.photon_map {
+        let refused = if settings.volume.enabled() {
+            Some("a volume")
+        } else if settings.photon_map {
             Some("the photon map")
         } else if settings.light_mix {
             Some("a light mix")
@@ -689,6 +710,7 @@ pub fn run(
             denoise_levels: if settings.denoise { settings.denoise_levels } else { 0 },
             aovs: settings.aovs(),
             light_ids,
+            volume: settings.volume,
         },
     )?;
     if progress.outdated() {
@@ -1179,6 +1201,26 @@ mod tests {
         let progressive = defaults.clone().with_batch_target(crate::PROGRESSIVE_BATCH_TARGET);
         assert_eq!(progressive.batch_target(), Duration::from_millis(16));
         assert!(progressive.batch_target() <= Duration::from_millis(16), "Balanced p95 budget is 16 ms");
+    }
+
+    #[test]
+    fn a_volume_is_off_by_default_validated_by_name_and_refused_with_spectral() {
+        let request = Request::new(32, 32, 1).expect("a small request");
+        let defaults = Settings::default_for(request).expect("defaults");
+        assert!(!defaults.volume().enabled(), "the volume starts off");
+        assert_eq!(defaults.volume(), &crate::Volume::default());
+        let volume = crate::Volume::new(true, 0.2, [0.8, 0.9, 1.0], 1.5, 0.3).expect("a legal volume");
+        let on = defaults.clone().with_volume(volume).expect("the volume is accepted");
+        assert!(on.volume().enabled());
+        let bad = crate::Volume::new(false, -1.0, [1.0; 3], 1.0, 0.0).expect_err("negative density is refused");
+        assert!(matches!(bad, FinalError::Volume { field: "density", .. }), "{bad}");
+        assert!(bad.to_string().contains("density"), "the sentence names the field: {bad}");
+        let spectral = defaults.clone().with_spectral(true);
+        let both = spectral.clone().with_volume(volume).expect("the pair is built for the refusal");
+        let error = check_combinations(&both).expect_err("a spectral path has no RGB volume");
+        assert!(matches!(error, FinalError::SpectralIncompatible { .. }), "{error}");
+        assert!(error.to_string().contains("volume"), "{error}");
+        assert!(check_combinations(&on).is_ok(), "volume alone is legal");
     }
 
     #[test]

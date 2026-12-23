@@ -55,6 +55,7 @@ pub mod sampler;
 pub mod soup;
 pub mod spectral;
 pub mod view;
+pub mod volume;
 
 pub use bvh::Bvh;
 pub use denoise::{ErrorMetrics, Frame, Guide, Sample, error_metrics};
@@ -92,6 +93,7 @@ pub use look::{Curve, Look};
 pub use neural::{NeuralPass, Weights};
 pub use ray::{Hit, Ray, Triangle};
 pub use soup::{Face, MAX_TRIANGLES, faces_of};
+pub use volume::Volume;
 
 /// The smallest side of a final image, in pixels.
 ///
@@ -715,6 +717,18 @@ pub enum FinalError {
     SpectralIncompatible {
         /// The setting that has no wavelength channel.
         feature: &'static str,
+    },
+    /// A volume parameter outside its range or not a finite number (Y72).
+    #[error("the volume's {field} is {min} to {max}, and {value} was asked for")]
+    Volume {
+        /// The named field the refusal is about.
+        field: &'static str,
+        /// The value the request carried.
+        value: f32,
+        /// The smallest accepted value.
+        min: f32,
+        /// The largest accepted value.
+        max: f32,
     },
     /// A file format name the image writer does not know (Y35).
     #[error("a final render writes png, png16 or tiff16, and `{name}` was asked for")]

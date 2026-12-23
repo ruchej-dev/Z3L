@@ -1182,3 +1182,31 @@ setting changes, no revision/undo); ignored GPU shots
 `target/ui-shots/camera-fast-render-{idle,done,hidden,outdated,clear,running}-{dark,light}-{en,ru}.png`
 and asserted the plate keeps the camera's 3:2 aspect, reaches `Ready`, and leaves the U213 frame in
 place.
+
+### 1.20 Volumetric light in the final render (Y72)
+
+Y72 adds an opt-in global homogeneous fog/haze medium (`crates/final/src/volume.rs`,
+`final::Volume`) with single scattering from the key/sun, physical-sky sun and point lamps, glass
+transmittance through the existing `visibility` traversal (Fresnel + Beer–Lambert), HG
+anisotropy, four fixed stratified steps per camera sample with analytic homogeneous step weights
+and jitter, and a 100 m cap. Off is the default and byte-identical to before; no new storage
+binding is added (two `vec4` words in the uniform), and the shader skips the volume branch when
+density is zero or the frame has no sun/sky/point light.
+
+Cost probe `final::device_tests::volume_cost_probe_reports_overhead_against_volume_off` (dev
+profile, RTX 5060 Ti, 2026-12-23, interior-daylight-glass fixture plus a sun and one point lamp,
+volume density 0.05 1/m, 4 samples, best of five after warmup; asserts ≤20 % preview / ≤25 % final):
+
+| Shape | Volume off | Volume on (4 steps) | Overhead |
+|---|---|---|---|
+| Preview 320×180, 4 spp, 16 ms target | 140.8 ms | 156.1 ms | **+10.9 %** |
+| Final 960×540, 4 spp, 256 ms target | 469.8 ms | 526.7 ms | **+12.1 %** |
+
+Hard budgets stay unchanged with volume off (Y70 Balanced p95 ≤16 ms, cancel ≤50 ms, Y68
+adaptive preview and Y69 overlay); a volume-only setting change touches only the uniform so Y67
+scene cache rebuilds/upload counters stay at zero. CPU tests (`crates/final/src/volume.rs`) cover
+validation, analytic transmittance/step-weight identity, HG normalization and an analytic slab;
+GPU opt-in tests cover off/zero-density identity, glass attenuation and opaque blocking, point
+lamp glow localization, anisotropy and the cost probe. UI shots
+`target/ui-shots/render-volume-{dark,light}-{en,ru}.png` verify the Setup Volume section in both
+themes/languages.

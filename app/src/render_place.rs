@@ -1706,11 +1706,20 @@ impl RenderPlace {
     /// The render settings every run shares: exposure, studio, and the Denoise switch and strength
     /// the page shows now, with no learned pass or time budget.
     fn base_settings(&self, request: r#final::Request) -> Result<RenderSettings, String> {
+        let volume = r#final::Volume::new(
+            self.settings.volume_enabled,
+            self.settings.volume_density,
+            self.settings.volume_color,
+            self.settings.volume_brightness / 100.0,
+            self.settings.volume_anisotropy / 100.0,
+        )
+        .map_err(|error| error.to_string())?;
         RenderSettings::new(request, self.settings.exposure)
             .and_then(|settings| settings.with_environment(self.settings.studio / 100.0))
             .map(|settings| settings.with_environment_map(self.environment_map.clone()))
             .map(|settings| settings.with_global_light(self.settings.global_light))
             .map(|settings| settings.with_light_mix(self.settings.light_mix))
+            .and_then(|settings| settings.with_volume(volume))
             .and_then(|settings| settings.with_denoise_strength(self.noise_look().strength))
             .and_then(|settings| settings.with_bounces(self.settings.bounces))
             .and_then(|settings| settings.with_sample_clamp(self.settings.sample_clamp))
@@ -3175,6 +3184,28 @@ mod tests {
         place.settings.global_light = true;
         assert!(place.render_settings(request).expect("a setting").global_light());
         assert!(place.draft_settings(request).expect("a draft setting").global_light());
+    }
+
+    #[test]
+    fn the_volume_starts_off_and_reaches_preview_and_final_settings() {
+        let mut place = RenderPlace::new();
+        assert!(!place.settings.volume_enabled, "the volume is off out of the box");
+        let request = r#final::Request::new(64, 64, 1).expect("a request");
+        assert!(!place.render_settings(request).expect("a setting").volume().enabled());
+        place.settings.volume_enabled = true;
+        place.settings.volume_density = 0.25;
+        place.settings.volume_color = [0.8, 0.9, 1.0];
+        place.settings.volume_brightness = 150.0;
+        place.settings.volume_anisotropy = 30.0;
+        let full = place.render_settings(request).expect("a setting");
+        assert!(full.volume().enabled());
+        assert_eq!(full.volume().density(), 0.25);
+        assert_eq!(full.volume().color(), [0.8, 0.9, 1.0]);
+        assert_eq!(full.volume().brightness(), 1.5);
+        assert_eq!(full.volume().anisotropy(), 0.3);
+        assert!(place.draft_settings(request).expect("a draft setting").volume().enabled());
+        assert!(place.preview_settings(WorkKind::Interactive, request).expect("a preview setting").volume().enabled());
+        assert!(place.preview_settings(WorkKind::Progressive, request).expect("a preview setting").volume().enabled());
     }
 
     #[test]

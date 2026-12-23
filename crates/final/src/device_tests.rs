@@ -1016,6 +1016,7 @@ fn a_bounce_limit_changes_the_picture_and_a_clamp_bounds_every_sample() {
                     denoise_levels: crate::denoise::LEVELS,
                     aovs: &[],
                     light_ids: &crate::LightIds::default(),
+                    volume: crate::Volume::default(),
                 },
             )
             .expect("the frame renders");
@@ -3369,6 +3370,7 @@ fn the_learned_denoiser_beats_the_wavelet_filter_on_the_board_fixture() {
                         denoise_levels: crate::denoise::LEVELS,
                         aovs: &[],
                         light_ids: &crate::LightIds::default(),
+                        volume: crate::Volume::default(),
                     },
                 )
                 .expect("the frame renders")
@@ -3488,6 +3490,7 @@ fn the_learned_denoiser_leaves_every_stripe_edge_column_where_the_wavelet_filter
                     denoise_levels: crate::denoise::LEVELS,
                     aovs: &[],
                     light_ids: &crate::LightIds::default(),
+                    volume: crate::Volume::default(),
                 },
             )
             .expect("the stripes render")
@@ -3589,6 +3592,7 @@ fn a_time_budget_stops_the_run_on_the_samples_it_has() {
                 denoise_levels: crate::denoise::LEVELS,
                 aovs: &[],
                 light_ids: &crate::LightIds::default(),
+                volume: crate::Volume::default(),
             },
         )
         .expect("the budget run finishes");
@@ -3988,6 +3992,7 @@ fn the_split_filter_beats_the_single_wavelet_at_one_accumulation_on_the_board_fi
                     denoise_levels: crate::denoise::LEVELS,
                     aovs: &[],
                     light_ids: &crate::LightIds::default(),
+                    volume: crate::Volume::default(),
                 },
             )
             .expect("the frame renders");
@@ -4147,6 +4152,7 @@ fn render_with_photons_map(
                 denoise_levels: crate::denoise::LEVELS,
                 aovs: &[],
                 light_ids: &crate::LightIds::default(),
+                volume: crate::Volume::default(),
             },
         )
         .expect("the frame renders")
@@ -5046,6 +5052,7 @@ fn render_with_reservoir(
                 denoise_levels: crate::denoise::LEVELS,
                 aovs: &[],
                 light_ids: &crate::LightIds::default(),
+                volume: crate::Volume::default(),
             },
         )
         .expect("the frame renders")
@@ -6241,4 +6248,259 @@ fn the_aov_channels_read_back_within_rounding_and_zero_levels_is_the_raw_samples
             );
         }
     }
+}
+
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`; prints the Y72 volume overhead"]
+#[test]
+fn volume_cost_probe_reports_overhead_against_volume_off() {
+    let Some((device, queue, _guard)) = gpu_device() else {
+        println!("this machine has no GPU adapter to measure the volume overhead on");
+        return;
+    };
+    let (name, mut frame, camera) = bench_fixtures().remove(0);
+    frame.lighting.key_color = [1.0, 1.0, 1.0];
+    frame.lighting.key_direction = DVec3::new(-0.4, -0.5, 0.75).try_normalize().unwrap_or(DVec3::Z);
+    frame.lighting.points.push(scene::PointLight {
+        position: DVec3::new(0.0, 200.0, 700.0),
+        color: [1.0, 1.0, 1.0],
+        power: 1800.0,
+        proxy: false,
+    });
+    let mut tracer = Tracer::new(&device).expect("the integrator compiles");
+    tracer.prepare(&device, &frame, 91).expect("the frame uploads");
+    let off = crate::Volume::default();
+    let on = crate::Volume::new(true, 0.05, [1.0; 3], 1.0, 0.0).expect("the default haze volume");
+    for (label, request, target) in [
+        ("preview", Request::new(320, 180, 4).expect("a preview"), crate::PROGRESSIVE_BATCH_TARGET),
+        ("final", Request::new(960, 540, 4).expect("a final"), crate::FINAL_BATCH_TARGET),
+    ] {
+        let run_once = |volume: crate::Volume, tracer: &mut Tracer| {
+            let progress = Progress::new(request.samples());
+            let snapshots = Snapshots::new();
+            let mut watch = Watch::new(&progress, &snapshots);
+            watch.volume = volume;
+            watch.batch_target = target;
+            let started = std::time::Instant::now();
+            tracer.render(&device, &queue, camera, &frame.lighting, request, watch).expect("the probe renders");
+            started.elapsed()
+        };
+        for _ in 0..2 {
+            let _ = run_once(off, &mut tracer);
+            let _ = run_once(on, &mut tracer);
+        }
+        let (mut baseline, mut overlay) = (std::time::Duration::MAX, std::time::Duration::MAX);
+        for _ in 0..5 {
+            baseline = baseline.min(run_once(off, &mut tracer));
+            overlay = overlay.min(run_once(on, &mut tracer));
+        }
+        let overhead = (overlay.as_secs_f64() / baseline.as_secs_f64() - 1.0) * 100.0;
+        println!(
+            "volume cost probe ({name} + sun + point, {label} {}x{} {} spp): off {baseline:?}, on {overlay:?}, overhead {overhead:+.1}%",
+            request.width(),
+            request.height(),
+            request.samples()
+        );
+        let budget = if label == "final" { 25.0 } else { 20.0 };
+        assert!(overhead <= budget, "Y72 volume overhead {overhead:+.1}% exceeds the {budget}% {label} budget");
+    }
+}
+
+/// Traces `frame` with an explicit volume setting (Y72).
+fn trace_linear_volume(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    frame: &SceneFrame,
+    camera: Camera,
+    request: Request,
+    volume: crate::Volume,
+) -> crate::Accumulation {
+    let mut tracer = Tracer::new(device).expect("the integrator compiles");
+    tracer.prepare(device, frame, 91).expect("the frame uploads");
+    let progress = Progress::new(request.samples());
+    let snapshots = Snapshots::new();
+    let mut watch = Watch::new(&progress, &snapshots);
+    watch.volume = volume;
+    tracer.render(device, queue, camera, &frame.lighting, request, watch).expect("the frame renders")
+}
+
+/// The camera of the volume fixtures: orthographic, looking along `+Y`, `Z` up.
+fn volume_camera() -> Camera {
+    let eye = DVec3::new(0.0, 0.0, 1000.0);
+    let right = DVec3::X;
+    let up = DVec3::Z;
+    let forward = DVec3::Y;
+    Camera::default()
+        .looked_from(eye, right, up, forward)
+        .with_projection(scene::Projection::Orthographic { height: 1000.0 })
+}
+
+/// A black opaque wall at `y`, perpendicular to the volume camera's axis.
+fn volume_wall(y: f32) -> Drawable {
+    let mesh = mesh(
+        vec![[-5000.0, y, -5000.0], [5000.0, y, -5000.0], [5000.0, y, 5000.0], [-5000.0, y, 5000.0]],
+        vec![0, 1, 2, 0, 2, 3],
+    );
+    Drawable::new(id(40), mesh, DMat4::IDENTITY, [0.0, 0.0, 0.0, 1.0])
+}
+
+/// A volume lit by a sun through an optional horizontal glass slab (Y72).
+fn volume_sun_scene(glass: Option<[f32; 3]>, blocked: bool) -> (SceneFrame, Camera) {
+    let mut frame = SceneFrame::default();
+    frame.push(volume_wall(4000.0));
+    if let Some(absorption) = glass {
+        let surface =
+            scene::Surface { roughness: 0.0, ior: 1.5, transmission: 1.0, absorption, ..scene::Surface::MATTE };
+        for drawable in slab(4000.0, 400.0, surface) {
+            frame.push(drawable);
+        }
+    }
+    if blocked {
+        frame.push(Drawable::new(
+            id(41),
+            plate(-5000.0, -5000.0, 5000.0, 5000.0, 4000.0),
+            DMat4::IDENTITY,
+            [0.0, 0.0, 0.0, 1.0],
+        ));
+    }
+    frame.lighting.key_direction = DVec3::new(0.0, 0.0, 1.0);
+    frame.lighting.key_color = [1.0, 1.0, 1.0];
+    frame.lighting.environment = [0.0; 3];
+    frame.lighting.points.clear();
+    (frame, volume_camera())
+}
+
+fn channel_means(linear: &[[f32; 3]], channel: usize) -> f64 {
+    let sum: f64 = linear.iter().map(|pixel| f64::from(pixel[channel])).sum();
+    sum / linear.len().max(1) as f64
+}
+
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
+#[test]
+fn volume_off_and_zero_density_leave_the_picture_byte_identical() {
+    let Some((device, queue, _guard)) = gpu_device() else {
+        println!("this machine has no GPU adapter to compare a volume with");
+        return;
+    };
+    let (frame, camera) = fixture();
+    let request = Request::new(32, 24, 2).expect("a small render");
+    let baseline = linear_of(&trace_linear(&device, &queue, &frame, camera, request));
+    let switched_off = linear_of(&trace_linear_volume(
+        &device,
+        &queue,
+        &frame,
+        camera,
+        request,
+        crate::Volume::new(false, 1.5, [0.2, 0.3, 0.4], 3.0, 0.6).expect("a legal volume"),
+    ));
+    assert_eq!(baseline, switched_off, "volume off must be byte-identical to before");
+    let zero_density = linear_of(&trace_linear_volume(
+        &device,
+        &queue,
+        &frame,
+        camera,
+        request,
+        crate::Volume::new(true, 0.0, [1.0; 3], 1.0, 0.0).expect("zero density is legal"),
+    ));
+    assert_eq!(baseline, zero_density, "density zero has no volume effect");
+}
+
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
+#[test]
+fn a_volume_lit_through_glass_is_attenuated_and_an_opaque_wall_blocks_the_shaft() {
+    let Some((device, queue, _guard)) = gpu_device() else {
+        println!("this machine has no GPU adapter to trace a volume through glass");
+        return;
+    };
+    let request = Request::new(24, 16, 4).expect("a small render");
+    let volume = crate::Volume::new(true, 0.2, [1.0; 3], 1.0, 0.0).expect("a haze volume");
+    let (open_frame, camera) = volume_sun_scene(None, false);
+    let open = linear_of(&trace_linear_volume(&device, &queue, &open_frame, camera, request, volume));
+    let open_mean = channel_means(&open, 0);
+    assert!(open_mean > 0.01, "the sun lights the haze in front of the wall: {open_mean}");
+    let (clear_frame, _) = volume_sun_scene(Some([0.0; 3]), false);
+    let clear = linear_of(&trace_linear_volume(&device, &queue, &clear_frame, camera, request, volume));
+    let clear_mean = channel_means(&clear, 0);
+    let tint = [0.001f32, 0.002, 0.004];
+    let (tinted_frame, _) = volume_sun_scene(Some(tint), false);
+    let tinted = linear_of(&trace_linear_volume(&device, &queue, &tinted_frame, camera, request, volume));
+    let red = channel_means(&tinted, 0);
+    let blue = channel_means(&tinted, 2);
+    assert!(clear_mean < open_mean, "clear glass Fresnel reduces the shaft: {clear_mean} vs {open_mean}");
+    assert!(red < clear_mean && blue < red, "tinted glass tints and darkens the shaft: red {red}, blue {blue}");
+    let (blocked_frame, _) = volume_sun_scene(None, true);
+    let blocked = linear_of(&trace_linear_volume(&device, &queue, &blocked_frame, camera, request, volume));
+    let blocked_mean = channel_means(&blocked, 0);
+    assert!(blocked_mean < 1.0e-5, "an opaque wall blocks the sun shaft: {blocked_mean}");
+}
+
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
+#[test]
+fn a_point_lamp_lights_a_localized_glow_in_the_volume() {
+    let Some((device, queue, _guard)) = gpu_device() else {
+        println!("this machine has no GPU adapter to trace a lamp in a volume");
+        return;
+    };
+    let mut frame = SceneFrame::default();
+    frame.lighting.key_color = [0.0; 3];
+    frame.lighting.environment = [0.0; 3];
+    let lamp = DVec3::new(200.0, 1200.0, 1000.0);
+    frame.lighting.points.push(scene::PointLight {
+        position: lamp,
+        color: [1.0, 1.0, 1.0],
+        power: 4000.0,
+        proxy: false,
+    });
+    let camera = volume_camera();
+    let request = Request::new(24, 24, 8).expect("a small render");
+    let density = 0.1;
+    let volume = crate::Volume::new(true, density, [1.0; 3], 1.0, 0.0).expect("a haze volume");
+    let lit = linear_of(&trace_linear_volume(&device, &queue, &frame, camera, request, volume));
+    let at = |x: usize, y: usize| lit[y * 24 + x][0];
+    let centre = at(12, 12);
+    let corners = 0.25 * (at(0, 0) + at(23, 0) + at(0, 23) + at(23, 23));
+    assert!(centre > 0.0, "the lamp lights the haze: {centre}");
+    assert!(centre > corners * 1.5, "the glow is localized around the lamp: centre {centre}, corners {corners}");
+    let dark = linear_of(&trace_linear_volume(
+        &device,
+        &queue,
+        &frame,
+        camera,
+        request,
+        crate::Volume::new(true, density, [1.0; 3], 1.0, 0.0).expect("a haze volume"),
+    ));
+    assert_eq!(lit, dark, "the volume trace is deterministic at fixed seeds");
+}
+
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
+#[test]
+fn volume_anisotropy_prefers_forward_scatter() {
+    let Some((device, queue, _guard)) = gpu_device() else {
+        println!("this machine has no GPU adapter to test phase anisotropy");
+        return;
+    };
+    let frame = SceneFrame {
+        lighting: scene::Lighting {
+            key_direction: DVec3::new(0.0, 1.0, 0.0),
+            key_color: [1.0, 1.0, 1.0],
+            environment: [0.0; 3],
+            points: Vec::new(),
+            ..scene::Lighting::default()
+        },
+        ..SceneFrame::default()
+    };
+    let camera = volume_camera();
+    let request = Request::new(16, 16, 2).expect("a small render");
+    let density = 1.0e-5;
+    let trace = |g: f32| {
+        let volume = crate::Volume::new(true, density, [1.0; 3], 1.0, g).expect("a legal anisotropy");
+        let linear = linear_of(&trace_linear_volume(&device, &queue, &frame, camera, request, volume));
+        channel_means(&linear, 0)
+    };
+    let forward = trace(0.7);
+    let isotropic = trace(0.0);
+    let backward = trace(-0.7);
+    assert!(
+        forward > isotropic * 1.5 && backward < isotropic,
+        "forward {forward}, isotropic {isotropic}, backward {backward}"
+    );
 }

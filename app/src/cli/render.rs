@@ -2705,6 +2705,7 @@ mod tests {
                         denoise_levels: r#final::denoise::LEVELS,
                         aovs: &[],
                         light_ids: &r#final::LightIds::default(),
+                        volume: r#final::Volume::default(),
                     },
                 )
                 .expect("the scene renders")
@@ -3154,6 +3155,7 @@ mod tests {
                         denoise_levels: r#final::denoise::LEVELS,
                         aovs: &[],
                         light_ids: &r#final::LightIds::default(),
+                        volume: r#final::Volume::default(),
                     },
                 )
                 .expect("the scene renders")
@@ -3271,6 +3273,7 @@ mod tests {
                         denoise_levels: r#final::denoise::LEVELS,
                         aovs: &[],
                         light_ids: &r#final::LightIds::default(),
+                        volume: r#final::Volume::default(),
                     },
                 )
                 .expect("the split run renders");
@@ -3492,6 +3495,7 @@ mod tests {
                         denoise_levels: 0,
                         aovs: &[],
                         light_ids: &r#final::LightIds::default(),
+                        volume: r#final::Volume::default(),
                     },
                 )
                 .expect("the scene renders");
