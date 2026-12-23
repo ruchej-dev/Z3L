@@ -555,7 +555,11 @@ fn tools() -> Value {
                                 that creates a node may be named with `as`, and a later step refers to \
                                 it as {\"$ref\": \"<name>\"}. Every step runs, or a refusal takes the \
                                 whole batch back. Whether the document is written is the person's own \
-                                mode and not an argument: there is no `dry_run` and no `save` here.",
+                                mode and not an argument: there is no `dry_run` and no `save` here. \
+                                In plan mode never call this tool, `undo` or any document-mutating \
+                                command, and never try to work around the refusal; prepare the plan \
+                                with reads and view actions and tell the person to switch the chat to \
+                                Build in the assistant panel (Ctrl+J). In build mode it works normally.",
                 "parameters": schema::<BatchCall>(),
             }
         },
@@ -574,12 +578,14 @@ fn tools() -> Value {
             "function": {
                 "name": TOOL_LIST,
                 "description": "Read what this build can dispatch: every command id with its English \
-                                label and the world it serves, plus the domain guide. Name one command \
-                                with `command` to read the JSON Schema of its parameters — the field \
-                                names, the unit of each and what the command refuses. Call it before \
-                                you send a command whose parameters you have not read in this \
-                                conversation: a step whose parameters do not match is refused and \
-                                takes the whole batch back.",
+                                label and the world it serves, plus the domain guide. The answer \
+                                carries the chat's `mode` and, in plan mode, a `mode_note`: make this \
+                                call as the first step of a turn to check the mode before anything \
+                                else. Name one command with `command` to read the JSON Schema of its \
+                                parameters — the field names, the unit of each and what the command \
+                                refuses. Call it before you send a command whose parameters you have \
+                                not read in this conversation: a step whose parameters do not match \
+                                is refused and takes the whole batch back.",
                 "parameters": schema::<CommandListRequest>(),
             }
         },
@@ -625,8 +631,11 @@ fn tools() -> Value {
                                 `texture_import`/`replace`/`rename`/`delete` manage textures; \
                                 folders, libraries and packages have their own actions; `preview` \
                                 traces one record when a device is available. Every mutation \
-                                accepts `dry_run`. Never edit `library.json`, `libraries.json` \
-                                or `textures/` directly. On this wire lengths are integer \
+                                accepts `dry_run`. In plan mode use only the read actions \
+                                (`list`, `libraries`, `textures`, `read`, `preview`) and never a \
+                                mutating action or workaround; prepare the plan and tell the person \
+                                to switch the chat to Build (Ctrl+J). Never edit `library.json`, \
+                                `libraries.json` or `textures/` directly. On this wire lengths are integer \
                                 micrometres (tile width 600 mm is 600000), angles are millidegrees \
                                 and colour channels are linear RGB 0..1. Dispatch \
                                 `node.material.set` through `command_batch` to dress a node with the \
@@ -747,9 +756,22 @@ fn system_message() -> String {
     let index = Value::Object(ids);
     format!(
         "You are the assistant inside Z3L, a program a furniture maker uses to build cabinet furniture. \
-         Answer the person in their language, in a few sentences. When they ask for a change, call \
-         `{BATCH_TOOL}` once with every step of the answer: one call is one undo entry, and a refusal \
-         takes the whole call back. Use `{CHECKLIST_TOOL}` to say which steps you are working through.\n\n\
+         Answer the person in their language, in a few sentences. The first step of every turn is to \
+         check the chat mode: call `{TOOL_LIST}` and read the `mode` and `mode_note` in its answer, \
+         unless you already read the mode earlier in this conversation and the panel has not told \
+         you it changed. The mode is the person's switch between Plan and Build in the assistant \
+         panel (Ctrl+J), and no tool changes it. If `mode` is `plan`, do NOT call `{BATCH_TOOL}`, \
+         `undo` or any document-mutating command, and do not try to work around the refusal or \
+         bypass it: study the task, gather what you need with the allowed reads and view actions \
+         (read command schemas with `{TOOL_LIST}` and a command id, ask `{TOOL_QUERY}`, \
+         `{TOOL_FINDINGS}` and `{TOOL_INSPECT}`, and use allowed `{TOOL_OPEN}`/`{TOOL_ACTION}` view \
+         actions), prepare a clear plan of what will be done, present that plan to the person, and \
+         tell them that executing it requires switching the chat to Build in the assistant panel \
+         (Ctrl+J). Do not say \"will do\" or \"done\" for a change until the Build batch has \
+         actually run. If `mode` is `build`, work normally: plan the change, read what it needs, and \
+         call `{BATCH_TOOL}` once with every step of the answer, which is one undo entry and whose \
+         refusal takes the whole call back. Use `{CHECKLIST_TOOL}` to say which steps you are \
+         working through.\n\n\
          Read before you write. A command's fields and units are in its schema and nowhere else: before \
          a step whose parameters you have not read in this conversation, call `{TOOL_LIST}` with that \
          command id and read it. `{TOOL_QUERY}` answers what the document holds — the tree, a node's \
@@ -1733,6 +1755,61 @@ mod tests {
         ] {
             assert!(message.contains(phrase), "the system prompt teaches {phrase:?}: {message}");
         }
+    }
+
+    #[test]
+    fn the_system_prompt_checks_the_chat_mode_first_and_never_attempts_edits_in_plan() {
+        // J50: the model checks the mode first, refuses to attempt edits in Plan, prepares the plan
+        // with allowed reads/view actions, and asks the person to switch to Build (Ctrl+J).
+        let message = system_message();
+        for phrase in [
+            "first step of every turn is to check the chat mode",
+            "`mode` and `mode_note`",
+            "unless you already read the mode earlier",
+            "the panel has not told you it changed",
+            "`mode` is `plan`",
+            "do NOT call `command_batch`",
+            "`undo` or any document-mutating command",
+            "do not try to work around the refusal or bypass it",
+            "study the task",
+            "read command schemas",
+            "prepare a clear plan",
+            "present that plan to the person",
+            "switching the chat to Build in the assistant panel (Ctrl+J)",
+            "Do not say \"will do\" or \"done\" for a change until the Build batch has actually run",
+            "`mode` is `build`",
+            "work normally",
+        ] {
+            assert!(message.contains(phrase), "the system prompt teaches {phrase:?}: {message}");
+        }
+        let offered = tools();
+        let description = |name: &str| {
+            offered
+                .as_array()
+                .and_then(|tools| tools.iter().find(|tool| tool["function"]["name"] == name))
+                .and_then(|tool| tool["function"]["description"].as_str())
+                .unwrap_or_default()
+                .to_owned()
+        };
+        let list = description(TOOL_LIST);
+        for phrase in ["`mode`", "`mode_note`", "first step of a turn to check the mode"] {
+            assert!(list.contains(phrase), "command_list description names {phrase:?}: {list}");
+        }
+        let batch = description(BATCH_TOOL);
+        for phrase in [
+            "In plan mode never call this tool, `undo` or any document-mutating command",
+            "never try to work around the refusal",
+            "switch the chat to Build in the assistant panel (Ctrl+J)",
+            "In build mode it works normally",
+        ] {
+            assert!(batch.contains(phrase), "command_batch description names {phrase:?}: {batch}");
+        }
+        let materials = description(TOOL_MATERIALS);
+        assert!(
+            materials.contains("In plan mode use only the read actions")
+                && materials.contains("switch the chat to Build (Ctrl+J)"),
+            "the materials tool description forbids mutations in plan mode: {materials}"
+        );
     }
 
     #[test]

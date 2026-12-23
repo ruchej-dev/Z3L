@@ -253,6 +253,23 @@ mod tests {
     }
 
     #[test]
+    fn command_list_reports_the_chat_mode_and_its_note() {
+        // J50: the model checks the mode through `command_list`; plan answers carry `mode_note`,
+        // build answers carry the mode alone.
+        let mut session = session();
+        let build = listing(&session, None);
+        assert!(!build.failed(), "command_list lists the build session: {:?}", build.body());
+        assert_eq!(build.body()["mode"], json!("build"));
+        assert!(build.body().get("mode_note").is_none(), "build carries no plan note: {:?}", build.body());
+
+        session.set_agent_mode(engine::AgentMode::Plan);
+        let plan = listing(&session, None);
+        assert!(!plan.failed(), "command_list lists the plan session: {:?}", plan.body());
+        assert_eq!(plan.body()["mode"], json!("plan"));
+        assert_eq!(plan.body()["mode_note"], json!(crate::report::PLAN_NOTE));
+    }
+
+    #[test]
     fn a_view_open_queues_the_surface_with_a_window_and_refuses_without_one() {
         let (project, _) = testkit::sample_product_project();
         let mut session = Session::with_directory(project, sample_catalog());
