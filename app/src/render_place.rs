@@ -662,6 +662,17 @@ pub(crate) enum RenderSlot {
     Pane(crate::view_layout::PaneKey),
 }
 
+/// The preview limits a fast camera-view overlay asks for (Y69).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct OverlayLimits {
+    /// The largest long side the overlay preview may take, in physical pixels of the frame.
+    pub long_side: u32,
+    /// The chosen sample count the progressive preview accumulates toward.
+    pub samples: u32,
+    /// The chosen time budget in seconds, when one is set; the preview still caps at Y68's own budget.
+    pub budget_seconds: Option<f32>,
+}
+
 /// The render place: its numbers, its run, its picture and the image it keeps for a save.
 pub(crate) struct RenderPlace {
     /// The size, the samples, the exposure and the studio, as the person left them.
@@ -751,6 +762,8 @@ pub(crate) struct RenderPlace {
     /// When the camera last moved or settled, so 600–1000 ms of stillness can promote the preview
     /// to Progressive Preview (Y66).
     still_since: Option<Instant>,
+    /// The fast camera-view overlay's preview limits (Y69); `None` for the Render place and live panes.
+    overlay_limits: Option<OverlayLimits>,
 }
 
 impl Drop for RenderPlace {
@@ -805,6 +818,7 @@ impl RenderPlace {
             preview_mode: PreviewMode::Idle,
             preview_scale: PreviewScale::for_mode(PerformanceMode::Balanced),
             still_since: None,
+            overlay_limits: None,
         }
     }
 
@@ -817,6 +831,142 @@ impl RenderPlace {
         place.preview_mode = PreviewMode::Interactive;
         place.still_since = Some(Instant::now());
         place
+    }
+
+    /// The fast camera-view overlay's own place (Y69): a live-pane preview worker with its own
+    /// pictures, never touching the Render place's kept picture, save or light mix.
+    pub(crate) fn overlay() -> Self {
+        let mut place = Self::live_pane();
+        place.started = false;
+        place.still_since = None;
+        place
+    }
+
+    /// The current Render settings, read-only, for the overlay to copy before its own run (Y69).
+    pub(crate) fn settings_snapshot(&self) -> Settings {
+        self.settings.clone()
+    }
+
+    /// The current Render settings by reference, for the overlay's per-frame out-of-date check.
+    pub(crate) fn settings_ref(&self) -> &Settings {
+        &self.settings
+    }
+
+    /// Installs the copied Render settings and preview limits before an overlay run (Y69).
+    pub(crate) fn prepare_overlay(&mut self, settings: Settings, limits: OverlayLimits) {
+        self.mode = PictureMode::Camera;
+        self.live_pane = true;
+        self.overlay_limits = Some(limits);
+        self.settings = settings;
+        self.preview_scale.reset(self.settings.performance);
+        self.preview_mode = PreviewMode::Interactive;
+        self.still_since = Some(Instant::now());
+        self.pending = None;
+        self.draft_due = None;
+        self.draft_pending = false;
+        self.saved = None;
+        self.mix = None;
+        self.kept = None;
+        self.finished = Stage::Idle;
+    }
+
+    /// Starts the first interactive draft of an overlay run (Y69).
+    pub(crate) fn start_overlay_draft(
+        &mut self,
+        ctx: &eframe::egui::Context,
+        render_state: Option<&egui_wgpu::RenderState>,
+        frame: impl Into<Arc<scene::SceneFrame>>,
+        camera: scene::Camera,
+        revision: u64,
+    ) -> Result<(), String> {
+        self.start_draft(ctx, render_state, frame, camera, revision)
+    }
+
+    /// Starts the progressive accumulation of an overlay run (Y69).
+    pub(crate) fn start_overlay_progressive(
+        &mut self,
+        ctx: &eframe::egui::Context,
+        render_state: Option<&egui_wgpu::RenderState>,
+        frame: impl Into<Arc<scene::SceneFrame>>,
+        camera: scene::Camera,
+        revision: u64,
+    ) -> Result<(), String> {
+        self.start_progressive(ctx, render_state, frame, camera, revision)
+    }
+
+    /// Whether an overlay preview is currently tracing (Y69).
+    pub(crate) fn overlay_is_running(&self) -> bool {
+        self.draft.is_some()
+    }
+
+    /// The overlay preview's current or last run, for its progress and status row (Y69).
+    pub(crate) fn overlay_run(&self) -> Option<Run> {
+        self.draft.as_ref().map(Self::run_of).or_else(|| self.finished.run().cloned())
+    }
+
+    /// Takes the due Progressive Preview of an overlay when it still has samples to accumulate
+    /// toward the chosen quality sample count (Y69).
+    pub(crate) fn take_due_overlay_progressive(&mut self, now: Instant) -> bool {
+        let target = self.overlay_limits.map_or(PROGRESSIVE_SAMPLES, |limits| limits.samples.max(1));
+        if target <= 1 || self.finished.run().is_some_and(|run| run.done >= target) {
+            self.still_since = None;
+            return false;
+        }
+        self.take_due_progressive(now)
+    }
+
+    /// Stops an overlay's still-preview timer when it became out of date or was superseded (Y69).
+    pub(crate) fn stop_overlay_waiting(&mut self) {
+        self.still_since = None;
+    }
+
+    /// Stops an overlay's in-flight run while keeping its last picture, for an out-of-date mark
+    /// (Y69).
+    pub(crate) fn cancel_overlay_run(&mut self) {
+        if let Some(job) = &self.job {
+            job.progress.cancel();
+        }
+        if let Some(draft) = &self.draft {
+            draft.progress.cancel();
+        }
+        self.job = None;
+        self.draft = None;
+        self.draft_due = None;
+        self.draft_pending = false;
+        self.pending = None;
+        self.still_since = None;
+    }
+
+    /// Cancels and drops an overlay run and its pictures, keeping the persistent worker alive for
+    /// the next overlay (Y69). No document, settings or Render place state is touched.
+    pub(crate) fn clear_overlay(&mut self, state: Option<&egui_wgpu::RenderState>) {
+        if let Some(job) = &self.job {
+            job.progress.cancel();
+        }
+        if let Some(draft) = &self.draft {
+            draft.progress.cancel();
+        }
+        self.job = None;
+        self.draft = None;
+        for slot in [&mut self.shown, &mut self.preview] {
+            if let Some(shown) = slot.take()
+                && let Some(state) = state
+            {
+                state.renderer.write().free_texture(&shown.id);
+            }
+        }
+        self.preview_active = false;
+        self.finished = Stage::Idle;
+        self.saved = None;
+        self.mix = None;
+        self.kept = None;
+        self.draft_due = None;
+        self.draft_pending = false;
+        self.pending = None;
+        self.still_since = None;
+        self.preview_mode = PreviewMode::Interactive;
+        self.started = false;
+        self.overlay_limits = None;
     }
 
     /// Whether this pane's compact view switcher has its layout menu open (U233).
@@ -1580,11 +1730,37 @@ impl RenderPlace {
     /// The settings a preview of `kind` runs with: the draft's cheap raw trace plus, for
     /// Progressive Preview, a bounded wall-clock GPU budget (Y68). Interactive is one sample; the
     /// explicit Final Render never uses this path and keeps its own full settings.
+    /// The long side a preview of `kind` asks for, capped by an overlay's frame size (Y69).
+    fn preview_long_side(&self, kind: WorkKind) -> u32 {
+        let band_side = self.preview_scale.long_side(kind);
+        match self.overlay_limits {
+            Some(limits) if kind != WorkKind::Final => {
+                band_side.min(limits.long_side.clamp(r#final::MIN_SIDE, r#final::MAX_SIDE))
+            }
+            _ => band_side,
+        }
+    }
+
+    /// The samples a preview of `kind` asks for: an overlay uses its chosen quality count for the
+    /// progressive accumulation (Y69).
+    fn preview_sample_count(&self, kind: WorkKind) -> u32 {
+        match (kind, self.overlay_limits) {
+            (WorkKind::Progressive, Some(limits)) => limits.samples.clamp(r#final::MIN_SAMPLES, r#final::MAX_SAMPLES),
+            _ => preview_samples(kind),
+        }
+    }
+
+    /// The time budget a progressive overlay preview runs under (Y69): the chosen budget when set,
+    /// otherwise the existing Y68 preview budget.
+    fn overlay_progressive_budget(&self) -> f32 {
+        self.overlay_limits.and_then(|limits| limits.budget_seconds).unwrap_or(PROGRESSIVE_TIME_BUDGET_SECONDS)
+    }
+
     fn preview_settings(&self, kind: WorkKind, request: r#final::Request) -> Result<RenderSettings, String> {
         let settings = self.draft_settings(request)?;
         match kind {
             WorkKind::Progressive => {
-                settings.with_time_budget(PROGRESSIVE_TIME_BUDGET_SECONDS).map_err(|error| error.to_string())
+                settings.with_time_budget(self.overlay_progressive_budget()).map_err(|error| error.to_string())
             }
             WorkKind::Interactive | WorkKind::Final => Ok(settings),
         }
@@ -1818,6 +1994,19 @@ impl RenderPlace {
                 self.finished = Stage::Done(run);
                 self.preview_mode =
                     if kind == WorkKind::Progressive { PreviewMode::Progressive } else { PreviewMode::Interactive };
+            }
+        }
+        if self.live_pane && !outdated && !job.progress.cancelled() && !job.progress.stale() {
+            match &answer {
+                Ok((Err(reason), _)) if !reason.contains("superseded") => {
+                    self.finished = Stage::Failed(reason.clone());
+                    changed = true;
+                }
+                Err(_) => {
+                    self.finished = Stage::Failed("the render thread stopped without an answer".to_owned());
+                    changed = true;
+                }
+                _ => {}
             }
         }
         if self.draft_pending && self.mode == PictureMode::Camera {
@@ -2253,8 +2442,8 @@ impl RenderPlace {
             return Ok(());
         }
         self.normalize_camera_frame();
-        let long_side = self.preview_scale.long_side(kind);
-        let samples = preview_samples(kind);
+        let long_side = self.preview_long_side(kind);
+        let samples = self.preview_sample_count(kind);
         let (width, height) = draft_size_for(self.settings.width, self.settings.height, long_side);
         let picture_frame = PictureFrame::full(self.settings.width.max(1), self.settings.height.max(1));
         let request = r#final::Request::new(width, height, samples).map_err(|error| error.to_string())?;
@@ -2367,6 +2556,12 @@ impl RenderPlace {
             camera,
             revision,
         })
+    }
+
+    /// The overlay preview's effective long side, sample count and progressive time budget (Y69).
+    #[cfg(test)]
+    fn overlay_preview_plan(&self, kind: WorkKind) -> (u32, u32, f32) {
+        (self.preview_long_side(kind), self.preview_sample_count(kind), self.overlay_progressive_budget())
     }
 
     /// Waits for the run in flight to answer and takes its last picture, which a headless test does
@@ -5018,6 +5213,224 @@ mod tests {
         assert!(light.on && (light.strength - 1.0).abs() < f32::EPSILON);
         assert_eq!(light.colour, light.base);
         assert!(place.kept.as_ref().expect("kept").filtered_available);
+    }
+
+    #[test]
+    fn overlay_preview_respects_frame_cap_chosen_samples_and_budget() {
+        // Y69: the overlay follows the chosen quality samples and time budget through the preview
+        // pipeline, caps its side to the on-screen frame, and keeps interactive at one sample.
+        let mut place = RenderPlace::overlay();
+        let mut settings = Settings::draft();
+        settings.width = 1920;
+        settings.height = 1080;
+        settings.samples = 8;
+        settings.budget_seconds = 0;
+        settings.performance = PerformanceMode::Balanced;
+        place.prepare_overlay(settings.clone(), OverlayLimits { long_side: 320, samples: 8, budget_seconds: None });
+        assert_eq!(place.overlay_preview_plan(WorkKind::Interactive), (320, 1, PROGRESSIVE_TIME_BUDGET_SECONDS));
+        assert_eq!(place.overlay_preview_plan(WorkKind::Progressive), (320, 8, PROGRESSIVE_TIME_BUDGET_SECONDS));
+        // A large frame lets the adaptive band win over the frame cap.
+        place.prepare_overlay(
+            settings.clone(),
+            OverlayLimits { long_side: 1280, samples: 32, budget_seconds: Some(5.0) },
+        );
+        assert_eq!(place.overlay_preview_plan(WorkKind::Progressive), (PROGRESSIVE_LONG_SIDE, 32, 5.0));
+        // A tiny frame still respects the tracer's floor.
+        place.prepare_overlay(settings, OverlayLimits { long_side: 1, samples: 4096, budget_seconds: Some(0.5) });
+        let (side, samples, budget) = place.overlay_preview_plan(WorkKind::Progressive);
+        assert_eq!(side, r#final::MIN_SIDE, "the cap clamps to the tracer's minimum side");
+        assert_eq!(samples, 4096, "a chosen sample count reaches the progressive request");
+        assert_eq!(budget, 0.5, "a chosen time budget reaches the preview settings");
+    }
+
+    #[test]
+    fn clearing_an_overlay_cancels_and_drops_its_run_and_picture_state() {
+        // Y69: Cancel/Clear/auto-clear drop the overlay's run and picture but keep the persistent
+        // worker, so the next overlay does not rebuild the tracer.
+        let mut place = RenderPlace::overlay();
+        place.prepare_overlay(Settings::draft(), OverlayLimits { long_side: 480, samples: 8, budget_seconds: None });
+        place.hold_test_draft();
+        assert!(place.overlay_is_running());
+        place.clear_overlay(None);
+        assert!(!place.overlay_is_running());
+        assert!(place.overlay_run().is_none(), "no stale progress is left behind");
+        assert!(place.picture().is_none());
+        assert_eq!(place.stage(), Stage::Idle);
+    }
+
+    #[test]
+    fn an_overlay_only_promotes_progressive_when_it_has_samples_to_accumulate() {
+        let mut place = RenderPlace::overlay();
+        place.prepare_overlay(Settings::draft(), OverlayLimits { long_side: 480, samples: 8, budget_seconds: None });
+        place.mode = PictureMode::Camera;
+        place.live_pane = true;
+        place.started = true;
+        place.preview_mode = PreviewMode::Interactive;
+        place.still_since = Some(Instant::now());
+        let due = Instant::now() + Duration::from_millis(900);
+        assert!(place.take_due_overlay_progressive(due), "a chosen 8 samples promotes to progressive");
+        place.preview_mode = PreviewMode::Interactive;
+        place.still_since = Some(Instant::now());
+        place.overlay_limits = Some(OverlayLimits { long_side: 480, samples: 1, budget_seconds: None });
+        assert!(!place.take_due_overlay_progressive(due), "one chosen sample needs no progressive run");
+        assert!(place.still_since.is_none(), "and stops the still-preview timer");
+    }
+
+    #[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
+    #[test]
+    fn an_overlay_preview_caps_its_resolution_and_accumulates_to_the_chosen_samples() {
+        let Ok(state) = crate::ui_shots::render_state() else {
+            println!("this machine has no GPU adapter to run an overlay preview");
+            return;
+        };
+        let ctx = eframe::egui::Context::default();
+        let (frame, camera) = fixture();
+        let mut place = RenderPlace::overlay();
+        let mut settings = Settings::draft();
+        settings.width = 1920;
+        settings.height = 1080;
+        settings.samples = 4;
+        settings.bounces = 8;
+        settings.auto_size = false;
+        settings.denoise = false;
+        settings.global_light = false;
+        place.prepare_overlay(settings, OverlayLimits { long_side: 320, samples: 4, budget_seconds: Some(5.0) });
+        place.start_overlay_draft(&ctx, Some(&state), frame.clone(), camera, 1).expect("the overlay draft starts");
+        place.wait(&ctx, Some(&state));
+        let draft = place.overlay_run().expect("the overlay draft finished");
+        assert_eq!(draft.done, 1, "the draft is one sample");
+        let picture = place.picture().expect("the draft published a picture");
+        assert_eq!(picture.width.max(picture.height), 320, "the frame cap limits the preview long side");
+        assert_eq!(
+            u64::from(picture.width) * 1080,
+            u64::from(picture.height) * 1920,
+            "the overlay preview keeps the camera film aspect"
+        );
+        let due = Instant::now() + Duration::from_millis(900);
+        assert!(place.take_due_overlay_progressive(due), "the still overlay promotes to progressive");
+        place.start_overlay_progressive(&ctx, Some(&state), frame, camera, 1).expect("the overlay progressive starts");
+        place.wait(&ctx, Some(&state));
+        let run = place.overlay_run().expect("the progressive preview finished");
+        assert_eq!(run.total, 4, "it accumulates toward the chosen sample count");
+        assert!((1..=4).contains(&run.done), "and reports the samples it took: {}", run.done);
+        assert_eq!(
+            place.picture().expect("progressive picture").width.max(place.picture().expect("picture").height),
+            320
+        );
+        place.clear_overlay(Some(&state));
+        assert!(place.picture().is_none(), "clearing hands the overlay picture texture back");
+        assert_eq!(place.stage(), Stage::Idle);
+    }
+
+    #[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
+    #[test]
+    fn fast_overlay_timing_probe_reports_first_picture_done_cancel_and_ui_frame() {
+        use std::time::Instant;
+        let Ok(state) = crate::ui_shots::render_state() else {
+            println!("this machine has no GPU adapter to measure the fast overlay on");
+            return;
+        };
+        let ctx = eframe::egui::Context::default();
+        let workspace = testkit::scratch_dir("overlay-timing").join("settings.json");
+        let mut session = engine::Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
+        let root = session.project().root().id();
+        let target = [testkit::millimetres(450), testkit::millimetres(100), testkit::millimetres(400)];
+        let create = serde_json::to_value(engine::CameraCreate {
+            parent: root,
+            name: "Camera".to_owned(),
+            placement: model::Placement::new(geom::DVec3::new(450.0, 900.0, 1000.0), geom::DQuat::IDENTITY)
+                .expect("a placement"),
+            projection: model::CameraProjection::DEFAULT,
+            look_at: Some(target),
+        })
+        .expect("camera params");
+        let camera = session
+            .dispatch(engine::scene_cmds::CAMERA_CREATE_ID, &create)
+            .expect("camera created")
+            .created_id()
+            .expect("a camera id");
+        session
+            .dispatch(
+                engine::scene_cmds::SCENE_ACTIVE_CAMERA_SET_ID,
+                &serde_json::to_value(engine::scene_cmds::SceneActiveCameraSet { camera: Some(camera) })
+                    .expect("active camera params"),
+            )
+            .expect("camera active");
+        let mut app =
+            crate::App::test_app(&ctx, Some(state.clone()), workspace, ui::settings::Settings::default(), session)
+                .expect("the app builds");
+        {
+            let document = app.tabs.active_mut();
+            let active = document.layout.active();
+            document
+                .layout
+                .leaf_mut(active)
+                .expect("the active leaf exists")
+                .set_camera_mode(crate::view_layout::CameraMode::Authored(camera));
+            let (render, _, _, _) = document.render_place.page_parts();
+            render.samples = 8;
+            render.bounces = 8;
+            render.denoise = false;
+            render.global_light = true;
+            render.studio = 40.0;
+            let waited = Instant::now();
+            while !document.render_overlay.place().has_tracer() && waited.elapsed() < Duration::from_secs(10) {
+                document.render_overlay.place_mut().poll(&ctx, Some(&state));
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 840.0));
+        let frame_once = |app: &mut crate::App, ctx: &egui::Context| -> Duration {
+            let started = Instant::now();
+            let mut output = ctx.run_ui(
+                egui::RawInput { screen_rect: Some(screen), events: Vec::new(), ..Default::default() },
+                |ui| {
+                    let _ = app.frame(ui);
+                },
+            );
+            output.textures_delta.clear();
+            started.elapsed()
+        };
+        let _ = frame_once(&mut app, &ctx);
+        let started = Instant::now();
+        app.tabs.active_mut().start_render_overlay(&ctx, Some(&state), ui::TransformMode::Select, None);
+        let mut first = None;
+        let mut worst_ui = Duration::ZERO;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut done_at = None;
+        while Instant::now() < deadline {
+            worst_ui = worst_ui.max(frame_once(&mut app, &ctx));
+            let document = app.tabs.active();
+            if first.is_none() && document.render_overlay.place().picture().is_some() {
+                first = Some(started.elapsed());
+            }
+            if let Some(run) = document.render_overlay.place().overlay_run()
+                && !document.render_overlay.place().overlay_is_running()
+                && run.done >= 8
+            {
+                done_at = Some(started.elapsed());
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let first = first.expect("the overlay publishes a first picture");
+        let done = done_at.expect("the overlay reaches 8 samples");
+        // Clear/Cancel control cost: the UI action cancels and drops the overlay state immediately;
+        // the worker stops at its existing batch boundary (Y65/Y70 cancel budget).
+        app.tabs.active_mut().start_render_overlay(&ctx, Some(&state), ui::TransformMode::Select, None);
+        let cancel_started = Instant::now();
+        app.tabs.active_mut().clear_render_overlay_with(Some(&state));
+        let cancel = cancel_started.elapsed();
+        println!(
+            "fast overlay: first picture {:.1} ms, done {:.1} ms, cancel/clear {:.2} ms, worst UI frame {:.2} ms",
+            first.as_secs_f64() * 1000.0,
+            done.as_secs_f64() * 1000.0,
+            cancel.as_secs_f64() * 1000.0,
+            worst_ui.as_secs_f64() * 1000.0
+        );
+        assert!(first <= Duration::from_millis(150), "the first overlay picture is within 150 ms: {first:?}");
+        assert!(worst_ui <= Duration::from_millis(33), "the overlay UI frame stays under 33 ms: {worst_ui:?}");
+        app.tabs.active_mut().release_target();
     }
 
     #[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]

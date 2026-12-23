@@ -73,6 +73,7 @@ use crate::mesh_pick;
 use crate::open_frame;
 use crate::osd;
 use crate::points_gizmo::{PointsAction, PointsGizmo, PointsInput, PointsModifiers};
+use crate::render_overlay;
 use crate::rotate_gizmo::RotateGizmo;
 use crate::scene_build::{Bounds, LevelBounds, home_camera};
 use crate::scene_gizmo;
@@ -952,6 +953,14 @@ pub(crate) struct Document {
     render_panes: std::collections::HashMap<PaneKey, crate::render_place::RenderPlace>,
     /// Actions the render panes asked the shell to perform this frame (U219).
     render_pane_actions: Vec<(crate::render_place::RenderSlot, ui::render_page::Action)>,
+    /// The tab's one fast render overlay over an authored camera view (Y69): view state only,
+    /// never document data and never the Render place's kept picture.
+    pub(crate) render_overlay: crate::render_overlay::RenderOverlay,
+    /// The overlay strip action a click asked for this frame, taken after the workspace draws (Y69).
+    render_overlay_action: Option<crate::render_overlay::OverlayAction>,
+    /// The overlay strip rectangle drawn last frame, handed to `Chrome` so its clicks are chrome
+    /// and never reach the scene underneath (Y69).
+    overlay_rect: Option<egui::Rect>,
     /// Whether this tab shows its render place instead of its scene (U161).
     pub(crate) render_open: bool,
     /// Whether the status bar should report the render save path was copied (Y50).
@@ -1267,6 +1276,9 @@ impl Document {
             },
             render_panes: std::collections::HashMap::new(),
             render_pane_actions: Vec::new(),
+            render_overlay: crate::render_overlay::RenderOverlay::new(),
+            render_overlay_action: None,
+            overlay_rect: None,
             render_open: false,
             render_copied: false,
             render_performance: settings.render_performance,
@@ -1282,6 +1294,7 @@ impl Document {
         // first render starts with the tracer ready instead of paying the driver's compile on the
         // start frame (Y43).
         document.render_place.warm(render_state);
+        document.render_overlay.warm(render_state);
         Ok(document)
     }
 
@@ -2500,6 +2513,7 @@ impl Document {
     /// picture, because the window's renderer would otherwise hold one texture per shot (U81).
     pub(crate) fn release_target(&mut self) {
         if let Some(target) = self.target.take() {
+            self.render_overlay.release(&target.render_state);
             target.release();
         }
     }
@@ -2955,6 +2969,9 @@ impl Document {
     /// The save is returned rather than performed: writing a file is the shell's job, because it
     /// also remembers the path in the workspace settings.
     pub(crate) fn handle_shortcuts(&mut self, shortcuts: Shortcuts, lang: Lang) -> Option<FileAction> {
+        if shortcuts.frame || shortcuts.projection || shortcuts.maximize {
+            self.clear_overlay_on_view_action();
+        }
         let save = if shortcuts.save { self.file.save(lang) } else { None };
         if shortcuts.undo {
             self.undo();
@@ -3280,6 +3297,7 @@ impl Document {
     ///
     /// View state only: no document revision, no undo entry.
     pub(crate) fn apply_view_camera_request(&mut self, request: ViewCameraRequest) {
+        self.clear_overlay_on_view_action();
         let active = self.layout.active();
         let mode = match request {
             ViewCameraRequest::Free => CameraMode::Free,
@@ -3303,6 +3321,7 @@ impl Document {
     /// be put under the floating panels, which is where the translucency check looks for it (U81).
     #[cfg(test)]
     pub(crate) fn zoom_active_view(&mut self, factor: f64) {
+        self.clear_overlay_on_view_action();
         let active = self.layout.active();
         if let Some(leaf) = self.layout.leaf_mut(active) {
             leaf.zoom_about(factor, None);
@@ -6598,6 +6617,7 @@ impl Document {
     /// The familiar angle is not a standard view: it writes yaw and pitch only, so the model does
     /// not move and the view keeps its target, its distance and its projection (ADR 0049).
     pub(crate) fn home_view(&mut self) {
+        self.clear_overlay_on_view_action();
         self.focus_gizmo.reset_pick();
         self.layout.active_leaf_mut().home();
         self.scene.camera = self.active_view_camera();
@@ -6653,6 +6673,7 @@ impl Document {
     /// that holds it, unless the person has already framed this view by hand and chosen its size
     /// (X121).
     pub(crate) fn apply_view_preset(&mut self, preset: ui::display::OpeningView) {
+        self.clear_overlay_on_view_action();
         self.focus_gizmo.reset_pick();
         let fit = self.scene_fit();
         self.layout.active_leaf_mut().apply_preset(preset, fit);
@@ -6664,6 +6685,7 @@ impl Document {
     /// The picker's standard views and the view preset menu both end here; the leaf returns to Free
     /// and takes the standard direction, projection and framing with no document revision.
     fn apply_standard_view(&mut self, preset: ui::display::OpeningView) {
+        self.clear_overlay_on_view_action();
         self.focus_gizmo.reset_pick();
         let active = self.layout.active();
         let fit = self.scene_fit();
@@ -6682,6 +6704,7 @@ impl Document {
     /// fitted on the scene instead of being clamped: the fit frame is one both projections show, so
     /// the switch keeps its promise, and the bar says the view was refitted (X120).
     pub(crate) fn toggle_view_projection(&mut self) {
+        self.clear_overlay_on_view_action();
         self.focus_gizmo.reset_pick();
         let outcome = self.layout.active_leaf_mut().toggle_projection();
         if outcome.needs_refit() {
@@ -6714,6 +6737,9 @@ impl Document {
         if area.width() < 1.0 || area.height() < 1.0 {
             return;
         }
+        // Y69: the previous frame's overlay strip rect is already in `chrome` for this frame's
+        // input; the strip redraws below and records its new rect or leaves none.
+        self.overlay_rect = None;
         let (_, response) = ui.allocate_exact_size(area.size(), egui::Sense::click_and_drag());
         if !ui.is_rect_visible(area) {
             return;
@@ -6840,6 +6866,7 @@ impl Document {
         }
         // The scene's camera is the active view's effective camera (U184).
         self.scene.camera = target_camera;
+        self.sync_render_overlay(shell);
         let rect = target_rect;
         // The orientation widget belongs to the free corner of the view: below the ribbon band and
         // clear of both floating panels, mirrored to the left when the inspector leaves no room
@@ -6877,6 +6904,17 @@ impl Document {
             || self.extrude_gizmo.is_dragging()
             || self.gizmo.is_dragging();
         let interactive = !active_leaf_render && !shell.divider_dragging && (!pointer_on_chrome || capturing);
+        // Y69: any pointer press, drag start or wheel over the scene is the next action that clears
+        // and cancels the fast render overlay before its own action runs. A press on the overlay
+        // strip is chrome and never reaches here.
+        if self.render_overlay.is_active() || self.render_overlay.error().is_some() {
+            let (pressed, wheel) =
+                ui.input(|input| (input.pointer.any_pressed(), input.smooth_scroll_delta != egui::Vec2::ZERO));
+            let over_scene = pointer.is_some_and(|pointer| !pointer_on_chrome && content.contains(pointer));
+            if over_scene && (pressed || wheel) {
+                self.clear_render_overlay();
+            }
+        }
         // A contour edit owns the pointer: the object gizmo and picking would fight the corner drag.
         let contour_editing = interactive && self.editor.contour_edit().is_some();
         // A drawing tool owns it too: the left button places points, not selections. A click on the
@@ -7995,6 +8033,9 @@ impl Document {
             let camera = self.leaf_camera_with_preview(*leaf, &previewed);
             // The camera this leaf looks through, if any: its render field is drawn as a frame.
             let look_through = self.layout.leaf(*leaf).and_then(|leaf| leaf.camera_mode().camera());
+            // Y69: the overlay plate sits inside the U213 frame, under its dashed border, the
+            // gizmos, the aim/focus handles and the selection overlays.
+            self.paint_render_overlay_plate(ui, *leaf, *view_rect, look_through, ui::language(ui.ctx()));
             // The brackets come first: they mark the level the next click works in, and a gizmo over
             // them is a handle of the object that level holds (U89).
             self.brackets.extend(open_frame::show(ui, *view_rect, camera, &open_boxes));
@@ -8152,6 +8193,7 @@ impl Document {
             && shell.cluster.widget_visible()
             && let Some(action) = self.gizmo.show(ui, widget, target_camera, settings.viewport.roll_step_degrees)
         {
+            self.clear_overlay_on_view_action();
             match action {
                 gizmo::GizmoAction::LookFrom(direction) => {
                     let fit = self.scene_fit();
@@ -8188,6 +8230,7 @@ impl Document {
             };
             if let Some(pick) = view_cluster::camera_picker(ui, content, picker_rect, &mut shell.cluster, view, opacity)
             {
+                self.clear_overlay_on_view_action();
                 match pick {
                     view_cluster::CameraPick::Free => self.apply_view_camera_request(ViewCameraRequest::Free),
                     view_cluster::CameraPick::Authored(id) => {
@@ -8234,7 +8277,12 @@ impl Document {
                 }),
                 content: self.layout.active_content(),
             };
-            match view_cluster::show(ui, content, &mut shell.cluster, view, &mut settings.snaps, opacity, 0.0) {
+            let cluster_action =
+                view_cluster::show(ui, content, &mut shell.cluster, view, &mut settings.snaps, opacity, 0.0);
+            if cluster_action.is_some() {
+                self.clear_overlay_on_view_action();
+            }
+            match cluster_action {
                 Some(ClusterAction::SetMode(mode)) => shell.mode = mode,
                 Some(ClusterAction::FrameAll) => self.frame_all(),
                 Some(ClusterAction::Home) => self.home_view(),
@@ -8259,6 +8307,26 @@ impl Document {
                 Some(ClusterAction::OpenSettings) => shell.open_settings = true,
                 Some(ClusterAction::SetContent(content)) => self.set_active_content(content),
                 None => {}
+            }
+        }
+        // Y69: the overlay strip is drawn over the scene and handles but under the tool card,
+        // popups and cluster; it is present whenever the active leaf looks through an authored camera.
+        let overlay_leaf = self.layout.active();
+        if let Some((_, leaf_rect)) = regions.iter().find(|(leaf, _)| *leaf == overlay_leaf).copied() {
+            let look_through = self
+                .layout
+                .leaf(overlay_leaf)
+                .filter(|leaf| leaf.content() == LeafContent::Scene)
+                .and_then(|leaf| leaf.camera_mode().camera());
+            if look_through.is_some() {
+                self.show_render_overlay_strip(
+                    ui,
+                    overlay_leaf,
+                    leaf_rect,
+                    look_through,
+                    ui::language(ui.ctx()),
+                    opacity,
+                );
             }
         }
         self.show_tool_card(ui, content, pointer, opacity);
@@ -8414,11 +8482,13 @@ impl Document {
 
     /// Switches what the active viewport leaf shows (U219): scene editing or a live render pane.
     pub(crate) fn set_active_content(&mut self, content: LeafContent) {
+        self.clear_overlay_on_view_action();
         self.layout.set_active_content(content);
     }
 
     /// Switches one leaf of a pane key back or into a live render pane (U219).
     pub(crate) fn set_pane_content(&mut self, key: PaneKey, content: LeafContent) {
+        self.clear_overlay_on_view_action();
         if key.layout == self.layout.kind()
             && let Some(leaf) = self.layout.leaf_mut(key.leaf)
         {
@@ -8497,6 +8567,359 @@ impl Document {
         &mut self,
     ) -> Vec<(crate::render_place::RenderSlot, ui::render_page::Action)> {
         std::mem::take(&mut self.render_pane_actions)
+    }
+
+    /// The overlay strip rectangle drawn last frame, which the shell hands to `Chrome` so its
+    /// clicks are chrome rather than scene picks (Y69).
+    pub(crate) fn render_overlay_rect(&self) -> Option<egui::Rect> {
+        self.overlay_rect
+    }
+
+    /// Takes the overlay action a click asked for this frame (Y69).
+    pub(crate) fn take_render_overlay_action(&mut self) -> Option<render_overlay::OverlayAction> {
+        self.render_overlay_action.take()
+    }
+
+    /// The render state this tab's target owns, for handing textures back (Y69).
+    fn render_overlay_state(&self) -> Option<egui_wgpu::RenderState> {
+        self.target.as_ref().map(|target| target.render_state.clone())
+    }
+
+    /// Copies the Render place's current numbers before an overlay run (Y69): the camera film
+    /// aspect is exact, the area is always the whole camera frame, and the learned pass and light
+    /// mix stay Render-place concerns of the full render.
+    fn overlay_render_settings(&self, camera_size: model::CameraSize) -> ui::render_page::Settings {
+        let mut settings = self.render_place.settings_snapshot();
+        settings.area = ui::render_page::RenderArea::Full;
+        settings.width = camera_size.width();
+        settings.height = camera_size.height();
+        settings.auto_size = false;
+        settings.neural = false;
+        settings.light_mix = false;
+        settings.clamp(crate::render_place::RenderPlace::bounds());
+        settings
+    }
+
+    /// Whether an editor tool, draft, preview or drag is active, for overlay clearing (Y69).
+    fn overlay_tool_active(&self) -> bool {
+        let editor = &self.editor;
+        editor.drawing().is_some()
+            || editor.points().is_some()
+            || editor.drilling().is_some()
+            || editor.box_draft().is_some()
+            || editor.sweep_arm().is_some()
+            || editor.loft_arm().is_some()
+            || editor.fill_arm().is_some()
+            || editor.insert_arm().is_some()
+            || editor.contact_arm().is_some()
+            || editor.measure().is_some()
+            || editor.void_armed()
+            || editor.area_pull().is_some()
+            || editor.boolean_arm().is_some()
+            || editor.mesh_edit().is_some()
+            || editor.contour_edit().is_some()
+            || self.preview().is_some()
+            || self.extrude_gizmo.is_active()
+            || self.box_grips.is_dragging()
+            || self.contour_gizmo.is_dragging()
+            || self.focus_gizmo.is_dragging()
+            || self.gizmo.is_dragging()
+            || self.layout.dragging_axis().is_some()
+            || self.translate_gizmo.is_dragging()
+            || self.translate_gizmo.is_following()
+            || self.rotate_gizmo.is_dragging()
+            || self.vertex_gizmo.is_dragging()
+    }
+
+    /// Clears any active overlay or stale error when the view/camera/leaf changes (Y69).
+    pub(crate) fn clear_overlay_on_view_action(&mut self) {
+        let state = self.render_overlay_state();
+        self.clear_render_overlay_with(state.as_ref());
+    }
+
+    /// Clears the overlay with an explicit render state, for actions handled by the shell (Y69).
+    pub(crate) fn clear_render_overlay_with(&mut self, state: Option<&egui_wgpu::RenderState>) {
+        let alive = self.render_overlay.is_active()
+            || self.render_overlay.error().is_some()
+            || self.render_overlay.place().overlay_is_running()
+            || self.render_overlay.place().picture().is_some();
+        if !alive {
+            return;
+        }
+        self.render_overlay.clear(state);
+        self.render_overlay_action = None;
+        self.overlay_rect = None;
+    }
+
+    /// Clears the overlay using this tab's own render state (Y69).
+    pub(crate) fn clear_render_overlay(&mut self) {
+        let state = self.render_overlay_state();
+        self.clear_render_overlay_with(state.as_ref());
+    }
+
+    /// Escape's last chance: cancels/clears an overlay when nothing else owns the key (Y69).
+    fn render_overlay_escape(&mut self) -> bool {
+        if self.render_overlay.is_active() || self.render_overlay.error().is_some() {
+            self.clear_render_overlay();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Installs a running placeholder overlay target for the headless frame tests (Y69).
+    #[cfg(test)]
+    pub(crate) fn hold_test_render_overlay(&mut self) {
+        let active = self.layout.active();
+        let Some(camera_id) = self.layout.leaf(active).and_then(|leaf| leaf.camera_mode().camera()) else {
+            return;
+        };
+        let Some(camera_size) = self.session.project().camera(camera_id).map(model::CameraNode::size) else {
+            return;
+        };
+        let camera = self.leaf_camera(active);
+        let snapshot = render_overlay::OverlaySnapshot::of(
+            &self.render_place.settings_snapshot(),
+            self.session.project().environment(),
+            self.render_stamp(),
+        );
+        let target = render_overlay::OverlayTarget {
+            layout: self.layout.kind(),
+            leaf: active,
+            camera_id,
+            camera_size,
+            camera,
+            mode: ui::TransformMode::Select,
+            navigation: None,
+            tool_active: self.overlay_tool_active(),
+            snapshot,
+            samples: 8,
+            long_side: 480,
+        };
+        self.render_overlay.place_mut().hold_test_draft();
+        self.render_overlay.begin(target);
+    }
+
+    /// Shows or hides the overlay plate while keeping its result and run (Y69).
+    pub(crate) fn set_render_overlay_visible(&mut self, visible: bool) {
+        self.render_overlay.set_visible(visible);
+    }
+
+    /// Starts or redraws the fast render overlay of the active leaf's authored camera (Y69).
+    pub(crate) fn start_render_overlay(
+        &mut self,
+        ctx: &egui::Context,
+        render_state: Option<&egui_wgpu::RenderState>,
+        mode: ui::TransformMode,
+        navigation: Option<NavigationMode>,
+    ) {
+        let active = self.layout.active();
+        let Some(leaf) = self.layout.leaf(active) else { return };
+        if leaf.content() != LeafContent::Scene {
+            return;
+        }
+        let Some(camera_id) = leaf.camera_mode().camera() else { return };
+        let Some(camera_size) = self.session.project().camera(camera_id).map(model::CameraNode::size) else {
+            self.render_overlay.fail(render_state, "the camera this view looked through is gone".to_owned());
+            return;
+        };
+        let camera = self.leaf_camera(active);
+        let environment = self.session.project().environment().clone();
+        let main_settings = self.render_place.settings_snapshot();
+        let snapshot = render_overlay::OverlaySnapshot::of(&main_settings, &environment, self.render_stamp());
+        let settings = self.overlay_render_settings(camera_size);
+        let content =
+            self.scene_rect.unwrap_or_else(|| egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0)));
+        let leaf_rect = self
+            .layout
+            .regions(content)
+            .into_iter()
+            .find(|(leaf, _)| *leaf == active)
+            .map(|(_, rect)| rect)
+            .unwrap_or(content);
+        let frame_rect = crate::scene_gizmo::camera_render_frame(leaf_rect, camera_size).unwrap_or(leaf_rect);
+        let ppp = ctx.pixels_per_point();
+        let longest = frame_rect.width().max(frame_rect.height()) * ppp;
+        let long_side = if longest.is_finite() && longest > 0.0 {
+            longest.round().clamp(r#final::MIN_SIDE as f32, r#final::MAX_SIDE as f32) as u32
+        } else {
+            960
+        };
+        let limits = crate::render_place::OverlayLimits {
+            long_side,
+            samples: settings.samples,
+            budget_seconds: (settings.budget_seconds > 0).then_some(settings.budget_seconds as f32),
+        };
+        let target = render_overlay::OverlayTarget {
+            layout: self.layout.kind(),
+            leaf: active,
+            camera_id,
+            camera_size,
+            camera,
+            mode,
+            navigation,
+            tool_active: self.overlay_tool_active(),
+            snapshot,
+            samples: settings.samples,
+            long_side,
+        };
+        let frame = match self.render_frame() {
+            Ok(frame) => frame,
+            Err(error) => {
+                self.render_overlay.fail(render_state, error);
+                return;
+            }
+        };
+        let revision = self.session.project().revision().get();
+        let revisions = self.render_revisions_for(camera);
+        let scene_path = self.path().map(Path::to_path_buf);
+        {
+            let place = self.render_overlay.place_mut();
+            place.prepare_overlay(settings, limits);
+            place.set_camera_frame(Some(camera_size));
+            place.set_revisions(revisions);
+            if let Err(error) = place.prepare_environment(scene_path.as_deref(), &environment) {
+                self.render_overlay.fail(render_state, error);
+                return;
+            }
+        }
+        let started = self.render_overlay.place_mut().start_overlay_draft(ctx, render_state, frame, camera, revision);
+        match started {
+            Ok(()) => {
+                self.render_overlay.begin(target);
+                self.render_overlay.clear_error();
+                ctx.request_repaint();
+            }
+            Err(error) => self.render_overlay.fail(render_state, error),
+        }
+    }
+
+    /// Polls the tab's overlay worker and lifts a failed run into its error sentence (Y69).
+    pub(crate) fn poll_render_overlay(
+        &mut self,
+        ctx: &egui::Context,
+        render_state: Option<&egui_wgpu::RenderState>,
+    ) -> bool {
+        if !self.render_overlay.is_active() && self.render_overlay.error().is_some() {
+            return false;
+        }
+        self.render_overlay.poll(ctx, render_state)
+    }
+
+    /// Takes the due progressive accumulation of the active overlay (Y69).
+    pub(crate) fn take_due_overlay_progressive(&mut self, now: Instant) -> bool {
+        if self.render_overlay.target().is_none() {
+            return false;
+        }
+        if self.render_overlay.is_outdated() {
+            self.render_overlay.place_mut().stop_overlay_waiting();
+            return false;
+        }
+        self.render_overlay.place_mut().take_due_overlay_progressive(now)
+    }
+
+    /// Starts progressive accumulation for the active overlay (Y69).
+    pub(crate) fn start_overlay_progressive(
+        &mut self,
+        ctx: &egui::Context,
+        render_state: Option<&egui_wgpu::RenderState>,
+    ) -> Result<(), String> {
+        let Some(target) = self.render_overlay.target().cloned() else {
+            return Ok(());
+        };
+        let active = self.layout.active();
+        let camera = self.leaf_camera(active);
+        let frame = self.render_frame()?;
+        let revision = self.session.project().revision().get();
+        let revisions = self.render_revisions_for(camera);
+        let place = self.render_overlay.place_mut();
+        place.set_revisions(revisions);
+        place.set_camera_frame(Some(target.camera_size));
+        place.start_overlay_progressive(ctx, render_state, frame, camera, revision)
+    }
+
+    /// Synchronises the overlay with the active view and the document once per frame (Y69).
+    ///
+    /// A camera/view/leaf/tool change clears and cancels it; a document, visibility, material,
+    /// environment or render-setting change marks the kept plate out of date. Nothing here writes
+    /// the document, the workspace or the Render place's kept picture.
+    pub(crate) fn sync_render_overlay(&mut self, shell: &crate::Shell) {
+        let Some(target) = self.render_overlay.target().cloned() else { return };
+        let active = self.layout.active();
+        let project = self.session.project();
+        let leaf = self.layout.leaf(active);
+        let layout_ok = self.layout.kind() == target.layout && active == target.leaf;
+        let leaf_ok = leaf.is_some_and(|leaf| {
+            leaf.content() == LeafContent::Scene && leaf.camera_mode().camera() == Some(target.camera_id)
+        });
+        let camera_size = project.camera(target.camera_id).map(model::CameraNode::size);
+        let camera = self.leaf_camera(active);
+        let camera_ok = camera_size == Some(target.camera_size) && camera == target.camera;
+        let tool_changed = self.overlay_tool_active() != target.tool_active
+            || shell.mode != target.mode
+            || shell.cluster.navigation != target.navigation;
+        if !layout_ok || !leaf_ok || !camera_ok || tool_changed {
+            self.clear_overlay_on_view_action();
+            return;
+        }
+        let outdated =
+            !target.snapshot.matches(self.render_place.settings_ref(), project.environment(), self.render_stamp());
+        if outdated && !self.render_overlay.is_outdated() {
+            self.render_overlay.place_mut().cancel_overlay_run();
+        }
+        self.render_overlay.set_outdated(outdated);
+    }
+
+    /// Paints the overlay plate inside the U213 frame rectangle, under the frame and handles (Y69).
+    fn paint_render_overlay_plate(
+        &self,
+        ui: &egui::Ui,
+        leaf: LeafId,
+        view_rect: egui::Rect,
+        camera_id: Option<Id>,
+        lang: Lang,
+    ) {
+        if !self.render_overlay.is_active() || !self.render_overlay.is_visible() {
+            return;
+        }
+        let Some(target) = self.render_overlay.target() else { return };
+        if target.leaf != leaf || Some(target.camera_id) != camera_id {
+            return;
+        }
+        let Some(picture) = self.render_overlay.place().picture() else { return };
+        let Some(frame) = crate::scene_gizmo::camera_render_frame(view_rect, target.camera_size) else {
+            return;
+        };
+        render_overlay::paint_plate(ui, frame, view_rect, picture, self.render_overlay.plate_badge(), lang);
+    }
+
+    /// Draws the compact overlay strip inside the authored camera frame and records its action and
+    /// chrome rectangle (Y69).
+    fn show_render_overlay_strip(
+        &mut self,
+        ui: &mut egui::Ui,
+        leaf: LeafId,
+        view_rect: egui::Rect,
+        camera_id: Option<Id>,
+        lang: Lang,
+        opacity: u32,
+    ) {
+        let Some(camera_id) = camera_id else { return };
+        let Some(camera) = self.session.project().camera(camera_id) else { return };
+        let Some(frame) = crate::scene_gizmo::camera_render_frame(view_rect, camera.size()) else { return };
+        let outcome = render_overlay::show_strip(
+            ui,
+            render_overlay::StripArea { view: view_rect, frame, leaf, camera_id },
+            &self.render_overlay,
+            lang,
+            opacity,
+        );
+        if outcome.rect.is_positive() {
+            self.overlay_rect = Some(outcome.rect);
+        }
+        if let Some(action) = outcome.action {
+            self.render_overlay_action = Some(action);
+        }
     }
 
     /// Starts the full render a slot asks for, from this document's frame and chosen camera (U219).
@@ -8808,6 +9231,7 @@ impl Document {
 
     /// Divides the workspace into `kind`, keeping the cameras the views already have.
     pub(crate) fn set_layout(&mut self, kind: LayoutKind) {
+        self.clear_overlay_on_view_action();
         self.focus_gizmo.reset_pick();
         self.layout.set_kind(kind);
         // The layout that was just shown may never have been on screen, so its views are still the
@@ -9504,6 +9928,9 @@ impl Document {
                 // The arm outranks leaving a container level: it is the mode the next creation uses,
                 // and the chip names it until Escape or ✕ clears it (ADR 0056).
                 self.editor.clear_creation_parent();
+            } else if self.render_overlay_escape() {
+                // Y69: when no tool, card, popup or armed mode owns Escape, it cancels a running
+                // overlay or clears the kept plate.
             } else if self.band.is_some() {
                 // A live rubber band is the last gesture Escape gives up before a container level:
                 // the rectangle is a gesture and not content, so the release that follows selects
@@ -9531,6 +9958,7 @@ impl Document {
         if !modals && self.editor.contour_edit().is_none() && !ui.ctx().text_edit_focused() {
             let sides = self.editor.polygon_sides();
             if take_drawing_shortcut(ui.ctx(), &mut self.editor, sides) {
+                self.clear_overlay_on_view_action();
                 self.draw_gizmo.reset();
                 self.measure_gizmo.reset();
                 self.cancel_extrude();
@@ -10543,6 +10971,7 @@ mod tests {
             operation: None,
             picker: None,
             product: None,
+            overlay: None,
         };
         let mut cluster = ViewCluster::default();
         assert!(cluster.widget_visible(), "the corner widget is on until the switch turns it off");

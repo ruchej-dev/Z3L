@@ -1112,3 +1112,43 @@ Tests and measurements (dev profile, RTX 5060 Ti, 2026-12-23):
   `test_serial()` mutex so the Y43 timing probe (first 880×600 picture **56.4 ms**, interactive
   draft **28.7 ms**) is not measured against a concurrent CLI render, and the Y61 live-pane shot
   waits for its first one-sample Interactive draft before reading the run.
+
+### 1.18 Fast render overlay over the authored camera view (Y69)
+
+The overlay draws one fast preview plate inside the authored camera view's U213 dashed frame,
+aligned to the camera film aspect (`camera_render_frame`/`camera.size`) and painted under the dashed
+border, gizmos, aim/focus handles and selection overlays. It reads the Render place's look, lights,
+environment, materials, bounces and quality read-only, forces area = Whole frame, and uses its own
+preview place and persistent worker through the existing Y66/Y68/Y70 latest-wins/preview pipeline:
+one-sample interactive draft first, then progressive accumulation to the chosen quality sample
+count and time budget (the 2 s Y68 preview budget when the chosen budget is 0), with no learned
+pass or final grid. The preview long side is capped to the physical long side of the on-screen
+frame inside the mode's adaptive band (Interactive 320–480, Progressive 480–960); the chosen
+sample count and budget reach the request unchanged. Hide/Show keep the kept picture and a running
+trace; Clear/Cancel cancel and drop the overlay state and textures immediately while the worker
+stops at its existing batch boundary; no document, undo, workspace or Render-place kept-picture
+state is written.
+
+Measured in the dev profile on the RTX 5060 Ti (2026-12-23) on the still-life sample camera, 8
+chosen samples, 8 bounces, overlay frame capped to its on-screen 3:2 plate
+(`render_place::tests::fast_overlay_timing_probe_reports_first_picture_done_cancel_and_ui_frame`):
+
+| Measure | Value | Budget / note |
+|---|---|---|
+| First overlay picture (interactive draft, 1 sample) | **32.8 ms** | <= 150 ms |
+| Done (chosen 8 samples accumulated) | **861.2 ms** | progressive after 800 ms stillness + 8 samples |
+| Cancel/Clear control latency | **0.02 ms** | UI action cancels/drops state; worker stops at the existing Y65/Y70 batch cancel budget |
+| Worst headless UI frame during the overlay | **14.90 ms** | <= 33 ms |
+
+Tests: `render_place::tests::an_overlay_preview_caps_its_resolution_and_accumulates_to_the_chosen_samples`
+(GPU: 1920 × 1080 film capped to 320 px, aspect kept, draft 1 sample, progressive total 4 samples),
+`overlay_preview_respects_frame_cap_chosen_samples_and_budget`,
+`an_overlay_only_promotes_progressive_when_it_has_samples_to_accumulate`,
+`clearing_an_overlay_cancels_and_drops_its_run_and_picture_state`;
+`frame_tests::the_fast_render_overlay_*` (strip in the camera frame, both languages, Hide/Show,
+Cancel/Escape, Clear, auto-clear on camera/view/scene actions, out-of-date on document and render
+setting changes, no revision/undo); ignored GPU shots
+`ui_shots::the_fast_render_overlay_is_painted_in_both_themes_and_languages` wrote
+`target/ui-shots/camera-fast-render-{idle,done,hidden,outdated,clear,running}-{dark,light}-{en,ru}.png`
+and asserted the plate keeps the camera's 3:2 aspect, reaches `Ready`, and leaves the U213 frame in
+place.
