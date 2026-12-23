@@ -6,6 +6,12 @@
 //! point lamps, with the existing glass-aware shadow transmittance so a shaft through a window is
 //! attenuated by Fresnel and Beer–Lambert absorption exactly as the surface direct light is.
 //!
+//! Units: the document and uniform state extinction in `1/m` (matching the UI and validation
+//! ranges), while every path length in the renderer is in millimetres. The CPU helpers and the
+//! shader's volume block convert extinction once to `1/mm` before multiplying by a millimetre
+//! distance, so a default 0.05 `1/m` haze over a 3000 mm room has optical depth 0.15 and
+//! transmittance `exp(-0.15) ≈ 0.861` rather than an opaque wall.
+//!
 //! The first version is deliberately cheap and deterministic: [`VOLUME_STEPS`] fixed steps per
 //! camera sample, analytic homogeneous transmittance over each step, jitter from the existing
 //! sampler, and no multiple scattering. The module also names the extension points a later task
@@ -142,6 +148,12 @@ impl Volume {
     }
 }
 
+/// Converts an extinction coefficient from `1/m` (the setting and uniform unit) to `1/mm` (the
+/// renderer's millimetre path-length unit) once, before it multiplies a distance.
+fn extinction_per_millimetre(extinction: f32) -> f32 {
+    extinction * 1.0e-3
+}
+
 /// Checks one named field inside its inclusive range.
 fn check_range(field: &'static str, value: f32, min: f32, max: f32) -> Result<(), FinalError> {
     if !value.is_finite() || !(min..=max).contains(&value) {
@@ -164,33 +176,37 @@ pub fn phase(cosine: f32, anisotropy: f32) -> f32 {
     (1.0 - g * g) / (4.0 * core::f32::consts::PI * denominator * denominator.sqrt())
 }
 
-/// The analytic homogeneous transmittance `exp(-σ d)` over `distance` millimetres.
+/// The analytic homogeneous transmittance `exp(-σ d)` over `distance` millimetres, with
+/// `extinction` given in `1/m` and converted once to `1/mm`.
 pub fn transmittance(extinction: f32, distance: f32) -> f32 {
     if !extinction.is_finite() || extinction <= 0.0 || !distance.is_finite() || distance <= 0.0 {
         return 1.0;
     }
-    (-extinction * distance).exp()
+    (-extinction_per_millimetre(extinction) * distance).exp()
 }
 
 /// The analytic extinction-weighted length of the interval `[start, end]` in millimetres:
 /// `∫ exp(-σ t) dt = exp(-σ start) (1 - exp(-σ span)) / σ`, with a stable small-`σ span` branch
-/// and the `σ = 0` limit `span`. The shader writes the same formula.
+/// and the `σ = 0` limit `span`. `extinction` is in `1/m` and is converted once to `1/mm` so the
+/// weight is in millimetres; the shader writes the same formula with `σ` already per millimetre.
 pub fn step_weight(extinction: f32, start: f32, end: f32) -> f32 {
     let span = (end - start).max(0.0);
     if !span.is_finite() || !extinction.is_finite() || extinction <= 0.0 || start < 0.0 {
         return if span.is_finite() { span } else { 0.0 };
     }
-    let decay = (-extinction * start).exp();
-    let optical = extinction * span;
+    let sigma = extinction_per_millimetre(extinction);
+    let decay = (-sigma * start).exp();
+    let optical = sigma * span;
     if optical < 1.0e-3 {
         return decay * span * (1.0 - 0.5 * optical + optical * optical / 6.0);
     }
-    decay * (1.0 - (-optical).exp()) / extinction
+    decay * (1.0 - (-optical).exp()) / sigma
 }
 
-/// One step's single-scattered radiance: extinction weight × scattering coefficient × brightness
-/// × phase × incident light. Kept as a separate addend (the extension point for a volume split
-/// channel or a denoise guide) and mirrored by the shader.
+/// One step's single-scattered radiance: extinction weight (millimetres) × scattering coefficient
+/// (`1/mm`, converted from an `extinction` in `1/m`) × brightness × phase × incident light, so the
+/// product of weight and coefficient is the dimensionless optical depth. Kept as a separate addend
+/// (the extension point for a volume split channel or a denoise guide) and mirrored by the shader.
 pub fn inscatter(
     weight: f32,
     extinction: f32,
@@ -199,7 +215,7 @@ pub fn inscatter(
     phase_value: f32,
     light: [f32; 3],
 ) -> [f32; 3] {
-    let scale = weight * extinction * brightness * phase_value;
+    let scale = weight * extinction_per_millimetre(extinction) * brightness * phase_value;
     if !scale.is_finite() || scale <= 0.0 {
         return [0.0; 3];
     }
@@ -262,17 +278,92 @@ mod tests {
             let expected = if extinction <= 0.0 {
                 distance
             } else {
-                let sigma = f64::from(extinction);
+                let sigma = f64::from(extinction) / 1000.0;
                 let length = f64::from(distance);
                 ((1.0 - (-sigma * length).exp()) / sigma) as f32
             };
             let relative = (sum - expected).abs() / expected.max(1.0);
-            assert!(relative < 2.0e-5, "{extinction} 1/m over {distance}: {sum} vs {expected}");
+            assert!(relative < 2.0e-5, "{extinction} 1/m over {distance} mm: {sum} vs {expected}");
         }
         assert_eq!(step_weight(0.0, 0.0, 100.0), 100.0, "zero extinction is the plain span");
         assert_eq!(step_weight(0.1, 50.0, 10.0), 0.0, "a reversed interval contributes nothing");
         assert_eq!(transmittance(0.0, 100.0), 1.0);
-        assert!((transmittance(0.1, 10.0) - 0.367_879_4).abs() < 1.0e-5);
+        assert!((transmittance(1.0, 1000.0) - 0.367_879_4).abs() < 1.0e-5);
+        assert!((transmittance(0.1, 10.0) - 0.999_000_5).abs() < 1.0e-5);
+    }
+
+    #[test]
+    fn room_scale_extinction_in_per_metre_is_a_light_haze_not_an_opaque_wall() {
+        let extinction = 0.05f32; // 1/m, the default
+        let distance = 3000.0f32; // mm, a room
+        let optical_depth = f64::from(extinction) * f64::from(distance) / 1000.0;
+        let expected = (-optical_depth).exp();
+        let through = transmittance(extinction, distance);
+        assert!((f64::from(through) - expected).abs() < 1.0e-6, "T = {through}, expected {expected}");
+        assert!((through - 0.860_708).abs() < 1.0e-5, "T = {through}, expected ≈0.8607");
+        let scattered_fraction = 1.0 - f64::from(through);
+        assert!(
+            (scattered_fraction - 0.139_292).abs() < 1.0e-5,
+            "single-scatter fraction ≈14%, got {scattered_fraction}"
+        );
+
+        let sigma = f64::from(extinction) / 1000.0;
+        let expected_integral = ((1.0 - expected) / sigma) as f32;
+        let steps = VOLUME_STEPS;
+        let span = distance / steps as f32;
+        let mut weight_sum = 0.0f32;
+        for step in 0..steps {
+            let start = step as f32 * span;
+            weight_sum += step_weight(extinction, start, start + span);
+        }
+        let relative = (weight_sum - expected_integral).abs() / expected_integral;
+        assert!(relative < 1.0e-5, "four-step weight {weight_sum} mm vs analytic integral {expected_integral} mm");
+
+        let light = [1.0f32; 3];
+        let color = [1.0f32; 3];
+        let phase_value = phase(0.0, 0.0);
+        let mut scattered = [0.0f32; 3];
+        for step in 0..steps {
+            let start = step as f32 * span;
+            let add =
+                inscatter(step_weight(extinction, start, start + span), extinction, color, 1.0, phase_value, light);
+            for (total, added) in scattered.iter_mut().zip(add) {
+                *total += added;
+            }
+        }
+        let expected_scattered = ((1.0 - expected) * f64::from(phase_value)) as f32;
+        for (channel, &value) in scattered.iter().enumerate() {
+            assert!(
+                (value - expected_scattered).abs() < 1.0e-7,
+                "channel {channel}: {value} vs closed form {expected_scattered}"
+            );
+            assert!(value < 0.2, "a haze, not an opaque wall: {value}");
+        }
+    }
+
+    #[test]
+    fn off_and_zero_density_are_identity_for_the_cpu_helpers_at_room_scale() {
+        let distance = 3000.0f32;
+        assert_eq!(transmittance(0.0, distance), 1.0);
+        assert_eq!(transmittance(DEFAULT_DENSITY, 0.0), 1.0);
+        let span = distance / VOLUME_STEPS as f32;
+        let mut sum = 0.0f32;
+        for step in 0..VOLUME_STEPS {
+            let start = step as f32 * span;
+            let weight = step_weight(0.0, start, start + span);
+            assert_eq!(weight, span);
+            sum += weight;
+        }
+        assert_eq!(sum, distance);
+        assert_eq!(step_weight(0.0, 0.0, distance), distance);
+        let phase_value = phase(0.0, DEFAULT_ANISOTROPY);
+        assert_eq!(inscatter(distance, 0.0, [1.0; 3], 1.0, phase_value, [10.0; 3]), [0.0; 3]);
+        let off = Volume::default();
+        assert!(!off.enabled());
+        assert_eq!(
+            off.uniform(),
+            ([0.0, DEFAULT_DENSITY, DEFAULT_BRIGHTNESS, DEFAULT_ANISOTROPY], [1.0, 1.0, 1.0, 0.0])
+        );
     }
 
     #[test]
@@ -325,10 +416,13 @@ mod tests {
                 fine[c] += add[c];
             }
         }
+        // A constant light is analytic: (1 - exp(-σD)) × albedo × brightness × phase × light,
+        // with σ = extinction / 1000 per millimetre and D in millimetres.
+        let sigma = extinction / 1000.0;
+        let analytic = 1.0 - (-sigma * distance).exp();
         for c in 0..3 {
             assert!((four[c] - fine[c]).abs() < 1.0e-6, "channel {c}: {} vs {}", four[c], fine[c]);
-            // A constant light is analytic: (1 - exp(-σD)) × albedo × brightness × phase × light.
-            let expected = (1.0 - (-extinction * distance).exp()) * color[c] * phase_value * light[c];
+            let expected = analytic * color[c] * phase_value * light[c];
             assert!((four[c] - expected).abs() < 1.0e-6, "channel {c} matches the closed form");
         }
         let brighter = inscatter(100.0, extinction, color, 2.0, phase_value, light);

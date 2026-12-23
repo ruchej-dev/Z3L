@@ -1866,6 +1866,8 @@ fn note_visibility(value: vec3<f32>) -> vec3<f32> {
 
 // The volume model (Y72): Henyey-Greenstein phase, analytic step transmittance and one step's
 // single-scattered radiance. `crates/final/src/volume.rs` is the CPU reading of the same formulas.
+// Extinction is per millimetre here and distances are millimetres; the volume block converts the
+// uniform's 1/m density once to 1/mm at its boundary (Y75).
 fn volume_phase(cosine: f32, anisotropy: f32) -> f32 {
     let cos = clamp(select(0.0, cosine, cosine == cosine), -1.0, 1.0);
     let g = clamp(select(0.0, anisotropy, anisotropy == anisotropy), -0.9, 0.9);
@@ -5091,7 +5093,8 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     if (camera.volume.x > 0.5
         && camera.volume.y > 0.0
         && (camera.key.w > 0.5 || camera.sky_zenith.w > 0.5 || camera.counts.w > 0u)) {
-        let extinction = clamp(camera.volume.y, 0.0, 2.0);
+        // `camera.volume.y` is 1/m (the setting's unit); path lengths below are millimetres.
+        let extinction = clamp(camera.volume.y, 0.0, 2.0) * 0.001;
         let brightness = clamp(camera.volume.z, 0.0, 4.0);
         let anisotropy = clamp(camera.volume.w, -0.9, 0.9);
         let color = clamp(camera.volume_color.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
