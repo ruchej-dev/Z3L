@@ -4414,4 +4414,34 @@ mod tests {
         assert_eq!(Message::Pivot.text(Lang::Ru), "Точка вращения");
         assert_eq!(Message::Pivot.text(Lang::En), "Pivot");
     }
+
+    #[test]
+    fn the_show_material_refusals_read_in_english_and_russian() {
+        assert_eq!(Message::MaterialShowNoSelector.text(Lang::En), "Name a material by id or exact name.");
+        assert_eq!(Message::MaterialShowNoSelector.text(Lang::Ru), "Укажите материал по номеру или точному имени.");
+        assert_eq!(
+            Message::MaterialShowMissingId.with(Lang::En, ["999".to_owned()]),
+            "No material with id 999 is in the library."
+        );
+        assert_eq!(
+            Message::MaterialShowMissingId.with(Lang::Ru, ["999".to_owned()]),
+            "В библиотеке нет материала с номером 999."
+        );
+        assert_eq!(
+            Message::MaterialShowMissingName.with(Lang::En, ["Oak".to_owned()]),
+            "No material is named \"Oak\" in the library."
+        );
+        assert_eq!(
+            Message::MaterialShowMissingName.with(Lang::Ru, ["Oak".to_owned()]),
+            "В библиотеке нет материала с именем «Oak»."
+        );
+        assert_eq!(
+            Message::MaterialShowAmbiguousName.with(Lang::En, ["Oak".to_owned(), "3, 8".to_owned()]),
+            "More than one material is named \"Oak\" (ids 3, 8); name the material by id."
+        );
+        assert_eq!(
+            Message::MaterialShowAmbiguousName.with(Lang::Ru, ["Oak".to_owned(), "3, 8".to_owned()]),
+            "Несколько материалов называются «Oak» (номера 3, 8); укажите материал по номеру."
+        );
+    }
 }

@@ -12018,6 +12018,129 @@ fn assistant_ui_show_material_reveals_selects_and_reports_the_materials_state() 
 }
 
 #[test]
+fn the_assistant_creates_and_reveals_a_material_without_asking_the_person_to_click() {
+    // J43: after the materials tool creates a record, the agent itself calls show_material with
+    // that id, the Materials window selects and highlights the row, ui_inspect reports the state
+    // and no document revision, undo entry or message asking the person to click is produced.
+    let (mut harness, _panel) = chat_fixture("frame-assistant-show-created-material");
+    harness.app.assistant_open = true;
+    harness.app.tabs.active_mut().session.set_agent_mode(engine::AgentMode::Build);
+    let before_revision = harness.revision();
+    let before_undo = harness.app.tabs.active().session.can_undo();
+    harness.app.chat_mut().backend = Some(Box::new(mcp::Scripted::new(vec![
+        mcp::Reply::reading(
+            mcp::TOOL_MATERIALS,
+            serde_json::json!({
+                "action": "create",
+                "id": 17,
+                "name": "Procedural Oak Demo",
+                "kind": "surface",
+            }),
+        ),
+        mcp::Reply::reading(
+            mcp::TOOL_ACTION,
+            serde_json::json!({"action": "show_material", "id": 17, "materials_tab": "materials"}),
+        ),
+        mcp::Reply::saying("Procedural Oak Demo is selected in the Materials window."),
+    ])));
+    harness.app.send_chat("create the oak material and show it".to_owned(), Lang::En);
+    drive_turn(&mut harness, 24);
+    harness.settle();
+
+    let folder = harness.path.parent().expect("the scratch folder").to_path_buf();
+    let store = materials::Store::at(folder);
+    let library = store.read().expect("the workshop library reads");
+    let id = materials::MaterialId::new(17).expect("a positive id");
+    assert_eq!(library.get(id).map(materials::Material::name), Some("Procedural Oak Demo"));
+    assert!(harness.app.material_window.is_open(), "the turn opened the Materials window");
+    assert_eq!(harness.app.material_window.tab(), ui::material_window::Tab::Materials);
+    assert_eq!(harness.app.material_window.selected_material(), Some(id), "the new record is selected");
+    assert_eq!(
+        harness.app.material_window.editing().map(materials::MaterialId::get),
+        Some(17),
+        "the record card shows the new material"
+    );
+    assert!(harness.drew("Procedural Oak Demo"), "the selected material is drawn in the window");
+    let highlight = harness.app.assistant_ui.highlighted_rect().expect("the selected row is highlighted");
+    assert!(highlight.is_positive(), "the highlight has visible geometry: {highlight:?}");
+    assert_eq!(harness.app.assistant_ui.log().last().map(|line| line.action.as_str()), Some("show material 17"));
+
+    let (inspected, inspected_answer) = mcp::queued(mcp::Call::Inspect);
+    harness.app.queued.push(inspected);
+    harness.frame();
+    let reported = inspected_answer.take().expect("the frame answered ui_inspect");
+    let window: mcp::Window = serde_json::from_value(reported.body().clone()).expect("the report is a window");
+    assert!(window.materials.open, "ui_inspect reports the window open");
+    assert_eq!(window.materials.tab, "materials");
+    assert_eq!(
+        window.materials.selected.as_ref().map(|row| (row.id, row.name.as_str())),
+        Some((17, "Procedural Oak Demo")),
+        "and the selected material"
+    );
+    assert!(
+        window.materials.visible_rows.iter().any(|row| row.id == 17),
+        "and its visible row: {:?}",
+        window.materials.visible_rows
+    );
+    assert_eq!(harness.revision(), before_revision, "the material write and reveal move no document revision");
+    assert_eq!(harness.app.tabs.active().session.can_undo(), before_undo, "show_material leaves no undo entry");
+    let lines = harness.app.chat().conversation.lines();
+    assert!(
+        !lines.iter().any(|line| line.speaker == mcp::Speaker::Agent && line.text.to_lowercase().contains("click")),
+        "the agent does not ask the person to click: {lines:?}"
+    );
+    assert!(
+        lines.iter().any(|line| line.speaker == mcp::Speaker::Agent && line.text.contains("Procedural Oak Demo")),
+        "the model's answer names the selected record: {lines:?}"
+    );
+}
+
+#[test]
+fn an_attached_client_creates_and_reveals_a_material_in_one_session() {
+    // J43: a `materials` create over the attached channel makes the record available to an
+    // immediate `ui_action show_material`, with the window state reported to `ui_inspect`.
+    let mut harness = Harness::new("frame-channel-show-created-material");
+    let before = harness.revision();
+    let created = harness.app.answer_channel(&mcp::Call::Materials(Box::new(materials::MaterialRequest::Create {
+        id: Some(17),
+        name: "Procedural Oak Demo".to_owned(),
+        kind: materials::MaterialKind::Surface,
+        group: None,
+        edit: materials::MaterialEdit::default(),
+        dry_run: false,
+    })));
+    assert!(!created.failed(), "the material tool creates the record: {:?}", created.body());
+    let shown = harness.app.answer_channel(&mcp::Call::Ui(mcp::UiRequest::ShowMaterial {
+        id: Some(17),
+        name: None,
+        materials_tab: Some(mcp::MaterialsTab::Materials),
+    }));
+    assert!(!shown.failed(), "show_material reveals the fresh record: {:?}", shown.body());
+    assert_eq!(shown.body()["selected"]["id"], 17);
+    assert_eq!(shown.body()["selected"]["name"], "Procedural Oak Demo");
+    assert_eq!(shown.body()["materials"]["open"], true);
+    harness.settle();
+    assert!(harness.app.material_window.is_open());
+    assert_eq!(
+        harness.app.material_window.selected_material().map(materials::MaterialId::get),
+        Some(17),
+        "the freshly created record is selected without waiting for a watcher tick"
+    );
+    assert!(harness.app.assistant_ui.highlighted_rect().is_some_and(|rect| rect.is_positive()));
+    let (inspected, inspected_answer) = mcp::queued(mcp::Call::Inspect);
+    harness.app.queued.push(inspected);
+    harness.frame();
+    let reported = inspected_answer.take().expect("the frame answered ui_inspect");
+    let window: mcp::Window = serde_json::from_value(reported.body().clone()).expect("the report is a window");
+    assert_eq!(
+        window.materials.selected.as_ref().map(|row| (row.id, row.name.as_str())),
+        Some((17, "Procedural Oak Demo"))
+    );
+    assert!(window.materials.visible_rows.iter().any(|row| row.id == 17));
+    assert_eq!(harness.revision(), before, "the material call moves no document revision");
+}
+
+#[test]
 fn a_chat_turns_ui_action_is_visible_and_clears_on_stop() {
     // J37 through the real turn and frame: the model calls `ui_action`, the target is selected and
     // highlighted, the action sentence reaches the panel/status, and Stop clears the highlight. The

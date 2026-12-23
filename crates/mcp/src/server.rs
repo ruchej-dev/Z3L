@@ -76,8 +76,13 @@ and refusal sentences as the material window and `z3l materials`. Its length fie
 micrometres on the wire, its angles integer millidegrees, and its colour channels linear RGB in \
 0..=1. `ui_open` opens the Materials window, the Render place, Settings or the assistant panel in \
 a running window as view state, and `ui_action` switches tabs, shows or hides panels, selects and \
-reveals nodes, focuses or fills fields and presses named controls — all view state, allowed in plan \
-mode and visible on screen; a process with no window refuses both and names the reason. The `calculate` tool is the shared expression calculator numeric fields also use: \
+reveals nodes, focuses or fills fields and presses named controls — including `show_material` \
+with optional `id` or exact `name` and `materials_tab` (`materials`/`textures`/`procedural`), \
+which also unfolds, selects and highlights the row in the Materials window; call it after \
+`materials` creates or edits a record — never ask the person to click the material. \
+`ui_inspect` on an attached window reports its `materials` state (`open`, `tab`, `selected`, \
+`visible_rows`). All these view actions are allowed in plan \
+mode and visible on screen; a process with no window refuses them and names the reason. The `calculate` tool is the shared expression calculator numeric fields also use: \
 call it for every dimension calculation, cutting layout, area, angle or percentage instead of \
 computing in your head — it handles arithmetic, parentheses, percentages, sqrt/abs/min/max/floor/ceil/round/pow, \
 sin/cos/tan with explicit deg/rad, pi, units mm/cm/m and mm2/cm2/m2 with `to` conversions, and \
@@ -977,4 +982,25 @@ pub fn serve_session(
     previewer: Option<Arc<dyn Previewer>>,
 ) -> CommandServer {
     CommandServer::new(Arc::new(Mutex::new(session)), sink, previewer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_served_instructions_teach_show_material_and_the_inspect_state() {
+        for phrase in [
+            "show_material",
+            "`id` or exact `name`",
+            "`materials_tab`",
+            "`materials`/`textures`/`procedural`",
+            "never ask the person to click",
+            "`ui_inspect`",
+            "`open`, `tab`, `selected`",
+            "`visible_rows`",
+        ] {
+            assert!(INSTRUCTIONS.contains(phrase), "the server instructions name {phrase:?}: {INSTRUCTIONS}");
+        }
+    }
 }

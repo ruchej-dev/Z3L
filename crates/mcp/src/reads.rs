@@ -270,6 +270,55 @@ mod tests {
     }
 
     #[test]
+    fn a_chat_door_queues_show_material_by_id_or_name_and_refuses_a_mistyped_selector() {
+        let (project, _) = testkit::sample_product_project();
+        let mut session = Session::with_directory(project, sample_catalog());
+        let scope = session.edit_scope();
+        let mut requested = Vec::new();
+        let (by_id, by_name, bare, refused) = {
+            let mut door = MessageDoor::new(&mut session, scope).with_actions(&mut requested);
+            let by_id = door.read(&ToolCall::new(
+                "c1",
+                TOOL_ACTION,
+                json!({"action": "show_material", "id": 17, "materials_tab": "procedural"}),
+            ));
+            let by_name =
+                door.read(&ToolCall::new("c2", TOOL_ACTION, json!({"action": "show_material", "name": "Oak"})));
+            let bare = door.read(&ToolCall::new("c3", TOOL_ACTION, json!({"action": "show_material"})));
+            let refused =
+                door.read(&ToolCall::new("c4", TOOL_ACTION, json!({"action": "show_material", "future": true})));
+            (by_id, by_name, bare, refused)
+        };
+        for (answer, action) in
+            [(&by_id, "show material 17"), (&by_name, "show material Oak"), (&bare, "show materials")]
+        {
+            assert!(!answer.failed(), "the door queues the reveal: {:?}", answer.body());
+            assert_eq!(answer.body()["action"], json!(action));
+            assert_eq!(answer.body()["view_state"], json!(true));
+            assert_eq!(answer.body()["queued"], json!(true));
+        }
+        assert!(refused.failed(), "an unknown key is refused by the door's parser");
+        assert!(
+            refused.body()["error"].as_str().is_some_and(|text| text.contains("future")),
+            "the refusal names the key: {:?}",
+            refused.body()
+        );
+        assert_eq!(
+            requested,
+            vec![
+                UiRequest::ShowMaterial {
+                    id: Some(17),
+                    name: None,
+                    materials_tab: Some(crate::tools::MaterialsTab::Procedural),
+                },
+                UiRequest::ShowMaterial { id: None, name: Some("Oak".to_owned()), materials_tab: None },
+                UiRequest::ShowMaterial { id: None, name: None, materials_tab: None },
+            ],
+            "the host receives the exact view operations in order"
+        );
+    }
+
+    #[test]
     fn the_materials_tool_reaches_the_workshop_layer_from_a_chat_door() {
         let folder = testkit::scratch_dir("reads-materials-tool");
         let store = materials::Store::at(folder);

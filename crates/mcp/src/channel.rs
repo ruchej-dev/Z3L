@@ -775,7 +775,11 @@ whose id you name; \
 `query` reads the scene and never writes; `render_preview` answers the picture the window draws; \
 `ui_open` opens the Materials window, the Render place, Settings or the assistant panel as view \
 state with no revision and no undo entry; `ui_action` switches tabs, shows or hides panels, \
-selects and reveals nodes, focuses or fills fields and presses named controls, all view state \
+selects and reveals nodes, focuses or fills fields and presses named controls, including \
+`show_material` with optional `id` or exact `name` and `materials_tab` \
+(`materials`/`textures`/`procedural`) to unfold, select and highlight a material row after \
+`materials` creates or edits it without asking the person to click; `ui_inspect` reports the \
+window's `materials` state (`open`, `tab`, `selected`, `visible_rows`). All view actions are \
 allowed in plan mode and shown on screen with a brief highlight. A change lands at the next frame \
 of the window, so it is one undo entry the person can take back.";
 
@@ -907,6 +911,43 @@ mod tests {
             ),
             "the view operation reaches the host"
         );
+    }
+
+    #[test]
+    fn the_attached_channel_reads_show_material_and_publishes_the_materials_state() {
+        let show = json!({"action": "show_material", "name": "Oak", "materials_tab": "textures"});
+        let arguments = serde_json::from_value(show).expect("an arguments object");
+        let call = intent(TOOL_ACTION, Some(arguments)).expect("show_material parses");
+        assert!(
+            matches!(
+                call,
+                Call::Ui(UiRequest::ShowMaterial { id: None, ref name, materials_tab: Some(crate::tools::MaterialsTab::Textures) })
+                    if name.as_deref() == Some("Oak")
+            ),
+            "the selector and tab reach the host"
+        );
+        let old = json!({"action": "show_material"});
+        let arguments = serde_json::from_value(old).expect("an arguments object");
+        let call = intent(TOOL_ACTION, Some(arguments)).expect("a bare show_material parses");
+        assert!(
+            matches!(call, Call::Ui(UiRequest::ShowMaterial { id: None, name: None, materials_tab: None })),
+            "all selectors stay optional"
+        );
+        let mistyped = json!({"action": "show_material", "id": 17, "future": true});
+        let arguments = serde_json::from_value(mistyped).expect("an arguments object");
+        assert!(intent(TOOL_ACTION, Some(arguments)).is_err(), "an unknown key is refused on the channel too");
+
+        // The attached instructions teach the same action and inspect state to a foreign agent.
+        for phrase in [
+            "show_material",
+            "materials_tab",
+            "`materials`/`textures`/`procedural`",
+            "`ui_inspect`",
+            "`open`, `tab`, `selected`, `visible_rows`",
+            "without asking the person to click",
+        ] {
+            assert!(INSTRUCTIONS.contains(phrase), "the attached instructions name {phrase:?}: {INSTRUCTIONS}");
+        }
     }
 
     #[test]
