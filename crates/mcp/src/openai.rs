@@ -1985,6 +1985,8 @@ mod tests {
         assert!(system.contains("\"translation\""), "the placement shape is stated");
         assert!(system.contains("never one body per face"), "one box is one body");
         assert!(system.contains("scene-clean-materialize"), "the cleanup skill reaches the model");
+        assert!(system.contains("image-brief"), "the image brief skill reaches the model");
+        assert!(system.contains("A brief, not a build"), "the image brief contract reaches the model");
         assert!(system.contains("visual-render-check"), "the visual check skill reaches the model");
         assert!(system.contains("node.delete.many"), "the cleanup recipe guidance reaches the model");
         assert!(system.contains("coplanar"), "the noise diagnosis reaches the model");

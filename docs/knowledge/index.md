@@ -1151,6 +1151,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `skill:enforce-architecture/SKILL.md` | skill | Enforce Z3L's architecture | `.pi/skills/enforce-architecture/SKILL.md` |
 | `skill:headless-recipe-workflow/SKILL.md` | skill | A recipe is a checked edit, not a script | `.pi/skills/headless-recipe-workflow/SKILL.md` |
 | `skill:headless-recipe-workflow/references/command-units.md` | skill | Command units and recipe shape | `.pi/skills/headless-recipe-workflow/references/command-units.md` |
+| `skill:image-brief/SKILL.md` | skill | Read an attached image into a furniture brief | `.pi/skills/image-brief/SKILL.md` |
 | `skill:interior-assets/SKILL.md` | skill | An interior asset is one origin-zero model and a link | `.pi/skills/interior-assets/SKILL.md` |
 | `skill:interior-placement/SKILL.md` | skill | An asset sticks to its contact plane | `.pi/skills/interior-placement/SKILL.md` |
 | `skill:material-authoring/SKILL.md` | skill | Author a realistic material | `.pi/skills/material-authoring/SKILL.md` |
