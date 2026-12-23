@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- The camera view's top-centre camera badge is now the clickable Quick render button (camera icon plus a compact lock when pinned) and the idle text strip is gone; the running/kept/out-of-date strip uses 28 px icon-only controls (Cancel, Hide/Show, Render again, Clear render) with tooltips, accessible names and keyboard activation, while all Y69 overlay behaviour is unchanged (Y73, ADR 0404).
+
 - Cameras now support optional inline generic look profiles (3×3 colour matrix, tone curve, vignette, transmission/T-stop and grain) chosen from the camera card's Look section with one undo each (`camera.look.set`/`clear`); the final render and Render Adjust apply them while the realtime viewport stays untouched, and the scene format and render metadata versions were bumped so older scenes stop opening (U241, ADR 0406).
 
 - Every numeric field and the assistant now share one calculator: arithmetic, powers, percentages, parentheses, functions, pi, units and conversions, variables and readable steps work in fields and through the new `calculate` tool (MCP/ACP/OpenAI), with EN/RU errors and the assistant instructed to compute dimensions, layouts, angles and percentages with it; also restores the fast render overlay frame tests after the Y69 merge (J48, ADR 0405).
