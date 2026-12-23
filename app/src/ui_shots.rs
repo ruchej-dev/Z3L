@@ -529,6 +529,53 @@ fn the_render_place_is_painted_offscreen() {
     println!("the render place is in {}", path.display());
 }
 
+/// Draws the Render place's Advanced performance selector in both themes and both languages
+/// (Y68), so the row's labels, default value and fit in the 320-point rail can be read.
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/render-performance-{dark,light}-{en,ru}.png"]
+fn the_render_performance_row_is_painted_in_both_themes_and_languages() {
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    for (variant, theme_name) in [(ThemeChoice::Dark, "dark"), (ThemeChoice::Light, "light")] {
+        for (language, lang_name) in [(ui::settings::Language::English, "en"), (ui::settings::Language::Russian, "ru")]
+        {
+            let ctx = egui::Context::default();
+            ctx.all_styles_mut(|style| style.animation_time = 0.0);
+            let workspace =
+                testkit::scratch_dir("ui-shots").join(format!("render-performance-{theme_name}-{lang_name}.json"));
+            let session = crate::scene_build::demo_session().expect("the demo session builds");
+            let mut settings = Settings::default();
+            settings.appearance.theme = variant;
+            settings.appearance.language = language;
+            settings.appearance.panel_opacity = 100;
+            let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, settings, session)
+                .expect("the application builds");
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 1500.0));
+            app.tabs.active_mut().render_open = true;
+            let jobs = settle(&mut app, &ctx, &render_state, screen);
+            let pixels_per_point = ctx.pixels_per_point();
+            let size = [
+                (screen.width() * pixels_per_point).round().max(1.0) as u32,
+                (screen.height() * pixels_per_point).round().max(1.0) as u32,
+            ];
+            let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the render place paints");
+            let name = format!("render-performance-{theme_name}-{lang_name}.png");
+            let path = directory.join(&name);
+            testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+            let picture = Picture { width: size[0], height: size[1], rgba };
+            assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+            println!("{} is in {}", name, path.display());
+            app.tabs.active_mut().render_place.release(&render_state);
+        }
+    }
+}
+
 /// Draws the Render place's empty, rendering and done states at 1280 x 840 and 640 x 480 in both
 /// themes, then a viewport leaf as a live render pane (U219, Y59).
 #[test]
@@ -5176,9 +5223,9 @@ fn the_camera_frame_render_place_and_live_pane_are_painted_in_both_themes() {
                 render.width,
                 render.height
             );
-            if document.render_slot(slot).is_some_and(|place| place.is_running()) {
-                document.render_slot_mut(slot).wait(&ctx, Some(&render_state));
-            }
+            // The first live-pane Interactive Preview starts on the frame the pane appears and is
+            // one sample at 320–480 px; wait for that draft to answer before reading its stage.
+            document.render_slot_mut(slot).wait(&ctx, Some(&render_state));
             let run = document.render_slot_mut(slot).stage().run().expect("the live pane render finished").clone();
             assert_eq!(
                 u64::from(run.width) * u64::from(size.height()),

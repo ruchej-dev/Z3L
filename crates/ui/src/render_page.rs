@@ -30,6 +30,7 @@ use core::time::Duration;
 use std::path::PathBuf;
 
 use egui::{RichText, Ui};
+use serde::{Deserialize, Serialize};
 use text::Message;
 
 use crate::scrub::{CommitPolicy, Scrub};
@@ -261,17 +262,6 @@ fn fit_draft_to_room(
     }
 }
 
-/// The lowest legacy GPU load value accepted from a workspace in percent (Y63); the control was
-/// removed in Y64 and the value never pauses a render.
-pub const MIN_GPU_LOAD_PERCENT: u32 = 10;
-
-/// The highest GPU load value in percent: full speed (Y63, Y64).
-pub const MAX_GPU_LOAD_PERCENT: u32 = 100;
-
-/// The GPU load value a fresh page keeps for metadata/workspace compatibility, in percent: full
-/// speed (Y64); the Advanced control is gone and the tracer never pauses.
-pub const DEFAULT_GPU_LOAD_PERCENT: u32 = 100;
-
 /// The limits a render's numbers are kept inside.
 ///
 /// They are handed in by the shell from the final render's own constants (`final::MIN_SIDE` and its
@@ -296,10 +286,6 @@ pub struct Bounds {
     pub max_bounces: u32,
     /// The largest sample clamp, in linear radiance; zero is off.
     pub max_clamp: f32,
-    /// The lowest legacy GPU load value, in percent (Y63, compatibility only).
-    pub min_gpu_load: u32,
-    /// The highest GPU load value, in percent (Y63, compatibility only).
-    pub max_gpu_load: u32,
 }
 
 impl Bounds {
@@ -561,6 +547,45 @@ impl EnvironmentEdit {
     }
 }
 
+/// The preview performance policy the workspace remembers (Y68).
+///
+/// It selects the preview batch budget and the adaptive resolution band; an explicit Final Render
+/// never changes its full resolution, sample count or quality because of it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PerformanceMode {
+    /// The smallest adaptive preview and the shortest 8 ms GPU batches for the quickest response.
+    Interactive,
+    /// The default: 8 ms interactive and 16 ms progressive preview batches, adaptive 320–960 px.
+    #[default]
+    Balanced,
+    /// The largest adaptive preview and 256 ms preview batches for maximum throughput.
+    Maximum,
+}
+
+impl PerformanceMode {
+    /// Every mode, in selector order.
+    pub const ALL: [Self; 3] = [Self::Interactive, Self::Balanced, Self::Maximum];
+
+    /// The words the selector prints for this mode.
+    pub fn label(self) -> Message {
+        match self {
+            Self::Interactive => Message::RenderPerformanceInteractive,
+            Self::Balanced => Message::RenderPerformanceBalanced,
+            Self::Maximum => Message::RenderPerformanceMaximum,
+        }
+    }
+
+    /// What the mode means for preview and what it never does to Final Render.
+    pub fn hint(self) -> Message {
+        match self {
+            Self::Interactive => Message::RenderPerformanceInteractiveHint,
+            Self::Balanced => Message::RenderPerformanceBalancedHint,
+            Self::Maximum => Message::RenderPerformanceMaximumHint,
+        }
+    }
+}
+
 /// What one render is asked for, as the page edits it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
@@ -597,9 +622,9 @@ pub struct Settings {
     pub bounces: u32,
     /// Ceiling on one sample's linear radiance; zero is off.
     pub sample_clamp: f32,
-    /// Legacy GPU load value kept in metadata/workspace compatibility, in percent (Y63); the
-    /// Advanced control was removed in Y64 and the tracer always runs at full speed without pauses.
-    pub gpu_load_limit: u32,
+    /// The preview performance policy (Y68): batch budget and adaptive preview resolution;
+    /// the explicit Final Render keeps full quality regardless of this choice.
+    pub performance: PerformanceMode,
     /// Whether the draft's size follows the picture's room on the display instead of standing at a
     /// fixed number. A draft that matches the window is shown one pixel per pixel and can never be a
     /// small picture stretched across a large screen; editing a size or choosing Print turns it off.
@@ -666,7 +691,7 @@ impl Settings {
             budget_seconds: 0,
             bounces: 24,
             sample_clamp: 0.0,
-            gpu_load_limit: DEFAULT_GPU_LOAD_PERCENT,
+            performance: PerformanceMode::Balanced,
             auto_size: true,
             look_curve: LookCurve::Filmic,
             temperature: NEUTRAL_TEMPERATURE,
@@ -784,7 +809,6 @@ impl Settings {
         self.budget_seconds = self.budget_seconds.min(MAX_TIME_BUDGET_SECONDS);
         self.bounces = self.bounces.clamp(bounds.min_bounces, bounds.max_bounces);
         self.sample_clamp = finite_or(self.sample_clamp, 0.0).clamp(0.0, bounds.max_clamp);
-        self.gpu_load_limit = self.gpu_load_limit.clamp(bounds.min_gpu_load, bounds.max_gpu_load);
         self.crop_x = self.crop_x.min(bounds.max_side);
         self.crop_y = self.crop_y.min(bounds.max_side);
         self.crop_width = self.crop_width.min(bounds.max_side);
@@ -3254,33 +3278,59 @@ fn quality_card(ui: &mut Ui, settings: &mut Settings, bounds: Bounds, stage: &St
     .id_salt("render.section.advanced")
     .default_open(true)
     .show(ui, |ui| {
-        egui::Grid::new("render.advanced").num_columns(2).spacing([theme::STEP * 2.0, theme::STEP]).show(ui, |ui| {
-            ui.label(Message::RenderClamp.text(lang)).on_hover_text(Message::RenderClampHint.text(lang));
-            ui.horizontal(|ui| {
-                Scrub::new(&mut settings.sample_clamp)
-                    .decimals(0)
-                    .speed(1.0)
-                    .range(0.0..=bounds.max_clamp)
-                    .policy(CommitPolicy::Live)
-                    .show(ui)
-                    .response
-                    .on_hover_text(Message::RenderClampHint.text(lang));
-            });
-            ui.end_row();
-            ui.horizontal(|ui| {
-                let enabled = settings.denoise;
-                let response = ui
-                    .add_enabled_ui(enabled, |ui| {
-                        ui.checkbox(&mut settings.neural, Message::RenderNeural.text(lang))
-                            .on_hover_text(Message::RenderNeuralHint.text(lang))
-                    })
-                    .inner;
-                if !enabled {
-                    response.on_disabled_hover_text(Message::RenderNeuralOff.text(lang));
+        ui.label(Message::RenderPerformanceMode.text(lang)).on_hover_text(settings.performance.hint().text(lang));
+        egui::ComboBox::from_id_salt("render.performance")
+            .width(ui.available_width())
+            .selected_text(settings.performance.label().text(lang))
+            .show_ui(ui, |ui| {
+                for mode in PerformanceMode::ALL {
+                    let selected = settings.performance == mode;
+                    let row = ui
+                        .add(
+                            egui::Button::new(mode.label().text(lang))
+                                .selected(selected)
+                                .min_size(egui::vec2(ui.available_width().max(0.0), 24.0)),
+                        )
+                        .on_hover_text(mode.hint().text(lang));
+                    if row.clicked() {
+                        settings.performance = mode;
+                        ui.close();
+                    }
                 }
             });
-            ui.label(RichText::new(Message::RenderNeuralNext.text(lang)).small().color(theme::text_dim(ui)));
-            ui.end_row();
+        ui.add_space(theme::STEP);
+        ui.horizontal(|ui| {
+            egui::Grid::new("render.advanced").num_columns(2).spacing([theme::STEP * 2.0, theme::STEP]).show(
+                ui,
+                |ui| {
+                    ui.label(Message::RenderClamp.text(lang)).on_hover_text(Message::RenderClampHint.text(lang));
+                    ui.horizontal(|ui| {
+                        Scrub::new(&mut settings.sample_clamp)
+                            .decimals(0)
+                            .speed(1.0)
+                            .range(0.0..=bounds.max_clamp)
+                            .policy(CommitPolicy::Live)
+                            .show(ui)
+                            .response
+                            .on_hover_text(Message::RenderClampHint.text(lang));
+                    });
+                    ui.end_row();
+                    ui.horizontal(|ui| {
+                        let enabled = settings.denoise;
+                        let response = ui
+                            .add_enabled_ui(enabled, |ui| {
+                                ui.checkbox(&mut settings.neural, Message::RenderNeural.text(lang))
+                                    .on_hover_text(Message::RenderNeuralHint.text(lang))
+                            })
+                            .inner;
+                        if !enabled {
+                            response.on_disabled_hover_text(Message::RenderNeuralOff.text(lang));
+                        }
+                    });
+                    ui.label(RichText::new(Message::RenderNeuralNext.text(lang)).small().color(theme::text_dim(ui)));
+                    ui.end_row();
+                },
+            );
         });
         if !settings.denoise {
             for message in [Message::RenderDenoiseOff, Message::RenderNeuralOff] {
@@ -4008,8 +4058,6 @@ mod tests {
             min_bounces: 1,
             max_bounces: 2048,
             max_clamp: 1_000_000.0,
-            min_gpu_load: MIN_GPU_LOAD_PERCENT,
-            max_gpu_load: MAX_GPU_LOAD_PERCENT,
         }
     }
 
@@ -5543,28 +5591,41 @@ mod tests {
     }
 
     #[test]
-    fn the_removed_gpu_load_row_leaves_advanced_clean_and_defaults_to_full_speed() {
-        // Y64: the Advanced GPU load control is gone in both languages; the compatibility field
-        // stays at 100% by default and still clamps an old workspace value for metadata only.
+    fn the_performance_mode_row_replaces_gpu_load_in_advanced_and_offers_three_modes() {
+        // Y68: the removed GPU load percent setting is replaced by explicit preview performance
+        // modes in both languages. The selector lives under Advanced, defaults to Balanced and
+        // switching a mode changes view state only.
         let mut page = PageRun::new(Stage::Idle, false);
         page.screen = egui::vec2(1400.0, 2800.0);
-        assert_eq!(page.settings.gpu_load_limit, 100, "a render opens at full speed");
+        assert_eq!(page.settings.performance, PerformanceMode::Balanced, "a render opens Balanced");
         let (_, output) = page.frame(Vec::new());
-        assert!(
-            text_center_where(&output, |text| text == "GPU load" || text == "Нагрузка GPU").is_none(),
-            "the removed GPU load row is not drawn"
-        );
+        for removed in ["GPU load", "Нагрузка GPU"] {
+            assert!(
+                text_center_where(&output, |text| text == removed).is_none(),
+                "the removed GPU load row is not drawn"
+            );
+        }
+        let label = Message::RenderPerformanceMode.text(text::Lang::En);
+        assert!(text_center_where(&output, |text| text == label).is_some(), "the performance row is drawn");
+        let selected = Message::RenderPerformanceBalanced.text(text::Lang::En);
+        assert!(text_center(&output, selected).is_some(), "the default Balanced mode is readable");
+        // Open the selector and choose Maximum; the draft holds it in place and for the next frame.
+        assert_eq!(page.click(selected), None);
+        let maximum = Message::RenderPerformanceMaximum.text(text::Lang::En);
+        assert_eq!(page.click(maximum), None);
+        assert_eq!(page.settings.performance, PerformanceMode::Maximum);
+        let (_, output) = page.frame(Vec::new());
+        assert!(text_center(&output, maximum).is_some(), "the chosen mode stays on the row");
+        // Russian labels are both present in the table for the same control.
+        for mode in PerformanceMode::ALL {
+            assert!(!mode.label().text(text::Lang::Ru).is_empty());
+            assert!(!mode.hint().text(text::Lang::Ru).is_empty());
+        }
+        // A preset keeps the workspace performance choice.
         let mut settings = Settings::draft();
-        assert_eq!(settings.gpu_load_limit, 100);
-        settings.gpu_load_limit = 0;
-        settings.clamp(bounds());
-        assert_eq!(settings.gpu_load_limit, 10, "a legacy value below the floor clamps to 10%");
-        settings.gpu_load_limit = 500;
-        settings.clamp(bounds());
-        assert_eq!(settings.gpu_load_limit, 100, "and its ceiling is full speed");
-        settings.gpu_load_limit = 60;
+        settings.performance = PerformanceMode::Interactive;
         settings.apply(Preset::Print);
-        assert_eq!(settings.gpu_load_limit, 60, "a preset keeps the legacy value without pausing");
+        assert_eq!(settings.performance, PerformanceMode::Interactive);
     }
 
     #[test]

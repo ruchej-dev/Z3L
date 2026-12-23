@@ -56,21 +56,8 @@ fn create_render_state() -> Result<egui_wgpu::RenderState, String> {
 #[cfg(test)]
 pub(crate) fn render_state() -> Result<egui_wgpu::RenderState, String> {
     crate::gpu_lock::gpu_lock()?;
+    crate::gpu_lock::test_serial();
     static SHARED: std::sync::OnceLock<Result<egui_wgpu::RenderState, String>> = std::sync::OnceLock::new();
-    static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    // A test runs on its own thread: holding the process-wide GPU guard in a thread-local keeper
-    // serializes the GPU tests while the guard drops as the test thread exits (Y62). A nested
-    // `render_state()` call on the same thread reuses the guard it already holds.
-    thread_local! {
-        static GPU_GUARD: std::cell::RefCell<Option<std::sync::MutexGuard<'static, ()>>> =
-            const { std::cell::RefCell::new(None) };
-    }
-    GPU_GUARD.with(|slot| {
-        let mut slot = slot.borrow_mut();
-        if slot.is_none() {
-            *slot = Some(SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
-        }
-    });
     let base = SHARED.get_or_init(create_render_state);
     let base = base.as_ref().map_err(Clone::clone)?;
     Ok(egui_wgpu::RenderState {

@@ -1163,31 +1163,44 @@ fn a_running_background_render_asks_for_a_timer_not_a_full_rate_repaint() {
 }
 
 #[test]
-fn the_removed_gpu_load_control_leaves_the_workspace_at_full_speed() {
-    // Y64: the Advanced GPU load row is gone; the workspace still defaults to 100%, an old 75
-    // value stays loadable, and nothing there moves the document revision.
-    let mut harness = Harness::new("frame-render-gpu-load");
+fn the_performance_mode_row_lives_in_the_workspace_and_never_moves_the_document() {
+    // Y68: the Advanced GPU load row is replaced by the preview Performance selector; the
+    // workspace remembers Balanced by default and a chosen mode, every live place follows it,
+    // and neither the frame nor saving the workspace touches the document revision or undo.
+    let mut harness = Harness::new("frame-render-performance");
     harness.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 1800.0));
     harness.settle();
     let revision = harness.revision();
     harness.app.handle_header_action(crate::header::HeaderAction::Render, &harness.ctx);
     harness.settle();
-    for label in ["GPU load", "Нагрузка GPU"] {
+    for removed in ["GPU load", "Нагрузка GPU"] {
         assert!(
-            !harness.drawn.iter().any(|text| text == label),
+            !harness.drawn.iter().any(|text| text == removed),
             "the removed GPU load row is not drawn: {:?}",
             harness.drawn
         );
     }
-    assert_eq!(harness.app.settings.render_gpu_load, 100);
-    assert_eq!(harness.app.tabs.active().render_place.gpu_load_limit(), 100);
+    for label in [Message::RenderPerformanceMode.text(Lang::En), Message::RenderPerformanceBalanced.text(Lang::En)] {
+        assert!(
+            harness.drawn.iter().any(|text| text == label),
+            "the Performance row draws `{label}`: {:?}",
+            harness.drawn
+        );
+    }
+    assert_eq!(harness.app.settings.render_performance, ui::render_page::PerformanceMode::Balanced);
+    assert_eq!(harness.app.tabs.active().render_place.performance(), ui::render_page::PerformanceMode::Balanced);
 
+    // The page's selector edits the active place; the shell carries it into the workspace file
+    // and every other render place/pane on the next frame without writing the document.
+    harness.app.tabs.active_mut().render_place.set_performance(ui::render_page::PerformanceMode::Maximum);
+    harness.frame();
+    assert_eq!(harness.app.settings.render_performance, ui::render_page::PerformanceMode::Maximum);
     let written = std::fs::read_to_string(&harness.path).unwrap_or_default();
     assert!(
-        written.is_empty() || written.contains("\"render_gpu_load\": 100"),
-        "a fresh workspace carries full speed or has not been written yet: {written}"
+        written.contains("\"render_performance\": \"maximum\""),
+        "the workspace file carries the chosen performance mode: {written}"
     );
-    assert_eq!(harness.revision(), revision, "the legacy value writes no document");
+    assert_eq!(harness.revision(), revision, "the performance mode writes no document");
 }
 
 #[test]

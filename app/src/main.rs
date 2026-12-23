@@ -3397,29 +3397,29 @@ impl App {
                 document.set_selection(selection.clone());
             }
         }
-        if self.settings.render_gpu_load != before.render_gpu_load {
-            let load = self.settings.render_gpu_load;
+        if self.settings.render_performance != before.render_performance {
+            let performance = self.settings.render_performance;
             for (_, document) in self.tabs.iter_mut() {
-                document.set_render_gpu_load(load);
+                document.set_render_performance(performance);
             }
         }
     }
 
-    /// Carries the Render place's average GPU load limit into the workspace (Y63).
+    /// Carries the Render place's performance mode into the workspace (Y68).
     ///
     /// The page owns the live control, the workspace owns the file and every other tab's render
     /// places and live panes follow at once; nothing here touches the document, its revision or its
     /// undo history.
-    fn take_render_gpu_load(&mut self) {
-        let load = self.tabs.active().render_place.gpu_load_limit();
-        if load == self.settings.render_gpu_load {
+    fn take_render_performance(&mut self) {
+        let performance = self.tabs.active().render_place.performance();
+        if performance == self.settings.render_performance {
             return;
         }
-        self.settings.render_gpu_load = load;
+        self.settings.render_performance = performance;
         self.settings.sanitize();
-        let load = self.settings.render_gpu_load;
+        let performance = self.settings.render_performance;
         for (_, document) in self.tabs.iter_mut() {
-            document.set_render_gpu_load(load);
+            document.set_render_performance(performance);
         }
         self.persist_settings();
     }
@@ -3821,7 +3821,7 @@ impl App {
             }
             None => {}
         }
-        self.take_render_gpu_load();
+        self.take_render_performance();
     }
 
     /// Starts the run the page asked for, or reports on the place why it could not.

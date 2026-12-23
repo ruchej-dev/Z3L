@@ -3267,7 +3267,9 @@ mod tests {
             .map(|pixel| (u32::from(pixel[0]) + u32::from(pixel[1]) + u32::from(pixel[2])) / 3)
             .max()
             .unwrap_or(0);
-        assert!(brightest > 190, "the picture holds a lit face, brightest {brightest}");
+        // The X165 ACES + sRGB preview curve puts this lit top face around 175 levels, clearly
+        // above the ambient-only surface (~107); 150 still proves there is light to lose.
+        assert!(brightest > 150, "the picture holds a lit face, brightest {brightest}");
 
         let self_shadow = darkest_change(&alone, &alone_off);
         assert!(self_shadow <= 3, "the box never shadows itself, worst pixel {self_shadow} levels darker");

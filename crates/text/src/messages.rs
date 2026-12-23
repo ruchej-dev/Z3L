@@ -1485,6 +1485,22 @@ messages! {
     RenderWidth = ["Width", "Ширина"],
     RenderHeight = ["Height", "Высота"],
     RenderSamples = ["Samples", "Сэмплы"],
+    RenderPerformanceMode = ["Performance", "Производительность"],
+    RenderPerformanceInteractive = ["Interactive", "Интерактивный"],
+    RenderPerformanceBalanced = ["Balanced", "Сбалансированный"],
+    RenderPerformanceMaximum = ["Maximum", "Максимум"],
+    RenderPerformanceInteractiveHint = [
+        "Preview: 8 ms GPU batches, smallest adaptive preview (320–480 px, up to 15 FPS). Final Render is never reduced.",
+        "Превью: батчи GPU 8 мс, наименьшее адаптивное превью (320–480 px, до 15 кадр/с). Финальный рендер не ухудшается."
+    ],
+    RenderPerformanceBalancedHint = [
+        "Preview: 8 ms interactive and 16 ms progressive GPU batches, adaptive 320–960 px (up to 10 FPS). Default; Final Render is never reduced.",
+        "Превью: батчи GPU 8 мс для интерактива и 16 мс для прогрессива, адаптивно 320–960 px (до 10 кадр/с). По умолчанию; финальный рендер не ухудшается."
+    ],
+    RenderPerformanceMaximumHint = [
+        "Preview: 256 ms GPU batches for throughput, adaptive up to 960 px (up to 2 FPS). Final Render keeps full quality and its own explicit target.",
+        "Превью: батчи GPU 256 мс для пропускной способности, адаптивно до 960 px (до 2 кадр/с). Финальный рендер сохраняет полное качество и собственную явную цель."
+    ],
     RenderTimeBudget = ["Time budget", "Бюджет времени"],
     RenderBounces = ["Bounces", "Отражения"],
     RenderBouncesHint = [

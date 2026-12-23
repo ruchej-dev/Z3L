@@ -491,9 +491,10 @@ samples in `crates/final/src/gpu/mod.rs`. On the owner's running instance this o
 render: one heavy sample still held the GPU at 100% for 2–4 s, with a 1–1.5 s pause only between
 the peaks, while the average GPU load stayed far below 75%. The owner's decision for Y64 was to
 remove the pauses completely — “убирай паузы между рендерами” — and Y64 does so: no `duty_pause`,
-`sleep_unless_cancelled` or other sleep remains on the render path. The legacy
-`gpu_load_limit` / `render_gpu_load` fields stay in the settings, workspace and saved metadata for
-compatibility, default to 100 and never slow a run.
+`sleep_unless_cancelled` or other sleep remains on the render path. The legacy `gpu_load_limit`
+field stays in final render settings/metadata for compatibility, defaults to 100 and never slows a
+run; Y68 later replaced the inert workspace `render_gpu_load` value with explicit preview
+performance modes (see §1.17).
 
 ### 1.12 Continuous full-speed rendering, idle repaint and live-pane settles (Y64)
 
@@ -502,7 +503,8 @@ band uniforms, submits one compute pass over the bands, waits for that sample on
 progress, publishes checkpoints when due and starts the next sample immediately. No artificial
 delay, batching or duty-cycle sleep exists in the render path. 100% is the default
 (`DEFAULT_GPU_LOAD_PERCENT = 100`); the Advanced *GPU load* row and its messages were removed, while
-an older workspace or metadata record carrying a lower value still loads and has no effect on speed.
+an older metadata record carrying a lower value still loads and has no effect on speed; the old
+workspace key is ignored and Y68 replaced it with the explicit Performance mode.
 
 The shell no longer treats a running render as a reason to repaint at full frame rate:
 `Document::poll_render_panes` and the shell's `animating` loop do not return `is_running()` as a
@@ -1040,3 +1042,73 @@ and material, a light edit moves light, and a camera-only move advances `camera`
 - Existing Y54–Y62 and Y64–Y70 tests remain: checkpoint pitch/reduce, checkpoint publication,
   last preview, draft coalescing, zoom/FOV, authored-camera aspect, seeded GPU tests, no pauses,
   tiled sample loop, persistent worker/latest-wins states, cancel timings and mode batch targets.
+
+### 1.17 Adaptive Interactive Preview and explicit performance modes (Y68)
+
+Y68 replaces the legacy GPU-load percent setting (removed from the UI in Y64) with one
+**Performance** row in Quality ▸ Advanced, as workspace view state (`render_performance`) with EN/RU
+messages and no document edit. The three explicit modes select preview policy only:
+
+| Mode | Preview batch target | Adaptive preview | Preview budget |
+|---|---|---|---|
+| Interactive | Y70 `INTERACTIVE_BATCH_TARGET` 8 ms | Interactive starts 320 px; Progressive starts 480 px | 66 ms per sample (~15 FPS) |
+| Balanced (default) | Interactive 8 ms / Progressive 16 ms (`PROGRESSIVE_BATCH_TARGET`) | Interactive starts 480 px; Progressive starts 640 px | 100 ms per sample (~10 FPS) |
+| Maximum | `FINAL_BATCH_TARGET` 256 ms for previews | Interactive starts 480 px; Progressive starts 960 px | 500 ms per sample (~2 FPS) |
+
+Final Render is never affected by the mode: every mode uses the page's full requested resolution,
+samples, denoise quality and `FINAL_BATCH_TARGET` 256 ms, and the final picture/metadata are not part
+of the mode setting. Y70's mode targets (8 / 16 / 256 ms), `tile_grid`, one-in-flight submit/wait and
+8 ms cancel poll stay; Y64's no pauses / idle repaint timers, Y65's tiled scheduler, Y66's persistent
+worker / latest-wins queue / stale generation-revision checks and Y67's scene cache stay unchanged.
+
+Adaptive preview shapes:
+
+- **Interactive Preview** is 320–480 px at **1 sample** with the existing cheap raw draft path (no
+  host Denoise, learned pass, light mix or time budget), so a moving camera stays responsive.
+- **Progressive Preview** starts after the 800 ms stillness promotion, is 480–960 px, accumulates up
+  to `PROGRESSIVE_SAMPLES = 16` raw samples, and carries `PROGRESSIVE_TIME_BUDGET_SECONDS = 2.0 s`
+  as a bounded GPU wall-clock budget, so it stops on the last whole sample before the budget.
+- Each completed preview adapts its own long side by the square root of the measured per-sample time
+  against the mode's budget, with a 0.75–1.5× dead band, 8 px quantization and hard clamps to
+  320..=480 px (Interactive) and 480..=960 px (Progressive). Changing mode resets the two scales to
+  the new mode's starting sizes.
+
+Tests and measurements (dev profile, RTX 5060 Ti, 2026-12-23):
+
+- `render_place::tests::performance_modes_replace_gpu_load_and_never_change_the_final_render` —
+  mode is carried as `PerformanceMode`, legacy `gpu_load_limit` remains 100 (no pause) and Final's
+  request, bounces, samples and 256 ms target are identical across all three modes.
+- `render_place::tests::preview_performance_modes_map_to_y70_targets_and_adaptive_resolution_bands`
+  — explicit 8/16/256 ms mapping, sample counts (Interactive 1, Progressive 16) and Progressive's
+  2.0 s budget; Final always 256 ms.
+- `render_place::tests::adaptive_preview_resolution_stays_inside_its_band_and_shrinks_or_grows_with_measured_time`
+  — slow samples shrink to the floor, fast samples grow to the ceiling, dead-band samples stay put,
+  all inside 320–480 / 480–960 px; mode change resets to the mode's starting sides.
+- `render_place::tests::a_preview_request_uses_the_adaptive_band_and_progressive_accumulates_samples`
+  — GPU requests: Interactive mode starts 320×180/1 sample, Balanced interactive 480×270/1, Maximum
+  interactive 480×270/1, Maximum Progressive 960×540/16; final unaffected.
+- `render_place::tests::a_still_progressive_preview_accumulates_samples_while_the_camera_stays_still`
+  — measured on the fixture: 320×180 Balanced Progressive completed all **16 samples in 1777.4 ms**
+  (inside the 2 s budget) and published the accumulated picture; the progress counter advanced
+  while still.
+- `render_place::tests::an_explicit_final_render_is_identical_under_every_performance_mode` —
+  48×32×4 final raw and filtered pictures are byte-identical under Interactive, Balanced and
+  Maximum; resolution and sample count unchanged.
+- `ui::render_page::tests::the_performance_mode_row_replaces_gpu_load_in_advanced_and_offers_three_modes`
+  — Advanced row present, removed GPU-load labels absent, Balanced default, switching to Maximum,
+  both languages have labels/hints.
+- `ui::settings::tests::the_render_performance_mode_defaults_to_balanced_and_survives_a_restart` —
+  Balanced default, all modes round-trip JSON, an old `render_gpu_load` workspace opens Balanced,
+  unknown mode refused.
+- `app::frame_tests::the_performance_mode_row_lives_in_the_workspace_and_never_moves_the_document`
+  — row drawn EN, active place change writes `render_performance` to the workspace file, document
+  revision unchanged.
+- `app::ui_shots::the_render_performance_row_is_painted_in_both_themes_and_languages` (ignored GPU
+  shot) wrote `target/ui-shots/render-performance-{dark,light}-{en,ru}.png`; the crop of the 320 pt
+  rail shows `Performance` / `Производительность` and `Balanced` / `Сбалансированный` readable,
+  not clipped or overlapping, same row order in both themes.
+- The opt-in GPU suite (`cargo xtask ci --changed`, I12) passes for final, render and app; the app
+  test process now serializes `preview::render_state()` and CLI `device()` GPU tests through one
+  `test_serial()` mutex so the Y43 timing probe (first 880×600 picture **56.4 ms**, interactive
+  draft **28.7 ms**) is not measured against a concurrent CLI render, and the Y61 live-pane shot
+  waits for its first one-sample Interactive draft before reading the run.
