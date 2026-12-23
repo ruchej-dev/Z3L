@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- Manual placements, resizes, creations and insertions now land instead of being refused when solids intersect, and report non-blocking warnings naming the objects and where the overlap is; a scene-wide interference check (header Check scene / Ctrl+Shift+K, status-bar chip and Findings rows) catches panel-panel, hardware-in-panel without matching machining and hardware-hardware overlaps on the existing contact/shape port (U249, ADR 0410).
+
 - The assistant's built-in image-to-furniture skills are upgraded: `image-brief` separates geometry from grid/background, dimension lines and free space into a source-labelled Observation Sheet, and four new embedded skills require a Furniture Blueprint before CAD, component completeness (drawers, mezzanines), pre/post-build validation, staged execution, assumption/loop limits and honest `READY|PARTIAL|BLOCKED` verdicts (J52).
 
 - A typed `0` in a distance, coordinate, length or row-count field is now an ordinary value: a zero gap places a panel face flush on its wall (0 mm), a zero coordinate or length locks at 0 and a zero contour length collapses, instead of snapping back to the pointer; a typed fixation is released by clearing the field (Enter or blur) or clicking its lock glyph, with Escape keeping release-then-leave (X171, ADR 0409).

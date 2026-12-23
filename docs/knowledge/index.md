@@ -314,6 +314,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `map:interface-language` | map | Interface language | `plan/map.md` |
 | `map:interface-rules` | map | Interface rules | `plan/map.md` |
 | `map:interface-shots` | map | Interface shots | `plan/map.md` |
+| `map:interference-and-edit-warnings` | map | Interference and edit warnings | `plan/map.md` |
 | `map:interior-asset-library` | map | Interior asset library | `plan/map.md` |
 | `map:k3-project-import` | map | K3 project import | `plan/map.md` |
 | `map:keyboard` | map | Keyboard | `plan/map.md` |
