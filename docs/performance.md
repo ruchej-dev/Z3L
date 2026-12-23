@@ -1204,9 +1204,13 @@ volume density 0.05 1/m, 4 samples, best of five after warmup; asserts ≤20 % p
 
 Hard budgets stay unchanged with volume off (Y70 Balanced p95 ≤16 ms, cancel ≤50 ms, Y68
 adaptive preview and Y69 overlay); a volume-only setting change touches only the uniform so Y67
-scene cache rebuilds/upload counters stay at zero. CPU tests (`crates/final/src/volume.rs`) cover
-validation, analytic transmittance/step-weight identity, HG normalization and an analytic slab;
-GPU opt-in tests cover off/zero-density identity, glass attenuation and opaque blocking, point
-lamp glow localization, anisotropy and the cost probe. UI shots
+scene cache rebuilds/upload counters stay at zero. Extinction stays in `1/m` in the setting and
+uniform and is converted once to `1/mm` at the shader volume block and in the CPU helpers (Y75):
+the default 0.05 `1/m` over a 3000 mm room has optical depth 0.15, transmittance ≈ 0.8607 and
+~14 % single scattering. CPU tests (`crates/final/src/volume.rs`) cover validation, analytic
+transmittance/step-weight identity, HG normalization, an analytic slab, the room-scale
+millimetre case and off/zero-density identity; GPU opt-in tests (not run during Y75 because the
+owner's app held the GPU) cover off/zero-density identity, glass attenuation and opaque blocking,
+point lamp glow localization, anisotropy and the cost probe. UI shots
 `target/ui-shots/render-volume-{dark,light}-{en,ru}.png` verify the Setup Volume section in both
 themes/languages.

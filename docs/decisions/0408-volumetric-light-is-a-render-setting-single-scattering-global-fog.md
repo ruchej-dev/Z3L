@@ -25,7 +25,12 @@ cost budget ≤25 % final / ≤20 % preview/overlay, Setup-only controls, and an
   artistic in-scatter `brightness` multiplier and Henyey–Greenstein `anisotropy` in `-0.9..=0.9`.
   The medium is homogeneous and infinite, integrating only the first `100 000 mm` (100 m) of the
   camera ray; single scattering only, no height falloff, bounded box, multiple scattering or
-  volume denoise in this version.
+  volume denoise in this version. **Units (Y75):** the setting, validation ranges and uniform keep
+  extinction in `1/m`, while all path lengths are millimetres; the shader volume block and the CPU
+  helpers in `crates/final/src/volume.rs` convert extinction once to `1/mm` before multiplying by a
+  millimetre distance. At the default `0.05 1/m` over a 3000 mm room the optical depth is 0.15,
+  transmittance is `exp(-0.15) ≈ 0.8607` and single scattering contributes about 14 % — a light
+  haze, not an opaque wall.
 - **Lights.** Direct light comes from the key/sun (and physical-sky sun when active) and point
   lamps, with inverse-square falloff, IES and `LIGHT_EXPOSURE` matching surface light. Shadow
   transmittance reuses the existing glass-aware `visibility` traversal, so Fresnel and
@@ -45,10 +50,12 @@ cost budget ≤25 % final / ≤20 % preview/overlay, Setup-only controls, and an
   (EN/RU, default OFF, fields hidden until on, anisotropy under collapsed Advanced), uses the
   shared scrub/colour widgets and marks kept pictures Out of date through `RenderInputs`.
 - **Cost and tests.** CPU math tests cover validation, Beer–Lambert/step-weight identity, HG
-  normalization and an analytic slab; GPU opt-in tests cover off/zero-density identity, glass
-  attenuation, opaque blocking, point-lamp glow, anisotropy and a cost probe with the budget
-  assertions. Measured on the dev profile (RTX 5060 Ti, interior + sun + point, 4 spp): preview
-  140.8 → 156.1 ms (+10.9 %) and final 960×540 469.8 → 526.7 ms (+12.1 %), recorded in
+  normalization, an analytic slab, room-scale millimetre maths with extinction in `1/m`
+  (0.05 `1/m` over 3000 mm → transmittance ≈ 0.8607 and ~14 % single scattering) and off/zero
+  identity; GPU opt-in tests cover off/zero-density identity, glass attenuation, opaque blocking,
+  point-lamp glow, anisotropy and a cost probe with the budget assertions. Measured on the dev
+  profile (RTX 5060 Ti, interior + sun + point, 4 spp): preview 140.8 → 156.1 ms (+10.9 %) and
+  final 960×540 469.8 → 526.7 ms (+12.1 %), recorded in
   `docs/performance.md` §1.20. UI shots render both themes and languages.
 
 ## Consequences
