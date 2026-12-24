@@ -17,6 +17,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `command:camera.projection.set` | command | Set camera projection / Задать проекцию камеры — camera.projection.set | `crates/engine/src/scene_cmds.rs` |
 | `command:camera.size.set` | command | Set camera frame size / Задать размер кадра камеры — camera.size.set | `crates/engine/src/scene_cmds.rs` |
 | `command:catalogue.detach` | command | Detach from the catalogue / Отделить от каталога — catalogue.detach | `crates/engine/src/catalogue_cmds.rs` |
+| `command:catalogue.fitting.create` | command | Create fitting / Создать фурнитуру — catalogue.fitting.create | `crates/engine/src/catalogue_cmds.rs` |
 | `command:catalogue.insert` | command | Insert from the catalogue / Вставить из каталога — catalogue.insert | `crates/engine/src/catalogue_cmds.rs` |
 | `command:catalogue.relink` | command | Use the catalogue item / Использовать запись каталога — catalogue.relink | `crates/engine/src/catalogue_cmds.rs` |
 | `command:connection.create` | command | Create joint / Создать соединение — connection.create | `crates/engine/src/connection_cmds.rs` |

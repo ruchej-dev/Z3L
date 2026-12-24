@@ -36,8 +36,9 @@ Related decisions: [0215](../decisions/0215-the-domain-is-taught-and-a-construct
   real repository source paths and related topic ids. A card is bounded to 4 KiB; the index to
   6 KiB.
 - **Honest capabilities.** The base names the real commands and states the absent ones: there is
-  no `drawer.create`, `mezzanine.create` or fitting-creation command, and the prototype expander,
-  card and library are not built. A limitation is reported as `fitting_not_modelled` or a blocking
+  no `drawer.create` or `mezzanine.create` command, and the prototype expander, card and library
+  are not built. A fitting is created from a fitting catalogue record with
+  `catalogue.fitting.create`. A limitation is reported as `fitting_not_modelled` or a blocking
   question, never filled with an invented command or class.
 - **Read-only lookup.** `knowledge` answers the index when no topic is named, one card for a
   known topic, and a readable refusal naming the known ids for an unknown topic. It takes no

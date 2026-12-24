@@ -66,9 +66,9 @@ struct StatusInfo {
     measure: Option<(MeasureStage, Option<Length>)>,
     /// The armed niche: the cell's three sides, or the reason the pointer names none.
     void: Option<Result<[Length; 3], VoidRefusal>>,
-    /// The armed insertion: the record it would place (or `None` while unchosen) and whether the
-    /// library holds no model for it (O14, O33).
-    insert: Option<(Option<String>, bool)>,
+    /// The armed insertion: the record it would place (or `None` while unchosen), whether the
+    /// library holds no model for it, and whether the arm lists fitting records only (O14, O33, U251).
+    insert: Option<(Option<String>, bool, bool)>,
     /// The row an evenly fill is laying: how many boards the second click would make (U125).
     row: Option<usize>,
     /// The armed area pull: what the next click takes, or the reason the pointer names no pullable area.
@@ -416,10 +416,11 @@ fn status_command_ui(ui: &mut egui::Ui, info: &StatusInfo, center: f32) {
         hint(ui, Message::VoidHint.text(lang), center);
         return;
     }
-    if let Some((record, missing)) = &info.insert {
+    if let Some((record, missing, fitting)) = &info.insert {
         // The insertion is one step: the record is chosen on the card and the click hangs it, so the
         // left zone names the record in hand — or says the card still waits for one (O14) — and a
-        // record whose library holds no model says so before the click (O33).
+        // record whose library holds no model says so before the click (O33). The fitting arm says
+        // where the piece attaches rather than offering the general catalogue hint (U251).
         let mut sentence = match record {
             Some(name) => Message::InsertStatus.with(lang, [name.as_str()]),
             None => Message::InsertNothingToPlace.text(lang).to_owned(),
@@ -430,7 +431,8 @@ fn status_command_ui(ui: &mut egui::Ui, info: &StatusInfo, center: f32) {
             sentence.push_str(&Message::InsertMissingModel.with(lang, [name]));
         }
         ui.label(sentence);
-        hint(ui, Message::InsertRecordHint.text(lang), center);
+        let hint_word = if *fitting { Message::FittingRecordHint } else { Message::InsertRecordHint };
+        hint(ui, hint_word.text(lang), center);
         return;
     }
     if let Some(mode) = info.navigation {
@@ -844,6 +846,7 @@ impl Document {
                             .map_or_else(|| item.to_string(), |record| record.name().to_owned())
                     }),
                     arm.missing_model,
+                    arm.fitting,
                 )
             }),
             // The row's count is the model's answer, not a second measurement: the bar names what the

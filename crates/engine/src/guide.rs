@@ -211,11 +211,14 @@ fn steps() -> Value {
         {
             "order": 4,
             "step": "fittings",
-            "command": null,
-            "says": "No command creates a fitting yet. The class registry names them (50.*) and the \
-                     hanging rail is 20.06, so a caller knows what the piece is called, but the only \
-                     way to put one in the scene today is to build it as a body in the geometry \
-                     world — or to leave it out until the hardware family lands.",
+            "command": "catalogue.fitting.create",
+            "says": "A fitting is a catalogue record whose class is level `fitting` (family 50: \
+                     hinges, runners, handles). Place one under a container with \
+                     `catalogue.fitting.create`: the record supplies its class, its name, its link \
+                     and its recorded dimensions as the phantom box, and the record's class keeps \
+                     its mounting surface (a runner underside, a hinge or a handle face). The \
+                     command refuses a record whose class is absent or is not a fitting. A hanging \
+                     rail is class 20.06, a linear part rather than a fitting record.",
         },
     ])
 }

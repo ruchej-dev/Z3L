@@ -2662,6 +2662,7 @@ messages! {
     ToolDowel = ["Dowel", "Шкант"],
     ToolMinifix = ["Minifix", "Минификс"],
     ToolShelfPin = ["Shelf pin", "Полкодержатель"],
+    ToolFitting = ["Fitting", "Фурнитура"],
     ToolHinge = ["Hinge", "Петля"],
     ToolRunner = ["Runner", "Направляющая"],
     ToolHandle = ["Handle", "Ручка"],
@@ -4043,6 +4044,12 @@ messages! {
     CmdReparent = ["Move to group", "Переместить в группу"],
     CmdDetach = ["Detach from the catalogue", "Отделить от каталога"],
     CmdInsertRecord = ["Insert from the catalogue", "Вставить из каталога"],
+    CmdCreateFitting = ["Create fitting", "Создать фурнитуру"],
+    FittingRecordHint = [
+        "Choose a fitting, then click where it attaches",
+        "Выберите фурнитуру и укажите место крепления"
+    ],
+    FittingNoRecords = ["The catalogue carries no fitting record.", "В каталоге нет записей фурнитуры."],
     CmdRelinkAsset = ["Use the catalogue item", "Использовать запись каталога"],
     InsertNoRecord = ["No record chosen", "Запись не выбрана"],
     FieldRecord = ["Record", "Запись"],

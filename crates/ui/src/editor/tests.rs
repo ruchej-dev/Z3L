@@ -3539,6 +3539,25 @@ fn the_insertion_arm_holds_one_record_and_leaves_every_other_tool() {
 }
 
 #[test]
+fn the_fitting_arm_is_its_own_hand_and_commits_the_fitting_door() {
+    // U251: the container's fitting row arms the same insertion gesture over the fitting records.
+    // The arm is view state: re-arming the fitting tool keeps the record, every other tool ends it,
+    // and switching back to the general catalogue arm drops a record the fitting list no longer
+    // offers.
+    let mut editor = Editor::new();
+    editor.arm_fitting();
+    assert!(editor.insert_arm().is_some_and(|arm| arm.fitting), "the fitting arm names its mode");
+    let item = model::ItemId::new(2, 7).expect("a record");
+    editor.set_insert_item(item);
+    editor.arm_fitting();
+    assert_eq!(editor.insert_arm().map(|arm| (arm.fitting, arm.item)), Some((true, Some(item))));
+    editor.arm_insertion();
+    assert_eq!(editor.insert_arm().map(|arm| (arm.fitting, arm.item)), Some((false, None)));
+    editor.start_drawing_with(DrawTool::Line, 3);
+    assert!(editor.insert_arm().is_none(), "one pointer mode at a time");
+}
+
+#[test]
 fn the_container_row_arms_the_tool_inside_the_container_it_names() {
     // O14: the menu row is the door. It arms the container first — the instance lands in the node the
     // menu was opened on — and then the tool, whose card offers the records. A node that cannot own
@@ -3562,6 +3581,12 @@ fn the_container_row_arms_the_tool_inside_the_container_it_names() {
     assert!(editor.insert_arm().is_some(), "a panel still arms the tool");
     assert_eq!(editor.creation_parent(), Some(drawer), "a panel owns no children, so no container was armed");
 
+    editor.clear_creation_parent();
+    editor
+        .apply_node_action(&mut session, NodeAction::ArmFitting { parent: drawer }, crate::Lang::En)
+        .expect("the fitting row arms the fitting hand");
+    assert!(editor.insert_arm().is_some_and(|arm| arm.fitting), "and keeps the mode");
+    assert_eq!(editor.creation_parent(), Some(drawer), "the fitting lands in the container it was opened on");
     editor.clear_creation_parent();
     editor
         .apply_node_action(&mut session, NodeAction::ArmInsert { parent: root }, crate::Lang::En)

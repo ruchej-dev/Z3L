@@ -57,8 +57,9 @@ pub use array_cmds::{
 };
 pub use batch::{BatchEffect, BatchOptions, BatchReport, BatchStep, StepOutcome, StepReport};
 pub use catalogue_cmds::{
-    CATALOGUE_DETACH_ID, CATALOGUE_DETACH_LABEL, CATALOGUE_INSERT_ID, CATALOGUE_INSERT_LABEL, CATALOGUE_RELINK_ID,
-    CATALOGUE_RELINK_LABEL, CatalogueContact, CatalogueDetach, CatalogueInsert, CatalogueRelink, INSTANCE_DRILL_SET_ID,
+    CATALOGUE_DETACH_ID, CATALOGUE_DETACH_LABEL, CATALOGUE_FITTING_CREATE_ID, CATALOGUE_FITTING_CREATE_LABEL,
+    CATALOGUE_INSERT_ID, CATALOGUE_INSERT_LABEL, CATALOGUE_RELINK_ID, CATALOGUE_RELINK_LABEL, CatalogueContact,
+    CatalogueDetach, CatalogueFittingCreate, CatalogueInsert, CatalogueRelink, INSTANCE_DRILL_SET_ID,
     INSTANCE_DRILL_SET_LABEL, InstanceDrillSet, OnMissingModel,
 };
 pub use class_rules::{

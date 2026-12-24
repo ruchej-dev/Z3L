@@ -31,9 +31,10 @@ use engine::node_cmds::{
 };
 use engine::scene_cmds::{CAMERA_AIM_SET_ID, CAMERA_LENS_SET_ID};
 use engine::{
-    CATALOGUE_INSERT_ID, CameraLensSet, CatalogueInsert, MeshVertexMove, MeshVerticesMove, NODE_ARRAY_BAKE_ID,
-    NODE_ARRAY_CREATE_ID, NODE_ARRAY_SET_ID, NodeArrayBake, NodeArrayCreate, NodeArraySet, NodeContactPlaneSet,
-    NodeDeleteMany, NodeMaterialSet, NodePlacement, NodePlacementSetMany, OnMissingModel, Session,
+    CATALOGUE_FITTING_CREATE_ID, CATALOGUE_INSERT_ID, CameraLensSet, CatalogueFittingCreate, CatalogueInsert,
+    MeshVertexMove, MeshVerticesMove, NODE_ARRAY_BAKE_ID, NODE_ARRAY_CREATE_ID, NODE_ARRAY_SET_ID, NodeArrayBake,
+    NodeArrayCreate, NodeArraySet, NodeContactPlaneSet, NodeDeleteMany, NodeMaterialSet, NodePlacement,
+    NodePlacementSetMany, OnMissingModel, Session,
 };
 use geom::{DMat4, DQuat, DVec2, DVec3, MeshData};
 use kernel_truck::TruckKernel;
@@ -5168,12 +5169,19 @@ impl Document {
         let asset = arm.item.and_then(|item| self.session.interior().asset(item));
         let bounds = asset
             .and_then(|asset| asset.part().bounds())
-            .or_else(|| record.and_then(|record| record.part().and_then(|part| part.bounds())));
+            .or_else(|| record.and_then(|record| record.part().and_then(|part| part.bounds())))
+            .or_else(|| {
+                record.and_then(|record| asset.is_none().then(|| self.session.catalogue().footprint(record)).flatten())
+            });
         // The class names the contact surfaces and allowed hosts a record takes (T22, ADR 0361);
         // a record with no class stays free.
         let class = asset.and_then(|asset| asset.class()).or_else(|| record.and_then(|record| record.class()));
-        let missing_model =
-            arm.item.is_some() && asset.is_none() && record.is_some_and(|record| record.part().is_none());
+        // The fitting arm always draws the phantom from the record's own numbers; only a generic
+        // insert asks the person to choose phantom or wait (O33, U251).
+        let missing_model = !arm.fitting
+            && arm.item.is_some()
+            && asset.is_none()
+            && record.is_some_and(|record| record.part().is_none());
         // The part document's contact plane set, when it carries one, decides the opposing face (H3, U215).
         let contact_planes = arm.item.and_then(|item| self.session.part_contact_planes(item));
         let plane = contact_planes.as_ref().and_then(|set| set.primary_or_first().cloned());
@@ -5219,25 +5227,33 @@ impl Document {
             let (target_plane, slide) = self.session.project().face_target(host, point, normal)?;
             Some(engine::CatalogueContact { host, source_plane, target_plane, slide, spin: units::Degrees::default() })
         });
-        let params = CatalogueInsert {
-            parent,
-            item: ghost.item,
-            placement: ghost.placement,
-            on_missing_model: arm.on_missing_model,
-            name: None,
-            contact_planes,
-            contact_host,
+        let dispatched = if arm.fitting {
+            let params = CatalogueFittingCreate { parent, item: ghost.item, placement: ghost.placement, name: None };
+            serde_json::to_value(&params)
+                .map(|params| (CATALOGUE_FITTING_CREATE_ID, params))
+                .map_err(|error| error.to_string())
+        } else {
+            let params = CatalogueInsert {
+                parent,
+                item: ghost.item,
+                placement: ghost.placement,
+                on_missing_model: arm.on_missing_model,
+                name: None,
+                contact_planes,
+                contact_host,
+            };
+            serde_json::to_value(&params).map(|params| (CATALOGUE_INSERT_ID, params)).map_err(|error| error.to_string())
         };
-        let Ok(params) = serde_json::to_value(&params) else {
+        let Ok((id, params)) = dispatched else {
             return;
         };
-        match self.session.dispatch(CATALOGUE_INSERT_ID, &params) {
+        match self.session.dispatch(id, &params) {
             Ok(_) => {
                 // The tool stays armed: the next click is the next hinge.
                 ui.ctx().request_repaint();
             }
             Err(error) => {
-                let sentence = if arm.missing_model && arm.on_missing_model == OnMissingModel::Refuse {
+                let sentence = if !arm.fitting && arm.missing_model && arm.on_missing_model == OnMissingModel::Refuse {
                     let lang = ui::language(ui.ctx());
                     let name = self
                         .session
@@ -5842,7 +5858,7 @@ impl Document {
     /// phantom/wait choice and any surface refusal.
     fn insert_view(&self, arm: &ui::InsertArm, options: Vec<(model::ItemId, String)>, lang: ui::Lang) -> ToolView {
         let name = arm.item.and_then(|item| options.iter().find(|(id, _)| *id == item).map(|(_, name)| name.clone()));
-        let choices = if arm.missing_model {
+        let choices = if !arm.fitting && arm.missing_model {
             vec![ui::ToolChoice {
                 label: Some(Message::ToolMissingModel),
                 options: vec![Message::InsertPlacePhantom, Message::InsertWaitForModel],
@@ -5854,7 +5870,7 @@ impl Document {
         } else {
             Vec::new()
         };
-        let note = if arm.missing_model {
+        let note = if !arm.fitting && arm.missing_model {
             Some(
                 Message::InsertMissingModel
                     .with(lang, [name.unwrap_or_else(|| Message::InsertNoRecord.text(lang).to_owned())]),
@@ -5863,13 +5879,35 @@ impl Document {
             self.editor.insert_refusal(lang)
         };
         ToolView {
-            title: Some(Message::CmdInsertRecord),
+            title: Some(if arm.fitting { Message::CmdCreateFitting } else { Message::CmdInsertRecord }),
             choices,
             records: Some(ui::ToolRecordRow { label: Message::FieldRecord, options, chosen: arm.item }),
             rows: Vec::new(),
             toggle: None,
             commit: ui::ToolCommit::Gesture,
             note,
+        }
+    }
+
+    /// The records the insertion card lists: only fitting catalogue records for the fitting arm,
+    /// all catalogue records and interior assets for the general insert (U251).
+    fn insert_options(&self, fitting: bool) -> Vec<(model::ItemId, String)> {
+        if fitting {
+            self.session
+                .catalogue()
+                .items()
+                .filter(|item| {
+                    item.class()
+                        .and_then(|class| class.traits())
+                        .is_some_and(|traits| traits.level() == model::Level::Fitting)
+                })
+                .map(|item| (item.id(), item.name().to_owned()))
+                .collect()
+        } else {
+            let mut options: Vec<(model::ItemId, String)> =
+                self.session.catalogue().items().map(|item| (item.id(), item.name().to_owned())).collect();
+            options.extend(self.session.interior().assets().map(|asset| (asset.id(), asset.name().to_owned())));
+            options
         }
     }
 
@@ -5931,9 +5969,7 @@ impl Document {
             // The insertion's card is the record it places: chosen once, the click places it, and the
             // arm keeps it for the next one (O14). A record whose box the directory never measured is
             // still a record, so the row draws and the ghost is the point alone.
-            let mut options: Vec<(model::ItemId, String)> =
-                self.session.catalogue().items().map(|item| (item.id(), item.name().to_owned())).collect();
-            options.extend(self.session.interior().assets().map(|asset| (asset.id(), asset.name().to_owned())));
+            let options = self.insert_options(arm.fitting);
             return Some(self.insert_view(arm, options, lang));
         }
         if let Some(draft) = self.editor.drawing() {
@@ -6238,9 +6274,7 @@ impl Document {
         if let Some(arm) = self.editor.insert_arm() {
             // The record in hand is the card's own question: the catalogue is the list, and the
             // chosen one is what the click places (O14). No number: a record knows its own size.
-            let mut options: Vec<(model::ItemId, String)> =
-                self.session.catalogue().items().map(|item| (item.id(), item.name().to_owned())).collect();
-            options.extend(self.session.interior().assets().map(|asset| (asset.id(), asset.name().to_owned())));
+            let options = self.insert_options(arm.fitting);
             return Some(self.insert_view(arm, options, lang));
         }
         if self.editor.fill_arm().is_some() {
@@ -6328,7 +6362,8 @@ impl Document {
             && self.editor.insert_arm().is_some()
         {
             self.editor.set_insert_item(item);
-            let missing = self.session.catalogue().item(item).is_some_and(|record| record.part().is_none());
+            let fitting = self.editor.insert_arm().is_some_and(|arm| arm.fitting);
+            let missing = !fitting && self.session.catalogue().item(item).is_some_and(|record| record.part().is_none());
             self.editor.set_insert_missing_model(missing);
             ctx.request_repaint();
         }

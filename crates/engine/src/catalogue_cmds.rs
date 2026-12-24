@@ -4,16 +4,20 @@
 //! An instance is a reference (`docs/domain/document.md` §2.3): its placement, pivot, properties and
 //! machining are the document's, and its contents are the item's part document, derived on demand.
 //! Placing one is `catalogue.insert` — the node that stores the reference and nothing the record
-//! owns; editing one copy means owning it, and `catalogue.detach` is that single act — the link is
-//! dropped, the contents become this document's nodes, and a later change to the item no longer
-//! reaches this copy (ADR 0149).
+//! owns — and `catalogue.fitting.create` is the fitting door, which accepts only a record whose
+//! class is a fitting (level 50) and stores that class on the node. Editing one copy means owning
+//! it, and `catalogue.detach` is that single act — the link is dropped, the contents become this
+//! document's nodes, and a later change to the item no longer reaches this copy (ADR 0149).
 //!
 //! Both commands write what this document owns and nothing else: an insert names the record and the
 //! placement, and a detach copies the part document the session resolved — the command reads it
 //! through [`Deps`] and never opens a file itself. One act is one undo entry, which the session
 //! takes around the dispatch.
 
-use model::{ContactPlaneId, ContactPlanes, Id, ItemId, Placement, Project, ProjectError, PropertyValue, SYSTEM_CLASS};
+use model::{
+    ClassCode, ContactPlaneId, ContactPlanes, Id, ItemId, Level, Placement, Project, ProjectError, PropertyValue,
+    SYSTEM_CLASS,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -21,7 +25,7 @@ use text::Message;
 use units::Length;
 
 use crate::commands::{CommandError, CommandOutcome, CommandSpec, Deps};
-use crate::node_cmds::parse;
+use crate::node_cmds::{parse, validate_name};
 use crate::session::Session;
 
 /// Stable id of the insert command.
@@ -177,6 +181,100 @@ fn insert_run(project: &mut Project, deps: &Deps<'_>, params: &Value) -> Result<
             contact.spin,
         )?;
     }
+    Ok(CommandOutcome::created(id))
+}
+
+/// Stable id of the fitting creation command.
+pub const CATALOGUE_FITTING_CREATE_ID: &str = "catalogue.fitting.create";
+
+/// User-facing label of the fitting creation command.
+pub const CATALOGUE_FITTING_CREATE_LABEL: Message = Message::CmdCreateFitting;
+
+/// Parameters for `catalogue.fitting.create`.
+///
+/// The node is a bought fitting placed from one catalogue record: the record supplies its class,
+/// its name when none is given, its recorded dimensions as the phantom box and its link, exactly
+/// as an ordinary instance does (ADR 0149, ADR 0267). The command refuses a record whose class is
+/// absent or is not a fitting, so a board or a screw cannot be created through this door by a
+/// mistyped id.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogueFittingCreate {
+    /// Id of the container that receives the fitting instance.
+    pub parent: Id,
+    /// The catalogue record the new node is an instance of; it must carry a fitting class.
+    pub item: ItemId,
+    /// Placement relative to the parent container.
+    pub placement: Placement,
+    /// The name the tree shows; absent uses the record's own name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// The registry entry for `catalogue.fitting.create`.
+pub(crate) const FITTING_CREATE: CommandSpec = CommandSpec::new::<CatalogueFittingCreate>(
+    CATALOGUE_FITTING_CREATE_ID,
+    CATALOGUE_FITTING_CREATE_LABEL,
+    fitting_create_enabled,
+    fitting_create_run,
+)
+.creating(crate::commands::Creation::new(Level::Fitting));
+
+/// Whether the parent is a container and the record is a fitting the directory can place.
+fn fitting_create_enabled(session: &Session, params: &Value) -> bool {
+    let Ok(params) = parse::<CatalogueFittingCreate>(params, CATALOGUE_FITTING_CREATE_ID) else {
+        return false;
+    };
+    if params.name.as_deref().is_some_and(|name| name.trim().is_empty()) {
+        return false;
+    }
+    let record = session.catalogue().item(params.item);
+    session.project().is_container(params.parent) && record.is_some_and(|record| record.class().is_some_and(is_fitting))
+}
+
+/// Whether `class` is a fitting class in the registry.
+fn is_fitting(class: ClassCode) -> bool {
+    class.traits().is_some_and(|traits| traits.level() == Level::Fitting)
+}
+
+/// Why `record` is not a fitting, in one sentence naming its class when it has one.
+fn not_fitting_reason(record: &catalog::NomenclatureItem) -> String {
+    match record.class() {
+        None => "the record carries no class".to_owned(),
+        Some(class) => match class.label() {
+            Some(label) => format!("class {class} ({}) is not a fitting class", label.text(text::Lang::En)),
+            None => format!("class {class} is not a fitting class"),
+        },
+    }
+}
+
+/// Places one bought fitting from a catalogue record as one change.
+///
+/// The class is the record's own and is stored on the node, so the class's mounting surface and
+/// the host rules that already exist follow the fitting into the scene (`Attach::Underside` for
+/// a runner, `Attach::Face` for a hinge or a handle). The box falls back to the record's own part
+/// bounds, then to its recorded dimensions, so a starter record with no model still draws its
+/// phantom at the size the workshop bought.
+fn fitting_create_run(project: &mut Project, deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
+    let params = parse::<CatalogueFittingCreate>(params, CATALOGUE_FITTING_CREATE_ID)?;
+    if let Some(name) = params.name.as_deref() {
+        validate_name(name, CATALOGUE_FITTING_CREATE_ID).map_err(|_| CommandError::InvalidParams {
+            command: CATALOGUE_FITTING_CREATE_ID,
+            message: "the fitting name must contain a non-whitespace character".to_owned(),
+        })?;
+    }
+    let record = deps.catalogue.item(params.item).ok_or(CommandError::UnknownRecord { item: params.item })?;
+    let Some(class) = record.class().filter(|class| is_fitting(*class)) else {
+        return Err(CommandError::NotFitting {
+            command: CATALOGUE_FITTING_CREATE_ID,
+            item: params.item,
+            name: record.name().to_owned(),
+            reason: not_fitting_reason(record),
+        });
+    };
+    let bounds = record.part().and_then(|part| part.bounds()).or_else(|| deps.catalogue.footprint(record));
+    let name = params.name.clone().unwrap_or_else(|| record.name().to_owned());
+    let id = project.add_classed_instance(params.parent, name, params.item, params.placement, bounds, Some(class))?;
     Ok(CommandOutcome::created(id))
 }
 
@@ -586,5 +684,92 @@ mod tests {
         let params = serde_json::json!({ "node": shelf });
         assert!(!DETACH.enabled(&session, &params), "a shelf carries no record");
         assert!(matches!(session.dispatch(CATALOGUE_DETACH_ID, &params), Err(CommandError::Model(_))));
+    }
+
+    #[test]
+    fn the_fitting_command_places_each_bought_kind_in_one_undo_entry_with_its_class_and_record() {
+        let catalogue = catalog::default_catalogue().expect("the starter package");
+        let mut found = Vec::new();
+        for slug in ["cup-hinge-overlay", "runner-ball", "handle"] {
+            let record = catalogue
+                .items()
+                .find(|item| item.class().and_then(|class| class.slug()) == Some(slug))
+                .unwrap_or_else(|| panic!("the starter package carries {slug}"));
+            found.push((slug, record.id(), record.name().to_owned(), record.class().expect("a fitting class")));
+        }
+        assert_eq!(found.len(), 3, "the three starter fittings");
+        for (slug, item, name, class) in found {
+            let mut session = Session::with_directory(sample_project(), catalog::default_catalogue().expect("starter"));
+            let root = session.project().root().id();
+            let at = Placement::IDENTITY
+                .with_translation(millimetres(120), units::Length::ZERO, millimetres(40))
+                .expect("a placement");
+            let revision = session.project().revision();
+            let params = serde_json::json!({ "parent": root, "item": item, "placement": at });
+            assert!(FITTING_CREATE.enabled(&session, &params), "{slug}: the record is a fitting");
+            assert_eq!(FITTING_CREATE.creation_level(), Some(Level::Fitting), "{slug}: it declares a fitting");
+            let outcome = session.dispatch(CATALOGUE_FITTING_CREATE_ID, &params).expect("the fitting is created");
+            let id = outcome.created_id().expect("a node is created");
+            let instance = session.project().instance(id).expect("a fitting instance");
+            assert_eq!(instance.item(), item, "{slug}: the record is linked");
+            assert_eq!(instance.name(), name, "{slug}: the record names the node");
+            assert_eq!(instance.placement(), at, "{slug}: the placement is kept");
+            assert_eq!(session.project().class(id), Some(class), "{slug}: the record's class is stored");
+            let record = session.catalogue().item(item).expect("the record");
+            assert_eq!(
+                instance.last_known_bounds(),
+                session.catalogue().footprint(record),
+                "{slug}: no model, so the record's own dimensions are the phantom box"
+            );
+            assert_eq!(session.project().revision(), revision.checked_next().expect("one revision"));
+            session.undo().expect("one undo removes the fitting");
+            assert!(session.project().node(id).is_none(), "{slug}: undo takes it away");
+        }
+    }
+
+    #[test]
+    fn a_fitting_command_refuses_an_unknown_record_and_a_record_that_is_not_a_fitting_with_names() {
+        let catalogue = catalog::default_catalogue().expect("the starter package");
+        let mut session = Session::with_directory(sample_project(), catalog::default_catalogue().expect("starter"));
+        let root = session.project().root().id();
+        let absent = ItemId::new(9, 9).expect("an item id");
+        let params = serde_json::json!({ "parent": root, "item": absent, "placement": Placement::IDENTITY });
+        assert!(!FITTING_CREATE.enabled(&session, &params));
+        let refused = session.dispatch(CATALOGUE_FITTING_CREATE_ID, &params).expect_err("no such record");
+        assert!(matches!(refused, CommandError::UnknownRecord { item } if item == absent));
+        assert!(refused.to_string().contains("9-9"), "the refusal names the missing id: {refused}");
+
+        let bar = catalogue
+            .items()
+            .find(|item| item.class().is_some_and(|class| !is_fitting(class)))
+            .expect("a classed non-fitting record");
+        let bar_params = serde_json::json!({ "parent": root, "item": bar.id(), "placement": Placement::IDENTITY });
+        assert!(!FITTING_CREATE.enabled(&session, &bar_params));
+        let refused = session.dispatch(CATALOGUE_FITTING_CREATE_ID, &bar_params).expect_err("a bar is not a fitting");
+        assert!(matches!(refused, CommandError::NotFitting { item, .. } if item == bar.id()));
+        let sentence = refused.to_string();
+        assert!(
+            sentence.contains(bar.name()) && sentence.contains(&bar.class().expect("class").to_string()),
+            "the refusal names the record and its class: {sentence}"
+        );
+        assert!(sentence.contains("not a fitting"), "{sentence}");
+
+        let unclassed = catalogue.items().find(|item| item.class().is_none()).expect("an unclassed board");
+        let unclassed_params =
+            serde_json::json!({ "parent": root, "item": unclassed.id(), "placement": Placement::IDENTITY });
+        assert!(!FITTING_CREATE.enabled(&session, &unclassed_params));
+        let refused = session.dispatch(CATALOGUE_FITTING_CREATE_ID, &unclassed_params).expect_err("no class");
+        assert!(matches!(refused, CommandError::NotFitting { item, .. } if item == unclassed.id()));
+        let sentence = refused.to_string();
+        assert!(
+            sentence.contains(unclassed.name()) && sentence.contains("no class"),
+            "the refusal names the record and says it carries no class: {sentence}"
+        );
+
+        // A panel is not a container, so the command refuses it before touching the directory.
+        let shelf = Id::new(2).expect("the sample shelf");
+        let panel_params = serde_json::json!({ "parent": shelf, "item": bar.id(), "placement": Placement::IDENTITY });
+        assert!(!FITTING_CREATE.enabled(&session, &panel_params));
+        assert!(session.dispatch(CATALOGUE_FITTING_CREATE_ID, &panel_params).is_err());
     }
 }
