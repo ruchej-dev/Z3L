@@ -387,6 +387,24 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    with passing tests; existing kernel/param tests stay green; performance checked; cargo xtask
    ci --changed green; committed in stream/core.
   `files: crates/kernel-truck/src,crates/kernel/src,crates/param/src,crates/geom/src`
+- `[ ]` **F5** Rotation Minimizing Frames (Bishop frames) and tensor-product NURBS surface generation for trajectory sweeps in the kernel
+  Why: Trajectory sweeps currently risk frame flipping/twisting along curved paths and
+   approximate surfaces; owner-requested kernel task to use rotation-minimizing (Bishop) frames
+   for sweep profiles and generate tensor-product NURBS surfaces for sweeps so flips are
+   avoided and surface exactness improves.
+  Shape: Implement double-reflection RMF/Bishop frame propagation along sweep trajectories and
+   tensor-product NURBS surface construction for swept profiles in crates/kernel-truck behind
+   the kernel port (pure Rust, §4.4 non-panic, layering unchanged); handle open and closed
+   paths and closed profiles with correct seam/twist handling; add tests for curved
+   trajectories (no frame flips, consistent twist), NURBS surface
+   evaluation/normals/tessellation and closed loops; regression tests fail before and pass
+   after; keep existing sweep/blends behaviour and performance.
+  Done: Bishop/RMF frames and tensor-product NURBS sweep surfaces are implemented in
+   crates/kernel-truck with tests proving curved paths without frame flips, consistent twist,
+   closed trajectories/seams and NURBS evaluation/normals/tessellation; existing kernel/param
+   tests stay green; performance is preserved; cargo xtask ci --changed green; committed in
+   stream/core.
+  `files: crates/kernel-truck/src,crates/kernel/src,crates/param/src`
 
 ## Done
 
