@@ -49,34 +49,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 ## Now
 
 ## Bugs
-- `[ ]` **X175** Tree drag-and-drop does not work in the app (scroll area steals the drag) and row state toggles stay hidden: fix DnD through the real panel path, always show eye/lock with state
-  Why: Observation (owner, 2026-12-24): dragging a row in the scene tree does nothing in the
-   app although N47 reparent drag code exists and has a bare-Ui test; the row eye/lock toggles
-   are hidden until hover/flag (test
-   a_row_at_rest_reveals_nothing_and_a_flagged_row_keeps_its_toggle) instead of always showing
-   their state. Expectation: dragging a node onto a container row reparents into it, onto a
-   heading/tree background reparents to the root (model allows root), with grab cursor, accent
-   outline only on a valid target, locked sources/targets refused; the eye and lock toggles are
-   visible on every row always, with the icon showing state and a tooltip naming the action.
-   Suspected cause for DnD: background ScrollArea drag competes in scroll_wide_body (needs
-   DragScroll::Never) and only a bare-Ui test exercised it.
-  Shape: Fix tree drag-and-drop in crates/ui/src/scene_tree.rs and app/src/side_panels.rs: set
-   DragScroll::Never in scroll_wide_body (rows keep manual horizontal scroll), drop targets =
-   container rows (into) and heading rows/tree background (reparent to root), grab cursor while
-   dragging, accent outline on valid targets only, locked source/target refused; add a test
-   through the real scroll_wide_body/panel pointer-event path that drags a row onto a container
-   and onto the background and asserts the resulting reparent commands/undo. Show eye and lock
-   toggles on every tree row in both states with state-bearing icons (open padlock dim vs
-   closed padlock strong; eye/eye-slash) and tooltips naming the action; dim rows via
-   flags.hides (including ancestor-hidden); rewrite the row-toggle test. Update EN/RU messages
-   and both-theme shots.
-  Done: A pointer-event test through the real panel path proves dragging a node onto a
-   container reparents it inside (one undo entry), dragging onto tree background/heading
-   reparents to root, locked sources/targets refuse, and the scroll area no longer steals the
-   drag; eye and lock toggles are always visible on every row with correct state icons and
-   tooltips; existing tree tests pass and cargo xtask ci --changed green; committed in
-   stream/core.
-  `files: crates/ui/src/scene_tree.rs,app/src/side_panels.rs,crates/ui/src/editor/selection.rs,crates/ui/src/node_actions.rs,crates/text/src/messages.rs,app/src/frame_tests.rs`
 
 ## Next
 - `[ ]` **J12** the profile becomes skill cards, and a card becomes a recorded prototype
@@ -373,6 +345,35 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/mcp/src/openai.rs,crates/mcp/src/chat.rs,crates/mcp/src/sessions.rs,crates/mcp/src/tools.rs,app/src/chat.rs,docs/decisions/0413-assistant-preview-images-turn-caps-and-bounded-context.md`
 
 ## Done
+
+- `[x]` **X175** Tree drag-and-drop does not work in the app (scroll area steals the drag) and row state toggles stay hidden: fix DnD through the real panel path, always show eye/lock with state
+  Why: Observation (owner, 2026-12-24): dragging a row in the scene tree does nothing in the
+   app although N47 reparent drag code exists and has a bare-Ui test; the row eye/lock toggles
+   are hidden until hover/flag (test
+   a_row_at_rest_reveals_nothing_and_a_flagged_row_keeps_its_toggle) instead of always showing
+   their state. Expectation: dragging a node onto a container row reparents into it, onto a
+   heading/tree background reparents to the root (model allows root), with grab cursor, accent
+   outline only on a valid target, locked sources/targets refused; the eye and lock toggles are
+   visible on every row always, with the icon showing state and a tooltip naming the action.
+   Suspected cause for DnD: background ScrollArea drag competes in scroll_wide_body (needs
+   DragScroll::Never) and only a bare-Ui test exercised it.
+  Shape: Fix tree drag-and-drop in crates/ui/src/scene_tree.rs and app/src/side_panels.rs: set
+   DragScroll::Never in scroll_wide_body (rows keep manual horizontal scroll), drop targets =
+   container rows (into) and heading rows/tree background (reparent to root), grab cursor while
+   dragging, accent outline on valid targets only, locked source/target refused; add a test
+   through the real scroll_wide_body/panel pointer-event path that drags a row onto a container
+   and onto the background and asserts the resulting reparent commands/undo. Show eye and lock
+   toggles on every tree row in both states with state-bearing icons (open padlock dim vs
+   closed padlock strong; eye/eye-slash) and tooltips naming the action; dim rows via
+   flags.hides (including ancestor-hidden); rewrite the row-toggle test. Update EN/RU messages
+   and both-theme shots.
+  Done: A pointer-event test through the real panel path proves dragging a node onto a
+   container reparents it inside (one undo entry), dragging onto tree background/heading
+   reparents to root, locked sources/targets refuse, and the scroll area no longer steals the
+   drag; eye and lock toggles are always visible on every row with correct state icons and
+   tooltips; existing tree tests pass and cargo xtask ci --changed green; committed in
+   stream/core.
+  `files: crates/ui/src/scene_tree.rs,app/src/side_panels.rs,crates/ui/src/editor/selection.rs,crates/ui/src/node_actions.rs,crates/text/src/messages.rs,app/src/frame_tests.rs` — `afa644e`
 
 - `[x]` **J56** Furniture Benchmark: fixtures, expected results and regression harness for the assistant learning loop
   Why: Owner's external expert analysis: a persistent Furniture Benchmark of test tasks with

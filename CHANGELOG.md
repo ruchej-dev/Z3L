@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- Dragging a row in the scene tree now reparents it — onto a container, or onto a group heading or empty tree background to move it to the root — with a grab cursor and an accent outline on valid targets while locked rows refuse, and every node row always shows its eye and padlock with the current hidden and locked state (X175).
+
 - The assistant and its checks now have a deterministic Furniture Benchmark: a headless suite of blueprint, scene and scripted-turn fixtures with reference results proves known-good cases pass and seeded defects fail, and blueprint checks refuse a stated part that misses the workshop sheet before any build (J56).
 
 - The inspector reports a split shelf as one run, checks drawer fronts against their own bay, and stops duplicating warnings (X174).
