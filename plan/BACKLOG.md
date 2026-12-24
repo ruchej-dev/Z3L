@@ -48,56 +48,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
-- `[ ]` **J54** Chat render_preview visual verification channel and per-turn loop/batch limits (J51 TZ-5/TZ-6)
-  Why: Owner's external expert analysis: visual reverse comparison and loop control must be
-   supported by the program, not only prompts; DeepSeek Flash looped calculations and declared
-   success without checking the result. J51 TZ-5/TZ-6 specify existing render_preview on the
-   chat wire and turn/batch cycle limits. Incident evidence 2026-12-24 (in-app wardrobe build,
-   deepseek-v4.1-flash, 3 turns 42.5 min, 55 tool calls with ~2.3 s total tool time): 16.3M
-   prompt tokens with one 844 KB materials query reused for ~40 requests; command_list no-arg
-   called 16 times (193 KB) duplicating guide ids; turn_reply_limit/soft limits null and no
-   reasoning/max-token bound on the provider request, so hidden reasoning is 2/3-3/4 of
-   completion (single replies 289-341 s); 36/39 tool-calling replies carry no assistant text so
-   nothing persists between rounds (turn 2 spent 21 min re-deriving); 6 blueprint_check calls
-   (2 schema parse failures), 10 calculate, 20 tool rounds, blueprint_verify never called;
-   settings limits not enforced; sidecar transcript 38.4 MB with 2797 stream records from
-   cumulative snapshots per SSE chunk and restore drops image_url attachments.
-  Shape: Implement TZ-5 and TZ-6 from docs/research/Z3L_DeepSeek_Flash_Skills_Upgrade_v1.md:
-   expose existing TOOL_PREVIEW/render_preview (PreviewRequest 64..1600 px, PNG <=4 MiB,
-   NO_DEVICE behavior preserved) in the chat wire/tools and reads/answer routing so a generated
-   scene image can return to the model as an existing ImageAttachment/data_url content part
-   without temp files, logs or secrets; update refusal/schema tests without breaking existing
-   10 chat tools. Add programmatic per-turn loop limits in crates/mcp/src/chat.rs (proposed max
-   4 command_batch calls and 32 tool calls per turn, constants beside REPEAT_SENTENCE; readable
-   refusal naming the limit and advising to stop/ask; repeated-batch refusal unchanged;
-   counters are turn state, never document state). Incident 2026-12-24 extends the task with
-   context hygiene and generation bounds: (a) every chat-door read result passes a byte budget
-   (no single tool result over ~64 KiB enters the wire) and query materials gains filter/paging
-   (text/class/sheet/thickness) with a readable narrow-the-query refusal/truncation; (b)
-   command_list with no arguments stops duplicating guide/ids already in the system prompt (or
-   gains a cheap mode read); (c) per-reply generation bound: send the provider's supported
-   reasoning/max-token parameter when it exists and handle finish_reason=length visibly; enable
-   a default turn_reply_limit (e.g. 12 through the existing pause/Continue mechanism) and a
-   visible token warning; guard repeated identical reads and long no-change loops; (d) persist
-   decision state across tool rounds: require a one-line state in assistant text with each call
-   and/or a compact scratchpad tool replayed in wire history so re-derivation from scratch
-   stops; (e) stop cumulative stream snapshots in the sidecar (store final/delta only so
-   transcript size is O(answer), not O(chunks*answer)) and keep image_url attachments in
-   wire_messages on restore. No new CAD commands, schema/document fields or dependencies.
-  Done: Stub-endpoint test proves after render_preview the next model request contains an image
-   content part, no temp file/secret in logs, and render_preview is listed in chat tools;
-   missing-device/NO_DEVICE path still refuses readably; chat tests prove 4 batches pass and
-   5th refuses without changing the document/revision/undo, repeated identical batch still
-   refuses, normal 1-2 batch turn works; incident tests: a full materials query is
-   refused/truncated under the ~64 KiB budget and filtered/paged reads return the requested
-   subset; no-arg command_list does not duplicate guide; finish_reason=length is reported and
-   never silently truncated; a scripted turn with repeated identical reads hits the guard; a
-   scripted multi-round turn keeps its one-line state/scratchpad in later wire messages; a
-   20-round scripted turn is stopped by the turn caps without document writes; transcript
-   size/record count is O(answers) not O(chunks) and restored history keeps image_url; defaults
-   enable the reply limit and show the token warning; existing tool tests pass; cargo xtask ci
-   --changed green; docs/map/ADR updated as needed; committed in stream/agent.
-  `files: crates/mcp/src/openai.rs,crates/mcp/src/reads.rs,crates/mcp/src/chat.rs,crates/mcp/src/tools.rs,crates/mcp/src/sessions.rs,crates/mcp/src/lib.rs,app/src/chat.rs,crates/ui/src/settings.rs`
 - `[ ]` **J55** Furniture Knowledge Base: compact on-demand construction knowledge for the assistant without prompt bloat
   Why: Owner's external expert analysis: DeepSeek Flash needs a Furniture Knowledge Base of
    construction rules (carcass, drawers, mezzanines, fronts, gaps, materials, hardware, joins)
@@ -528,6 +478,57 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/ui/src/node_actions.rs,crates/ui/src/scene_tree.rs,crates/ui/src/menu.rs,crates/ui/src/editor/creation.rs,crates/text/src/messages.rs,app/src/document.rs,app/src/open_frame.rs`
 
 ## Done
+
+- `[x]` **J54** Chat render_preview visual verification channel and per-turn loop/batch limits (J51 TZ-5/TZ-6)
+  Why: Owner's external expert analysis: visual reverse comparison and loop control must be
+   supported by the program, not only prompts; DeepSeek Flash looped calculations and declared
+   success without checking the result. J51 TZ-5/TZ-6 specify existing render_preview on the
+   chat wire and turn/batch cycle limits. Incident evidence 2026-12-24 (in-app wardrobe build,
+   deepseek-v4.1-flash, 3 turns 42.5 min, 55 tool calls with ~2.3 s total tool time): 16.3M
+   prompt tokens with one 844 KB materials query reused for ~40 requests; command_list no-arg
+   called 16 times (193 KB) duplicating guide ids; turn_reply_limit/soft limits null and no
+   reasoning/max-token bound on the provider request, so hidden reasoning is 2/3-3/4 of
+   completion (single replies 289-341 s); 36/39 tool-calling replies carry no assistant text so
+   nothing persists between rounds (turn 2 spent 21 min re-deriving); 6 blueprint_check calls
+   (2 schema parse failures), 10 calculate, 20 tool rounds, blueprint_verify never called;
+   settings limits not enforced; sidecar transcript 38.4 MB with 2797 stream records from
+   cumulative snapshots per SSE chunk and restore drops image_url attachments.
+  Shape: Implement TZ-5 and TZ-6 from docs/research/Z3L_DeepSeek_Flash_Skills_Upgrade_v1.md:
+   expose existing TOOL_PREVIEW/render_preview (PreviewRequest 64..1600 px, PNG <=4 MiB,
+   NO_DEVICE behavior preserved) in the chat wire/tools and reads/answer routing so a generated
+   scene image can return to the model as an existing ImageAttachment/data_url content part
+   without temp files, logs or secrets; update refusal/schema tests without breaking existing
+   10 chat tools. Add programmatic per-turn loop limits in crates/mcp/src/chat.rs (proposed max
+   4 command_batch calls and 32 tool calls per turn, constants beside REPEAT_SENTENCE; readable
+   refusal naming the limit and advising to stop/ask; repeated-batch refusal unchanged;
+   counters are turn state, never document state). Incident 2026-12-24 extends the task with
+   context hygiene and generation bounds: (a) every chat-door read result passes a byte budget
+   (no single tool result over ~64 KiB enters the wire) and query materials gains filter/paging
+   (text/class/sheet/thickness) with a readable narrow-the-query refusal/truncation; (b)
+   command_list with no arguments stops duplicating guide/ids already in the system prompt (or
+   gains a cheap mode read); (c) per-reply generation bound: send the provider's supported
+   reasoning/max-token parameter when it exists and handle finish_reason=length visibly; enable
+   a default turn_reply_limit (e.g. 12 through the existing pause/Continue mechanism) and a
+   visible token warning; guard repeated identical reads and long no-change loops; (d) persist
+   decision state across tool rounds: require a one-line state in assistant text with each call
+   and/or a compact scratchpad tool replayed in wire history so re-derivation from scratch
+   stops; (e) stop cumulative stream snapshots in the sidecar (store final/delta only so
+   transcript size is O(answer), not O(chunks*answer)) and keep image_url attachments in
+   wire_messages on restore. No new CAD commands, schema/document fields or dependencies.
+  Done: Stub-endpoint test proves after render_preview the next model request contains an image
+   content part, no temp file/secret in logs, and render_preview is listed in chat tools;
+   missing-device/NO_DEVICE path still refuses readably; chat tests prove 4 batches pass and
+   5th refuses without changing the document/revision/undo, repeated identical batch still
+   refuses, normal 1-2 batch turn works; incident tests: a full materials query is
+   refused/truncated under the ~64 KiB budget and filtered/paged reads return the requested
+   subset; no-arg command_list does not duplicate guide; finish_reason=length is reported and
+   never silently truncated; a scripted turn with repeated identical reads hits the guard; a
+   scripted multi-round turn keeps its one-line state/scratchpad in later wire messages; a
+   20-round scripted turn is stopped by the turn caps without document writes; transcript
+   size/record count is O(answers) not O(chunks) and restored history keeps image_url; defaults
+   enable the reply limit and show the token warning; existing tool tests pass; cargo xtask ci
+   --changed green; docs/map/ADR updated as needed; committed in stream/agent.
+  `files: crates/mcp/src/openai.rs,crates/mcp/src/reads.rs,crates/mcp/src/chat.rs,crates/mcp/src/tools.rs,crates/mcp/src/sessions.rs,crates/mcp/src/lib.rs,app/src/chat.rs,crates/ui/src/settings.rs` — `a207003`
 
 - `[x]` **Y76** Volumetric light shafts as dust in direct light: no global fog veil, banded inhomogeneous density, soft penumbra edges and distance falloff
   Why: Owner, 2026-12-24: the Y72/Y75 volume looks like darkened glass in front of the camera.

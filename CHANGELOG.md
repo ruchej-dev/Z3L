@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- In the assistant chat, a render preview now comes back as a picture the model can look at and verify; a turn stops with a readable message after 4 batch commands, 32 tool calls or 16 rounds without a change, repeated identical reads and batches are refused, tool results are capped at 64 KiB and material queries gain filter and paging controls, replies carry a generation bound with a visible truncation note, the default 12-reply pause and 100 000-token warning are on, per-turn state can be carried in a scratchpad, and chat transcripts are compact with restored image attachments (J54, ADR 0413).
+
 - The final render's volumetric medium is now dust light shafts instead of a global fog veil: the room outside a beam stays as bright as with the volume off, the light shaft has banded dust density, soft penumbra edges and distance/height falloff, Render → Setup → Light gains Falloff and Advanced noise scale, band depth and anisotropy controls, and off stays byte-identical (Y76, ADR 0412).
 
 - Turning on the final render's volumetric fog no longer floods the picture with a flat colour: density in 1/m is converted to 1/mm for millimetre path lengths, so 0.05 1/m over 3 m is a light haze (~0.86 transmittance) instead of an opaque wall while off/zero-density output stays identical (Y75, ADR 0408).
