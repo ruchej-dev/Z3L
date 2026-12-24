@@ -173,6 +173,53 @@ impl RenderMaterialFilter {
     }
 }
 
+/// The default rows one `materials` page carries, matching `nodes`' bounded default.
+pub const DEFAULT_MATERIAL_LIMIT: u32 = 100;
+
+/// The largest rows one `materials` page may carry.
+pub const MAX_MATERIAL_LIMIT: u32 = 1_000;
+
+/// The filter and page of the `materials` question (J54).
+///
+/// The catalogue can hold many records; the rows are narrowed by name/id text, kind/class, sheet
+/// size and thickness and paged by `cursor`/`limit` so a chat turn cannot pull the whole library
+/// into its context. The keys follow the row fields: `thickness` accepts millimetres for a small
+/// value and micrometres for a large one, matching the wire's micrometre rows either way.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MaterialFilter {
+    /// Keep only rows whose id, name, kind, class or fields contain this text, without case.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// Keep only rows of this kind or class code (substring, without case).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class: Option<String>,
+    /// Keep only boards whose sheet size matches this text, e.g. `2800` or `2800x2070` (mm).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sheet: Option<String>,
+    /// Keep only boards of this thickness; values up to 500 are millimetres, larger ones micrometres.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thickness: Option<u32>,
+    /// Zero-based row offset into the matching rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<u32>,
+    /// Maximum rows to return, 1 to 1000; 100 when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+impl MaterialFilter {
+    /// Whether the filter names nothing, so every row matches.
+    pub fn is_empty(&self) -> bool {
+        self.text.is_none()
+            && self.class.is_none()
+            && self.sheet.is_none()
+            && self.thickness.is_none()
+            && self.cursor.is_none()
+            && self.limit.is_none()
+    }
+}
+
 /// Which parts of an evaluated frame a diagnostic picture shows (U179).
 ///
 /// A selection names at most one node to isolate (`only`) and any number to omit (`hide`), each
@@ -300,7 +347,11 @@ pub enum Query {
     /// it is bought in and the width a band adds are the record's, not the command's. The answer is
     /// the snapshot this session holds and never a file read, so a caller reads the catalogue the
     /// document was built against (ADR 0148).
-    Materials,
+    Materials {
+        /// Narrows and pages the rows; an empty filter lists the catalogue from the start.
+        #[serde(default, skip_serializing_if = "MaterialFilter::is_empty")]
+        filter: MaterialFilter,
+    },
     /// Every render material the workshop's merged library holds: its global id, name, library
     /// origin, read-only flag, base channels and compact decor and roughness summaries (U178).
     RenderMaterials {
@@ -334,7 +385,7 @@ impl Query {
             Self::Parts => "parts",
             Self::Diagnostics => "diagnostics",
             Self::Niche { .. } => "niche",
-            Self::Materials => "materials",
+            Self::Materials { .. } => "materials",
             Self::RenderMaterials { .. } => "render_materials",
         }
     }
@@ -397,7 +448,7 @@ pub(crate) fn answer(session: &Session, query: Query) -> Result<Value, QueryErro
         Query::Parts => parts(project, session),
         Query::Diagnostics => Ok(diagnostics(session)),
         Query::Niche { at } => niche(session, at),
-        Query::Materials => Ok(materials(session)),
+        Query::Materials { filter } => Ok(materials(session, &filter)),
         Query::RenderMaterials { filter } => Ok(render_materials(session, &filter)),
     }
 }
@@ -408,44 +459,126 @@ pub(crate) fn answer(session: &Session, query: Query) -> Result<Value, QueryErro
 /// it covers on an edge, and every row answers the id a command passes and the kind it belongs to.
 /// The rows are the session's snapshot in the catalogue's own order, so two reads of one session
 /// answer the same list.
-fn materials(session: &Session) -> Value {
+fn materials(session: &Session, filter: &MaterialFilter) -> Value {
     let directory = session.catalogue();
-    let rows: Vec<Value> = directory
-        .items()
-        .map(|item| {
-            let id = item.id();
-            let mut row = json!({
-                "id": id.to_string(),
-                "name": item.name(),
-                "kind": item.kind().to_string(),
-            });
-            if let Some(board) = directory.board(id) {
-                insert(&mut row, "thickness_um", json!(board.thickness.micrometres()));
-                if let Some(sheet) = board.sheet {
-                    insert(
-                        &mut row,
-                        "sheet",
-                        json!({
-                            "length_um": sheet.length.micrometres(),
-                            "width_um": sheet.width.micrometres(),
-                        }),
-                    );
-                }
-            }
-            if let Some(band) = directory.banding(id) {
+    let text = filter.text.as_deref().map(str::to_lowercase);
+    let class = filter.class.as_deref().map(str::to_lowercase);
+    let sheet_filter = filter.sheet.as_deref().map(str::to_lowercase);
+    let mut rows = Vec::new();
+    for item in directory.items() {
+        let id = item.id();
+        let kind_code = item.kind();
+        let kind = kind_code.to_string();
+        let kind_slug = directory.kinds().get(kind_code).map(|row| row.slug().as_str().to_owned()).unwrap_or_default();
+        let kind_label = directory.kinds().get(kind_code).map(|row| row.label().to_owned()).unwrap_or_default();
+        let class_text = item.class().map(|code| code.to_string());
+        let mut row = json!({
+            "id": id.to_string(),
+            "name": item.name(),
+            "kind": kind,
+        });
+        if !kind_slug.is_empty() {
+            insert(&mut row, "kind_slug", json!(kind_slug));
+        }
+        if !kind_label.is_empty() {
+            insert(&mut row, "kind_label", json!(kind_label));
+        }
+        if let Some(code) = &class_text {
+            insert(&mut row, "class", json!(code));
+        }
+        let mut board = None;
+        if let Some(view) = directory.board(id) {
+            insert(&mut row, "thickness_um", json!(view.thickness.micrometres()));
+            if let Some(sheet) = view.sheet {
                 insert(
                     &mut row,
-                    "band",
+                    "sheet",
                     json!({
-                        "thickness_um": band.thickness.micrometres(),
-                        "width_um": band.width.micrometres(),
+                        "length_um": sheet.length.micrometres(),
+                        "width_um": sheet.width.micrometres(),
                     }),
                 );
             }
-            row
-        })
-        .collect();
-    json!({ "materials": rows })
+            board = Some(view);
+        }
+        if let Some(band) = directory.banding(id) {
+            insert(
+                &mut row,
+                "band",
+                json!({
+                    "thickness_um": band.thickness.micrometres(),
+                    "width_um": band.width.micrometres(),
+                }),
+            );
+        }
+        if let Some(needle) = text.as_deref()
+            && !row.to_string().to_lowercase().contains(needle)
+        {
+            continue;
+        }
+        if let Some(needle) = class.as_deref() {
+            let haystack =
+                format!("{kind} {kind_slug} {kind_label} {}", class_text.as_deref().unwrap_or_default()).to_lowercase();
+            if !haystack.contains(needle) {
+                continue;
+            }
+        }
+        if let Some(needle) = sheet_filter.as_deref() {
+            let Some(sheet) = board.as_ref().and_then(|view| view.sheet) else { continue };
+            let length = sheet.length.micrometres() / 1_000;
+            let width = sheet.width.micrometres() / 1_000;
+            let combined = format!("{length}x{width}");
+            let combined_spaced = format!("{length} x {width}");
+            if !combined.contains(needle)
+                && !combined_spaced.contains(needle)
+                && !length.to_string().contains(needle)
+                && !width.to_string().contains(needle)
+            {
+                continue;
+            }
+        }
+        if let Some(thickness) = filter.thickness
+            && let Some(view) = &board
+        {
+            let micrometres = view.thickness.micrometres();
+            let matches = if thickness <= 500 {
+                micrometres / 1_000 == i64::from(thickness)
+            } else {
+                micrometres == i64::from(thickness)
+            };
+            if !matches {
+                continue;
+            }
+        } else if filter.thickness.is_some() && board.is_none() {
+            continue;
+        }
+        rows.push(row);
+    }
+    let total = rows.len();
+    let cursor = usize::try_from(filter.cursor.unwrap_or(0)).unwrap_or(usize::MAX).min(total);
+    let limit = filter.limit.unwrap_or(DEFAULT_MATERIAL_LIMIT).clamp(1, MAX_MATERIAL_LIMIT) as usize;
+    let page: Vec<Value> = rows.into_iter().skip(cursor).take(limit).collect();
+    let returned = page.len();
+    let next = cursor.saturating_add(returned);
+    let truncated = returned < total.saturating_sub(cursor) || cursor > 0;
+    let mut body = json!({
+        "materials": page,
+        "total": total,
+        "offset": cursor,
+        "limit": limit,
+        "truncated": truncated,
+    });
+    if next < total {
+        insert(&mut body, "next_cursor", json!(next));
+        insert(
+            &mut body,
+            "note",
+            json!(
+                "showing a page of the catalogue; narrow it with `text`, `class`, `sheet` or `thickness` or pass `cursor` for the next page"
+            ),
+        );
+    }
+    body
 }
 
 /// The workshop's render materials: the merged `materials::Catalog` with each record's global id,
@@ -1503,7 +1636,8 @@ mod tests {
         // the record's. A model with no file system reads them here or guesses them (X131).
         let session = session();
         let before = session.project().revision();
-        let answer = session.read(Query::Materials).expect("the catalogue is answered");
+        let answer =
+            session.read(Query::Materials { filter: MaterialFilter::default() }).expect("the catalogue is answered");
         let rows = answer["materials"].as_array().expect("one row per record");
         assert_eq!(rows.len(), 2, "the sample carries one board and one band: {answer}");
 
@@ -1519,6 +1653,43 @@ mod tests {
 
         // A read writes nothing, as every other question promises.
         assert_eq!(session.project().revision(), before);
+    }
+
+    #[test]
+    fn the_materials_question_filters_by_text_class_sheet_and_thickness_and_pages() {
+        let session = session();
+        let read = |filter: MaterialFilter| session.read(Query::Materials { filter }).expect("the catalogue answers");
+        let all = read(MaterialFilter::default());
+        assert_eq!(all["total"], json!(2), "two rows in the sample catalogue: {all}");
+        assert_eq!(all["materials"].as_array().map(Vec::len), Some(2));
+        assert_eq!(all["truncated"], json!(false));
+
+        let board = read(MaterialFilter { text: Some("chip".into()), ..MaterialFilter::default() });
+        assert_eq!(board["materials"].as_array().map(Vec::len), Some(1), "the text filter narrows the rows: {board}");
+        assert!(board["materials"][0]["name"].as_str().is_some_and(|name| name.contains("Chip")));
+
+        let band = read(MaterialFilter { class: Some("band".into()), ..MaterialFilter::default() });
+        assert_eq!(band["materials"].as_array().map(Vec::len), Some(1), "the class filter keeps the band: {band}");
+        assert!(band["materials"][0]["band"].is_object());
+
+        let sheet = read(MaterialFilter { sheet: Some("2800".into()), ..MaterialFilter::default() });
+        assert_eq!(sheet["materials"].as_array().map(Vec::len), Some(1), "the sheet filter keeps the board: {sheet}");
+        let thickness = testkit::sample_panel_thickness().micrometres() / 1_000;
+        let thick = read(MaterialFilter { thickness: Some(thickness as u32), ..MaterialFilter::default() });
+        assert_eq!(thick["materials"].as_array().map(Vec::len), Some(1), "thickness in millimetres matches: {thick}");
+        let thick_um = read(MaterialFilter {
+            thickness: Some(testkit::sample_panel_thickness().micrometres() as u32),
+            ..MaterialFilter::default()
+        });
+        assert_eq!(thick_um["materials"].as_array().map(Vec::len), Some(1), "and micrometres match too: {thick_um}");
+
+        let page = read(MaterialFilter { cursor: Some(1), limit: Some(1), ..MaterialFilter::default() });
+        assert_eq!(page["materials"].as_array().map(Vec::len), Some(1), "one row per page: {page}");
+        assert_eq!(page["offset"], json!(1));
+        assert_eq!(page["total"], json!(2));
+        assert_eq!(page["truncated"], json!(true), "a page before the end says it is truncated: {page}");
+        let bad: Result<Query, _> = serde_json::from_value(json!({"kind": "materials", "filter": {"bogus": 1}}));
+        assert!(bad.is_err(), "an unknown filter key is refused");
     }
 
     #[test]
@@ -1671,7 +1842,7 @@ mod tests {
             Query::Parts,
             Query::Diagnostics,
             Query::Niche { at: [0.0; 3] },
-            Query::Materials,
+            Query::Materials { filter: MaterialFilter::default() },
             Query::RenderMaterials { filter: RenderMaterialFilter::default() },
         ];
         let names: Vec<&str> = questions.iter().map(|query| query.name()).collect();

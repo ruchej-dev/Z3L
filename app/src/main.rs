@@ -3710,9 +3710,18 @@ impl App {
         let window = self.chat().is_busy().then(|| self.window_state());
         let mut surfaces = Vec::new();
         let mut actions = Vec::new();
+        let previewer = self.render_state.clone().map(preview::ScenePreview::new);
         {
             let document = self.tabs.active_mut();
-            document.chat.serve(&mut document.session, lang, &workshop, window.as_ref(), &mut surfaces, &mut actions);
+            document.chat.serve(crate::chat::ServeInput {
+                session: &mut document.session,
+                lang,
+                workshop: &workshop,
+                window: window.as_ref(),
+                surfaces: &mut surfaces,
+                actions: &mut actions,
+                previewer: previewer.as_ref().map(|p| p as &dyn mcp::Previewer),
+            });
         }
         for surface in surfaces {
             let _ = self.open_surface(surface);

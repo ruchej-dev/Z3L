@@ -486,6 +486,26 @@ pub fn listing(session: &Session, command: Option<&str>) -> Answer {
     Answer::ok(Value::Object(body))
 }
 
+/// The compact `command_list` answer a chat turn reads when it names no command (J54).
+///
+/// The system message already carries the domain guide and every command id with its label, so
+/// repeating them here spent context on every round. This answer carries only the live mode and
+/// revision; naming one `command` still returns its schema.
+pub fn chat_listing(session: &Session) -> Answer {
+    let mut body = Map::new();
+    body.insert("revision".to_owned(), json!(session.project().revision().get()));
+    body.insert("open_product".to_owned(), json!(session.active_product().map(|id| id.get())));
+    body.insert("mode".to_owned(), json!(session.agent_mode().word()));
+    if session.agent_mode() == AgentMode::Plan {
+        body.insert("mode_note".to_owned(), json!(report::PLAN_NOTE));
+    }
+    body.insert(
+        "note".to_owned(),
+        json!("the system message already lists the domain guide and every command id; call `command_list` with `command` set to one id to read its parameter schema"),
+    );
+    Answer::ok(Value::Object(body))
+}
+
 /// The byte budget of the short `command_list` answer: every row, the domain guide and the envelope.
 ///
 /// Measured 2026-11-21: one answer was 189 989 bytes, about 40 151 tokens, because every command

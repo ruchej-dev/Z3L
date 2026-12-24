@@ -58,6 +58,58 @@ const TOOL_LINE_CHARS: usize = 120;
 /// building a duplicate (X130).
 const REPEAT_SENTENCE: &str = "these steps already ran in this turn; nothing was dispatched a second time";
 
+/// The most `command_batch` calls one turn may dispatch (J54).
+pub const MAX_BATCHES_PER_TURN: u32 = 4;
+
+/// The most tool calls one turn may make (J54).
+pub const MAX_TOOL_CALLS_PER_TURN: u32 = 32;
+
+/// The most consecutive rounds one turn may run without dispatching a batch (J54).
+pub const MAX_IDLE_ROUNDS: u32 = 16;
+
+/// The byte budget one chat read result may take in the wire (J54).
+///
+/// The same 64 KiB bound the session sidecar keeps: a result larger than this is replaced by a
+/// readable refusal that asks for a narrower query or a page, so no single answer fills a context.
+pub const CHAT_RESULT_BUDGET_BYTES: usize = crate::sessions::MAX_RESULT_BYTES;
+
+/// Replaces an oversized tool result with the sentence that names the budget and the way out.
+pub fn bound_result(value: Value) -> Value {
+    let text = value.to_string();
+    if text.len() <= CHAT_RESULT_BUDGET_BYTES {
+        return value;
+    }
+    json!({
+        "error": format!(
+            "the tool result is {} bytes, over the {CHAT_RESULT_BUDGET_BYTES}-byte chat budget: narrow the query with filters or paging and call again",
+            text.len()
+        ),
+        "truncated": true,
+        "original_bytes": text.len(),
+        "limit": CHAT_RESULT_BUDGET_BYTES,
+    })
+}
+
+/// The same budget for one [`Answer`], leaving a picture block untouched.
+pub fn bound_answer(answer: Answer) -> Answer {
+    if answer.image().is_some() {
+        return answer;
+    }
+    let text = answer.body().to_string();
+    if text.len() <= CHAT_RESULT_BUDGET_BYTES {
+        return answer;
+    }
+    Answer::fail(json!({
+        "error": format!(
+            "the tool result is {} bytes, over the {CHAT_RESULT_BUDGET_BYTES}-byte chat budget: narrow the query with filters or paging and call again",
+            text.len()
+        ),
+        "truncated": true,
+        "original_bytes": text.len(),
+        "limit": CHAT_RESULT_BUDGET_BYTES,
+    }))
+}
+
 /// Who said one line of the conversation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Speaker {
@@ -164,6 +216,9 @@ pub struct Conversation {
     /// Structured events captured for the local session sidecar (J47): drawn lines, streamed
     /// snapshots and tool calls/results, drained by the shell when it saves a turn.
     captured: Vec<Captured>,
+    /// The reasoning text last captured for the sidecar, so unchanged carried-forward reasoning is
+    /// not re-emitted as an alternating stream record on every content chunk (J54).
+    captured_reasoning: String,
 }
 
 impl Conversation {
@@ -289,7 +344,8 @@ impl Conversation {
             self.draw_so_far(&reply.text);
         }
         let at = now_millis();
-        if !reply.reasoning.trim().is_empty() {
+        if !reply.reasoning.trim().is_empty() && reply.reasoning != self.captured_reasoning {
+            self.captured_reasoning = reply.reasoning.clone();
             self.captured.push(Captured::Stream {
                 speaker: StoredSpeaker::Reasoning,
                 text: reply.reasoning.clone(),
@@ -298,6 +354,9 @@ impl Conversation {
         }
         if !reply.text.trim().is_empty() {
             self.captured.push(Captured::Stream { speaker: StoredSpeaker::Agent, text: reply.text.clone(), at });
+        }
+        if !reply.more {
+            self.captured_reasoning.clear();
         }
         if reply.more {
             // Nothing enters the history yet: the wire says one assistant message per answer, and
@@ -360,6 +419,7 @@ impl Conversation {
 
     /// Records what one tool call answered, tied to it by the wire's id.
     pub fn push_tool_result(&mut self, call: &ToolCall, answer: &Value) {
+        let answer = bound_result(answer.clone());
         self.captured.push(Captured::ToolResult {
             id: call.id.clone(),
             ok: answer.get("error").is_none(),
@@ -373,6 +433,44 @@ impl Conversation {
         }));
     }
 
+    /// Records one tool answer including a picture block when the tool drew one (J54).
+    pub fn push_tool_answer(&mut self, call: &ToolCall, answer: &Answer) {
+        self.push_tool_result(call, answer.body());
+        let Some(png) = answer.image() else { return };
+        let name = format!("{}.png", call.name);
+        let Ok(image) = ImageAttachment::from_bytes(name, png.to_vec()) else { return };
+        let data_url = image.data_url();
+        let text = format!(
+            "The program reports the {} picture ({} x {}, {} bytes):",
+            call.name,
+            image.width,
+            image.height,
+            image.bytes().len()
+        );
+        self.messages.push(json!({
+            "role": "user",
+            "content": [
+                { "type": "text", "text": text },
+                { "type": "image_url", "image_url": { "url": data_url } },
+            ],
+        }));
+        self.push_line(
+            Speaker::Tool,
+            format!(
+                "{} returned an image ({} x {}, {} bytes)",
+                call.name,
+                image.width,
+                image.height,
+                image.bytes().len()
+            ),
+        );
+        self.captured.push(Captured::Image {
+            call_id: call.id.clone(),
+            attachment: crate::sessions::AttachmentMeta::of(&image),
+            at: now_millis(),
+        });
+    }
+
     /// Forgets everything, which is what closing the tab does with it.
     pub fn clear(&mut self) {
         self.lines.clear();
@@ -382,6 +480,7 @@ impl Conversation {
         self.open_reasoning = None;
         self.last_person_images.clear();
         self.captured.clear();
+        self.captured_reasoning.clear();
     }
 
     /// Drains the structured events captured since the last call for the session sidecar (J47).
@@ -594,6 +693,8 @@ pub struct Reply {
     pub more: bool,
     /// Token usage the backend reported for this reply, when it reported any (J39).
     pub usage: Option<Usage>,
+    /// The wire's `finish_reason` for this reply (`stop`, `tool_calls`, `length`, …), when reported.
+    pub finish_reason: Option<String>,
 }
 
 impl Reply {
@@ -792,6 +893,14 @@ pub struct Turn {
     current: Option<String>,
     /// Token usage accumulated from the replies of this turn (J39).
     usage: Usage,
+    /// `command_batch` calls attempted in this turn (J54).
+    batches: u32,
+    /// Tool calls attempted in this turn (J54).
+    tool_calls: u32,
+    /// Read signatures already answered in this turn since the last dispatched batch (J54).
+    reads_seen: Vec<String>,
+    /// Consecutive rounds with no dispatched batch (J54).
+    idle_rounds: u32,
 }
 
 impl Default for Turn {
@@ -817,6 +926,10 @@ impl Turn {
             landed: None,
             current: None,
             usage: Usage::default(),
+            batches: 0,
+            tool_calls: 0,
+            reads_seen: Vec::new(),
+            idle_rounds: 0,
         }
     }
 
@@ -987,6 +1100,9 @@ impl Turn {
         }
         self.streaming = false;
         self.checklist = reply.checklist;
+        if reply.finish_reason.as_deref() == Some("length") {
+            conversation.push(Speaker::Note, Message::AssistantReplyTruncatedLine.text(lang));
+        }
         if reply.tool_calls.is_empty() {
             // The model spoke and asked for nothing: the answer is the answer.
             self.done = true;
@@ -994,6 +1110,15 @@ impl Turn {
         }
         let mut dispatched = false;
         for call in reply.tool_calls.iter() {
+            self.tool_calls = self.tool_calls.saturating_add(1);
+            if self.tool_calls > MAX_TOOL_CALLS_PER_TURN {
+                let sentence = Message::AssistantToolLimitLine.with(lang, [MAX_TOOL_CALLS_PER_TURN.to_string()]);
+                conversation.push_line(Speaker::Tool, tool_line(call));
+                conversation.push_line(Speaker::Note, sentence.clone());
+                conversation.push_tool_result(call, &json!({ "error": sentence }));
+                self.done = true;
+                break;
+            }
             if let Some(fault) = &call.fault {
                 conversation.push_line(Speaker::Tool, tool_line(call));
                 conversation.push_tool_result(call, &json!({ "error": fault }));
@@ -1002,6 +1127,19 @@ impl Turn {
             match call.name.as_str() {
                 CHECKLIST_TOOL => {
                     conversation.push_tool_result(call, &json!({ "ok": true }));
+                }
+                crate::tools::TOOL_SCRATCHPAD => {
+                    let result = match serde_json::from_value::<crate::tools::ScratchpadCall>(call.arguments.clone()) {
+                        Ok(scratchpad) => json!({
+                            "ok": true,
+                            "state": scratchpad.state,
+                            "next": scratchpad.next,
+                        }),
+                        Err(error) => json!({ "error": format!("`{}` cannot read its arguments: {error}", call.name) }),
+                    };
+                    self.current = Some(call.name.clone());
+                    conversation.push_line(Speaker::Tool, tool_line(call));
+                    conversation.push_tool_result(call, &result);
                 }
                 BATCH_TOOL => {
                     // One batch per answer: `Reply::calls` is every step the answer named, so a
@@ -1012,7 +1150,18 @@ impl Turn {
                         conversation.push_tool_result(call, &json!({ "note": REPEAT_SENTENCE }));
                         continue;
                     }
+                    if self.batches >= MAX_BATCHES_PER_TURN {
+                        let sentence = Message::AssistantBatchLimitLine.with(lang, [MAX_BATCHES_PER_TURN.to_string()]);
+                        conversation.push_line(Speaker::Tool, tool_line(call));
+                        conversation.push_line(Speaker::Note, sentence.clone());
+                        conversation.push_tool_result(call, &json!({ "error": sentence }));
+                        self.done = true;
+                        break;
+                    }
                     dispatched = true;
+                    self.batches = self.batches.saturating_add(1);
+                    self.idle_rounds = 0;
+                    self.reads_seen.clear();
                     if let Some(last) = reply.calls.last() {
                         self.current = Some(last.command().to_owned());
                     }
@@ -1026,11 +1175,29 @@ impl Turn {
                     }
                 }
                 _ => {
+                    let signature = format!("{}:{}", call.name, call.arguments);
+                    if self.reads_seen.contains(&signature) {
+                        let sentence = Message::AssistantRepeatedReadLine.text(lang);
+                        conversation.push_line(Speaker::Tool, tool_line(call));
+                        conversation.push_line(Speaker::Note, sentence);
+                        conversation.push_tool_result(call, &json!({ "error": sentence }));
+                        self.done = true;
+                        break;
+                    }
+                    self.reads_seen.push(signature);
                     let answer = tools.read(call);
                     self.current = Some(call.name.clone());
                     conversation.push_line(Speaker::Tool, tool_line(call));
-                    conversation.push_tool_result(call, answer.body());
+                    conversation.push_tool_answer(call, &answer);
                 }
+            }
+        }
+        if !dispatched {
+            self.idle_rounds = self.idle_rounds.saturating_add(1);
+            if self.idle_rounds >= MAX_IDLE_ROUNDS {
+                let sentence = Message::AssistantIdleLoopLine.with(lang, [MAX_IDLE_ROUNDS.to_string()]);
+                conversation.push(Speaker::Note, sentence);
+                self.done = true;
             }
         }
     }
@@ -1281,6 +1448,258 @@ pub(crate) mod tests {
             "the person reads why nothing happened the second time: {:?}",
             conversation.lines()
         );
+    }
+
+    #[test]
+    fn four_batches_land_and_the_fifth_refuses_without_a_document_change() {
+        // J54: a turn may dispatch at most four command_batch calls; the fifth is refused readably
+        // before anything runs, so the document, revision and undo history keep the four.
+        let (mut session, panel) = session();
+        let scope = session.edit_scope();
+        let before = session.project().revision();
+        let mut backend = Scripted::new(
+            ["One", "Two", "Three", "Four", "Five"]
+                .into_iter()
+                .map(|name| Reply::calling(vec![rename(panel, name)]))
+                .collect(),
+        );
+        let mut conversation = Conversation::new();
+        conversation.push(Speaker::Person, "rename five times");
+        let mut turn = Turn::new();
+
+        drive(&mut turn, &mut backend, &mut conversation, &mut session, scope, 16);
+
+        assert!(turn.is_done(), "the fifth batch ended the turn at the cap");
+        assert_eq!(name(&session, panel).as_deref(), Some("Four"), "the first four batches landed, the fifth did not");
+        assert_eq!(
+            session.project().revision().get(),
+            before.get() + 4,
+            "four batches moved the revision exactly four times"
+        );
+        assert!(
+            conversation
+                .lines()
+                .iter()
+                .any(|line| line.text == Message::AssistantBatchLimitLine.with(Lang::En, ["4".to_owned()])),
+            "the refusal names the 4-batch limit: {:?}",
+            conversation.lines()
+        );
+        let refused = conversation
+            .messages()
+            .iter()
+            .rev()
+            .find(|message| message["role"] == "tool")
+            .expect("the fifth call has a tool result");
+        assert!(
+            refused["content"].as_str().is_some_and(|text| text.contains("batch limit")),
+            "the model reads the refusal: {refused}"
+        );
+        session.undo().expect("the four batches share the message's one undo entry");
+        assert_eq!(name(&session, panel).as_deref(), Some("Side"), "one undo returns the whole message");
+    }
+
+    #[test]
+    fn a_repeated_identical_read_hits_the_guard_and_stops_without_a_write() {
+        let (mut session, panel) = session();
+        let scope = session.edit_scope();
+        let before = session.project().revision();
+        let call = Reply::reading(crate::tools::TOOL_QUERY, json!({ "kind": "tree" }));
+        let mut backend = Scripted::new(vec![call.clone(), call]);
+        let mut conversation = Conversation::new();
+        conversation.push(Speaker::Person, "read the tree twice");
+        let mut turn = Turn::new();
+
+        drive(&mut turn, &mut backend, &mut conversation, &mut session, scope, 12);
+
+        assert!(turn.is_done(), "the duplicate read stopped the turn");
+        assert_eq!(name(&session, panel).as_deref(), Some("Side"), "nothing in the document changed");
+        assert_eq!(session.project().revision(), before, "and the revision stayed");
+        assert!(
+            conversation.lines().iter().any(|line| line.text == Message::AssistantRepeatedReadLine.text(Lang::En)),
+            "the guard names the repeated read: {:?}",
+            conversation.lines()
+        );
+    }
+
+    #[test]
+    fn twenty_rounds_of_no_change_reads_stop_at_the_turn_cap_without_writing() {
+        let (mut session, panel) = session();
+        let scope = session.edit_scope();
+        let before = session.project().revision();
+        let answers: Vec<Reply> = (0..20)
+            .map(|index| Reply::reading(crate::tools::TOOL_SCRATCHPAD, json!({ "state": format!("round {index}") })))
+            .collect();
+        let mut backend = Scripted::new(answers);
+        let mut conversation = Conversation::new();
+        conversation.push(Speaker::Person, "keep thinking");
+        let mut turn = Turn::new();
+
+        drive(&mut turn, &mut backend, &mut conversation, &mut session, scope, 200);
+
+        assert!(turn.is_done(), "the turn stopped at the cap");
+        assert!(turn.calls() <= u32::from(u8::MAX) && turn.calls() <= MAX_IDLE_ROUNDS + 2);
+        assert_eq!(name(&session, panel).as_deref(), Some("Side"), "no document write happened");
+        assert_eq!(session.project().revision(), before);
+        assert!(
+            conversation
+                .lines()
+                .iter()
+                .any(|line| line.text == Message::AssistantIdleLoopLine.with(Lang::En, [MAX_IDLE_ROUNDS.to_string()])),
+            "the stop names the no-change loop: {:?}",
+            conversation.lines()
+        );
+    }
+
+    #[test]
+    fn one_reply_with_more_than_thirty_two_tool_calls_stops_at_the_tool_cap() {
+        let (mut session, _panel) = session();
+        let scope = session.edit_scope();
+        let calls: Vec<ToolCall> = (0..33)
+            .map(|index| {
+                ToolCall::new(
+                    format!("c{index}"),
+                    crate::tools::TOOL_SCRATCHPAD,
+                    json!({ "state": format!("state {index}") }),
+                )
+            })
+            .collect();
+        let mut backend = Scripted::new(vec![Reply { tool_calls: calls, ..Reply::default() }]);
+        let mut conversation = Conversation::new();
+        let mut turn = Turn::new();
+
+        drive(&mut turn, &mut backend, &mut conversation, &mut session, scope, 16);
+
+        assert!(turn.is_done());
+        assert!(
+            conversation
+                .lines()
+                .iter()
+                .any(|line| line.text == Message::AssistantToolLimitLine.with(Lang::En, ["32".to_owned()])),
+            "the refusal names the 32 tool calls: {:?}",
+            conversation.lines()
+        );
+    }
+
+    #[test]
+    fn a_scratchpad_state_survives_into_later_wire_messages() {
+        let (mut session, panel) = session();
+        let scope = session.edit_scope();
+        let mut backend = Scripted::new(vec![
+            Reply::reading(crate::tools::TOOL_SCRATCHPAD, json!({ "state": "width 800 confirmed; next create sides" })),
+            Reply::calling(vec![rename(panel, "Left")]),
+            Reply::saying("renamed"),
+        ]);
+        let mut conversation = Conversation::new();
+        conversation.push(Speaker::Person, "build the side");
+        let mut turn = Turn::new();
+
+        drive(&mut turn, &mut backend, &mut conversation, &mut session, scope, 12);
+
+        let messages = conversation.messages();
+        assert!(
+            messages.iter().any(|message| {
+                message["role"] == "assistant"
+                    && message["tool_calls"].as_array().is_some_and(|calls| {
+                        calls.iter().any(|call| {
+                            call["function"]["name"] == crate::tools::TOOL_SCRATCHPAD
+                                && call["function"]["arguments"]
+                                    .as_str()
+                                    .is_some_and(|arguments| arguments.contains("width 800 confirmed"))
+                        })
+                    })
+            }),
+            "the scratchpad call is replayed in the wire history: {messages:?}"
+        );
+        assert!(
+            messages.iter().any(|message| {
+                message["role"] == "tool"
+                    && message["content"].as_str().is_some_and(|content| content.contains("width 800 confirmed"))
+            }),
+            "and its recorded state is in the tool answer: {messages:?}"
+        );
+    }
+
+    #[test]
+    fn streamed_reasoning_is_captured_once_even_when_every_content_piece_carries_it() {
+        let mut conversation = Conversation::new();
+        conversation.push_answer(&Reply {
+            reasoning: "checked the opening".to_owned(),
+            more: true,
+            ..Reply::default()
+        });
+        for index in 0..50 {
+            conversation.push_answer(&Reply {
+                text: format!("word {index} "),
+                reasoning: "checked the opening".to_owned(),
+                more: true,
+                ..Reply::default()
+            });
+        }
+        conversation.push_answer(&Reply {
+            text: "done".to_owned(),
+            reasoning: "checked the opening".to_owned(),
+            ..Reply::default()
+        });
+        let reasoning = conversation
+            .take_captured()
+            .into_iter()
+            .filter(|event| matches!(event, Captured::Stream { speaker: StoredSpeaker::Reasoning, .. }))
+            .count();
+        assert_eq!(reasoning, 1, "reasoning is one stream record, not one per answer piece");
+    }
+
+    #[test]
+    fn finish_reason_length_is_drawn_as_a_visible_truncation_note() {
+        let (mut session, _panel) = session();
+        let scope = session.edit_scope();
+        let mut backend = Scripted::new(vec![Reply {
+            text: "partial answer".to_owned(),
+            finish_reason: Some("length".to_owned()),
+            ..Reply::default()
+        }]);
+        let mut conversation = Conversation::new();
+        conversation.push(Speaker::Person, "write a lot");
+        let mut turn = Turn::new();
+
+        drive(&mut turn, &mut backend, &mut conversation, &mut session, scope, 8);
+
+        assert!(turn.is_done());
+        assert!(
+            conversation
+                .lines()
+                .iter()
+                .any(|line| { line.speaker == Speaker::Note && line.text.contains("finish_reason=length") }),
+            "the truncation is visible, never silent: {:?}",
+            conversation.lines()
+        );
+    }
+
+    #[test]
+    fn an_oversized_tool_result_is_bounded_before_it_enters_the_wire() {
+        let huge = json!({
+            "materials": (0..2000).map(|index| json!({
+                "id": format!("1-{index}"),
+                "name": "PDF oak board with a very long workshop name ".repeat(2),
+            })).collect::<Vec<_>>()
+        });
+        let bounded = bound_result(huge.clone());
+        assert_eq!(bounded["truncated"], json!(true));
+        assert_eq!(bounded["limit"], json!(CHAT_RESULT_BUDGET_BYTES));
+        assert!(bounded["error"].as_str().is_some_and(|text| text.contains("budget")));
+        assert!(bounded.to_string().len() < CHAT_RESULT_BUDGET_BYTES);
+
+        let mut conversation = Conversation::new();
+        conversation.push(Speaker::Person, "list everything");
+        let call = ToolCall::new("c1", crate::tools::TOOL_QUERY, json!({ "kind": "materials" }));
+        conversation.push_tool_result(&call, &huge);
+        let message = conversation
+            .messages()
+            .iter()
+            .find(|message| message["role"] == "tool")
+            .expect("the tool result entered history");
+        let content = message["content"].as_str().expect("wire content is text");
+        assert!(content.len() < CHAT_RESULT_BUDGET_BYTES, "the wire message is bounded: {} bytes", content.len());
+        assert!(content.contains("truncated") && content.contains("narrow the query"), "{content}");
     }
 
     #[test]
@@ -1750,8 +2169,12 @@ pub(crate) mod tests {
         let (mut session, panel) = session();
         let scope = session.edit_scope();
         let mut answers = Vec::new();
-        for _ in 0..14 {
-            answers.push(Reply::calling(vec![rename(panel, "Left")]));
+        for index in 0..7 {
+            answers.push(Reply::reading(crate::tools::TOOL_SCRATCHPAD, json!({ "state": format!("state {index}") })));
+        }
+        answers.push(Reply::calling(vec![rename(panel, "Left")]));
+        for index in 0..6 {
+            answers.push(Reply::reading(crate::tools::TOOL_SCRATCHPAD, json!({ "state": format!("after {index}") })));
         }
         answers.push(Reply::saying("done"));
         let mut backend = Scripted::new(answers);
@@ -1762,7 +2185,7 @@ pub(crate) mod tests {
         drive(&mut turn, &mut backend, &mut conversation, &mut session, scope, 120);
         assert!(turn.is_done(), "the turn ends on its final answer");
         assert!(!turn.is_paused_at_limit(), "never paused by an artificial default limit");
-        assert_eq!(turn.calls(), 15, "all fourteen calls and the final reply ran");
+        assert_eq!(turn.calls(), 15, "all fourteen pieces and the final reply ran");
     }
 
     #[test]

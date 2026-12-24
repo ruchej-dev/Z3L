@@ -235,6 +235,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `map:aiming-a-camera-or-light` | map | Aiming a camera or light | `plan/map.md` |
 | `map:areas-of-a-drawing` | map | Areas of a drawing | `plan/map.md` |
 | `map:assistant-panel-and-its-turn` | map | Assistant panel and its turn | `plan/map.md` |
+| `map:assistant-turn-caps-preview-wire-and-scratchpad` | map | Assistant turn caps, preview wire and scratchpad | `plan/map.md` |
 | `map:basis-mebelshchik-import` | map | Basis-Mebelshchik import | `plan/map.md` |
 | `map:basis-scene-import` | map | Basis scene import | `plan/map.md` |
 | `map:bent-panel` | map | Bent panel | `plan/map.md` |
@@ -857,6 +858,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `adr:0409` | adr | 0409. Zero is an ordinary value, and clearing a field releases its fixation | `docs/decisions/0409-zero-is-an-ordinary-value-and-clearing-releases-fixation.md` |
 | `adr:0410` | adr | 0410. Interference findings use the contact/shape port and command results carry warnings | `docs/decisions/0410-interference-findings-use-the-contact-port-and-command-results-carry-warnings.md` |
 | `adr:0411` | adr | 0411. Furniture Blueprint validation and verification are programmatic and read-only | `docs/decisions/0411-furniture-blueprint-validation-is-programmatic-and-read-only.md` |
+| `adr:0412` | adr | 0412. Assistant preview images, turn caps and bounded context | `docs/decisions/0412-assistant-preview-images-turn-caps-and-bounded-context.md` |
 | `domain:basis-file` | domain | The Basis-Mebelshchik files: container, documents and the objects they carry | `docs/domain/basis-file.md` |
 | `domain:basis-file#contours-and-trajectories` | domain | Contours and trajectories | `docs/domain/basis-file.md` |
 | `domain:basis-file#materials-the-catalogue-and-the-library-set` | domain | Materials, the catalogue and the library set | `docs/domain/basis-file.md` |

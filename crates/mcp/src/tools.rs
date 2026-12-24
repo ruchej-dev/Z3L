@@ -40,6 +40,8 @@ pub const TOOL_UNDO: &str = "undo";
 pub const TOOL_QUERY: &str = "query";
 /// The tool that reports the mistakes the rules can prove, and writes nothing.
 pub const TOOL_FINDINGS: &str = "inspect";
+/// The chat-only tool that records one line of working state and decisions between rounds (J54).
+pub const TOOL_SCRATCHPAD: &str = "scratchpad";
 /// The tool that reports the window's own state, which only an attached channel can answer.
 pub const TOOL_INSPECT: &str = "ui_inspect";
 /// The tool that draws the scene and answers the picture, which only a process with a device can.
@@ -239,6 +241,20 @@ pub struct CommandListRequest {
     /// An id this build does not dispatch is refused with the ids that exist.
     #[serde(default)]
     pub command: Option<String>,
+}
+
+/// The arguments of the chat turn's `scratchpad`: the one-line state kept in the wire history.
+///
+/// It is chat state and never document data: the turn keeps it in its own conversation messages so
+/// a later round reads the decisions instead of re-deriving them from scratch (J54).
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ScratchpadCall {
+    /// The one-line working state: what was learned, what changed, what is next.
+    pub state: String,
+    /// Optional next action, in one line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
 }
 
 /// The arguments of `command_run`: one command, with the parameters its schema describes.
@@ -564,9 +580,11 @@ pub fn headless_definitions() -> Vec<Tool> {
             "Ask the scene one question and write nothing: `tree`, `nodes`, `node`, `box`, `bounds`, \
              `parts`, `diagnostics`, `niche`, `materials` — the records the workshop's catalogue \
              carries, with the id a command names a board or a band by, its thickness, the sheet it \
-             is bought in and the width a band covers — or `render_materials`, the merged render \
-             material library with each record's global id, name, library origin, read-only flag, \
-             base channels and compact decor and roughness summaries, narrowed by an optional \
+             is bought in and the width a band covers, filtered and paged with `filter` (`text`, \
+             `class`, `sheet`, `thickness`, `cursor`, `limit`; 100 rows by default) — or \
+             `render_materials`, the merged render material library with each record's global id, \
+             name, library origin, read-only flag, base channels and compact decor and roughness \
+             summaries, narrowed by an optional \
              `filter` (`library`, `name`, `id`). `nodes` is one row per node with its geometry kind, \
              vertex and face counts, bounds, material and render material and its import leftover, \
              narrowed by an optional `filter` (`kind`, `geometry`, `group`, `missing_material`, \
