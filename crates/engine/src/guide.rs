@@ -232,16 +232,19 @@ fn checks() -> Value {
             "question": "inspect",
             "says": "The mistakes the rules can prove, in severity order: a part outside the \
                      product's envelope (`envelope_out`), two bodies sharing volume \
-                     (`body_overlap`), a shelf that does not fit its opening (`shelf_fit`), a rail \
+                     (`body_overlap`), a shelf that does not fit its opening (`shelf_fit`; adjacent \
+                     coplanar horizontals at one height in one opening are one shelf run), a rail \
                      where the workshop does not hang it (`rail_place`), an exposed edge with no band \
-                     (`edge_band`), a door gap that is not the gap the class asks for (`door_gap`), \
-                     a part that leaves its sheet (`sheet_fit`), a fastener run that does not fit \
-                     its board (`fasten_fit`), a joint whose panel is gone (`connection_lost`), two \
+                     (`edge_band`), a door gap that is not the gap the class asks for (`door_gap`; \
+                     drawer fronts `10.26`/`10.27` are checked by their drawer bay, not the product \
+                     opening), a part that leaves its sheet (`sheet_fit`), a fastener run that does not \
+                     fit its board (`fasten_fit`), a joint whose panel is gone (`connection_lost`), two \
                      joints stacked on one end (`connection_stack`), a joint whose contact patch is \
                      empty (`connection_patch`), two panels whose broad faces lie in one plane and \
                      overlap (`coplanar_faces`), and the scene's import leftovers \
                      (`import_leftover`). Each finding names the ids it blames and the commands that \
-                     would fix it. `inspect` writes nothing and runs on the open document.",
+                     would fix it, and warnings appear once in that one list. `inspect` writes nothing \
+                     and runs on the open document.",
         },
         {
             "question": "diagnostics",

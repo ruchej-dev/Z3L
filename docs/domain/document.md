@@ -493,5 +493,8 @@ instance moves) do not refuse an overlap: they land once and report the overlap 
 Warning in the command outcome, batch report and MCP answer, with `effect: landed`, `failed: false`
 and one undo entry. Structural validation, class gates and impossible geometry still refuse. The
 visible **Check scene** action runs the same scene-wide pass, opens the Findings list and highlights
-the first finding's nodes; it writes nothing. Exact shared volume, installation kinematics and
-assembly-sequence checks are out of scope.
+the first finding's nodes; it writes nothing. `inspect` returns one `findings` list ordered by
+severity and code, warnings included once and never mirrored in a second array (X174). Adjacent
+coplanar horizontal parts at one height and one opening form one shelf run, and drawer fronts are
+measured by their own bay rather than the whole product opening. Exact shared volume, installation
+kinematics and assembly-sequence checks are out of scope.

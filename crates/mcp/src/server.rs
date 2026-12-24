@@ -799,21 +799,15 @@ pub fn undo(session: &mut Session) -> Answer {
 
 /// The `inspect` answer: the mistakes the rules prove, and the revision they read.
 ///
-/// One pass, one list, ordered by severity then code (ADR 0191). It is a free function because the
-/// window's door and the headless door answer it, and a second copy of the report is the second
-/// reading ADR 0185 forbids. Nothing is written: the revision is the one the document already has.
+/// One pass, one list, ordered by severity then code (ADR 0191). Warnings are entries in that list
+/// and are never repeated in a second array (X174). It is a free function because the window's door
+/// and the headless door answer it, and a second copy of the report is the second reading ADR 0185
+/// forbids. Nothing is written: the revision is the one the document already has.
 pub fn findings(session: &Session) -> Value {
-    let list = session.inspect();
-    let findings: Vec<Value> = list.iter().map(engine::Finding::wire).collect();
-    let warnings: Vec<Value> = list
-        .iter()
-        .filter(|finding| finding.severity == engine::Severity::Warning)
-        .map(engine::Finding::wire)
-        .collect();
+    let findings: Vec<Value> = session.inspect().iter().map(engine::Finding::wire).collect();
     json!({
         "revision": session.project().revision().get(),
         "findings": findings,
-        "warnings": warnings,
     })
 }
 

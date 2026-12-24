@@ -24,14 +24,10 @@ pub fn report(args: &InspectArgs) -> Result<String, CliError> {
     let mut session = super::recipe::session_of(scene.into_document())?;
     super::recipe::open_product(&mut session, args.product)?;
     session.resolve_instances();
-    let list = session.inspect();
-    let findings: Vec<Value> = list.iter().map(Finding::wire).collect();
-    let warnings: Vec<Value> =
-        list.iter().filter(|finding| finding.severity == engine::Severity::Warning).map(Finding::wire).collect();
+    let findings: Vec<Value> = session.inspect().iter().map(Finding::wire).collect();
     let mut envelope = json!({
         "document": {"file": file, "revision": session.project().revision().get()},
         "findings": findings,
-        "warnings": warnings,
     });
     if args.geometry {
         let check = crate::scene_build::check_geometry(&session).map_err(CliError::Geometry)?;
@@ -130,9 +126,14 @@ mod tests {
             "the leftovers are one finding naming the path and the micro mesh: {report}"
         );
 
+        assert!(report.get("warnings").is_none(), "warnings are not repeated in a second array: {report}");
+        let coplanar = findings.iter().filter(|finding| finding["code"] == json!("coplanar_faces")).count();
+        assert_eq!(coplanar, 1, "a warning appears once in the findings array: {report}");
+
         let scene = SceneFile::read(&file).expect("the saved scene reads");
         let session = super::super::recipe::session_of(scene.into_document()).expect("a session");
         let served = mcp::findings(&session);
+        assert!(served.get("warnings").is_none(), "the server's answer does not duplicate warnings: {served}");
         assert_eq!(report["findings"], served["findings"], "the CLI and the MCP answers are the same list");
         assert_eq!(report["document"]["revision"], served["revision"], "and the same revision");
     }
