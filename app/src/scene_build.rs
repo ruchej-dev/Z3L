@@ -6097,6 +6097,7 @@ mod tests {
                 shadows: frame.contact_shadows,
                 decor_grid: None,
                 dof,
+                tone: render::ToneCurve::Filmic,
             };
             let mut best = Duration::MAX;
             for _ in 0..20 {

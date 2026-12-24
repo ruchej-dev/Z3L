@@ -39,6 +39,9 @@ struct Camera {
     decor_grid: vec4<f32>,
     // rgb = the ink of that grid in gamma space, a = how much of it one line lays over the board
     decor_grid_ink: vec4<f32>,
+    // x = 0 for the Narkowicz ACES fit (`final::look::Curve::Filmic`), 1 for the AgX-like curve
+    // (`Curve::Agx`); the rest is unused (Y80)
+    tone: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> camera: Camera;
@@ -191,6 +194,37 @@ const SHADOW_SLOPE_TEXELS: f32 = 2.5;
 // faces away from the sun and receives no key light at all.
 const SHADOW_TAN_LIMIT: f32 = 4.0;
 
+// A 16-tap Poisson disk in the map's texel plane (Y80). Rotating it per surface point keeps the
+// penumbra of a straight shelf edge from banding into copies of one fixed pattern, and the disk
+// covers the map with a weight that is uniform by area instead of the 3x3 box's axis-aligned cross.
+const SHADOW_TAPS: i32 = 16;
+const SHADOW_PCF_RADIUS: f32 = 1.35;
+const SHADOW_POISSON: array<vec2<f32>, 16> = array<vec2<f32>, 16>(
+    vec2<f32>(-0.94201624, -0.39906216),
+    vec2<f32>(0.94558609, -0.76890725),
+    vec2<f32>(-0.094184101, -0.92938870),
+    vec2<f32>(0.34495938, 0.29387760),
+    vec2<f32>(-0.91588581, 0.45771432),
+    vec2<f32>(-0.81544232, -0.87912464),
+    vec2<f32>(-0.38277543, 0.27676845),
+    vec2<f32>(0.97484398, 0.75648379),
+    vec2<f32>(0.44323325, -0.97511554),
+    vec2<f32>(0.53742981, -0.47373420),
+    vec2<f32>(-0.26496911, -0.41893023),
+    vec2<f32>(0.79197514, 0.19090188),
+    vec2<f32>(-0.24188840, 0.99706507),
+    vec2<f32>(-0.81409955, 0.91437590),
+    vec2<f32>(0.19984126, 0.78641367),
+    vec2<f32>(0.14383161, -0.14100790),
+);
+
+// One per-point turn of the Poisson disk, derived from the surface point so it is stable when the
+// camera orbits and changes from pixel to pixel across a flat board.
+fn shadow_turn(position: vec3<f32>) -> vec2<f32> {
+    let phase = fract(sin(dot(position, vec3<f32>(12.9898, 78.233, 37.719))) * 43758.5453) * 6.2831853;
+    return vec2<f32>(cos(phase), sin(phase));
+}
+
 // How much of the key light reaches a surface: 1 where nothing stands between it and the sun.
 //
 // The two coplanar cases decide the three constants above: a band lying on a panel face and a shelf
@@ -215,13 +249,15 @@ fn shadow_factor(normal: vec3<f32>, world_position: vec3<f32>) -> f32 {
     let inside = uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0;
     let centre = clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0));
     let texel = vec2<f32>(1.0 / SHADOW_TEXELS, 1.0 / SHADOW_TEXELS);
+    let turn = shadow_turn(world_position);
     var lit = 0.0;
-    for (var y = -1; y <= 1; y = y + 1) {
-        for (var x = -1; x <= 1; x = x + 1) {
-            lit = lit + textureSampleCompare(shadow_map, shadow_sampler, centre + vec2<f32>(f32(x), f32(y)) * texel, reference);
-        }
+    for (var tap = 0; tap < SHADOW_TAPS; tap = tap + 1) {
+        let point = SHADOW_POISSON[tap];
+        let rotated = vec2<f32>(point.x * turn.x - point.y * turn.y, point.x * turn.y + point.y * turn.x);
+        let sample = clamp(centre + rotated * SHADOW_PCF_RADIUS * texel, vec2<f32>(0.0), vec2<f32>(1.0));
+        lit = lit + textureSampleCompare(shadow_map, shadow_sampler, sample, reference);
     }
-    return select(1.0, lit / 9.0, inside);
+    return select(1.0, lit / f32(SHADOW_TAPS), inside);
 }
 
 // The scene drawn from the sun: position alone, because the map holds depth and nothing else.
@@ -345,6 +381,31 @@ fn aces(x: f32) -> f32 {
     return clamp(mapped, 0.0, 1.0);
 }
 
+// One channel of the AgX-like curve from `final::look::agx`: base-2 log over a fixed range, a
+// smoothstep contrast and a 2.2 power. The shader and `crates/final/src/look.rs` carry the same
+// numbers so a viewport and a final plate read one radiance as one display value (Y80).
+fn agx_channel(channel: f32) -> f32 {
+    let t = clamp((log2(max(channel, 1.0e-10)) + 10.0) / 16.5, 0.0, 1.0);
+    let eased = t * t * (3.0 - 2.0 * t);
+    return pow(eased, 2.2);
+}
+
+// The AgX-like curve: inset matrix, per-channel curve, outset matrix, clamped to the display range.
+fn agx(rgb: vec3<f32>) -> vec3<f32> {
+    let inset = vec3<f32>(
+        0.84247906 * rgb.x + 0.0784336 * rgb.y + 0.07922375 * rgb.z,
+        0.04232824 * rgb.x + 0.87846864 * rgb.y + 0.07916613 * rgb.z,
+        0.04237565 * rgb.x + 0.0784336 * rgb.y + 0.879143 * rgb.z,
+    );
+    let encoded = vec3<f32>(agx_channel(inset.x), agx_channel(inset.y), agx_channel(inset.z));
+    let out = vec3<f32>(
+        1.1968798 * encoded.x - 0.09802081 * encoded.y - 0.09900537 * encoded.z,
+        -0.05289614 * encoded.x + 1.1513027 * encoded.y - 0.09838629 * encoded.z,
+        -0.05289614 * encoded.x - 0.09802081 * encoded.y + 1.1515182 * encoded.z,
+    );
+    return clamp(out, vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
 // The sRGB transfer function, the one the final image is encoded with.
 fn srgb_encode(linear: f32) -> f32 {
     let value = select(0.0, linear, linear > 0.0);
@@ -356,9 +417,15 @@ fn srgb_encode(linear: f32) -> f32 {
 
 // What a shaded surface writes to the offscreen target: the final picture's filmic curve and sRGB
 // encode at the neutral exposure of one, so the viewport and the plate read one radiance as one
-// display value. The target is Rgba8Unorm, not an sRGB format, so the encode happens here.
+// display value. The target is Rgba8Unorm, not an sRGB format, so the encode happens here. The
+// curve is the workspace's final-render curve (Y80): `Filmic` is the ACES fit and `Agx` the
+// AgX-like curve, both matching `crates/final/src/look.rs`.
 fn display_encode(rgb: vec3<f32>) -> vec3<f32> {
-    return vec3<f32>(srgb_encode(aces(rgb.x)), srgb_encode(aces(rgb.y)), srgb_encode(aces(rgb.z)));
+    var mapped = vec3<f32>(aces(rgb.x), aces(rgb.y), aces(rgb.z));
+    if (camera.tone.x > 0.5) {
+        mapped = agx(rgb);
+    }
+    return vec3<f32>(srgb_encode(mapped.x), srgb_encode(mapped.y), srgb_encode(mapped.z));
 }
 
 @fragment
