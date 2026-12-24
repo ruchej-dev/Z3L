@@ -1597,6 +1597,13 @@ mod tests {
         fn mesh(&mut self, _body: &kernel::MeshBody) -> kernel::Result<BodyId> {
             Err(KernelError::Unsupported("recording kernel does not build mesh bodies"))
         }
+        fn bishop_frames(&self, _path: &[geom::DVec3], _closed: bool) -> kernel::Result<Vec<kernel::BishopFrame>> {
+            Err(KernelError::Unsupported("recording kernel does not propagate Bishop frames"))
+        }
+
+        fn sweep_surfaces(&self, _profile: &Profile, _sweep: &kernel::Sweep) -> kernel::Result<kernel::SweepSurfaces> {
+            Err(KernelError::Unsupported("recording kernel does not build sweep surfaces"))
+        }
 
         fn tessellate(&self, _body: BodyId, _options: &TessOptions) -> kernel::Result<geom::MeshData> {
             Err(KernelError::Unsupported("recording kernel does not implement tessellation"))
