@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- The camera card now explains lens depth of field where it is set: an f/0 aperture is named a pinhole that blurs nothing (even with the preview off), an open aperture with the viewport preview off says the final render uses the lens now and offers a one-click Turn on preview button that switches only that view's preview without editing the document or adding undo (U250).
+
 - In the assistant chat, a render preview now comes back as a picture the model can look at and verify; a turn stops with a readable message after 4 batch commands, 32 tool calls or 16 rounds without a change, repeated identical reads and batches are refused, tool results are capped at 64 KiB and material queries gain filter and paging controls, replies carry a generation bound with a visible truncation note, the default 12-reply pause and 100 000-token warning are on, per-turn state can be carried in a scratchpad, and chat transcripts are compact with restored image attachments (J54, ADR 0413).
 
 - The final render's volumetric medium is now dust light shafts instead of a global fog veil: the room outside a beam stays as bright as with the volume off, the light shaft has banded dust density, soft penumbra edges and distance/height falloff, Render → Setup → Light gains Falloff and Advanced noise scale, band depth and anisotropy controls, and off stays byte-identical (Y76, ADR 0412).

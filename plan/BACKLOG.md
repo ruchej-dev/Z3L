@@ -268,34 +268,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    cargo xtask ci --changed green; ADR/docs/domain/plan/map/kb updated as needed; committed in
    stream/render.
   `files: crates/final/src/gpu/mod.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/job.rs,crates/final/src/lib.rs,app/src/render_place.rs,app/src/render_overlay.rs,crates/ui/src/render_page.rs,crates/text/src/messages.rs,docs/decisions`
-- `[ ]` **U250** Camera card explains the lens depth of field in place: f/0 pinhole and viewport preview vs final render
-  Why: Observation (owner forward, 2026-12-24): it is not obvious how to see the real lens
-   effect. A new camera is a pinhole (CameraLens::PINHOLE, f-stop 0), so nothing is blurred;
-   blur appears only with f-stop > 0 (or a lens preset) plus a focus distance. The final render
-   applies the lens immediately while the viewport applies it only when the per-leaf
-   'Depth-of-field preview' switch is on (default off, perspective look-through only). The card
-   tells the maker that f/0 blurs nothing only when the preview switch is already on, and with
-   the switch off a non-zero f-stop gives no hint why the viewport stays sharp. Expectation:
-   the card explains in place why a pinhole has no blur and that the viewport needs the preview
-   switch while the render applies the lens.
-  Shape: In crates/ui/src/camera_card.rs Lens section and crates/text/src/messages.rs (EN/RU)
-   make the conditions visible without changing defaults or render/viewport logic: (a) show the
-   pinhole explanation (f-stop 0 is a pinhole and blurs nothing) also when DOF preview is off,
-   so focus changes are explained; (b) when a perspective lens has f-stop > 0 and viewport DOF
-   preview is off, show a short inline hint that the final render uses the lens now while the
-   viewport previews the blur only with Depth-of-field preview, with a one-click control that
-   switches the existing per-leaf preview on from the card (view state only, existing preview
-   request, no undo entry or document change); (c) when preview is on with an open aperture no
-   hint is shown. Keep existing not-looking-through / orthographic messages, no new document
-   field, command or default. Do the pre/post UI audit, use existing dim hint style and shared
-   EN/RU messages; headless RawInput tests cover pinhole hint with preview off/on,
-   open-aperture hint with preview off and its disappearance after the one-click on, EN/RU;
-   both-theme UI shots.
-  Done: RawInput tests prove the hints and the one-click preview on in EN/RU without changing
-   document revision or undo; both-theme shots show readable non-clipped hints in the camera
-   card; existing camera card tests stay green; fmt/clippy/tests and cargo xtask ci --changed
-   green; committed in stream/core.
-  `files: crates/ui/src/camera_card.rs,crates/text/src/messages.rs,app/src/document.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
 - `[ ]` **J57** Blueprint feasibility gate: refuse parts and cut lists that do not fit the catalogue sheet before building, and require a passing blueprint_verify before claiming done
   Why: Incident 2026-12-24 (in-app wardrobe build): blueprint_check passed the brief, then the
    build diverged because the 2864x600 bottom did not fit the 2800x2070 sheet and nobody
@@ -478,6 +450,35 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/ui/src/node_actions.rs,crates/ui/src/scene_tree.rs,crates/ui/src/menu.rs,crates/ui/src/editor/creation.rs,crates/text/src/messages.rs,app/src/document.rs,app/src/open_frame.rs`
 
 ## Done
+
+- `[x]` **U250** Camera card explains the lens depth of field in place: f/0 pinhole and viewport preview vs final render
+  Why: Observation (owner forward, 2026-12-24): it is not obvious how to see the real lens
+   effect. A new camera is a pinhole (CameraLens::PINHOLE, f-stop 0), so nothing is blurred;
+   blur appears only with f-stop > 0 (or a lens preset) plus a focus distance. The final render
+   applies the lens immediately while the viewport applies it only when the per-leaf
+   'Depth-of-field preview' switch is on (default off, perspective look-through only). The card
+   tells the maker that f/0 blurs nothing only when the preview switch is already on, and with
+   the switch off a non-zero f-stop gives no hint why the viewport stays sharp. Expectation:
+   the card explains in place why a pinhole has no blur and that the viewport needs the preview
+   switch while the render applies the lens.
+  Shape: In crates/ui/src/camera_card.rs Lens section and crates/text/src/messages.rs (EN/RU)
+   make the conditions visible without changing defaults or render/viewport logic: (a) show the
+   pinhole explanation (f-stop 0 is a pinhole and blurs nothing) also when DOF preview is off,
+   so focus changes are explained; (b) when a perspective lens has f-stop > 0 and viewport DOF
+   preview is off, show a short inline hint that the final render uses the lens now while the
+   viewport previews the blur only with Depth-of-field preview, with a one-click control that
+   switches the existing per-leaf preview on from the card (view state only, existing preview
+   request, no undo entry or document change); (c) when preview is on with an open aperture no
+   hint is shown. Keep existing not-looking-through / orthographic messages, no new document
+   field, command or default. Do the pre/post UI audit, use existing dim hint style and shared
+   EN/RU messages; headless RawInput tests cover pinhole hint with preview off/on,
+   open-aperture hint with preview off and its disappearance after the one-click on, EN/RU;
+   both-theme UI shots.
+  Done: RawInput tests prove the hints and the one-click preview on in EN/RU without changing
+   document revision or undo; both-theme shots show readable non-clipped hints in the camera
+   card; existing camera card tests stay green; fmt/clippy/tests and cargo xtask ci --changed
+   green; committed in stream/core.
+  `files: crates/ui/src/camera_card.rs,crates/text/src/messages.rs,app/src/document.rs,app/src/ui_shots.rs,app/src/frame_tests.rs` — `38c9ee0`
 
 - `[x]` **J54** Chat render_preview visual verification channel and per-turn loop/batch limits (J51 TZ-5/TZ-6)
   Why: Owner's external expert analysis: visual reverse comparison and loop control must be
