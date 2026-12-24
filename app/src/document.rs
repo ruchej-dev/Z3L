@@ -10028,6 +10028,10 @@ impl Document {
                         )
                     }),
                     dof,
+                    tone: match self.render_place.settings_ref().look_curve {
+                        ui::render_page::LookCurve::Filmic => render::ToneCurve::Filmic,
+                        ui::render_page::LookCurve::Agx => render::ToneCurve::Agx,
+                    },
                 })
             })
             .collect()

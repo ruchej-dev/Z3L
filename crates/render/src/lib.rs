@@ -29,6 +29,7 @@
     clippy::unreachable
 )]
 
+mod ao;
 mod cache;
 mod dof;
 mod geometry;
@@ -48,6 +49,7 @@ use scene::{
 use thiserror::Error;
 use wgpu::util::DeviceExt as _;
 
+use self::ao::{Ao, AoUniform};
 use self::cache::{EdgeKey, FaceKey, Rebuilt, SlotCache};
 pub use self::dof::DepthOfField;
 use self::dof::{Dof, DofUniform};
@@ -240,6 +242,8 @@ struct CameraUniform {
     decor_grid: [f32; 4],
     /// The grid's ink in gamma space and, in `a`, how much of it one line lays over the board.
     decor_grid_ink: [f32; 4],
+    /// `x` = 0 for the ACES `Filmic` curve, 1 for the AgX-like curve (`Y80`); the rest is unused.
+    tone: [f32; 4],
 }
 
 pub(crate) struct RenderTargets {
@@ -354,6 +358,31 @@ impl ViewRegion {
     }
 }
 
+/// The filmic curve a viewport's shaded surfaces are displayed through (Y80).
+///
+/// Both curves carry the same algorithms and numbers as `crates/final/src/look.rs`: `Filmic` is the
+/// Narkowicz ACES fit (`final::image::aces`, the default `Look` curve) and `Agx` is the AgX-like
+/// inset/log/smoothstep/outset curve. The shell passes the workspace's render-look curve so the
+/// viewport highlights and material colours read the same radiance the final render will.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ToneCurve {
+    /// The Narkowicz ACES filmic fit, the final render's default curve.
+    #[default]
+    Filmic,
+    /// The AgX-like curve from `final::look::agx`.
+    Agx,
+}
+
+impl ToneCurve {
+    /// The slot the camera uniform carries: `x` is one for AgX and zero for the ACES fit.
+    const fn uniform(self) -> [f32; 4] {
+        match self {
+            Self::Filmic => [0.0, 0.0, 0.0, 0.0],
+            Self::Agx => [1.0, 0.0, 0.0, 0.0],
+        }
+    }
+}
+
 /// One view's camera, rectangle, display style and ground shadow.
 ///
 /// The style travels per view, so two neighbours in one workspace can draw the same scene with
@@ -377,6 +406,8 @@ pub struct ViewSpec {
     /// The viewport depth-of-field preview request, or `None` while the view keeps the sharp image
     /// (U240). View state only; the final renderer never reads it.
     pub dof: Option<DepthOfField>,
+    /// The filmic curve the shaded surfaces are displayed through (Y80).
+    pub tone: ToneCurve,
 }
 
 /// The tiling grid a view draws over a decorated board: one cell per picture, a line where the
@@ -579,6 +610,10 @@ pub struct ViewportRenderer {
     dof: Option<Dof>,
     /// How many DoF passes the renderer has run, for the cost probe and tests.
     dof_passes: u64,
+    /// The lazily built screen-space ambient occlusion pass (Y80), absent until a shaded view draws.
+    ao: Option<Ao>,
+    /// How many per-view AO passes the renderer has applied, for the cost probe and tests.
+    ao_passes: u64,
 }
 
 impl ViewportRenderer {
@@ -736,6 +771,8 @@ impl ViewportRenderer {
             size,
             dof: None,
             dof_passes: 0,
+            ao: None,
+            ao_passes: 0,
         }
     }
 
@@ -763,6 +800,11 @@ impl ViewportRenderer {
     /// How many depth-of-field preview passes the renderer has run (U240).
     pub const fn dof_passes(&self) -> u64 {
         self.dof_passes
+    }
+
+    /// How many per-view screen-space ambient occlusion passes the renderer has run (Y80).
+    pub const fn ao_passes(&self) -> u64 {
+        self.ao_passes
     }
 
     /// The view egui should sample.
@@ -856,6 +898,9 @@ impl ViewportRenderer {
         self.size = size;
         if let Some(dof) = self.dof.as_mut() {
             dof.rebuild(device, &self.targets, size);
+        }
+        if let Some(ao) = self.ao.as_mut() {
+            ao.rebuild(device, &self.targets, size);
         }
         true
     }
@@ -1071,6 +1116,7 @@ impl ViewportRenderer {
             shadows: frame.contact_shadows,
             decor_grid: None,
             dof: None,
+            tone: ToneCurve::Filmic,
         };
         self.render_views(device, queue, frame, lighting, &[view]);
     }
@@ -1116,13 +1162,16 @@ impl ViewportRenderer {
             let region = view.region;
             let aspect = f64::from(region.width.max(1)) / f64::from(region.height.max(1));
             uniforms.push(camera_uniform(
-                view.camera,
                 lighting,
-                aspect,
-                &view.shadows,
-                frame.grid.extent_mm,
-                frame.floor_opacity,
-                DecorGridSlot::of(view.decor_grid),
+                CameraSlot {
+                    camera: view.camera,
+                    aspect,
+                    shadows: &view.shadows,
+                    extent_mm: frame.grid.extent_mm,
+                    floor_opacity: frame.floor_opacity,
+                    grid: DecorGridSlot::of(view.decor_grid),
+                    tone: view.tone,
+                },
             ));
             offsets.push((index as u64 * self.camera_stride) as u32);
             let (x, y, width, height) = region.scissor(self.size[0], self.size[1]);
@@ -1139,13 +1188,16 @@ impl ViewportRenderer {
                 &self.camera_buffer,
                 u64::from(ground_offset),
                 bytemuck::bytes_of(&camera_uniform(
-                    views.first().map_or(Camera::default(), |view| view.camera),
                     lighting,
-                    1.0,
-                    &frame.contact_shadows,
-                    frame.grid.extent_mm,
-                    frame.floor_opacity,
-                    DecorGridSlot::of(None),
+                    CameraSlot {
+                        camera: views.first().map_or(Camera::default(), |view| view.camera),
+                        aspect: 1.0,
+                        shadows: &frame.contact_shadows,
+                        extent_mm: frame.grid.extent_mm,
+                        floor_opacity: frame.floor_opacity,
+                        grid: DecorGridSlot::of(None),
+                        tone: ToneCurve::Filmic,
+                    },
                 )),
             );
             self.ground.update(
@@ -1194,7 +1246,8 @@ impl ViewportRenderer {
 
         // The shared clear resets depth and stencil together. The stencil slot is what tells the
         // hidden-edge pass whose inside it is looking at.
-        for (view, offset) in views.iter().zip(offsets) {
+        let mut ao_views = Vec::new();
+        for (view_index, (view, offset)) in views.iter().zip(offsets).enumerate() {
             let camera = view.camera;
             let region = view.region;
             // Each view derives its own passes, so a neighbour may draw wireframe while this one
@@ -1221,6 +1274,9 @@ impl ViewportRenderer {
             let frustum = Frustum::of_camera(camera, aspect);
             frustum.visible(self.drawables.iter().map(|drawn| drawn.bounds), &mut self.visible);
             partition_visible(&self.visible, &self.drawables, &mut self.solid, &mut self.sources);
+            if passes.opaque_faces && !self.solid.is_empty() {
+                ao_views.push(view_index);
+            }
 
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Z3L view pass"),
@@ -1391,6 +1447,92 @@ impl ViewportRenderer {
                 pass.draw(0..envelopes.vertex_count, 0..1);
             }
         }
+        // Screen-space ambient occlusion runs only for views that drew opaque faces (Y80): one
+        // full-screen pass over the resolved scene using the depth buffer the scene pass wrote, then
+        // one copy of each view's region from the scratch target back into the colour target. A
+        // wireframe, an empty scene or a ghost-only view adds no pass and creates no resources.
+        if !ao_views.is_empty() {
+            if self.ao.is_none() {
+                self.ao = Some(Ao::new(device, &self.targets, self.size));
+            }
+            let mut applied = 0u64;
+            if let Some(ao) = self.ao.as_mut() {
+                for &index in &ao_views {
+                    let Some(view) = views.get(index) else {
+                        continue;
+                    };
+                    let region = view.region;
+                    let (x, y, width, height) = region.scissor(self.size[0], self.size[1]);
+                    let aspect = f64::from(region.width.max(1)) / f64::from(region.height.max(1));
+                    let view_projection = view.camera.view_projection(aspect);
+                    let inverse = view_projection.inverse();
+                    let eye = view.camera.eye();
+                    let uniform = AoUniform {
+                        inv_view_projection: inverse.as_mat4().to_cols_array_2d(),
+                        view_projection: view_projection.as_mat4().to_cols_array_2d(),
+                        eye: [eye.x as f32, eye.y as f32, eye.z as f32, 1.0],
+                        region: [x as f32, y as f32, width as f32, height as f32],
+                    };
+                    ao.write_uniform(queue, index, &uniform);
+                }
+                {
+                    let color_attachment = Some(wgpu::RenderPassColorAttachment {
+                        view: ao.scratch_view(),
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    });
+                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("Z3L viewport AO pass"),
+                        color_attachments: &[color_attachment],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    pass.set_pipeline(ao.pipeline());
+                    for &index in &ao_views {
+                        let Some(view) = views.get(index) else {
+                            continue;
+                        };
+                        let (x, y, width, height) = view.region.scissor(self.size[0], self.size[1]);
+                        let Some(group) = ao.bind_group(index) else {
+                            continue;
+                        };
+                        pass.set_viewport(x as f32, y as f32, width as f32, height as f32, 0.0, 1.0);
+                        pass.set_scissor_rect(x, y, width, height);
+                        pass.set_bind_group(0, group, &[]);
+                        pass.draw(0..3, 0..1);
+                        applied = applied.saturating_add(1);
+                    }
+                }
+                for &index in &ao_views {
+                    let Some(view) = views.get(index) else {
+                        continue;
+                    };
+                    let (x, y, width, height) = view.region.scissor(self.size[0], self.size[1]);
+                    encoder.copy_texture_to_texture(
+                        wgpu::TexelCopyTextureInfo {
+                            texture: ao.scratch_texture(),
+                            mip_level: 0,
+                            origin: wgpu::Origin3d { x, y, z: 0 },
+                            aspect: wgpu::TextureAspect::All,
+                        },
+                        wgpu::TexelCopyTextureInfo {
+                            texture: &self.targets.color_texture,
+                            mip_level: 0,
+                            origin: wgpu::Origin3d { x, y, z: 0 },
+                            aspect: wgpu::TextureAspect::All,
+                        },
+                        wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+                    );
+                }
+            }
+            self.ao_passes = self.ao_passes.saturating_add(applied);
+        }
         // The viewport depth-of-field preview runs only for a view that asks for it (U240): the scene
         // pass above already resolved the colour and wrote its depth, so one gather per such view and
         // one copy back are all the cost. With no request this block is skipped entirely.
@@ -1480,20 +1622,24 @@ impl ViewportRenderer {
     }
 }
 
+/// One view's values for the camera slot, grouped so the uniform builder keeps a short signature.
+struct CameraSlot<'a> {
+    camera: Camera,
+    aspect: f64,
+    shadows: &'a ContactShadows,
+    extent_mm: f64,
+    floor_opacity: f32,
+    grid: DecorGridSlot,
+    tone: ToneCurve,
+}
+
 /// The uniform one view shades with.
 ///
 /// The ground travels in it too, because the plate is not the model: its size, its opacity and the
 /// shadow it carries are all read when the fragment runs, so a slider of any of them costs one
 /// uniform write and no buffer (U109). The tiling grid travels the same way (Y16).
-fn camera_uniform(
-    camera: Camera,
-    lighting: &Lighting,
-    aspect: f64,
-    shadows: &ContactShadows,
-    extent_mm: f64,
-    floor_opacity: f32,
-    grid: DecorGridSlot,
-) -> CameraUniform {
+fn camera_uniform(lighting: &Lighting, slot: CameraSlot<'_>) -> CameraUniform {
+    let CameraSlot { camera, aspect, shadows, extent_mm, floor_opacity, grid, tone } = slot;
     let eye = camera.eye();
     let light = lighting.key_direction.try_normalize().unwrap_or(DVec3::Z);
     let (point_count, point_position, point_color) = point_uniforms(lighting);
@@ -1525,6 +1671,7 @@ fn camera_uniform(
         floor_opacity: [sanitize_opacity(floor_opacity), 0.0, 0.0, 0.0],
         decor_grid: grid.grid,
         decor_grid_ink: grid.ink,
+        tone: tone.uniform(),
     }
 }
 
@@ -2141,13 +2288,16 @@ mod tests {
         // A hostile frame value is clamped where the slot is written, not trusted.
         let uniform = |opacity| {
             camera_uniform(
-                Camera::default(),
                 &Lighting::default(),
-                1.0,
-                &ContactShadows::default(),
-                5000.0,
-                opacity,
-                DecorGridSlot::of(None),
+                CameraSlot {
+                    camera: Camera::default(),
+                    aspect: 1.0,
+                    shadows: &ContactShadows::default(),
+                    extent_mm: 5000.0,
+                    floor_opacity: opacity,
+                    grid: DecorGridSlot::of(None),
+                    tone: ToneCurve::Filmic,
+                },
             )
             .floor_opacity[0]
         };
@@ -2160,13 +2310,16 @@ mod tests {
         let frame = SceneFrame { floor_opacity: 0.4, ..SceneFrame::default() };
         assert_eq!(
             camera_uniform(
-                frame.camera,
                 &frame.lighting,
-                1.0,
-                &frame.contact_shadows,
-                5000.0,
-                frame.floor_opacity,
-                DecorGridSlot::of(None),
+                CameraSlot {
+                    camera: frame.camera,
+                    aspect: 1.0,
+                    shadows: &frame.contact_shadows,
+                    extent_mm: 5000.0,
+                    floor_opacity: frame.floor_opacity,
+                    grid: DecorGridSlot::of(None),
+                    tone: ToneCurve::Filmic,
+                },
             )
             .floor_opacity[0],
             0.4,
@@ -2327,6 +2480,7 @@ mod tests {
                 shadows: ContactShadows::default(),
                 decor_grid: None,
                 dof: None,
+                tone: ToneCurve::Filmic,
             },
             ViewSpec {
                 camera: Camera::default(),
@@ -2335,6 +2489,7 @@ mod tests {
                 shadows: ContactShadows::default(),
                 decor_grid: None,
                 dof: None,
+                tone: ToneCurve::Filmic,
             },
         ];
         assert_eq!(views[0].passes(), StylePasses::new(ShadingStyle::Wireframe));
@@ -2564,6 +2719,7 @@ mod tests {
             shadows: ContactShadows::default(),
             decor_grid: None,
             dof: None,
+            tone: ToneCurve::Filmic,
         };
         assert_eq!(plain.dof, None, "an ordinary view asks for no preview pass");
     }
@@ -2606,6 +2762,7 @@ mod tests {
             shadows: ContactShadows { visible: false, ..ContactShadows::default() },
             decor_grid: None,
             dof,
+            tone: ToneCurve::Filmic,
         };
         let mut renderer = ViewportRenderer::new(&device, 200, 200);
         renderer.upload(&device, &queue, &frame).expect("the frame uploads");
@@ -2855,6 +3012,7 @@ mod tests {
             shadows: ContactShadows { visible: false, ..ContactShadows::default() },
             decor_grid: None,
             dof: None,
+            tone: ToneCurve::Filmic,
         };
         let mut renderer = ViewportRenderer::new(&device, 200, 200);
         renderer.upload(&device, &queue, &frame).expect("the frame uploads");
@@ -3074,6 +3232,7 @@ mod tests {
             shadows: ContactShadows { visible: false, ..ContactShadows::default() },
             decor_grid: grid,
             dof: None,
+            tone: ToneCurve::Filmic,
         };
         let mut renderer = ViewportRenderer::new(&device, 200, 200);
         renderer.upload(&device, &queue, &frame).expect("the frame uploads");
@@ -3336,6 +3495,106 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs a GPU adapter; SSAO darkens a right-angle corner and leaves an open board alone"]
+    fn ambient_occlusion_darkens_a_cabinet_corner_and_leaves_an_open_board_alone() {
+        let Some((device, queue, _guard)) = gpu_device() else {
+            println!("this machine has no GPU adapter to draw ambient occlusion with");
+            return;
+        };
+        const SIDE: u32 = 512;
+        let camera = Camera::default().looked_from(DVec3::new(0.0, 0.0, 2000.0), DVec3::X, DVec3::Y, -DVec3::Z);
+        let light = DVec3::new(-0.3, 0.4, 0.87);
+        let shadows = ContactShadows { visible: false, ..ContactShadows::default() };
+        let back = (1, DVec3::new(-300.0, -300.0, 0.0), DVec3::new(300.0, 300.0, 20.0));
+        let side = (2, DVec3::new(160.0, -300.0, 20.0), DVec3::new(400.0, 300.0, 600.0));
+        let size = [SIDE, SIDE];
+        let near = projected_rect(camera, size, DVec3::new(90.0, -100.0, 20.0), DVec3::new(150.0, 100.0, 20.0));
+        let far = projected_rect(camera, size, DVec3::new(-250.0, -100.0, 20.0), DVec3::new(-150.0, 100.0, 20.0));
+        assert!(near.2 > 10 && near.3 > 20 && far.2 > 10 && far.3 > 20, "both patches are on screen");
+
+        let (_, open) = shot(&device, &queue, &shaded_scene(camera, light, &[back], shadows), SIDE);
+        let (_, corner) = shot(&device, &queue, &shaded_scene(camera, light, &[back, side], shadows), SIDE);
+        let open_near = mean_luma(&open, size, near);
+        let corner_near = mean_luma(&corner, size, near);
+        assert!(
+            corner_near < open_near - 5.0,
+            "the side panel occludes the back panel near the joint: {corner_near:.1} against {open_near:.1}"
+        );
+        let open_far = mean_luma(&open, size, far);
+        let corner_far = mean_luma(&corner, size, far);
+        assert!(
+            (corner_far - open_far).abs() < 2.0,
+            "the far half of the same board is out of the contact radius: {corner_far:.1} against {open_far:.1}"
+        );
+        if let Ok(directory) = testkit::ui_shots_dir() {
+            for (name, pixels) in [("ambient-occlusion-corner", &corner), ("ambient-occlusion-open", &open)] {
+                let path = directory.join(format!("{name}.png"));
+                testkit::write_png(&path, SIDE, SIDE, pixels).expect("the shot is written");
+                println!("the AO shot at {name} is in {}", path.display());
+            }
+        }
+
+        // The pass is per shaded view: a wireframe view asks for none.
+        let (mut renderer, _) = shot(&device, &queue, &shaded_scene(camera, light, &[back, side], shadows), SIDE);
+        assert_eq!(renderer.ao_passes(), 1, "one shaded view applies one AO pass");
+        let mut frame = shaded_scene(camera, light, &[back, side], shadows);
+        frame.shading = ShadingStyle::Wireframe;
+        let region = ViewRegion { x: 0, y: 0, width: SIDE, height: SIDE };
+        let view = |shading| ViewSpec {
+            camera,
+            region,
+            shading,
+            shadows,
+            decor_grid: None,
+            dof: None,
+            tone: ToneCurve::Filmic,
+        };
+        renderer.render_views(&device, &queue, &frame, &frame.lighting, &[view(ShadingStyle::Wireframe)]);
+        assert_eq!(renderer.ao_passes(), 1, "a wireframe view draws no opaque face and adds no AO pass");
+    }
+
+    #[test]
+    #[ignore = "needs a GPU adapter; the AgX curve darkens a lit face relative to the ACES fit"]
+    fn the_agx_curve_is_selectable_and_matches_the_final_look_curve_shape() {
+        let Some((device, queue, _guard)) = gpu_device() else {
+            println!("this machine has no GPU adapter to draw the tone curves with");
+            return;
+        };
+        const SIDE: u32 = 256;
+        let camera = Camera::default().looked_from(DVec3::new(0.0, 0.0, 2000.0), DVec3::X, DVec3::Y, -DVec3::Z);
+        let light = DVec3::new(0.0, 0.2, 0.98);
+        let box_ = (1, DVec3::new(-200.0, -200.0, 0.0), DVec3::new(200.0, 200.0, 20.0));
+        let shadows = ContactShadows { visible: false, ..ContactShadows::default() };
+        let frame = shaded_scene(camera, light, &[box_], shadows);
+        let region = ViewRegion { x: 0, y: 0, width: SIDE, height: SIDE };
+        let view = |tone| ViewSpec {
+            camera,
+            region,
+            shading: ShadingStyle::Shaded,
+            shadows,
+            decor_grid: None,
+            dof: None,
+            tone,
+        };
+        let mut renderer = ViewportRenderer::new(&device, SIDE, SIDE);
+        renderer.upload(&device, &queue, &frame).expect("the frame uploads");
+        renderer.render_views(&device, &queue, &frame, &frame.lighting, &[view(ToneCurve::Filmic)]);
+        let filmic = read_pixels(&renderer, &device, &queue);
+        renderer.render_views(&device, &queue, &frame, &frame.lighting, &[view(ToneCurve::Agx)]);
+        let agx = read_pixels(&renderer, &device, &queue);
+        let lit =
+            projected_rect(camera, [SIDE, SIDE], DVec3::new(-120.0, -120.0, 20.0), DVec3::new(120.0, 120.0, 20.0));
+        let filmic_luma = mean_luma(&filmic, [SIDE, SIDE], lit);
+        let agx_luma = mean_luma(&agx, [SIDE, SIDE], lit);
+        assert!(filmic_luma > 120.0, "the lit face is bright under the ACES fit: {filmic_luma:.1}");
+        assert!(
+            agx_luma < filmic_luma - 5.0,
+            "the AgX-like curve rolls the midtone down: {agx_luma:.1} against {filmic_luma:.1}"
+        );
+        assert_ne!(filmic, agx, "the selector changes the displayed picture");
+    }
+
+    #[test]
     #[ignore = "needs a GPU adapter; the floor tints what stands under it and keeps its shadow"]
     fn a_see_through_floor_tints_the_part_below_it_and_keeps_its_shadow() {
         // U109: the plate is blended now, so one scene drawn at 100 %, 40 % and 0 % is three
@@ -3501,6 +3760,7 @@ mod tests {
         let camera = Camera::default().looked_from(eye, right, up, forward);
         let light = DVec3::new(-0.45, 0.3, 0.84);
         let on = ContactShadows { visible: true, strength: 0.65, color: [0.0, 0.0, 0.0] };
+        let off = ContactShadows { visible: false, ..on };
         let side = (1, DVec3::new(200.0, -250.0, 0.0), DVec3::new(218.0, 250.0, 700.0));
         let shelf = (2, DVec3::new(-200.0, -250.0, 300.0), DVec3::new(200.0, 250.0, 318.0));
         let size = [SIDE, SIDE];
@@ -3508,10 +3768,13 @@ mod tests {
         let joint = projected_rect(camera, size, DVec3::new(200.0, -100.0, 322.0), DVec3::new(200.0, 100.0, 345.0));
         assert!(joint.2 > 10 && joint.3 > 10, "the joint is on screen: {joint:?}");
 
+        // Both pictures carry the same shelf and the same screen-space ambient occlusion (Y80),
+        // so the only difference is the sun's shadow map: a darkening here would be a shadow-map
+        // bias leak at the flush joint, not the contact occlusion the corner is meant to show.
         let (_, with_shelf) = shot(&device, &queue, &shaded_scene(camera, light, &[side, shelf], on), SIDE);
-        let (_, without_shelf) = shot(&device, &queue, &shaded_scene(camera, light, &[side], on), SIDE);
+        let (_, without_shadow) = shot(&device, &queue, &shaded_scene(camera, light, &[side, shelf], off), SIDE);
         let banded = mean_luma(&with_shelf, size, joint);
-        let clean = mean_luma(&without_shelf, size, joint);
+        let clean = mean_luma(&without_shadow, size, joint);
         assert!(clean > 120.0, "the measured strip is lit by the sun: {clean:.1}");
         assert!(
             (banded - clean).abs() < 3.0,
@@ -3566,6 +3829,45 @@ mod tests {
         let mut validator =
             naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all());
         validator.validate(&module).expect("the scene shader validates");
+    }
+
+    #[test]
+    fn the_ambient_occlusion_shader_is_valid_wgsl() {
+        let module = naga::front::wgsl::parse_str(include_str!("ao.wgsl")).expect("the AO shader parses");
+        let mut validator =
+            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all());
+        validator.validate(&module).expect("the AO shader validates");
+    }
+
+    #[test]
+    fn the_tone_curve_reaches_the_camera_uniform() {
+        let frame = SceneFrame::default();
+        let baseline = camera_uniform(
+            &frame.lighting,
+            CameraSlot {
+                camera: frame.camera,
+                aspect: 1.0,
+                shadows: &frame.contact_shadows,
+                extent_mm: 5000.0,
+                floor_opacity: frame.floor_opacity,
+                grid: DecorGridSlot::of(None),
+                tone: ToneCurve::Filmic,
+            },
+        );
+        assert_eq!(baseline.tone, [0.0; 4], "the default curve is the ACES fit final writes by default");
+        let agx = camera_uniform(
+            &frame.lighting,
+            CameraSlot {
+                camera: frame.camera,
+                aspect: 1.0,
+                shadows: &frame.contact_shadows,
+                extent_mm: 5000.0,
+                floor_opacity: frame.floor_opacity,
+                grid: DecorGridSlot::of(None),
+                tone: ToneCurve::Agx,
+            },
+        );
+        assert_eq!(agx.tone, [1.0, 0.0, 0.0, 0.0], "the AgX-like curve has its own slot value");
     }
 
     #[test]

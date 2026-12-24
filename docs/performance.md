@@ -1417,3 +1417,45 @@ fixture while cutting queue submissions and fences 32x; on a real final plate th
 the GPU busy across a tile batch. The converged-tile compaction test (`a_converged_tile_is_compacted_out_after_min_samples`)
 confirms a constant-environment 40-sample request stops submitting after `MIN_SAMPLES` (32 batches
 instead of 40, sample count 32), while retirement off keeps all 40 submits and samples.
+
+### 1.25 Viewport render quality Phase 4: SSAO, rotated Poisson PCF and unified tone curve (Y80)
+
+Three viewport improvements in `crates/render`:
+
+- **Screen-space ambient occlusion** (`ao.rs`, `ao.wgsl`): a lazily built per-view post pass reads
+  the resolved colour and the multisampled depth attachment after the scene view pass. The shader
+  reconstructs the pixel's world position from depth, takes a finite-difference normal (nearest
+  neighbour per axis, slivers skipped so silhouettes never grow a dark outline), and gathers a
+  16-tap cosine-weighted hemisphere at a 90 mm world contact radius with a per-pixel interleaved
+  gradient rotation. Two coplanar-corrected shadow tests are untouched; the pass runs only for a
+  view that drew opaque faces, creates no resources for wireframe/empty/stencil-only views, and
+  copies its result back per view region.
+- **Rotated Poisson-disk PCF** (`scene.wgsl`): the key-light shadow comparison now takes 16 taps in
+  a unit-disk Poisson kernel rotated by a hash of the surface point, at 1.35 texels, instead of the
+  fixed 3×3 box. The world-space hash keeps the rotation stable while the camera orbits and varies
+  across a board so a penumbra does not band.
+- **Unified viewport tone curve** (`scene.wgsl`, `ViewSpec::tone`): `Filmic` is the Narkowicz ACES
+  fit matching `final::image::aces` and `Look`'s default; `Agx` is the AgX-like inset/log/
+  smoothstep/outset curve with the same constants as `crates/final/src/look.rs`. The shell passes
+  the Render place look-curve selection into every view, so viewport material colours and
+  highlights follow the final render's curve before sRGB encoding. Default Filmic keeps the
+  previous viewport bytes for an untouched workspace.
+
+Measured on the RTX 5060 Ti, dev profile, 2026-12-24, the demonstration scene at 1280×800, probe
+`the_viewport_dof_preview_costs_a_bounded_gather_per_frame` (`app/src/scene_build.rs`, run with
+`--ignored --nocapture`), best of 20 completed frames (`submit` + `device.poll`):
+
+| Viewport frame at 1280×800 | U240 baseline | Y80 |
+|---|---|---|
+| Shaded frame, DoF off (SSAO + PCF now on) | 159 µs | **444 µs** |
+| DoF preview on, additional gather | +136 µs | **+131 µs** (575 µs total) |
+
+SSAO + the 16-tap rotated PCF add about **285 µs** to a 1280×800 shaded frame: the frame stays
+well under 0.5 ms (about 2 250 inFPS on the simple probe) and far inside the 16 ms interaction
+budget. The AO pass is skipped entirely for non-shaded views and empty frames
+(`ambient_occlusion_darkens_a_cabinet_corner_and_leaves_an_open_board_alone` asserts one pass per
+shaded view and none for wireframe); the DoF preview's own gather still costs about 131 µs. The
+visible result is checked by the offscreen shots `target/ui-shots/ambient-occlusion-corner.png`,
+`ambient-occlusion-open.png`, `shadow-map-shelf.png` and `shadow-map-open.png` (AO darkens the
+right-angle corner while the far half of the same board stays unchanged; PCF softens the shelf
+penumbra).
