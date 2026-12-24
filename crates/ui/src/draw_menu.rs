@@ -3,7 +3,8 @@
 //! A polyline keeps its chain, so the right button cannot finish it the way it finishes a fixed
 //! figure. The button opens this menu instead: it chooses whether the next segment is straight or an
 //! arc, the switch that used to sit on Tab before Tab became the point's own key, and it offers the
-//! finish the armed tool's card draws as its check (ADR 0126, 0128, U115).
+//! finish the armed tool's card draws as its check (ADR 0126, 0128, U115). It is a command-in-flight
+//! menu and draws on the shared 24 pt row grammar with tick marks and *Finish* last (ADR 0415).
 //!
 //! It is a surface of its own rather than a row of the node context menu: that list is about a node
 //! under the pointer, and a running draft names no node. The popup, its rectangle and its dismissal
@@ -14,10 +15,10 @@
 
 use egui::{CornerRadius, Margin, Order, Pos2, Rect, Stroke};
 
-use crate::{Message, language, theme};
+use crate::{Message, menu, theme};
 
-/// The width of the popup, in points.
-const MENU_WIDTH: f32 = 168.0;
+/// The minimum width of the popup, in points.
+const MENU_WIDTH: f32 = 178.0;
 
 /// What the person chose in a running draft's menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,7 +63,7 @@ impl DraftMenu {
 
     /// Draws the open menu over `viewport` and returns the choice this frame.
     ///
-    /// `arc` is the kind the next segment already is, so the menu can name it as the current one
+    /// `arc` is the kind the next segment already is, so the menu marks it as the current one
     /// instead of offering a press that changes nothing; `can_finish` is the draft's own rule,
     /// so a finish the command would refuse is drawn refused.
     pub fn show(
@@ -81,8 +82,9 @@ impl DraftMenu {
             self.close();
             return None;
         }
-        let mut chosen = None;
         let fill = theme::at_opacity(theme::floating(ui), opacity.clamp(80, 100));
+        let choices = [DraftMenuChoice::Line, DraftMenuChoice::Arc, DraftMenuChoice::Finish];
+        let mut chosen = None;
         let response = egui::Area::new(egui::Id::unique("draft_menu"))
             .order(Order::Middle)
             .fixed_pos(position)
@@ -94,8 +96,11 @@ impl DraftMenu {
                     .corner_radius(CornerRadius::same(theme::RADIUS))
                     .inner_margin(Margin::symmetric(6, 4))
                     .show(ui, |ui| {
-                        ui.set_min_width(MENU_WIDTH);
-                        chosen = rows(ui, arc, can_finish);
+                        let rows = rows(arc, can_finish);
+                        let width = menu::natural_width(ui, &rows).max(MENU_WIDTH);
+                        if let Some(index) = menu::show(ui, width, &rows) {
+                            chosen = choices.get(index).copied();
+                        }
                     });
             })
             .response;
@@ -107,34 +112,28 @@ impl DraftMenu {
     }
 }
 
-/// The menu's rows, in the order a person reads them.
-fn rows(ui: &mut egui::Ui, arc: bool, can_finish: bool) -> Option<DraftMenuChoice> {
-    let lang = language(ui.ctx());
-    let mut chosen = None;
+/// The menu's rows, in the order a person reads them: alternatives with a tick, then *Finish* last.
+fn rows(arc: bool, can_finish: bool) -> Vec<menu::Row> {
+    let mut rows = Vec::new();
     for (label, is_arc) in [(Message::DraftSegmentLine, false), (Message::DraftSegmentArc, true)] {
-        // The current kind is drawn disabled with its sentence: a live row that does nothing when
-        // pressed teaches the person nothing.
+        // The current kind is marked and refused with its sentence: a live row that does nothing
+        // when pressed teaches the person nothing.
         let current = arc == is_arc;
-        let response = ui.add_enabled(
-            !current,
-            egui::Button::new(egui::RichText::new(label.text(lang))).min_size(egui::vec2(MENU_WIDTH, 0.0)),
-        );
-        let response =
-            if current { response.on_disabled_hover_text(Message::DraftSegmentCurrent.text(lang)) } else { response };
-        if response.clicked() {
-            chosen = Some(if is_arc { DraftMenuChoice::Arc } else { DraftMenuChoice::Line });
+        let mut row = menu::Row::new(label).marked(menu::Mark::Chosen(current));
+        if current {
+            row.enabled = false;
+            row.reason = Some(Message::DraftSegmentCurrent);
         }
+        rows.push(row);
     }
-    ui.separator();
-    let finish = ui.add_enabled(
-        can_finish,
-        egui::Button::new(egui::RichText::new(Message::DraftFinish.text(lang))).min_size(egui::vec2(MENU_WIDTH, 0.0)),
-    );
-    let finish = if can_finish { finish } else { finish.on_disabled_hover_text(Message::DraftNeedsTwo.text(lang)) };
-    if finish.clicked() {
-        chosen = Some(DraftMenuChoice::Finish);
+    let mut finish = menu::Row::new(Message::DraftFinish);
+    finish.section = true;
+    if !can_finish {
+        finish.enabled = false;
+        finish.reason = Some(Message::DraftNeedsTwo);
     }
-    chosen
+    rows.push(finish);
+    rows
 }
 
 #[cfg(test)]

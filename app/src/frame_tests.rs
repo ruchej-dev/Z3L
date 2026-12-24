@@ -2615,13 +2615,13 @@ fn a_draft_and_a_contour_edit_commit_from_their_tool_card() {
 }
 
 #[test]
-fn the_viewport_menu_arms_a_gesture_and_writes_nothing() {
-    // The same four are in the node menu, beside the eye and the padlock: they are view state, so
-    // the tab records the wish, the shell takes it after the menus have drawn, and no revision moves.
+fn the_viewport_menu_opens_parameters_without_the_old_transform_modes() {
+    // U253: the transform modes left the node menu for the bottom band, and *Parameters* selects
+    // the node and reveals the inspector card as pure view state.
     let (project, product, panel) = product_with_a_side_panel();
     let mut session = engine::Session::with_directory(project, testkit::sample_catalog());
     assert!(session.open_product(product), "the fixture product opens");
-    let mut harness = Harness::with_session("frame-mode-menu", session);
+    let mut harness = Harness::with_session("frame-params-menu", session);
     harness.settle();
     harness.app.tabs.active_mut().frame_all();
     harness.settle();
@@ -2631,16 +2631,28 @@ fn the_viewport_menu_arms_a_gesture_and_writes_nothing() {
     harness.click(at, egui::PointerButton::Secondary);
     harness.settle();
     let menu = harness.app.tabs.active().menu_rect().expect("a right click opens the node's actions");
-    let rotate = TransformMode::Rotate.label(Lang::En);
+    for mode in TransformMode::ALL {
+        let word = mode.label(Lang::En);
+        assert!(
+            !harness.drawn_rects.iter().any(|(rect, text)| menu.contains_rect(*rect) && text == word),
+            "the node menu offers no transform mode `{word}`: {:?}",
+            harness.drawn
+        );
+    }
+    let parameters = Message::MenuParameters.text(Lang::En);
     let entry = harness
         .drawn_rects
         .iter()
-        .find(|(rect, text)| menu.contains_rect(*rect) && text == rotate)
+        .find(|(rect, text)| menu.contains_rect(*rect) && text == parameters)
         .map(|(rect, _)| rect.center())
-        .unwrap_or_else(|| panic!("the menu offers `{rotate}`: {:?}", harness.drawn));
+        .unwrap_or_else(|| panic!("the menu offers `{parameters}`: {:?}", harness.drawn));
     harness.click(entry, egui::PointerButton::Primary);
-    assert_eq!(harness.app.shell.mode, TransformMode::Rotate, "the menu entry arms the gesture it names");
-    assert_eq!(harness.revision(), revision, "and a gesture is view state: no undo entry, no revision");
+    assert_eq!(harness.selected(), vec![panel], "Parameters selects the node it names");
+    assert!(
+        harness.app.shell.panels.inspector.visible && harness.app.shell.panels.inspector.expanded,
+        "and reveals its card"
+    );
+    assert_eq!(harness.revision(), revision, "a menu view row writes nothing");
     assert!(harness.app.tabs.active().menu_rect().is_none(), "the menu closes when an entry runs");
 }
 
@@ -3811,18 +3823,25 @@ fn a_right_click_opens_the_actions_of_the_panel_under_the_pointer_and_writes_not
     let scene = harness.scene();
     let menu = harness.app.tabs.active().menu_rect().expect("a right click opens the actions under it");
     assert!(menu.width() > 0.0 && menu.height() > 0.0, "the menu took a rectangle: {menu:?}");
-    assert!(scene.contains_rect(menu), "and it hangs over the scene it was opened on");
+    assert!(scene.contains_rect(menu), "and it hangs over the scene it was opened on: {menu:?} in {scene:?}");
     let (first, label) = harness.first_text_in(menu).expect("the menu drew its entries");
-    assert_eq!(label, Message::TreeHide.text(Lang::En), "the first entry of a panel is its eye");
+    assert_eq!(label, Message::MenuParameters.text(Lang::En), "the first entry of a panel is Parameters");
     assert_eq!(harness.revision(), revision, "opening a menu writes no document");
     assert_eq!(harness.selected(), selected, "and the selection is untouched: the menu acts on what it names");
 
-    // The entry under the pointer runs: hiding is view state, so it closes the menu and moves no
-    // revision either. The press is chrome, so nothing behind the menu is picked.
-    harness.click(first, egui::PointerButton::Primary);
+    // The hide row runs: hiding is view state, so it closes the menu and moves no revision either.
+    // The press is chrome, so nothing behind the menu is picked.
+    let hide = harness
+        .drawn_rects
+        .iter()
+        .find(|(rect, text)| menu.contains_rect(*rect) && *text == Message::TreeHide.text(Lang::En))
+        .map(|(rect, _)| rect.center())
+        .expect("the menu offers Hide");
+    harness.click(hide, egui::PointerButton::Primary);
     assert!(harness.app.tabs.active().menu_rect().is_none(), "choosing an entry closes the menu");
     assert!(harness.app.tabs.active().editor.flags().is_hidden(panel), "the eye hid the panel");
     assert_eq!(harness.revision(), revision, "a view entry writes no document");
+    let _ = first;
 
     // A right drag is the pan the viewport already owned, so it opens nothing.
     let camera = harness.camera();
@@ -3858,10 +3877,10 @@ fn a_group_and_empty_space_each_open_the_list_they_own() {
     let menu = harness.app.tabs.active().menu_rect().expect("a closed group opens its own actions");
     assert_eq!(
         harness.first_text_in(menu).map(|(_, text)| text),
-        Some(Message::TreeHide.text(Lang::En).to_owned()),
+        Some(Message::MenuParameters.text(Lang::En).to_owned()),
         "the group's menu is a node's menu too"
     );
-    for label in [Message::TreeAddChild, Message::CmdUngroup, Message::CmdDelete] {
+    for label in [Message::CmdUngroup, Message::CmdDuplicate, Message::CmdDelete] {
         assert!(
             harness.drawn_rects.iter().any(|(rect, text)| menu.contains_rect(*rect) && *text == label.text(Lang::En)),
             "the group owns `{}`: {:?}",
@@ -3895,6 +3914,106 @@ fn a_group_and_empty_space_each_open_the_list_they_own() {
         "and nothing destructive"
     );
     assert_eq!(harness.revision(), revision, "no menu writes a document");
+}
+
+#[test]
+fn the_tree_and_the_viewport_share_one_context_menu_host_and_a_right_click_does_not_select() {
+    // U253: the tree used egui's own context-menu host, which escaped `Chrome::covers`. Both now
+    // open the same `ContextMenu` drawn once over the scene; a right click names a row without
+    // selecting it and a press inside the menu is chrome.
+    let mut harness = Harness::new("frame-tree-menu-host");
+    let _chrome = harness.settle();
+    harness.app.tabs.active_mut().editor.select_node(None);
+    let chrome = harness.settle();
+    let row = harness.tree_row(&chrome, "Loose shelf");
+    harness.click(row, egui::PointerButton::Secondary);
+    let menu = harness.app.tabs.active().menu_rect().expect("a tree row opens the shared host");
+    assert!(
+        harness
+            .drawn_rects
+            .iter()
+            .any(|(rect, text)| menu.contains_rect(*rect) && text == Message::MenuParameters.text(Lang::En)),
+        "the node menu drew its first row over the tree: {:?}",
+        harness.drawn
+    );
+    assert!(harness.selected().is_empty(), "a right click does not select the row it names");
+    let chrome = harness.settle();
+    assert!(chrome.covers(menu.center()), "the menu rectangle is chrome for the pointer");
+    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(harness.app.tabs.active().menu_rect().is_none(), "Escape closes the shared menu");
+
+    // A right click on the tree background opens the empty-space menu too.
+    let tree = chrome.panels.left.expect("the tree panel is up");
+    let background = egui::pos2(tree.left() + 12.0, tree.bottom() - 60.0);
+    harness.click(background, egui::PointerButton::Secondary);
+    let menu = harness.app.tabs.active().menu_rect().expect("tree background opens the empty-space menu");
+    assert!(
+        harness
+            .drawn_rects
+            .iter()
+            .any(|(rect, text)| menu.contains_rect(*rect) && text == Message::TreeShowAll.text(Lang::En)),
+        "the background menu offers Show all: {:?}",
+        harness.drawn
+    );
+}
+
+#[test]
+fn the_selection_menu_deletes_through_the_same_confirm_and_one_undo() {
+    // U253: a multi-selection menu's Delete selection runs the shell's Delete path — one question,
+    // one `node.delete.many`, one undo entry — and offers no single-node row.
+    let mut harness = Harness::new("frame-selection-menu-delete");
+    let chrome = harness.settle();
+    let before = harness.revision();
+    harness.click(harness.tree_row(&chrome, "Back panel"), egui::PointerButton::Primary);
+    harness.click_with(harness.tree_row(&chrome, "Loose shelf"), egui::Modifiers::SHIFT);
+    let selected = harness.selected();
+    assert_eq!(selected.len(), 2, "two rows are selected");
+
+    let chrome = harness.settle();
+    let row = harness.tree_row(&chrome, "Loose shelf");
+    harness.click(row, egui::PointerButton::Secondary);
+    let menu = harness.app.tabs.active().menu_rect().expect("the selection menu opened");
+    assert!(
+        harness
+            .drawn_rects
+            .iter()
+            .any(|(rect, text)| menu.contains_rect(*rect) && text == Message::CmdDeleteSelection.text(Lang::En)),
+        "the pointer is on a selected member, so the selection menu replaces the node menu; selected {:?}, menu {:?}",
+        harness.selected(),
+        harness
+            .drawn_rects
+            .iter()
+            .filter(|(rect, _)| menu.contains_rect(*rect))
+            .map(|(_, text)| text.clone())
+            .collect::<Vec<_>>()
+    );
+    let delete = harness
+        .drawn_rects
+        .iter()
+        .find(|(rect, text)| menu.contains_rect(*rect) && *text == Message::CmdDeleteSelection.text(Lang::En))
+        .map(|(rect, _)| rect.center())
+        .expect("the selection menu offers Delete selection");
+    assert!(
+        !harness
+            .drawn_rects
+            .iter()
+            .any(|(rect, text)| menu.contains_rect(*rect) && text == Message::CmdDelete.text(Lang::En)),
+        "no single-node Delete row appears in the selection menu"
+    );
+    harness.click(delete, egui::PointerButton::Primary);
+    assert_eq!(harness.revision(), before, "the menu asks before removing the batch");
+    let question =
+        Message::counted(2, Message::DeleteNodesTitleOne, Message::DeleteNodesTitleFew, Message::DeleteNodesTitleMany)
+            .text(Lang::En);
+    assert!(harness.drew(&question), "the same confirm as the Delete key: {:?}", harness.drawn);
+    let proceed = harness.face(Message::CmdDelete.text(Lang::En)).expect("the question publishes its answer");
+    harness.click(proceed, egui::PointerButton::Primary);
+    let project = harness.app.tabs.active().session.project();
+    assert!(project.panel(selected[0]).is_none() && project.panel(selected[1]).is_none(), "both rows are gone");
+    assert!(harness.app.tabs.active().can_undo(), "the batch is one undo entry");
+    harness.press(egui::Key::Z, egui::Modifiers::CTRL);
+    let project = harness.app.tabs.active().session.project();
+    assert!(project.panel(selected[0]).is_some() && project.panel(selected[1]).is_some(), "one undo brings them back");
 }
 
 #[test]

@@ -47,8 +47,8 @@ use text::Lang;
 use ui::settings::{SelectionSettings, Settings, ViewportSettings};
 use ui::{
     CameraFocusRequest, ContourGrip, DistanceFields, Distances, DrawDraft, Editor, FieldPlacement, GripValue,
-    MeshElement, Message, Orientation, PaletteContext, Pick, Side, ToolAction, ToolOutcome, ToolParam, ToolView,
-    TransformMode, ViewCameraRequest, ViewFlags, tool_card,
+    MeshElement, Message, PaletteContext, Pick, Side, ToolAction, ToolOutcome, ToolParam, ToolView, TransformMode,
+    ViewCameraRequest, ViewFlags, tool_card,
 };
 use units::Length;
 
@@ -797,7 +797,7 @@ pub(crate) struct Document {
     ///
     /// It is view state of this document: the menu closes when the pointer picks outside it, when
     /// the tab changes, and on Escape, so no surface keeps a stale rectangle.
-    context_menu: ui::ViewportMenu,
+    context_menu: ui::ContextMenu,
     /// The rectangle the last drawn frame gave the split views: the scene under the chrome. The
     /// floating panels never narrow it (U72). The shell reads it to clip the work crosshair, and a
     /// frame drawn without a window reports the same rectangle, so the frame tests assert the
@@ -1202,7 +1202,7 @@ impl Document {
             count_plate_rect: None,
             count_plate_wanted: None,
             tool_card_anchor: None,
-            context_menu: ui::ViewportMenu::default(),
+            context_menu: ui::ContextMenu::default(),
             scene_rect: None,
             session,
             editor,
@@ -2561,8 +2561,10 @@ impl Document {
     /// The tree writes the session's hidden and locked flags directly, so the frame it just changed
     /// is rebuilt here instead of waiting a frame: `refresh` returns at once when neither the
     /// document nor the visible set moved.
-    pub(crate) fn show_scene_tree(&mut self, ui: &mut egui::Ui, orientation: Orientation, packages: &[String]) {
-        self.editor.show_scene_tree(ui, &mut self.session, orientation, packages);
+    pub(crate) fn show_scene_tree(&mut self, ui: &mut egui::Ui, packages: &[String]) {
+        if let Some(menu) = self.editor.show_scene_tree(ui, &mut self.session, packages) {
+            self.context_menu.open(menu.subject, menu.position, menu.open_group);
+        }
         if let Err(error) = self.refresh() {
             self.last_error = Some(error);
         }
@@ -2701,9 +2703,14 @@ impl Document {
         self.editor.take_mode_request()
     }
 
-    /// Takes the axes frame a node menu asked for, for the shell to write (U152).
-    pub(crate) fn take_orientation_request(&mut self) -> Option<Orientation> {
-        self.editor.take_orientation_request()
+    /// Takes whether a node menu asked to reveal the inspector panel (U253).
+    pub(crate) fn take_inspector_reveal(&mut self) -> bool {
+        self.editor.take_inspector_reveal()
+    }
+
+    /// Takes whether a selection menu asked the shell to delete the selection (U253).
+    pub(crate) fn take_delete_selection_request(&mut self) -> bool {
+        self.editor.take_delete_selection_request()
     }
 
     /// The rectangle of the armed tool's card, which the shell hands to `Chrome`.
@@ -7840,9 +7847,13 @@ impl Document {
                 None => self.pick_scene(rect, pointer),
             };
             let subject = self.editor.context_menu_subject(self.session.project(), self.session.active_product(), hit);
+            let open_group = match subject {
+                ui::Subject::Node(node) => self.editor.open_group_containing(self.session.project(), node),
+                ui::Subject::Root | ui::Subject::Empty => self.open_group_under_pointer(rect, pointer),
+            };
             // One popup at a time: the draft's menu names a segment kind, and this one names a node.
             self.draft_menu.close();
-            self.context_menu.open(subject, pointer);
+            self.context_menu.open(subject, pointer, open_group);
             ui.ctx().request_repaint();
         }
 
@@ -8419,7 +8430,6 @@ impl Document {
         self.show_tool_card(ui, content, pointer, opacity);
         self.show_draft_menu(ui, content, opacity);
         self.paint_view_frames(ui, content, &regions);
-        self.show_context_menu(ui, content, opacity, shell.orientation);
     }
 
     /// Draws the right-click menu of a running polyline and runs the kind it chose.
@@ -8465,7 +8475,35 @@ impl Document {
     /// cannot reach one surface and miss the other (U92). The chosen entry goes to the editor: a
     /// document edit is dispatched as its command and is one undo entry, while a view entry writes
     /// session state and leaves no revision behind.
-    fn show_context_menu(&mut self, ui: &mut egui::Ui, viewport: egui::Rect, opacity: u32, orientation: Orientation) {
+    /// The innermost open group whose bracketed world box the pointer ray crosses (U254).
+    fn open_group_under_pointer(&self, rect: egui::Rect, pointer: egui::Pos2) -> Option<Id> {
+        let ray = gizmo_math::ray_to(pointer, rect, self.scene.camera);
+        let open = self.editor.open_containers();
+        let project = self.session.project();
+        let mut best: Option<(usize, Id)> = None;
+        for level in &self.level_bounds {
+            if !open.contains(&level.id) {
+                continue;
+            }
+            let Some(corners) = level.corners else { continue };
+            let mut min = corners[0];
+            let mut max = corners[0];
+            for corner in &corners[1..] {
+                min = min.min(*corner);
+                max = max.max(*corner);
+            }
+            if !ray_meets_box(ray, min, max) {
+                continue;
+            }
+            let depth = node_depth(project, level.id);
+            if best.is_none_or(|(best_depth, _)| depth > best_depth) {
+                best = Some((depth, level.id));
+            }
+        }
+        best.map(|(_, id)| id)
+    }
+
+    pub(crate) fn show_context_menu(&mut self, ui: &mut egui::Ui, viewport: egui::Rect, opacity: u32) {
         let source = ui::MenuSource {
             project: self.session.project(),
             flags: self.editor.flags(),
@@ -8474,8 +8512,7 @@ impl Document {
             // A tool in hand is what the next click is about, so its popup is the operation's menu
             // and not the node's (U128).
             fill: self.editor.fill_arm().map(|_| self.editor.panel_build()),
-            // The two axes rows are window view state, and they tick the frame the window holds.
-            orientation,
+            open_group: None,
         };
         let Some(action) = self.context_menu.show(ui, viewport, &source, opacity) else {
             return;
@@ -10095,6 +10132,47 @@ impl Document {
             }
         }
     }
+}
+
+/// Whether `ray` crosses the axis-aligned box `min..=max` (U254).
+fn ray_meets_box(ray: scene::Ray, min: geom::DVec3, max: geom::DVec3) -> bool {
+    let origin = ray.origin();
+    let direction = ray.direction();
+    let mut t0 = 0.0_f64;
+    let mut t1 = f64::INFINITY;
+    for (origin, direction, low, high) in [
+        (origin.x, direction.x, min.x, max.x),
+        (origin.y, direction.y, min.y, max.y),
+        (origin.z, direction.z, min.z, max.z),
+    ] {
+        if direction.abs() < 1.0e-12 {
+            if origin < low || origin > high {
+                return false;
+            }
+            continue;
+        }
+        let a = (low - origin) / direction;
+        let b = (high - origin) / direction;
+        let (near, far) = if a <= b { (a, b) } else { (b, a) };
+        t0 = t0.max(near);
+        t1 = t1.min(far);
+        if t0 > t1 {
+            return false;
+        }
+    }
+    t1 >= 0.0
+}
+
+/// A node's depth in the tree, for choosing the innermost of nested open groups (U254).
+fn node_depth(project: &Project, id: Id) -> usize {
+    let mut depth = 0_usize;
+    let mut current = id;
+    for _ in 0..=Project::MAX_ASSEMBLY_DEPTH {
+        let Some(parent) = project.parent_of(current) else { break };
+        depth = depth.saturating_add(1);
+        current = parent;
+    }
+    depth
 }
 
 /// What the Delete key asks of the window.

@@ -1153,8 +1153,11 @@ messages! {
     TreeIsolateHint = ["Hide every other branch of the scene", "Скрыть все остальные ветви сцены"],
     TreeShowAll = ["Show all", "Показать всё"],
     TreeShowAllHint = ["Show every hidden node again", "Снова показать все скрытые узлы"],
+    TreeShowAllNothing = ["Nothing is hidden", "Ничего не скрыто"],
     TreeOpenProduct = ["Open the product", "Открыть изделие"],
     TreeCloseProduct = ["Close the product", "Закрыть изделие"],
+    TreeCloseGroup = ["Close group", "Закрыть группу"],
+    MenuParameters = ["Parameters", "Параметры"],
     TreeActiveProduct = ["Open for parts", "Открыто для деталей"],
     /// The tree's top-level groups: a maker looks for what an object *means*, not for the frame that
     /// holds it (U158).

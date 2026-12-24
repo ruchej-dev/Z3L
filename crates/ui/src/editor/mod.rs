@@ -136,11 +136,16 @@ pub struct Editor {
     /// The mode is the window's view state and this editor belongs to one tab, so a menu entry
     /// records the wish here and the shell writes it once per frame (U113).
     mode_request: Option<crate::transform::TransformMode>,
-    /// The axes frame a menu entry asked for, until the window takes it (U152).
+    /// Whether a menu entry asked to reveal the inspector panel for the next draw (U253).
     ///
-    /// The same reasoning as the mode beside it: the frame is the window's, and the menu that names
-    /// it belongs to a tab.
-    orientation_request: Option<crate::transform::Orientation>,
+    /// The panel's visibility is the window's view state, so the tab records the wish and the shell
+    /// applies it after the frame, exactly as it takes a mode request.
+    reveal_inspector: bool,
+    /// Whether a multi-selection menu asked the shell to run the Delete-selection question (U253).
+    ///
+    /// The confirm dialog and the one `node.delete.many` belong to the shell's Delete path, so the
+    /// menu only asks for it and the shell runs the same gesture the Delete key runs.
+    delete_selection_request: bool,
     toolbars: toolbars::Toolbars,
     /// What the scene tree's search field and filters keep (U182); view state like the flags.
     tree_filter: crate::scene_tree::Filter,
@@ -229,12 +234,14 @@ impl Editor {
         self.mode_request.take()
     }
 
-    /// Takes the axes frame a menu entry asked for, leaving none behind.
-    ///
-    /// The window owns the frame for the same reason it owns the mode, so it drains this once per
-    /// frame after the menus have drawn (U152).
-    pub fn take_orientation_request(&mut self) -> Option<crate::transform::Orientation> {
-        self.orientation_request.take()
+    /// Takes whether a menu entry asked to reveal the inspector panel (U253).
+    pub fn take_inspector_reveal(&mut self) -> bool {
+        std::mem::take(&mut self.reveal_inspector)
+    }
+
+    /// Takes whether a selection menu asked the shell to delete the selection (U253).
+    pub fn take_delete_selection_request(&mut self) -> bool {
+        std::mem::take(&mut self.delete_selection_request)
     }
 
     /// Tells the camera card which camera mode the active view holds this frame (U184).

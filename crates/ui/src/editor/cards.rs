@@ -12,11 +12,8 @@
 
 use egui::Ui;
 
-use engine::node_cmds::{
-    NODE_COMPONENT_CONVERT_TO_GROUP_ID, NODE_DELETE_ID, NODE_DUPLICATE_ID, NODE_GROUP_ID, NODE_REPARENT_ID,
-    NODE_UNGROUP_ID,
-};
-use engine::{NodeComponentConvertToGroup, NodeDelete, NodeDuplicate, NodeGroup, NodeReparent, NodeUngroup, Session};
+use engine::node_cmds::{NODE_DELETE_ID, NODE_DUPLICATE_ID, NODE_GROUP_ID, NODE_REPARENT_ID, NODE_UNGROUP_ID};
+use engine::{NodeDelete, NodeDuplicate, NodeGroup, NodeReparent, NodeUngroup, Session};
 use model::{Id, Placement, Project};
 use text::Message;
 
@@ -33,7 +30,6 @@ use crate::panel_card::{PanelAction, PanelCategory};
 use crate::scene_tree;
 use crate::theme;
 use crate::tool_card::{ToolOutcome, ToolView};
-use crate::transform::Orientation;
 
 impl Editor {
     /// Draws the parameter card an inspector button opened, over the scene.
@@ -80,9 +76,8 @@ impl Editor {
         &mut self,
         ui: &mut Ui,
         session: &mut Session,
-        orientation: Orientation,
         packages: &[String],
-    ) {
+    ) -> Option<crate::MenuRequest> {
         self.selection.retain_existing(session.project());
         self.retain_open(session.project());
         self.retain_flags(session.project());
@@ -97,8 +92,8 @@ impl Editor {
         }
         let view = scene_tree::TreeView {
             base: self.boolean.as_ref().map(BooleanArm::base),
-            orientation,
             reveal: self.tree_reveal.take(),
+            open: Some(&self.open),
         };
         let outcome = scene_tree::show(
             ui,
@@ -118,17 +113,18 @@ impl Editor {
                 other => self.asset_request = Some(other),
             }
         }
-        if outcome.actions.is_empty() {
-            return;
-        }
-        self.error = None;
-        for action in outcome.actions {
-            if let Err(error) = self.apply_node_action(session, action, crate::language(ui.ctx())) {
-                self.error = Some(error);
-                break;
+        let menu = outcome.menu;
+        if !outcome.actions.is_empty() {
+            self.error = None;
+            for action in outcome.actions {
+                if let Err(error) = self.apply_node_action(session, action, crate::language(ui.ctx())) {
+                    self.error = Some(error);
+                    break;
+                }
             }
+            ui.ctx().request_repaint();
         }
-        ui.ctx().request_repaint();
+        menu
     }
 
     /// Asks the scene tree to reveal the primary selection on its next draw (U187).
@@ -375,36 +371,22 @@ impl Editor {
         action: NodeAction,
         lang: crate::Lang,
     ) -> Result<(), String> {
-        // A locked node refuses every edit that removes or restructures it. The guard is checked
-        // before the dispatch, because it is a guard on a gesture and not a document rule
-        // (ADR 0065).
-        let targets: &[Id] = match &action {
-            NodeAction::Delete { node } | NodeAction::Ungroup { node } | NodeAction::ConvertToGroup { node } => {
-                std::slice::from_ref(node)
-            }
-            NodeAction::Group { nodes } => nodes,
-            NodeAction::Reparent { nodes, .. } => nodes,
-            _ => &[],
-        };
-        for node in targets {
-            if let Some(refusal) = self.locked_refusal(session.project(), *node, lang) {
+        // One lock guard for every edit row: the same `edit_targets` list the entries use to
+        // disable the row is checked here before any dispatch (ADR 0065, ADR 0415).
+        for node in action.edit_targets() {
+            if let Some(refusal) = self.locked_refusal(session.project(), node, lang) {
                 return Err(refusal);
             }
         }
-        if let NodeAction::Reparent { parent, .. } = &action
-            && let Some(refusal) = self.locked_refusal(session.project(), *parent, lang)
-        {
-            return Err(refusal);
-        }
         match action {
-            NodeAction::AddChild { parent } => {
-                self.arm_creation(session.project(), parent);
+            NodeAction::Parameters { node } => {
+                self.selection.replace(node);
+                self.reveal_inspector = true;
             }
-            NodeAction::ArmInsert { parent } => {
-                // The container is armed first, so the instance lands inside the node the menu was
-                // opened on; the record follows from the tool card the arm opens (O14).
-                self.arm_creation(session.project(), parent);
-                self.arm_insertion();
+            NodeAction::Rename { node } => {
+                self.selection.replace(node);
+                self.reveal_inspector = true;
+                self.name_field.request_focus();
             }
             NodeAction::ArmFitting { parent } => {
                 // The fitting arm is the same gesture over the fitting records; the next click
@@ -415,30 +397,20 @@ impl Editor {
             NodeAction::OpenProduct { node } => {
                 self.open_product(session, node);
             }
-            NodeAction::ArmVoid { product } => {
-                // Opening first is what gives the tool a product to point into; the arm itself is
-                // view state and writes nothing (ADR 0098, 0118).
-                if self.open_product(session, product) {
-                    self.arm_void();
-                }
-            }
             NodeAction::CloseProduct => self.close_product(session),
+            NodeAction::CloseGroup { group } => {
+                self.close_group(session.project(), group);
+            }
             NodeAction::PanelBuild { panel, mode } => {
                 let params = json(&engine::panel_cmds::PanelBuildSet { panel, mode })?;
                 dispatch(session, engine::panel_cmds::BUILD_SET_ID, &params)?;
-            }
-            NodeAction::NameByGeometry { node } => {
-                let params = json(&engine::node_cmds::NodeNameAuto {
-                    nodes: vec![node],
-                    ..engine::node_cmds::NodeNameAuto::default()
-                })?;
-                dispatch(session, engine::node_cmds::NODE_NAME_AUTO_ID, &params)?;
             }
             NodeAction::Duplicate { node } => {
                 let params = json(&NodeDuplicate { node })?;
                 let outcome = dispatch(session, NODE_DUPLICATE_ID, &params)?;
                 if let Some(id) = outcome.created_id() {
                     self.selection.replace(id);
+                    self.mode_request = Some(crate::transform::TransformMode::Move);
                 }
             }
             NodeAction::Delete { node } => {
@@ -446,6 +418,11 @@ impl Editor {
                 let params = json(&NodeDelete { node })?;
                 dispatch(session, NODE_DELETE_ID, &params)?;
                 self.after_node_removed(session, parent);
+            }
+            NodeAction::DeleteSelection { .. } => {
+                // The shell answers the same Delete gesture (ADR 0112): one confirm for a batch and
+                // one `node.delete.many`, so the menu and the key cannot land two different edits.
+                self.delete_selection_request = true;
             }
             NodeAction::Group { nodes } => {
                 let params = json(&NodeGroup { nodes, name: Message::GeneratedGroup.text(lang).to_owned() })?;
@@ -458,12 +435,6 @@ impl Editor {
                 let parent = session.project().parent_of(node);
                 let params = json(&NodeUngroup { node })?;
                 dispatch(session, NODE_UNGROUP_ID, &params)?;
-                self.after_node_removed(session, parent);
-            }
-            NodeAction::ConvertToGroup { node } => {
-                let parent = session.project().parent_of(node);
-                let params = json(&NodeComponentConvertToGroup { node })?;
-                dispatch(session, NODE_COMPONENT_CONVERT_TO_GROUP_ID, &params)?;
                 self.after_node_removed(session, parent);
             }
             NodeAction::Reparent { nodes, parent } => {
@@ -490,11 +461,6 @@ impl Editor {
             // The menu's way out of the armed fill is the key's own: the arm and the ghost it drew
             // are view state, so leaving writes no field, no revision and no undo entry (X143).
             NodeAction::FinishFill => self.cancel_fill(),
-            // View state with no document behind it, so it leaves no revision and no undo entry:
-            // the shell writes the mode after the menus have drawn.
-            NodeAction::Mode(mode) => self.mode_request = Some(mode),
-            // The frame is the window's for the same reason, and the shell writes it next frame (U152).
-            NodeAction::Orientation(orientation) => self.orientation_request = Some(orientation),
         }
         Ok(())
     }

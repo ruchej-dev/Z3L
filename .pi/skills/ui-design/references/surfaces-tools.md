@@ -23,7 +23,7 @@ document); the `V` key and the `furniture.panels.void` cell toggle it, the statu
 **Owner:** `crates/ui/src/draw.rs` , `app/src/draw_gizmo.rs` (`paint_phantom`, `phantom_rings` , `paint_cone_phantom` , `cone_phantom_segments` )
 
 **Decisions:** ADR 0048, 0052, 0076, 0077; a sphere draft stands two great-circle meridian rings on the plane while a cone draft stands straight generator lines to an apex
-at the ribbon height (ADR 0139, 0141 amended V7)
+at the ribbon height (ADR 0139, 0141 amended V7); the running polyline's right-click menu is a Command-in-flight context menu drawn on `menu::show` rows with ticked alternatives and *Finish* last (ADR 0415)
 
 ## Grips on a contour
 

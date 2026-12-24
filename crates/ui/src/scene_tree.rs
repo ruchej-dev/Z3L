@@ -25,9 +25,8 @@ use model::{Container, GeometryKind, Id, ItemId, Mount, Node, Panel, Project, St
 use text::{Lang, Message};
 
 use crate::icons;
-use crate::node_actions::{self, MenuSource, NodeAction, Subject};
+use crate::node_actions::{MenuRequest, NodeAction, Subject};
 use crate::theme;
-use crate::transform::Orientation;
 use crate::view_flags::ViewFlags;
 
 /// The glyph size of a row's visibility and lock toggles, in points.
@@ -401,23 +400,26 @@ pub enum AssetAction {
     },
 }
 
-/// What one tree frame returned: the node actions and the asset section's requests.
+/// What one tree frame returned: the node actions, the asset section's requests and a right-click
+/// menu request the shell opens on the one shared context-menu host (U253).
 #[derive(Clone, Debug, Default)]
 pub(crate) struct TreeOutcome {
     pub(crate) actions: Vec<NodeAction>,
     pub(crate) assets: Vec<AssetAction>,
+    pub(crate) menu: Option<MenuRequest>,
 }
 
-/// The view state one tree frame draws with: the armed boolean's base, the axes frame and the
-/// optional reveal request (U187).
+/// The view state one tree frame draws with: the armed boolean's base, the optional reveal
+/// request (U187) and the open container levels the node menu's *Close group* row resolves from
+/// (U254).
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct TreeView {
+pub(crate) struct TreeView<'a> {
     /// The base ring of an armed boolean, marked in the base ink (X99).
     pub(crate) base: Option<Id>,
-    /// The axes frame the node menu's two rows tick, which is the window's own value (U152).
-    pub(crate) orientation: Orientation,
     /// The node to reveal this frame: its ancestors open and its row scrolls into view (U187).
     pub(crate) reveal: Option<Id>,
+    /// The session's open container levels, for the context menu's level exit.
+    pub(crate) open: Option<&'a HashSet<Id>>,
 }
 
 /// The interior asset section's state and the package choices its promotion form offers (N45).
@@ -432,7 +434,7 @@ pub(crate) fn show(
     selection: &mut Selection,
     flags: &mut ViewFlags,
     filter: &mut Filter,
-    view: TreeView,
+    view: TreeView<'_>,
     extras: TreeExtras<'_>,
 ) -> TreeOutcome {
     let project = session.project();
@@ -453,18 +455,20 @@ pub(crate) fn show(
     // the asset section so their own widgets cover it wherever they draw.
     let drop_background = {
         let rect = ui.available_rect_before_wrap();
-        ui.interact(rect, egui::Id::unique("scene_tree_drop_root"), Sense::hover())
+        ui.interact(rect, egui::Id::unique("scene_tree_drop_root"), Sense::click())
     };
     let keep = (!filter.is_empty()).then(|| kept_ids(project, flags, filter));
     let seen = RefCell::new(Vec::new());
+    let menu = RefCell::new(None);
     let rows = Rows {
         project,
         active: session.active_product(),
         base: view.base,
-        orientation: view.orientation,
+        open: view.open,
         keep,
         reveal,
         seen: &seen,
+        menu: &menu,
     };
     for group in Group::ALL {
         let members: Vec<&Node> = rows
@@ -509,9 +513,14 @@ pub(crate) fn show(
             }
         }
     }
+    if drop_background.clicked_by(egui::PointerButton::Secondary)
+        && let Some(position) = drop_background.interact_pointer_pos()
+    {
+        *menu.borrow_mut() = Some(MenuRequest { subject: Subject::Empty, position, open_group: None });
+    }
     let mut asset_actions = Vec::new();
     show_assets(ui, session, selection, extras.assets, extras.packages, &mut asset_actions);
-    TreeOutcome { actions, assets: asset_actions }
+    TreeOutcome { actions, assets: asset_actions, menu: menu.into_inner() }
 }
 
 /// Draws the interior asset section: saving the selection, browsing semantic folders and promoting
@@ -907,14 +916,16 @@ struct Rows<'a> {
     active: Option<Id>,
     /// The base ring of an armed boolean, drawn in the base ink rather than the selection ink (X99).
     base: Option<Id>,
-    /// The axes frame the node menu's two rows tick, which is the window's own value (U152).
-    orientation: Orientation,
+    /// The session's open container levels, for the context menu's *Close group* row (U254).
+    open: Option<&'a HashSet<Id>>,
     /// The nodes a filter keeps, matches and their ancestors; `None` while the filter is empty.
     keep: Option<HashSet<Id>>,
     /// The node to scroll into view this frame, after its ancestors were opened (U187).
     reveal: Option<Id>,
     /// The node rows drawn this frame, in drawing order, for keyboard arrows (U205).
     seen: &'a RefCell<Vec<Id>>,
+    /// A right click this frame, for the one shared context-menu host (U253).
+    menu: &'a RefCell<Option<MenuRequest>>,
 }
 
 impl Rows<'_> {
@@ -1156,7 +1167,7 @@ fn show_container(
     }
     // The menu reads the flags after the row drew its own toggles, so its captions say what the
     // eye and the padlock show now instead of a copy taken before the row.
-    header.context_menu(|ui| node_menu(ui, Subject::Node(id), rows, flags, selection, actions));
+    record_row_menu(rows, Subject::Node(id), &header);
 }
 
 fn show_node(
@@ -1190,7 +1201,7 @@ fn show_leaf(
     kind: Message,
     selection: &mut Selection,
     flags: &mut ViewFlags,
-    actions: &mut Vec<NodeAction>,
+    _actions: &mut Vec<NodeAction>,
 ) {
     let id = node.id();
     let label = RichText::new(format!("{}  [{}]", node.name(), kind.text(crate::language(ui.ctx()))));
@@ -1204,7 +1215,7 @@ fn show_leaf(
     if response.clicked() {
         select(ui, selection, id);
     }
-    response.context_menu(|ui| node_menu(ui, Subject::Node(id), rows, flags, selection, actions));
+    record_row_menu(rows, Subject::Node(id), &response);
 }
 
 fn show_object(
@@ -1213,7 +1224,7 @@ fn show_object(
     object: &model::Object,
     selection: &mut Selection,
     flags: &mut ViewFlags,
-    actions: &mut Vec<NodeAction>,
+    _actions: &mut Vec<NodeAction>,
 ) {
     let id = object.id();
     let lang = crate::language(ui.ctx());
@@ -1239,34 +1250,34 @@ fn show_object(
     if response.clicked() {
         select(ui, selection, id);
     }
-    response.context_menu(|ui| node_menu(ui, Subject::Node(id), rows, flags, selection, actions));
+    record_row_menu(rows, Subject::Node(id), &response);
 }
 
-/// One row's context menu: the shared list of the node's actions, drawn where egui anchors it.
-///
-/// The entries come from [`crate::node_actions`], the same list the viewport popup draws, so a
-/// command cannot reach one surface and miss the other. The tree closes its menu itself; the popup
-/// owns its own surface and closes the same way.
-fn node_menu(
-    ui: &mut Ui,
-    subject: Subject,
-    rows: &Rows<'_>,
-    flags: &ViewFlags,
-    selection: &Selection,
-    actions: &mut Vec<NodeAction>,
-) {
-    let source = MenuSource {
-        project: rows.project,
-        flags,
-        selection: selection.ids(),
-        active_product: rows.active,
-        fill: None,
-        orientation: rows.orientation,
-    };
-    if let Some(action) = node_actions::show(ui, &node_actions::entries(subject, &source)) {
-        actions.push(action);
-        ui.close();
+/// Records a right click on one row for the shared context host; a right click never selects.
+fn record_row_menu(rows: &Rows<'_>, subject: Subject, response: &egui::Response) {
+    if response.clicked_by(egui::PointerButton::Secondary)
+        && let Some(position) = response.interact_pointer_pos()
+    {
+        let open_group = match subject {
+            Subject::Node(id) => open_group_containing(rows.project, rows.open, id),
+            Subject::Root | Subject::Empty => None,
+        };
+        *rows.menu.borrow_mut() = Some(MenuRequest { subject, position, open_group });
     }
+}
+
+/// The innermost open group that is `node` or an ancestor of it.
+pub(crate) fn open_group_containing(project: &Project, open: Option<&HashSet<Id>>, node: Id) -> Option<Id> {
+    let open = open?;
+    let root = project.root().id();
+    let mut current = Some(node);
+    while let Some(id) = current {
+        if id != root && open.contains(&id) && project.container(id).is_some_and(|container| !container.is_product()) {
+            return Some(id);
+        }
+        current = project.parent_of(id);
+    }
+    None
 }
 
 fn show_panel(
@@ -1275,7 +1286,7 @@ fn show_panel(
     panel: &Panel,
     selection: &mut Selection,
     flags: &mut ViewFlags,
-    actions: &mut Vec<NodeAction>,
+    _actions: &mut Vec<NodeAction>,
 ) {
     let id = panel.id();
     let role = role_of(rows, selection, id);
@@ -1288,7 +1299,7 @@ fn show_panel(
     if response.clicked() {
         select(ui, selection, id);
     }
-    response.context_menu(|ui| node_menu(ui, Subject::Node(id), rows, flags, selection, actions));
+    record_row_menu(rows, Subject::Node(id), &response);
 }
 
 /// Selects a row by the click it took, with the modifier the window reports for it.
@@ -1947,18 +1958,15 @@ mod tests {
 
     /// The tree is a view and a set of structural edits only.
     ///
-    /// Creation is not a `NodeAction`: the toolbar strip owns every tool, so neither context menu
-    /// can grow a second creation path by adding a button back. Arming a container creates nothing,
-    /// so `AddChild` is allowed and is checked here alongside the rest.
+    /// Creation is not a `NodeAction`: the toolbar strip owns every tool, so the context menu has
+    /// no second creation path (U253, ADR 0415).
     #[test]
     fn the_tree_has_no_creation_action() {
         let kinds = [
-            NodeAction::AddChild { parent: Id::new(3).expect("id") },
             NodeAction::Duplicate { node: Id::new(2).expect("id") },
             NodeAction::Delete { node: Id::new(2).expect("id") },
             NodeAction::Group { nodes: Vec::new() },
             NodeAction::Ungroup { node: Id::new(2).expect("id") },
-            NodeAction::ConvertToGroup { node: Id::new(2).expect("id") },
         ];
         for action in kinds {
             let debug = format!("{action:?}");

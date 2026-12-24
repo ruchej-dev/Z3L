@@ -39,13 +39,11 @@ Tab changes plane, Esc cancels) driving the same selected-plane state as the sha
 
 **Decisions:** ADR 0080 (the strips float over the design space), U66/U72
 
-## Node context menu (tree row and viewport)
+## Context menus (node, selection, empty space, command in flight)
 
-**Owner:** `crates/ui/src/node_actions.rs` (`entries`, `show` , `ViewportMenu` ), `crates/ui/src/inventory.rs` (`Applies`, `ActsOn` , `NodeKind` ),
-`app/src/document.rs` (`show_context_menu`, `context_menu` ), `app/src/side_panels.rs` (`Chrome::menu`)
+**Owner:** `crates/ui/src/node_actions.rs` (`entries`, `show` , `ContextMenu` , `MenuRequest` ), `crates/ui/src/menu.rs` (`Row`, `show`, `natural_width`), `crates/ui/src/inventory.rs` (`Place::ContextMenu`, `Place::Header`, `Applies`, `ActsOn` , `NodeKind` ), `crates/ui/src/draw_menu.rs` (polyline command menu), `crates/ui/src/scene_tree.rs` (`record_row_menu` , `MenuRequest` ), `app/src/document.rs` (`show_context_menu`, `context_menu` , `open_group_under_pointer` ), `app/src/main.rs` (`design_area` draws the one host), `app/src/side_panels.rs` (`Chrome::menu`)
 
-**Decisions:** ADR 0117 (the inventory every surface filters), 0115 (click vs drag, one list, empty space owns *Show all* only), 0080 (the popup is chrome); a right click
-acts on the node under the pointer and does not select it
+**Decisions:** ADR 0415 (four kinds only — Node, Selection, Empty-space, Command-in-flight — with one fixed skeleton, one owner list, one lock guard and one popup host), 0117 (the inventory every surface filters; `Place::Header` for the tree's Find button), 0115 (click vs drag, empty space owns *Show all*), 0080 (the popup is chrome). Node skeleton: Parameters, Rename | Hide/Show, Lock/Unlock, Isolate | level exits (Close group, Open/Close frame) | kind edits ending Duplicate | Delete last. Selection skeleton: level exits | Group | Delete selection (`node.delete.many`, same Confirm as Delete key) last; no single-node rows. Empty-space: level exits (Close group viewport only) | Show all disabled with a reason when nothing is hidden. Command-in-flight (fill operation, polyline draft): alternatives with a tick | switches | Finish last. Rows are 24 pt, width `max(178, natural_width)` per active language, no scrolling, bounded and fitting 640x480. Removed from menus: transform modes/axes, Add child, Insert from the catalogue, Name by geometry, Convert to group, Niche, Find in tree. A right click does not select; Escape or an outside press closes without picking; right drag pans; the tree and viewport open the same `ContextMenu` Area over the scene (`Chrome::covers`). Keyboard row navigation in an open menu is deferred to `plan/debt.md`.
 
 ## View cluster (bottom centre)
 
