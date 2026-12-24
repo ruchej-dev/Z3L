@@ -49,25 +49,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 ## Now
 
 ## Bugs
-- `[ ]` **X178** Scene tree drag-and-drop: thick insertion line between rows, clear container/root targets, and dragging back out of a container works
-  Why: Owner report 2026-12-24: scene-tree drag-and-drop is awkward — while dragging there is
-   no familiar thick horizontal insertion line between rows and the container/root target is
-   unclear; dragging a panel inside a product moves it in, but dragging it back out of the
-   container or block does not work, and dropping between siblings is missing.
-  Shape: Fix and extend tree drag-and-drop (X175): draw a thick horizontal insertion line
-   between rows when dropping before/after a sibling, an accent target outline when dropping
-   into a container, and clear root/heading/background targets; route drop positions through
-   the real panel scroller/pointer path so a node can move into a container and back out or to
-   the root, including a panel inside a product block; keep grab cursor, locked refusals and
-   one node.reparent undo entry per drop; add readable EN/RU states. Build a pointer-event test
-   through the real scene tree panel for in, out, between-siblings and root drops and take
-   both-theme screenshots of the insertion line and container indicator.
-  Done: A pointer-event test through the real panel proves dragging into a container, back out
-   of it, between two siblings, onto a heading/background and back to the root all dispatch the
-   expected reparent in one undo entry while locked rows refuse; both-theme screenshots/pixel
-   checks show the thick insertion line, container highlight and grab feedback; existing tree
-   tests stay green; cargo xtask ci --changed green; committed in stream/core.
-  `files: crates/ui/src/scene_tree.rs,app/src/side_panels.rs,crates/ui/src/node_actions.rs,app/src/document.rs,crates/ui/src/theme.rs,app/src/frame_tests.rs,crates/text/src/messages.rs`
 - `[ ]` **X179** Context menus: rows highlight on pointer hover in every menu kind and both themes
   Why: Owner report 2026-12-24: in context menus moving the pointer over rows shows no hover
    state and rows are not highlighted.
@@ -545,6 +526,26 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: app/src/cli,app/src/cli.rs,app/src/file_menu.rs,app/src/main.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,crates/ui/src/inventory.rs,crates/text/src/messages.rs`
 
 ## Done
+
+- `[x]` **X178** Scene tree drag-and-drop: thick insertion line between rows, clear container/root targets, and dragging back out of a container works
+  Why: Owner report 2026-12-24: scene-tree drag-and-drop is awkward — while dragging there is
+   no familiar thick horizontal insertion line between rows and the container/root target is
+   unclear; dragging a panel inside a product moves it in, but dragging it back out of the
+   container or block does not work, and dropping between siblings is missing.
+  Shape: Fix and extend tree drag-and-drop (X175): draw a thick horizontal insertion line
+   between rows when dropping before/after a sibling, an accent target outline when dropping
+   into a container, and clear root/heading/background targets; route drop positions through
+   the real panel scroller/pointer path so a node can move into a container and back out or to
+   the root, including a panel inside a product block; keep grab cursor, locked refusals and
+   one node.reparent undo entry per drop; add readable EN/RU states. Build a pointer-event test
+   through the real scene tree panel for in, out, between-siblings and root drops and take
+   both-theme screenshots of the insertion line and container indicator.
+  Done: A pointer-event test through the real panel proves dragging into a container, back out
+   of it, between two siblings, onto a heading/background and back to the root all dispatch the
+   expected reparent in one undo entry while locked rows refuse; both-theme screenshots/pixel
+   checks show the thick insertion line, container highlight and grab feedback; existing tree
+   tests stay green; cargo xtask ci --changed green; committed in stream/core.
+  `files: crates/ui/src/scene_tree.rs,app/src/side_panels.rs,crates/ui/src/node_actions.rs,app/src/document.rs,crates/ui/src/theme.rs,app/src/frame_tests.rs,crates/text/src/messages.rs` — `f6121c6`
 
 - `[x]` **Y78** Final Render Speedup & Quality — Phase 2: True ReSTIR DI and stochastic NEE on secondary bounces
   Why: Owner-requested final render speedup and quality Phase 2 (true ReSTIR DI and stochastic

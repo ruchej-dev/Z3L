@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- Dragging a row in the scene tree now shows a thick insertion line before or after a sibling and an accent outline on a container, heading or background target, with a live EN/RU destination hint in the status bar; a node can be dragged into a container, back out of it or out of a product block and reordered among siblings, while locked or no-op targets refuse and each drop remains one undo entry (X178).
+
 - The final render's reservoir light sampling now uses true one-winner ReSTIR DI with unshadowed target evaluation of fresh and neighbouring candidates, geometry-aware spatial reuse and the area-light Jacobian, tracing one visibility ray for the selected sample; secondary bounces on reservoir runs choose one light class stochastically instead of tracing every class, with the default picture and reference bench unchanged and the etalon speck budget re-measured for the schema 63 scene (Y78).
 
 - Context menus now say Open frame / Close frame (Открыть каркас / Закрыть каркас) and offer Close group and Close frame level exits on nodes, selections and empty space; Close group closes the innermost open group and returns selection to it when it was inside, Close frame does nothing when no frame is open, both stay enabled on locked nodes and write no document revision or undo (U254, ADR 0415).
