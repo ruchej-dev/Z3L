@@ -306,6 +306,28 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    docs/performance.md; existing and new tests green, cargo xtask ci --changed green, committed
    in stream/render.
   `files: crates/final/src/gpu/shader.wgsl,crates/final/src/bvh.rs,crates/final/src,docs/performance.md`
+- `[ ]` **Y78** Final Render Speedup & Quality — Phase 2: True ReSTIR DI and stochastic NEE on secondary bounces
+  Why: Owner-requested final render speedup and quality Phase 2 (true ReSTIR DI and stochastic
+   NEE on secondary bounces) to cut shadow-ray cost and spatial-reuse variance in
+   crates/final/src/gpu/shader.wgsl without bias.
+  Shape: Refactor reservoirs and direct lighting in crates/final/src/gpu/shader.wgsl: (1) turn
+   reservoir_light/reservoir_target into proper ReSTIR DI — evaluate the target function p_hat
+   for candidates and spatial neighbors without tracing visibility() shadow rays, resample one
+   winner with weight W, and trace only one visibility() ray for the final selected sample; (2)
+   add geometry-aware neighbor rejection in spatial reuse (normal dot-product threshold,
+   relative depth threshold and material compatibility) plus the area-light solid-angle
+   Jacobian so cabinet corners and shadow edges do not leak invalid light candidates; (3) in
+   direct_light() for secondary bounces (bounce >= 1), stochastically select one NEE light
+   class (key, point, area, emitter, environment) weighted by estimated contribution/power
+   instead of tracing up to 5 shadow rays per bounce. Keep unbiased behaviour, add or adjust
+   tests and benchmark scenes, and document measured timings and variance.
+  Done: True ReSTIR DI (target evaluation without shadow rays, one final visibility ray per
+   selected sample, geometry-aware spatial reuse with the area-light Jacobian) and stochastic
+   single-class NEE on secondary bounces are implemented in crates/final; benchmark render
+   timings with reservoirs enabled and unbiased convergence/reduced variance are measured and
+   shown on multi-light interior scenes and recorded in docs/performance.md; existing and new
+   tests are green, cargo xtask ci --changed green, committed in stream/render.
+  `files: crates/final/src/gpu/shader.wgsl,crates/final/src,docs/performance.md`
 
 ## Done
 
