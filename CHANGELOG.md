@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- Duplicating a node now immediately picks up the copy in the active object-move gesture: moving the pointer carries the copy from its source point without panning the camera, click or Enter places it, Escape rolls the copy and move back with no stray copy, and copy plus move remain one undo entry (X180).
+
 - Context-menu rows now highlight clearly under the pointer in every menu kind and in both themes and languages: the shared menu grammar paints a menu-hover fill with an accent hairline while keeping 24 pt rows, tick/switch marks, disabled reasons and no document change (X179).
 
 - Dragging a row in the scene tree now shows a thick insertion line before or after a sibling and an accent outline on a container, heading or background target, with a live EN/RU destination hint in the status bar; a node can be dragged into a container, back out of it or out of a product block and reordered among siblings, while locked or no-op targets refuse and each drop remains one undo entry (X178).

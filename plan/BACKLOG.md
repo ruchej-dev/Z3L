@@ -49,21 +49,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 ## Now
 
 ## Bugs
-- `[ ]` **X180** Duplicate enters an active object move that follows the pointer from the source point, not ineffective free move or camera pan
-  Why: Owner report 2026-12-24: duplicating a node enables move mode but the move gesture is
-   not activated, so mouse motion does not carry the copy; the owner expects K3-like behaviour
-   where the command immediately grabs the object and moves it from its original point,
-   specifically an object move rather than a free move or camera pan.
-  Shape: After Duplicate or a move command that names an object, capture the new node at the
-   source point in an active object-move gesture so pointer motion drags the copy immediately,
-   with a visible preview, click or Enter to place and Escape to cancel/roll back, one undo
-   entry covering copy plus move, and exclusion of the camera/free-move path. Add tests for
-   duplicate-and-drag from the original point, commit, cancel and undo.
-  Done: A test proves Duplicate immediately captures the copy and pointer motion moves it from
-   the original point in object-move mode without panning the camera; confirm places at one
-   undo entry, Escape cancels leaving no stray copy, and existing duplicates keep one undo;
-   tests green, cargo xtask ci --changed green; committed in stream/core.
-  `files: crates/ui/src/editor/cards.rs,crates/ui/src/node_actions.rs,crates/ui/src/transform.rs,crates/ui/src/editor/mod.rs,app/src/translate_gizmo.rs,app/src/document.rs,app/src/frame_tests.rs,crates/text/src/messages.rs`
 - `[ ]` **X181** Escape resets the active tool or transform mode back to Select when no menu or field owns the key
   Why: Owner report 2026-12-24: Escape cannot reset the selected tool or transform mode (move,
    rotate, scale, duplicate and other modes), so the maker stays stuck in a mode.
@@ -513,6 +498,22 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: app/src/cli,app/src/cli.rs,app/src/file_menu.rs,app/src/main.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,crates/ui/src/inventory.rs,crates/text/src/messages.rs`
 
 ## Done
+
+- `[x]` **X180** Duplicate enters an active object move that follows the pointer from the source point, not ineffective free move or camera pan
+  Why: Owner report 2026-12-24: duplicating a node enables move mode but the move gesture is
+   not activated, so mouse motion does not carry the copy; the owner expects K3-like behaviour
+   where the command immediately grabs the object and moves it from its original point,
+   specifically an object move rather than a free move or camera pan.
+  Shape: After Duplicate or a move command that names an object, capture the new node at the
+   source point in an active object-move gesture so pointer motion drags the copy immediately,
+   with a visible preview, click or Enter to place and Escape to cancel/roll back, one undo
+   entry covering copy plus move, and exclusion of the camera/free-move path. Add tests for
+   duplicate-and-drag from the original point, commit, cancel and undo.
+  Done: A test proves Duplicate immediately captures the copy and pointer motion moves it from
+   the original point in object-move mode without panning the camera; confirm places at one
+   undo entry, Escape cancels leaving no stray copy, and existing duplicates keep one undo;
+   tests green, cargo xtask ci --changed green; committed in stream/core.
+  `files: crates/ui/src/editor/cards.rs,crates/ui/src/node_actions.rs,crates/ui/src/transform.rs,crates/ui/src/editor/mod.rs,app/src/translate_gizmo.rs,app/src/document.rs,app/src/frame_tests.rs,crates/text/src/messages.rs` — `8884a71`
 
 - `[x]` **X179** Context menus: rows highlight on pointer hover in every menu kind and both themes
   Why: Owner report 2026-12-24: in context menus moving the pointer over rows shows no hover
