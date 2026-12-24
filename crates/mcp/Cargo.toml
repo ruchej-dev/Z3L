@@ -30,6 +30,8 @@ thiserror = { workspace = true }
 # The run token's bytes, and the one line a host writes when the channel cannot be served.
 getrandom = { workspace = true }
 log = { workspace = true }
+# Decodes a chat image attachment's PNG, JPEG or WebP bytes for the bounded crop/zoom tool (J58).
+image = { workspace = true }
 
 [dev-dependencies]
 # A client we did not write, over a pipe: the served session is driven the way a foreign client

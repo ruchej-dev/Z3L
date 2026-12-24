@@ -32,7 +32,7 @@ use serde_json::{Value, json};
 use text::{Lang, Message};
 use thiserror::Error;
 
-use crate::attachment::{AttachmentError, ImageAttachment, MAX_ATTACHMENTS};
+use crate::attachment::{AttachmentError, ChatImage, ImageAttachment, MAX_ATTACHMENTS};
 use crate::sessions::{Captured, StoredSpeaker, now_millis};
 use crate::tools::{Answer, TOOL_BATCH, TOOL_BLUEPRINT_VERIFY};
 
@@ -213,6 +213,9 @@ pub struct Conversation {
     /// The images of the last person message, for a backend that speaks its own protocol and reads
     /// only the latest message (J38). The wire messages carry their own copies.
     last_person_images: Vec<ImageAttachment>,
+    /// Every image in the wire history in arrival order, ready for the bounded crop tool (J58):
+    /// person attachments and tool pictures alike, rebuilt from `image_url` parts on restore.
+    images: Vec<ChatImage>,
     /// Structured events captured for the local session sidecar (J47): drawn lines, streamed
     /// snapshots and tool calls/results, drained by the shell when it saves a turn.
     captured: Vec<Captured>,
@@ -271,6 +274,7 @@ impl Conversation {
                 "type": "image_url",
                 "image_url": { "url": image.data_url() },
             }));
+            self.images.push(ChatImage::ready(image.clone()));
         }
         self.messages.push(json!({ "role": "user", "content": parts }));
         let names: Vec<&str> = images.iter().map(|image| image.name.as_str()).collect();
@@ -289,6 +293,11 @@ impl Conversation {
     /// The images attached to the latest person message, empty for a text-only message.
     pub fn last_person_images(&self) -> &[ImageAttachment] {
         &self.last_person_images
+    }
+
+    /// Every image in the conversation's wire history, in arrival order, for the crop tool (J58).
+    pub fn images(&self) -> &[ChatImage] {
+        &self.images
     }
 
     /// Adds one line the panel draws and the history does not carry.
@@ -469,6 +478,7 @@ impl Conversation {
             attachment: crate::sessions::AttachmentMeta::of(&image),
             at: now_millis(),
         });
+        self.images.push(ChatImage::ready(image));
     }
 
     /// Forgets everything, which is what closing the tab does with it.
@@ -479,6 +489,7 @@ impl Conversation {
         self.open = None;
         self.open_reasoning = None;
         self.last_person_images.clear();
+        self.images.clear();
         self.captured.clear();
         self.captured_reasoning.clear();
     }
@@ -494,6 +505,23 @@ impl Conversation {
         self.clear();
         self.lines = lines;
         self.messages = messages;
+        let mut ordinal = 1usize;
+        for message in &self.messages {
+            let Some(parts) = message.get("content").and_then(Value::as_array) else {
+                continue;
+            };
+            for part in parts {
+                if part.get("type").and_then(Value::as_str) != Some("image_url") {
+                    continue;
+                }
+                let image = match part.pointer("/image_url/url").and_then(Value::as_str) {
+                    Some(url) => ChatImage::from_data_url(ordinal, url),
+                    None => ChatImage::unreadable(ordinal, "the image part carries no data URL"),
+                };
+                self.images.push(image);
+                ordinal = ordinal.saturating_add(1);
+            }
+        }
     }
 
     /// Whether the conversation holds nothing yet.
@@ -2075,6 +2103,76 @@ pub(crate) mod tests {
         bytes.extend_from_slice(&240u32.to_be_bytes());
         bytes.extend_from_slice(&[8, 6, 0, 0, 0]);
         ImageAttachment::from_bytes("shot.png", bytes).expect("a PNG")
+    }
+
+    fn croppable_png() -> Vec<u8> {
+        use image::ImageEncoder as _;
+        use std::io::Cursor;
+        let image = image::RgbaImage::from_fn(8, 8, |x, y| image::Rgba([(x * 20) as u8, (y * 30) as u8, 7, 255]));
+        let mut png = Vec::new();
+        let mut cursor = Cursor::new(&mut png);
+        image::codecs::png::PngEncoder::new(&mut cursor)
+            .write_image(image.as_raw(), 8, 8, image::ExtendedColorType::Rgba8)
+            .expect("the test picture encodes");
+        png
+    }
+
+    #[test]
+    fn an_image_restored_from_a_saved_session_still_crops() {
+        // J58: the wire history restores image_url parts, and an attachment is found by its 1-based
+        // order there, so a restored session can still inspect a sketch crop.
+        let dir = testkit::scratch_dir("chat-crop-restore").join("sessions");
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = crate::SessionStore::at(dir);
+        let now = crate::now_millis();
+        let image = ImageAttachment::from_bytes("plan.png", croppable_png()).expect("a PNG");
+        let meta = crate::SessionMeta::new(
+            "chat-crop-restore",
+            "look",
+            crate::ProjectBinding::default(),
+            crate::BackendInfo::none(),
+            now,
+        );
+        let mut writer = store.create(meta, Vec::new()).expect("the session creates");
+        writer
+            .turn_start(
+                1,
+                now,
+                crate::TurnStart {
+                    text: "look at this".into(),
+                    attachments: vec![crate::AttachmentMeta::of(&image)],
+                    backend: crate::BackendInfo::none(),
+                    project: crate::ProjectBinding::default(),
+                    revision: None,
+                },
+            )
+            .expect("the turn starts");
+        writer.turn_end(1, now + 1, "done", 1, 1, crate::StoredUsage::default()).expect("the turn ends");
+        let id = writer.id().to_owned();
+        drop(writer);
+        let loaded = store.load(&id).expect("the session loads");
+        let mut conversation = Conversation::new();
+        conversation.restore(Vec::new(), crate::wire_messages(&loaded.records));
+        assert_eq!(conversation.images().len(), 1, "the restored attachment is in the image history");
+
+        let (mut session, _panel) = session();
+        let scope = session.edit_scope();
+        let images = conversation.images().to_vec();
+        let mut door = crate::reads::MessageDoor::new(&mut session, scope).with_images(&images);
+        let answer = door.read(&ToolCall::new(
+            "c1",
+            crate::tools::TOOL_CROP,
+            json!({"attachment": 1, "rect": [2, 1, 6, 5], "zoom": 2}),
+        ));
+        assert!(!answer.failed(), "a restored image crops: {:?}", answer.body());
+        assert_eq!(answer.body()["source_width"], json!(8));
+        assert_eq!(answer.body()["source_height"], json!(8));
+        assert_eq!(answer.body()["rect"], json!([2, 1, 6, 5]));
+        let png = answer.image().expect("the crop carries an image");
+        let decoded = image::load_from_memory(png).expect("a PNG").to_rgba8();
+        assert_eq!(decoded.dimensions(), (8, 8));
+        assert_eq!(decoded.get_pixel(0, 0).0, [40, 30, 7, 255]);
+        session.end_edit();
     }
 
     /// A scripted backend that keeps what it was asked, so a test sees the transcript the wire sees.
