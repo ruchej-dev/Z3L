@@ -114,6 +114,10 @@ pub struct Settings {
     batch_target: Duration,
     /// The global fog/haze volume (Y72); off by default so every existing picture is unchanged.
     volume: crate::Volume,
+    /// Whether this render may continue the tracer's pinned full-render accumulation when only the
+    /// sample count or post-only settings changed, and leave its own for the next render (Y74). Off
+    /// is the one-shot render of before.
+    resume: bool,
 }
 
 impl Settings {
@@ -152,6 +156,7 @@ impl Settings {
             aovs: Vec::new(),
             batch_target: crate::FINAL_BATCH_TARGET,
             volume: crate::Volume::default(),
+            resume: false,
         })
     }
 
@@ -289,6 +294,21 @@ impl Settings {
     /// The global volume this render uses.
     pub fn volume(&self) -> &crate::Volume {
         &self.volume
+    }
+
+    /// The same render allowed to continue and keep the tracer's pinned full-render accumulation
+    /// (Y74): when only the sample count or a post-only setting changes, the next render of these
+    /// transport inputs resumes from the samples already taken instead of starting from sample zero.
+    /// Off is the one-shot render of before, and drafts/previews keep it off so they never evict the
+    /// full render's kept accumulation.
+    pub fn with_resume(mut self, resume: bool) -> Self {
+        self.resume = resume;
+        self
+    }
+
+    /// Whether this render participates in the tracer's pinned accumulation (Y74).
+    pub fn resumes(&self) -> bool {
+        self.resume
     }
 
     /// The target wall time of one GPU batch.
@@ -711,6 +731,7 @@ pub fn run(
             aovs: settings.aovs(),
             light_ids,
             volume: settings.volume,
+            resume: settings.resumes(),
         },
     )?;
     if progress.outdated() {

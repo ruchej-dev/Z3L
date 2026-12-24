@@ -860,6 +860,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `adr:0411` | adr | 0411. Furniture Blueprint validation and verification are programmatic and read-only | `docs/decisions/0411-furniture-blueprint-validation-is-programmatic-and-read-only.md` |
 | `adr:0412` | adr | 0412. Dust light shafts replace the global fog veil | `docs/decisions/0412-dust-light-shafts-replace-the-global-fog-veil.md` |
 | `adr:0413` | adr | 0413. Assistant preview images, turn caps and bounded context | `docs/decisions/0413-assistant-preview-images-turn-caps-and-bounded-context.md` |
+| `adr:0414` | adr | 0414. Resuming a full render continues its pinned accumulation | `docs/decisions/0414-resuming-a-full-render-continues-its-pinned-accumulation.md` |
 | `domain:basis-file` | domain | The Basis-Mebelshchik files: container, documents and the objects they carry | `docs/domain/basis-file.md` |
 | `domain:basis-file#contours-and-trajectories` | domain | Contours and trajectories | `docs/domain/basis-file.md` |
 | `domain:basis-file#materials-the-catalogue-and-the-library-set` | domain | Materials, the catalogue and the library set | `docs/domain/basis-file.md` |

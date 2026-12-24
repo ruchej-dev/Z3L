@@ -356,6 +356,7 @@ fn trace(
                 aovs: &[],
                 light_ids: &r#final::LightIds::default(),
                 volume: r#final::Volume::default(),
+                resume: false,
             },
         )
         .map_err(|error| error.to_string())

@@ -499,6 +499,83 @@ struct RunCache {
     scene_version: u64,
     accumulators: Accumulators,
     photon_buffer: wgpu::Buffer,
+    /// How many bytes this run's buffers hold, which decides whether it may stay pinned (Y74).
+    bytes: u64,
+}
+
+/// Every input the traced samples depend on (Y74).
+///
+/// A resumable render continues a pinned accumulation only when this key is equal, so a change the
+/// tracer reads — revisions, camera, framing, path settings, volume, photon map, reservoir or the
+/// light-mix channels — starts again from sample zero. The post-only settings (exposure, the look,
+/// the denoise strength and levels, the learned pass and the diagnostic AOVs) are deliberately
+/// absent: they re-filter or re-tone the kept sums without changing what one sample is.
+#[derive(Clone, Debug, PartialEq)]
+struct TransportKey {
+    geometry_revision: u64,
+    material_revision: u64,
+    light_revision: u64,
+    camera: Camera,
+    lighting: Lighting,
+    environment_map: Option<scene::EnvironmentMap>,
+    width: u32,
+    height: u32,
+    frame_width: u32,
+    frame_height: u32,
+    window: [u32; 4],
+    bounces: u32,
+    sample_clamp: f32,
+    spectral: bool,
+    volume: crate::Volume,
+    photon_map: bool,
+    photon_count: u32,
+    photon_resolution: u32,
+    reservoir: bool,
+    reservoir_lights: u32,
+    mix_channels: u32,
+    mix_ids: Vec<u64>,
+    retire: bool,
+    min_samples: u32,
+}
+
+/// The last full-resolution accumulation kept so a later render of the same transport inputs resumes
+/// from the samples it already took (Y74).
+struct PinnedRun {
+    /// The transport inputs the kept samples were traced with.
+    key: TransportKey,
+    /// How many samples are already accumulated in `run`: the sample index a resume starts from.
+    samples_taken: u32,
+    /// The band accumulators, photon grid and bind groups of that accumulation.
+    run: RunCache,
+}
+
+/// How one run's sample loop starts (Y74).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TracePlan {
+    /// The first sample index to trace: zero for a fresh image, the kept count for a resumed one.
+    start: u32,
+    /// Whether the sample loop runs at all; false reuses the kept accumulation without a trace.
+    trace: bool,
+    /// Whether the photon pass runs first; a resumed run keeps the grid it already has.
+    photons: bool,
+    /// The sample count of the kept accumulation when no sample is traced.
+    kept: u32,
+}
+
+impl TracePlan {
+    /// The plan of a render that traces a fresh image from sample zero.
+    const fn fresh() -> Self {
+        Self { start: 0, trace: true, photons: true, kept: 0 }
+    }
+}
+
+/// Whether a run's accumulated buffers of `bytes` stay pinned for the next render (Y74).
+///
+/// A larger run still renders and answers its picture; its buffers are simply released when it
+/// answers, so the next render at the same settings starts from sample zero rather than keeping a
+/// second plate's worth of memory alive in the worker.
+fn within_pinned_budget(bytes: u64) -> bool {
+    bytes <= crate::MAX_PINNED_BYTES
 }
 
 /// The tracer's state on the device: its pipelines, the selective scene caches and one reusable
@@ -515,6 +592,9 @@ pub struct Tracer {
     material: Option<MaterialCache>,
     light: Option<LightCache>,
     run: Option<RunCache>,
+    /// The accumulation a resumable full render left, kept apart from the drafts and previews that
+    /// use `run` so another image size or sample plan cannot evict it (Y74).
+    pinned: Option<PinnedRun>,
     /// The independent revisions the current scene caches were prepared for (Y67).
     revisions: Option<Revisions>,
     /// Incremented whenever a scene buffer bound by a run is replaced.
@@ -527,6 +607,10 @@ pub struct Tracer {
     uploaded_bytes: u64,
     /// The batches of the last run, for probes and tests (Y65).
     last_batches: Mutex<BatchReport>,
+    /// The sample count the last render resumed from, or `None` when it started from sample zero.
+    last_resumed_from: Option<u32>,
+    /// How many samples the last render traced in that call (Y74).
+    last_samples_traced: u32,
 }
 
 impl Tracer {
@@ -720,6 +804,7 @@ impl Tracer {
             material: None,
             light: None,
             run: None,
+            pinned: None,
             revisions: None,
             scene_version: 0,
             builds: 0,
@@ -729,6 +814,8 @@ impl Tracer {
             bind_builds: 0,
             uploaded_bytes: 0,
             last_batches: Mutex::new(BatchReport::default()),
+            last_resumed_from: None,
+            last_samples_traced: 0,
         })
     }
 
@@ -770,6 +857,18 @@ impl Tracer {
     /// The GPU batch timings of the last run (Y65), empty before the first render.
     pub fn last_batch_report(&self) -> BatchReport {
         self.last_batches.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
+    /// The sample count the last render continued from when it reused a pinned accumulation (Y74),
+    /// or `None` when the last render started from sample zero.
+    pub fn last_resumed_from(&self) -> Option<u32> {
+        self.last_resumed_from
+    }
+
+    /// How many samples the last render traced in that call (Y74): the target when it started fresh,
+    /// the difference when it resumed, and zero when it only re-filtered a kept accumulation.
+    pub fn last_samples_traced(&self) -> u32 {
+        self.last_samples_traced
     }
 
     /// Uploads `frame` for one revision shared by geometry, material and light (the older shape).
@@ -1015,7 +1114,103 @@ impl Tracer {
             reservoir: reservoir.active,
             photon_bytes,
         };
+        let transport = TransportKey {
+            geometry_revision: scene.geometry.revision,
+            material_revision: scene.material.revision,
+            light_revision: scene.light.revision,
+            camera,
+            lighting: lighting.clone(),
+            environment_map: watch.environment_map.cloned(),
+            width: request.width(),
+            height: request.height(),
+            frame_width: request.frame_width(),
+            frame_height: request.frame_height(),
+            window: [request.window().x, request.window().y, request.window().width, request.window().height],
+            bounces: watch.bounces,
+            sample_clamp: watch.sample_clamp,
+            spectral: watch.spectral,
+            volume: watch.volume,
+            photon_map: watch.photon_map,
+            photon_count: watch.photon_count,
+            photon_resolution: watch.photon_resolution,
+            reservoir: watch.reservoir,
+            reservoir_lights: watch.reservoir_lights,
+            mix_channels: mix_layout.channels,
+            mix_ids: mix_layout.light_ids().to_vec(),
+            retire: watch.retire,
+            min_samples: watch.min_samples,
+        };
+        self.last_resumed_from = None;
+        self.last_samples_traced = 0;
+        let tables = scene.light.fields;
+        // A resumable render continues the pinned accumulation when every transport input matches
+        // (Y74); every other run traces a fresh image from sample zero.
+        if watch.resume {
+            let reuse = self.pinned.as_ref().is_some_and(|pinned| pinned.key == transport && pinned.run.key == key);
+            if reuse && let Some(mut pinned) = self.pinned.take() {
+                let mut binds = 0usize;
+                if pinned.run.scene_version != self.scene_version {
+                    binds =
+                        self.bind_scene_frames(device, &scene, &pinned.run.photon_buffer, &mut pinned.run.accumulators);
+                    pinned.run.scene_version = self.scene_version;
+                }
+                self.bind_builds = self.bind_builds.saturating_add(binds);
+                let taken = pinned.samples_taken;
+                // A cancel that arrived before the resume starts is answered before any counter moves.
+                if watch.progress.outdated() {
+                    return Err(watch.progress.refusal());
+                }
+                self.last_resumed_from = Some(taken);
+                let plan = if taken >= request.samples() {
+                    // The request asks for no more samples than are already accumulated: reuse and
+                    // re-filter the kept sums without a trace (Y74).
+                    watch.progress.resume_from(request.samples());
+                    TracePlan { start: taken, trace: false, photons: false, kept: taken }
+                } else {
+                    watch.progress.resume_from(taken);
+                    TracePlan { start: taken, trace: true, photons: false, kept: taken }
+                };
+                let result = self.render_prepared(
+                    device,
+                    queue,
+                    &scene,
+                    &pinned.run.accumulators,
+                    &pinned.run.photon_buffer,
+                    capacity,
+                    camera,
+                    lighting,
+                    request,
+                    watch,
+                    &photons,
+                    tables,
+                    mix_layout,
+                    reservoir,
+                    plan,
+                );
+                if plan.trace {
+                    self.last_samples_traced = watch.progress.done().saturating_sub(taken);
+                }
+                match &result {
+                    Ok(_) if !watch.progress.outdated() => {
+                        if plan.trace {
+                            pinned.samples_taken = watch.progress.done().max(taken);
+                        }
+                        pinned.run.scene_version = self.scene_version;
+                        self.pinned = Some(pinned);
+                    }
+                    _ => {
+                        // A cancelled or failed trace can leave the accumulator part-way through a
+                        // sample: it is not a state the next run may continue from (Y74).
+                    }
+                }
+                return result;
+            }
+            // A different transport input starts fresh from sample zero; release the old pin before
+            // the new run allocates its buffers.
+            self.pinned = None;
+        }
         let mut run = self.run.take().filter(|run| run.key == key);
+        let reused = run.is_some();
         let mut added_bytes = 0u64;
         let mut added_binds = 0usize;
         let mut added_runs = 0usize;
@@ -1032,7 +1227,13 @@ impl Tracer {
             added_bytes = added_bytes.saturating_add(bytes);
             added_binds = added_binds.saturating_add(binds);
             added_runs = added_runs.saturating_add(1);
-            run = Some(RunCache { key, scene_version: self.scene_version, accumulators, photon_buffer });
+            run = Some(RunCache {
+                key,
+                scene_version: self.scene_version,
+                accumulators,
+                photon_buffer,
+                bytes: added_bytes,
+            });
         } else if let Some(existing) = run.as_mut()
             && existing.scene_version != self.scene_version
         {
@@ -1050,7 +1251,17 @@ impl Tracer {
         let Some(mut run) = run else {
             return Err(FinalError::Device { reason: "the run cache was not built".to_owned() });
         };
-        let tables = scene.light.fields;
+        // A fresh start on a reused run cache must not read the reservoir records an earlier run
+        // left in the half the shader uses as its previous sample (Y74): sample zero stores every
+        // pixel's sums fresh, but only the reservoir path reads a neighbour's record from before.
+        if reused && reservoir.active {
+            let mut encoder = device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("Z3L final render run clear") });
+            for band in &run.accumulators.bands {
+                encoder.clear_buffer(&band.mix, 0, None);
+            }
+            queue.submit([encoder.finish()]);
+        }
         let result = self.render_prepared(
             device,
             queue,
@@ -1066,13 +1277,24 @@ impl Tracer {
             tables,
             mix_layout,
             reservoir,
+            TracePlan::fresh(),
         );
+        self.last_samples_traced = watch.progress.done();
         if result.is_ok() {
             // A live photon grid holds atomic counts from the last run; a reused buffer is cleared
             // before its photon pass in `trace_batches`, so the cache stays sound.
             run.scene_version = self.scene_version;
         }
-        self.run = Some(run);
+        if watch.resume {
+            if result.is_ok() && !watch.progress.outdated() && within_pinned_budget(run.bytes) {
+                let samples_taken = watch.progress.done().max(1);
+                self.pinned = Some(PinnedRun { key: transport, samples_taken, run });
+            }
+            // Otherwise the accumulation cannot be kept: no pin, so the next resumable render
+            // starts from sample zero.
+        } else {
+            self.run = Some(run);
+        }
         result
     }
 
@@ -1094,22 +1316,26 @@ impl Tracer {
         tables: layout::TableFields,
         mix_layout: layout::MixLayout,
         reservoir: layout::ReservoirSetup,
+        plan: TracePlan,
     ) -> Result<Accumulation, FinalError> {
-        self.trace(
-            device,
-            queue,
-            scene,
-            accumulators,
-            camera,
-            lighting,
-            tables,
-            request,
-            watch,
-            photons,
-            photon_buffer,
-            mix_layout,
-            reservoir,
-        )?;
+        if plan.trace {
+            self.trace(
+                device,
+                queue,
+                scene,
+                accumulators,
+                camera,
+                lighting,
+                tables,
+                request,
+                watch,
+                photons,
+                photon_buffer,
+                mix_layout,
+                reservoir,
+                plan,
+            )?;
+        }
         // A cancel that arrived on the last sample stops before any host filtering starts (Y43).
         if watch.progress.outdated() {
             return Err(watch.progress.refusal());
@@ -1348,7 +1574,7 @@ impl Tracer {
                 }
             }
         }
-        let taken = watch.progress.done().max(1);
+        let taken = if plan.trace { watch.progress.done() } else { plan.kept }.max(1);
         let mix = match (mix_channels, mix_guides, mix_variances, mix_counts) {
             (Some(channels), Some(guides), Some(variances), Some(counts)) => {
                 let mut images = Vec::with_capacity(channels.len());
@@ -1562,6 +1788,7 @@ impl Tracer {
         photon_buffer: &wgpu::Buffer,
         mix: layout::MixLayout,
         reservoir: layout::ReservoirSetup,
+        plan: TracePlan,
     ) -> Result<(), FinalError> {
         let mut report = BatchReport::default();
         let result = self.trace_batches(
@@ -1578,6 +1805,7 @@ impl Tracer {
             photon_buffer,
             mix,
             reservoir,
+            plan,
             &mut report,
         );
         *self.last_batches.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = report;
@@ -1601,6 +1829,7 @@ impl Tracer {
         photon_buffer: &wgpu::Buffer,
         mix: layout::MixLayout,
         reservoir: layout::ReservoirSetup,
+        plan: TracePlan,
         report: &mut BatchReport,
     ) -> Result<(), FinalError> {
         let counts = (scene.geometry.face_count, scene.geometry.node_count);
@@ -1622,7 +1851,8 @@ impl Tracer {
             tile: [0; 4],
             volume: watch.volume,
         };
-        if photons.cells[3] == 1
+        if plan.photons
+            && photons.cells[3] == 1
             && let Some(first) = accumulators.bands.first()
         {
             let mut first_quality = quality;
@@ -1659,7 +1889,7 @@ impl Tracer {
         let mut scheduler = BatchScheduler::new(watch.batch_target, watch.batch_tile);
         let mut checkpoints = Checkpoints::new(request.samples());
         let started = Instant::now();
-        for sample in 0..request.samples() {
+        for sample in plan.start..request.samples() {
             if watch.progress.outdated() {
                 return Err(watch.progress.refusal());
             }
@@ -1908,6 +2138,9 @@ pub struct Watch<'a> {
     pub light_ids: &'a crate::job::LightIds,
     /// The global fog/haze volume (Y72); off by default.
     pub volume: crate::Volume,
+    /// Whether this run may continue the tracer's pinned full-render accumulation and leave its own
+    /// for the next render of the same transport inputs (Y74). Off is the one-shot render of before.
+    pub resume: bool,
 }
 
 impl<'a> Watch<'a> {
@@ -1938,12 +2171,19 @@ impl<'a> Watch<'a> {
             aovs: &[],
             light_ids: &NO_LIGHT_IDS,
             volume: crate::Volume::default(),
+            resume: false,
         }
     }
 
     /// The same watch with an HDRI environment map for the run (Y32).
     pub fn with_environment_map(mut self, map: Option<&'a scene::EnvironmentMap>) -> Self {
         self.environment_map = map;
+        self
+    }
+
+    /// The same watch for a resumable run: one that reuses and keeps the pinned full render (Y74).
+    pub fn with_resume(mut self, resume: bool) -> Self {
+        self.resume = resume;
         self
     }
 }
@@ -2449,6 +2689,14 @@ impl Progress {
         self.cancelled.store(true, Ordering::Relaxed);
     }
 
+    /// Sets the samples already accumulated before a resumed run continues (Y74): a resumed run
+    /// starts its progress at the kept count and its next advance lands on the next sample. A count
+    /// past the run's total is clamped to the total, so a request at or below the kept count is a
+    /// completed bar.
+    pub fn resume_from(&self, done: u32) {
+        self.done.store(done.min(self.total), Ordering::Relaxed);
+    }
+
     /// One more sample is done.
     fn advance(&self) {
         let done = self.done().saturating_add(1).min(self.total);
@@ -2779,7 +3027,7 @@ mod tests {
         // full-speed path stays.
         let source = include_str!("mod.rs");
         let trace = &source[source.find("fn trace_batches(").expect("trace_batches exists")..];
-        let loop_start = trace.find("for sample in 0..request.samples()").expect("the sample loop");
+        let loop_start = trace.find("for sample in plan.start..request.samples()").expect("the sample loop");
         let loop_end = trace[loop_start..].find("Ok(())").expect("the loop end") + loop_start;
         let loop_body = &trace[loop_start..loop_end];
         for forbidden in [
@@ -2898,5 +3146,95 @@ mod tests {
         // One sample has nothing to publish: the finished picture is the whole run.
         let mut single = Checkpoints::new(1);
         assert!(!single.due(1, 1), "the last sample is not a checkpoint");
+    }
+
+    #[test]
+    fn a_resumed_progress_starts_at_the_kept_count_and_advances_to_the_target() {
+        // Y74: the status strip reads the kept count at once, then one sample at a time; a request
+        // at or below the kept count is already a full bar.
+        let progress = Progress::new(64);
+        assert_eq!(progress.done(), 0, "a fresh run starts at zero");
+        progress.resume_from(32);
+        assert_eq!(progress.done(), 32, "a resumed run starts at the kept sample count");
+        assert!((progress.fraction() - 0.5).abs() < 1e-6);
+        progress.advance();
+        assert_eq!(progress.done(), 33, "the next completed sample lands on the next count");
+        let below = Progress::new(16);
+        below.resume_from(32);
+        assert_eq!(below.done(), 16, "a target at or below the kept count is a completed bar");
+        assert!((below.fraction() - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_pinned_accumulation_is_bounded_by_the_pin_budget() {
+        // Y74: keeping one full-render accumulation is capped; a larger run still answers its
+        // picture but is not pinned, so the next render starts fresh from sample zero.
+        assert!(within_pinned_budget(0));
+        assert!(within_pinned_budget(crate::MAX_PINNED_BYTES));
+        assert!(!within_pinned_budget(crate::MAX_PINNED_BYTES.saturating_add(1)));
+        assert!(!within_pinned_budget(u64::MAX));
+    }
+
+    #[test]
+    fn a_transport_fingerprint_changes_with_every_input_it_names() {
+        // Y74: two renders resume only when every transport input matches; the post-only settings
+        // are not fields of the fingerprint at all.
+        let base = TransportKey {
+            geometry_revision: 1,
+            material_revision: 2,
+            light_revision: 3,
+            camera: Camera::default(),
+            lighting: Lighting::default(),
+            environment_map: None,
+            width: 64,
+            height: 48,
+            frame_width: 64,
+            frame_height: 48,
+            window: [0, 0, 64, 48],
+            bounces: 24,
+            sample_clamp: 1.0e6,
+            spectral: false,
+            volume: crate::Volume::default(),
+            photon_map: false,
+            photon_count: crate::DEFAULT_PHOTON_COUNT,
+            photon_resolution: crate::DEFAULT_PHOTON_RESOLUTION,
+            reservoir: false,
+            reservoir_lights: crate::DEFAULT_RESERVOIR_LIGHTS,
+            mix_channels: 0,
+            mix_ids: Vec::new(),
+            retire: true,
+            min_samples: crate::denoise::MIN_SAMPLES,
+        };
+        assert_eq!(base, base.clone(), "the same inputs are one fingerprint");
+        let mutations: Vec<TransportKey> = vec![
+            TransportKey { geometry_revision: 4, ..base.clone() },
+            TransportKey { material_revision: 3, ..base.clone() },
+            TransportKey { light_revision: 4, ..base.clone() },
+            TransportKey { camera: Camera::new(DVec3::new(1.0, 2.0, 3.0), 900.0).expect("a camera"), ..base.clone() },
+            TransportKey { bounces: 12, ..base.clone() },
+            TransportKey { sample_clamp: 10.0, ..base.clone() },
+            TransportKey { spectral: true, ..base.clone() },
+            TransportKey {
+                volume: crate::Volume::new(true, 0.05, [1.0; 3], 1.0, 0.3).expect("a volume"),
+                ..base.clone()
+            },
+            TransportKey { photon_map: true, ..base.clone() },
+            TransportKey { photon_count: crate::DEFAULT_PHOTON_COUNT + 1, ..base.clone() },
+            TransportKey { photon_resolution: crate::DEFAULT_PHOTON_RESOLUTION + 1, ..base.clone() },
+            TransportKey { reservoir: true, ..base.clone() },
+            TransportKey { reservoir_lights: 2, ..base.clone() },
+            TransportKey { mix_channels: 1, mix_ids: vec![7], ..base.clone() },
+            TransportKey { retire: false, ..base.clone() },
+            TransportKey { min_samples: crate::denoise::MIN_SAMPLES + 1, ..base.clone() },
+        ];
+        for (index, mutation) in mutations.iter().enumerate() {
+            assert_ne!(&base, mutation, "mutation {index} left the transport fingerprint equal");
+        }
+        // Framing and the window are part of the fingerprint too.
+        assert_ne!(base, TransportKey { width: 128, ..base.clone() });
+        assert_ne!(base, TransportKey { height: 32, ..base.clone() });
+        assert_ne!(base, TransportKey { frame_width: 128, ..base.clone() });
+        assert_ne!(base, TransportKey { frame_height: 32, ..base.clone() });
+        assert_ne!(base, TransportKey { window: [8, 0, 64, 48], ..base.clone() });
     }
 }

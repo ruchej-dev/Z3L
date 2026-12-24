@@ -1017,6 +1017,7 @@ fn a_bounce_limit_changes_the_picture_and_a_clamp_bounds_every_sample() {
                     aovs: &[],
                     light_ids: &crate::LightIds::default(),
                     volume: crate::Volume::default(),
+                    resume: false,
                 },
             )
             .expect("the frame renders");
@@ -3371,6 +3372,7 @@ fn the_learned_denoiser_beats_the_wavelet_filter_on_the_board_fixture() {
                         aovs: &[],
                         light_ids: &crate::LightIds::default(),
                         volume: crate::Volume::default(),
+                        resume: false,
                     },
                 )
                 .expect("the frame renders")
@@ -3491,6 +3493,7 @@ fn the_learned_denoiser_leaves_every_stripe_edge_column_where_the_wavelet_filter
                     aovs: &[],
                     light_ids: &crate::LightIds::default(),
                     volume: crate::Volume::default(),
+                    resume: false,
                 },
             )
             .expect("the stripes render")
@@ -3593,6 +3596,7 @@ fn a_time_budget_stops_the_run_on_the_samples_it_has() {
                 aovs: &[],
                 light_ids: &crate::LightIds::default(),
                 volume: crate::Volume::default(),
+                resume: false,
             },
         )
         .expect("the budget run finishes");
@@ -3993,6 +3997,7 @@ fn the_split_filter_beats_the_single_wavelet_at_one_accumulation_on_the_board_fi
                     aovs: &[],
                     light_ids: &crate::LightIds::default(),
                     volume: crate::Volume::default(),
+                    resume: false,
                 },
             )
             .expect("the frame renders");
@@ -4153,6 +4158,7 @@ fn render_with_photons_map(
                 aovs: &[],
                 light_ids: &crate::LightIds::default(),
                 volume: crate::Volume::default(),
+                resume: false,
             },
         )
         .expect("the frame renders")
@@ -5053,6 +5059,7 @@ fn render_with_reservoir(
                 aovs: &[],
                 light_ids: &crate::LightIds::default(),
                 volume: crate::Volume::default(),
+                resume: false,
             },
         )
         .expect("the frame renders")
@@ -6784,4 +6791,697 @@ fn volume_anisotropy_prefers_forward_scatter() {
         forward > isotropic * 1.5 && backward < isotropic,
         "forward {forward}, isotropic {isotropic}, backward {backward}"
     );
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Y74: a full render resumes from the samples it already accumulated when only its sample count or
+// a post-only setting changed.
+// ---------------------------------------------------------------------------------------------------
+
+/// One run's transport settings as the resume tests vary them (Y74); the post-only settings are
+/// the separate fields too so a test can change one without the fingerprint seeing it.
+#[derive(Clone, Copy)]
+struct WatchSpec {
+    resume: bool,
+    retire: bool,
+    bounces: u32,
+    sample_clamp: f32,
+    spectral: bool,
+    volume: crate::Volume,
+    photon_map: bool,
+    photon_count: u32,
+    photon_resolution: u32,
+    light_mix: bool,
+    reservoir: bool,
+    reservoir_lights: u32,
+    denoise_levels: u32,
+    neural: bool,
+}
+
+impl Default for WatchSpec {
+    fn default() -> Self {
+        Self {
+            resume: true,
+            retire: true,
+            bounces: crate::DEFAULT_BOUNCES,
+            sample_clamp: crate::MAX_SAMPLE_CLAMP,
+            spectral: false,
+            volume: crate::Volume::default(),
+            photon_map: false,
+            photon_count: crate::DEFAULT_PHOTON_COUNT,
+            photon_resolution: crate::DEFAULT_PHOTON_RESOLUTION,
+            light_mix: false,
+            reservoir: false,
+            reservoir_lights: crate::DEFAULT_RESERVOIR_LIGHTS,
+            denoise_levels: crate::denoise::LEVELS,
+            neural: false,
+        }
+    }
+}
+
+impl WatchSpec {
+    fn apply<'a>(&self, watch: &mut Watch<'a>, light_ids: &'a crate::LightIds) {
+        watch.resume = self.resume;
+        watch.retire = self.retire;
+        watch.bounces = self.bounces;
+        watch.sample_clamp = self.sample_clamp;
+        watch.spectral = self.spectral;
+        watch.volume = self.volume;
+        watch.photon_map = self.photon_map;
+        watch.photon_count = self.photon_count;
+        watch.photon_resolution = self.photon_resolution;
+        watch.light_mix = self.light_mix;
+        watch.reservoir = self.reservoir;
+        watch.reservoir_lights = self.reservoir_lights;
+        watch.denoise_levels = self.denoise_levels;
+        watch.neural = self.neural;
+        watch.light_ids = light_ids;
+    }
+}
+
+/// One raw accumulation through `tracer` with `spec` applied to a fresh watch and progress counter.
+#[allow(clippy::too_many_arguments)]
+fn render_with_spec(
+    tracer: &mut Tracer,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    frame: &SceneFrame,
+    camera: Camera,
+    request: Request,
+    light_ids: &crate::LightIds,
+    spec: &WatchSpec,
+) -> (crate::Accumulation, Progress) {
+    let progress = Progress::new(request.samples());
+    let snapshots = Snapshots::new();
+    let result = {
+        let mut watch = Watch::new(&progress, &snapshots);
+        spec.apply(&mut watch, light_ids);
+        tracer.render(device, queue, camera, &frame.lighting, request, watch)
+    };
+    (result.expect("the fixture renders"), progress)
+}
+
+/// One fixture of the mode matrix: its scene, camera, size and transport settings.
+struct ResumeCase<'a> {
+    label: &'a str,
+    frame: &'a SceneFrame,
+    camera: Camera,
+    light_ids: &'a crate::LightIds,
+    width: u32,
+    height: u32,
+    revision: u64,
+    spec: WatchSpec,
+}
+
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
+#[test]
+fn a_resumed_render_matches_an_uninterrupted_one_in_every_mode() {
+    let Some((device, queue, _guard)) = gpu_device() else {
+        println!("this machine has no GPU adapter to resume a full render on");
+        return;
+    };
+    let no_ids = crate::LightIds::default();
+    let plain = WatchSpec::default();
+    let (frame, camera) = fixture();
+    let mut room = SceneFrame::default();
+    room.push(Drawable::new(id(1), plate(-800.0, -800.0, 800.0, 800.0, 0.0), DMat4::IDENTITY, [1.0; 4]));
+    room.lighting.key_color = [0.0; 3];
+    room.lighting.points.clear();
+    room.lighting.environment = [1.0; 3];
+    let room_camera = Camera::new(DVec3::ZERO, 1500.0).expect("a camera looking at the plate");
+    let (reservoir_frame, reservoir_camera) = reservoir_fixture();
+    let (kitchen, kitchen_camera, kitchen_ids) = mixed_kitchen();
+    let (photon_frame, photon_camera) = photon_fixture();
+    let cases = [
+        ResumeCase {
+            label: "plain",
+            frame: &frame,
+            camera,
+            light_ids: &no_ids,
+            width: 16,
+            height: 16,
+            revision: 301,
+            spec: plain,
+        },
+        ResumeCase {
+            label: "retire",
+            frame: &room,
+            camera: room_camera,
+            light_ids: &no_ids,
+            width: 16,
+            height: 16,
+            revision: 302,
+            spec: plain,
+        },
+        ResumeCase {
+            label: "no-retire",
+            frame: &room,
+            camera: room_camera,
+            light_ids: &no_ids,
+            width: 16,
+            height: 16,
+            revision: 303,
+            spec: WatchSpec { retire: false, ..plain },
+        },
+        ResumeCase {
+            label: "reservoir",
+            frame: &reservoir_frame,
+            camera: reservoir_camera,
+            light_ids: &no_ids,
+            width: 16,
+            height: 16,
+            revision: 304,
+            spec: WatchSpec { reservoir: true, ..plain },
+        },
+        ResumeCase {
+            label: "light-mix",
+            frame: &kitchen,
+            camera: kitchen_camera,
+            light_ids: &kitchen_ids,
+            width: 16,
+            height: 16,
+            revision: 305,
+            spec: WatchSpec { light_mix: true, ..plain },
+        },
+        ResumeCase {
+            label: "photon-map",
+            frame: &photon_frame,
+            camera: photon_camera,
+            light_ids: &no_ids,
+            width: 16,
+            height: 16,
+            revision: 306,
+            spec: WatchSpec {
+                photon_map: true,
+                photon_count: crate::MIN_PHOTON_COUNT,
+                photon_resolution: crate::MIN_PHOTON_RESOLUTION,
+                ..plain
+            },
+        },
+    ];
+    // One fresh-looking tracer for the uninterrupted baselines and one that renders 32 then 64 for
+    // every case: each case's transport differs, so the baseline is always fresh and the resumed
+    // tracer always pins its own 32 samples before the 64-sample request.
+    let mut baseline_tracer = Tracer::new(&device).expect("the integrator compiles");
+    let mut resumed_tracer = Tracer::new(&device).expect("the integrator compiles");
+    for case in &cases {
+        let label = case.label;
+        let request32 = Request::new(case.width, case.height, 32).expect("a 32-sample request");
+        let request64 = Request::new(case.width, case.height, 64).expect("a 64-sample request");
+        baseline_tracer
+            .prepare_revisions(&device, case.frame, crate::Revisions::at(case.revision))
+            .expect("the baseline frame uploads");
+        let (baseline, baseline_progress) = render_with_spec(
+            &mut baseline_tracer,
+            &device,
+            &queue,
+            case.frame,
+            case.camera,
+            request64,
+            case.light_ids,
+            &case.spec,
+        );
+        assert_eq!(baseline_progress.done(), 64, "{label}: the baseline takes all 64 samples");
+        assert_eq!(baseline_tracer.last_resumed_from(), None, "{label}: the baseline starts fresh");
+        assert_eq!(baseline_tracer.last_samples_traced(), 64, "{label}: the baseline traces all 64 samples");
+
+        resumed_tracer
+            .prepare_revisions(&device, case.frame, crate::Revisions::at(case.revision))
+            .expect("the resumed frame uploads");
+        let (first, first_progress) = render_with_spec(
+            &mut resumed_tracer,
+            &device,
+            &queue,
+            case.frame,
+            case.camera,
+            request32,
+            case.light_ids,
+            &case.spec,
+        );
+        assert_eq!(first_progress.done(), 32, "{label}: the first run takes its 32 samples");
+        assert_eq!(resumed_tracer.last_resumed_from(), None, "{label}: the first run starts fresh");
+        assert_eq!(resumed_tracer.last_samples_traced(), 32, "{label}: the first run traces 32 samples");
+        let (resumed, progress) = render_with_spec(
+            &mut resumed_tracer,
+            &device,
+            &queue,
+            case.frame,
+            case.camera,
+            request64,
+            case.light_ids,
+            &case.spec,
+        );
+        assert_eq!(progress.done(), 64, "{label}: progress reaches the new target");
+        assert_eq!(resumed_tracer.last_resumed_from(), Some(32), "{label}: the second run resumes at 32");
+        assert_eq!(resumed_tracer.last_samples_traced(), 32, "{label}: only the 32 new samples are traced");
+        assert_eq!(first.samples_taken(), 32, "{label}: the first accumulation reports 32 samples");
+        assert_eq!(resumed.samples_taken(), 64, "{label}: the resumed accumulation reports the target");
+        assert_eq!(
+            resumed.sums(),
+            baseline.sums(),
+            "{label}: raw sums are bit-identical to an uninterrupted 64-sample render"
+        );
+        assert_eq!(
+            resumed.denoised(),
+            baseline.denoised(),
+            "{label}: the filtered picture is bit-identical to an uninterrupted 64-sample render"
+        );
+        match (resumed.mix(), baseline.mix()) {
+            (Some(a), Some(b)) => {
+                assert_eq!(a.ids, b.ids, "{label}: kept light ids");
+                assert_eq!(a.samples, b.samples, "{label}: kept mix sample count");
+                assert_eq!(a.guides, b.guides, "{label}: kept mix guide");
+                assert_eq!(a.variances, b.variances, "{label}: kept mix variance");
+                assert_eq!(a.counts, b.counts, "{label}: kept mix counts");
+                let channels = |images: &[crate::Image]| -> Vec<Vec<[f32; 3]>> {
+                    images.iter().map(|image| image.linear().to_vec()).collect()
+                };
+                assert_eq!(
+                    channels(&a.channels),
+                    channels(&b.channels),
+                    "{label}: kept per-light channels are bit-identical"
+                );
+            }
+            (None, None) => {}
+            _ => panic!("{label}: one render kept a light mix and the other did not"),
+        }
+        if label == "retire" {
+            assert_eq!(
+                resumed.sample_count(8, 8),
+                Some(crate::denoise::MIN_SAMPLES),
+                "the early-retirement mode retired its pixel at the floor before the resume"
+            );
+            assert_eq!(resumed.sample_count(8, 8), baseline.sample_count(8, 8));
+        }
+    }
+}
+
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
+#[test]
+fn a_changed_transport_input_starts_fresh_from_sample_zero() {
+    let Some((device, queue, _guard)) = gpu_device() else {
+        println!("this machine has no GPU adapter to compare changed transport inputs on");
+        return;
+    };
+    let (frame, camera) = fixture();
+    let no_ids = crate::LightIds::default();
+    let spec = WatchSpec::default();
+    let base_request = Request::new(24, 24, 8).expect("a small request");
+    let mut moved = SceneFrame { lighting: frame.lighting.clone(), ..SceneFrame::default() };
+    for drawable in frame.drawables() {
+        let mut drawable = drawable.clone();
+        drawable.world_transform = DMat4::from_translation(DVec3::new(25.0, 0.0, 0.0)) * drawable.world_transform;
+        moved.push(drawable);
+    }
+    let mut relit = frame.clone();
+    relit.lighting.key_color = [0.35, 0.35, 0.4];
+    let turned = Camera::new(DVec3::new(240.0, -2700.0, 1100.0), 2800.0).expect("a turned camera");
+    let resized = Request::new(20, 16, 8).expect("another legal size");
+    let cropped = Request::windowed(24, 24, crate::Window { x: 4, y: 4, width: 16, height: 16 }, 8)
+        .expect("a crop inside the frame");
+    struct Change<'a> {
+        label: &'a str,
+        frame: &'a SceneFrame,
+        camera: Camera,
+        request: Request,
+        spec: WatchSpec,
+        revision: u64,
+    }
+    let changes = [
+        Change { label: "camera", frame: &frame, camera: turned, request: base_request, spec, revision: 401 },
+        Change { label: "size", frame: &frame, camera, request: resized, spec, revision: 401 },
+        Change { label: "crop-window", frame: &frame, camera, request: cropped, spec, revision: 402 },
+        Change {
+            label: "bounces",
+            frame: &frame,
+            camera,
+            request: base_request,
+            spec: WatchSpec { bounces: 12, ..spec },
+            revision: 401,
+        },
+        Change {
+            label: "sample-clamp",
+            frame: &frame,
+            camera,
+            request: base_request,
+            spec: WatchSpec { sample_clamp: 5.0, ..spec },
+            revision: 401,
+        },
+        Change {
+            label: "spectral",
+            frame: &frame,
+            camera,
+            request: base_request,
+            spec: WatchSpec { spectral: true, ..spec },
+            revision: 401,
+        },
+        Change {
+            label: "volume",
+            frame: &frame,
+            camera,
+            request: base_request,
+            spec: WatchSpec {
+                volume: crate::Volume::new(true, 0.05, [1.0; 3], 1.0, 0.3).expect("a dust volume"),
+                ..spec
+            },
+            revision: 401,
+        },
+        Change {
+            label: "photon-map",
+            frame: &frame,
+            camera,
+            request: base_request,
+            spec: WatchSpec {
+                photon_map: true,
+                photon_count: crate::MIN_PHOTON_COUNT,
+                photon_resolution: crate::MIN_PHOTON_RESOLUTION,
+                ..spec
+            },
+            revision: 401,
+        },
+        Change {
+            label: "reservoir",
+            frame: &frame,
+            camera,
+            request: base_request,
+            spec: WatchSpec { reservoir: true, ..spec },
+            revision: 401,
+        },
+        Change {
+            label: "light-mix",
+            frame: &frame,
+            camera,
+            request: base_request,
+            spec: WatchSpec { light_mix: true, ..spec },
+            revision: 401,
+        },
+        Change {
+            label: "retire",
+            frame: &frame,
+            camera,
+            request: base_request,
+            spec: WatchSpec { retire: false, ..spec },
+            revision: 401,
+        },
+        Change { label: "lighting", frame: &relit, camera, request: base_request, spec, revision: 401 },
+        Change { label: "scene-revision", frame: &moved, camera, request: base_request, spec, revision: 403 },
+    ];
+    let mut pinned_tracer = Tracer::new(&device).expect("the integrator compiles");
+    let mut clean_tracer = Tracer::new(&device).expect("the integrator compiles");
+    for change in &changes {
+        let label = change.label;
+        // Pin the unmodified base accumulation first on the resumed tracer.
+        pinned_tracer.prepare_revisions(&device, &frame, crate::Revisions::at(401)).expect("the base frame uploads");
+        let (_, base_progress) =
+            render_with_spec(&mut pinned_tracer, &device, &queue, &frame, camera, base_request, &no_ids, &spec);
+        assert_eq!(base_progress.done(), 8, "{label}: the base pin renders");
+        assert_eq!(pinned_tracer.last_resumed_from(), None, "{label}: the base render starts fresh");
+        // The changed transport input must trace fresh from sample zero.
+        pinned_tracer
+            .prepare_revisions(&device, change.frame, crate::Revisions::at(change.revision))
+            .expect("the changed frame uploads");
+        let (changed_accumulation, changed_progress) = render_with_spec(
+            &mut pinned_tracer,
+            &device,
+            &queue,
+            change.frame,
+            change.camera,
+            change.request,
+            &no_ids,
+            &change.spec,
+        );
+        assert_eq!(
+            pinned_tracer.last_resumed_from(),
+            None,
+            "{label}: a changed transport input starts from sample zero"
+        );
+        assert_eq!(
+            pinned_tracer.last_samples_traced(),
+            change.request.samples(),
+            "{label}: every sample of the changed request is traced"
+        );
+        assert_eq!(changed_progress.done(), change.request.samples(), "{label}: progress reaches the target");
+        // The clean reference is a fresh render of the same changed inputs on the second tracer.
+        clean_tracer
+            .prepare_revisions(&device, change.frame, crate::Revisions::at(change.revision))
+            .expect("the clean frame uploads");
+        let (fresh, fresh_progress) = render_with_spec(
+            &mut clean_tracer,
+            &device,
+            &queue,
+            change.frame,
+            change.camera,
+            change.request,
+            &no_ids,
+            &change.spec,
+        );
+        assert_eq!(fresh_progress.done(), change.request.samples(), "{label}: the clean reference finishes");
+        assert_eq!(fresh.samples_taken(), change.request.samples());
+        assert_eq!(
+            changed_accumulation.sums(),
+            fresh.sums(),
+            "{label}: the changed transport trace is the clean fresh picture"
+        );
+        assert_eq!(
+            changed_accumulation.denoised(),
+            fresh.denoised(),
+            "{label}: and its filtered picture is the clean one"
+        );
+    }
+}
+
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
+#[test]
+fn a_post_only_change_reuses_the_accumulation_and_a_target_at_or_below_it_traces_nothing() {
+    let Some((device, queue, _guard)) = gpu_device() else {
+        println!("this machine has no GPU adapter to re-filter a kept accumulation on");
+        return;
+    };
+    let (frame, camera) = fixture();
+    let no_ids = crate::LightIds::default();
+    let base = WatchSpec::default();
+    let request = Request::new(16, 16, 16).expect("a small request");
+    let mut tracer = Tracer::new(&device).expect("the integrator compiles");
+    tracer.prepare(&device, &frame, 501).expect("the frame uploads");
+    let (first, progress) = render_with_spec(&mut tracer, &device, &queue, &frame, camera, request, &no_ids, &base);
+    assert_eq!(progress.done(), 16);
+    assert_eq!(first.samples_taken(), 16);
+
+    // Denoise levels and the learned pass are post-only: the same sums are re-filtered, not traced.
+    for (label, spec) in [
+        ("denoise-levels", WatchSpec { denoise_levels: 0, ..base }),
+        ("learned-pass", WatchSpec { neural: true, ..base }),
+    ] {
+        let (again, progress) = render_with_spec(&mut tracer, &device, &queue, &frame, camera, request, &no_ids, &spec);
+        assert_eq!(progress.done(), 16, "{label}: progress reaches the requested count at once");
+        assert_eq!(tracer.last_resumed_from(), Some(16), "{label}: the kept accumulation is reused");
+        assert_eq!(tracer.last_samples_traced(), 0, "{label}: no sample is traced again");
+        assert_eq!(again.sums(), first.sums(), "{label}: the raw sums are the kept ones");
+        assert_eq!(again.samples_taken(), 16, "{label}: the picture still reports its 16 samples");
+    }
+
+    // A target at or below the kept count performs no trace and keeps the accumulator's count.
+    let smaller = Request::new(16, 16, 8).expect("a smaller sample request");
+    let (reused, progress) = render_with_spec(&mut tracer, &device, &queue, &frame, camera, smaller, &no_ids, &base);
+    assert_eq!(progress.done(), 8, "progress clamps to the smaller target");
+    assert_eq!(tracer.last_resumed_from(), Some(16), "the kept accumulation is reused");
+    assert_eq!(tracer.last_samples_traced(), 0, "a target below the kept count traces nothing");
+    assert_eq!(reused.samples_taken(), 16, "the accumulation keeps the samples it actually took");
+    assert_eq!(reused.sums(), first.sums(), "the raw sums are untouched");
+    assert_eq!(reused.denoised(), first.denoised(), "and so is the filtered picture");
+    let (same, progress) = render_with_spec(&mut tracer, &device, &queue, &frame, camera, request, &no_ids, &base);
+    assert_eq!(progress.done(), 16);
+    assert_eq!(tracer.last_samples_traced(), 0, "an equal target traces nothing");
+    assert_eq!(same.sums(), first.sums());
+
+    // A higher target continues from the kept count and equals an uninterrupted render.
+    let larger = Request::new(16, 16, 24).expect("a larger sample request");
+    let mut baseline_tracer = Tracer::new(&device).expect("the integrator compiles");
+    baseline_tracer.prepare(&device, &frame, 501).expect("the frame uploads");
+    let (baseline, _) = render_with_spec(&mut baseline_tracer, &device, &queue, &frame, camera, larger, &no_ids, &base);
+    let (resumed, progress) = render_with_spec(&mut tracer, &device, &queue, &frame, camera, larger, &no_ids, &base);
+    assert_eq!(progress.done(), 24);
+    assert_eq!(tracer.last_resumed_from(), Some(16));
+    assert_eq!(tracer.last_samples_traced(), 8, "only the eight missing samples are traced");
+    assert_eq!(resumed.samples_taken(), 24);
+    assert_eq!(resumed.sums(), baseline.sums());
+    assert_eq!(resumed.denoised(), baseline.denoised());
+}
+
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
+#[test]
+fn a_pinned_full_render_survives_an_intervening_run_at_another_size() {
+    let Some((device, queue, _guard)) = gpu_device() else {
+        println!("this machine has no GPU adapter to keep a pinned accumulation through a draft on");
+        return;
+    };
+    let (frame, camera) = fixture();
+    let no_ids = crate::LightIds::default();
+    let spec = WatchSpec::default();
+    let request32 = Request::new(24, 20, 32).expect("a 32-sample request");
+    let request64 = Request::new(24, 20, 64).expect("a 64-sample request");
+    let draft_request = Request::new(16, 16, 1).expect("a draft-sized request");
+    let mut tracer = Tracer::new(&device).expect("the integrator compiles");
+    tracer.prepare(&device, &frame, 601).expect("the frame uploads");
+    let (first, _) = render_with_spec(&mut tracer, &device, &queue, &frame, camera, request32, &no_ids, &spec);
+    assert_eq!(tracer.last_resumed_from(), None);
+    // An intervening draft at another size and with resume off must not evict the full render's pin.
+    let draft_progress = Progress::new(1);
+    let draft_snapshots = Snapshots::new();
+    {
+        let watch = Watch::new(&draft_progress, &draft_snapshots);
+        tracer
+            .render(&device, &queue, camera, &frame.lighting, draft_request, watch)
+            .expect("the intervening draft renders");
+    }
+    assert_eq!(draft_progress.done(), 1);
+    assert_eq!(tracer.last_resumed_from(), None);
+    let runs_after_draft = tracer.run_build_count();
+    let (resumed, progress) = render_with_spec(&mut tracer, &device, &queue, &frame, camera, request64, &no_ids, &spec);
+    assert_eq!(progress.done(), 64);
+    assert_eq!(tracer.last_resumed_from(), Some(32), "the pinned accumulation survived the draft");
+    assert_eq!(tracer.last_samples_traced(), 32);
+    assert_eq!(tracer.run_build_count(), runs_after_draft, "the resumed run allocated no run buffers");
+    assert_eq!(first.samples_taken(), 32);
+    // The bit-identity check against an uninterrupted render needs a clean second tracer.
+    let mut baseline_tracer = Tracer::new(&device).expect("the integrator compiles");
+    baseline_tracer.prepare(&device, &frame, 601).expect("the frame uploads");
+    let (baseline, _) =
+        render_with_spec(&mut baseline_tracer, &device, &queue, &frame, camera, request64, &no_ids, &spec);
+    assert_eq!(resumed.sums(), baseline.sums());
+    assert_eq!(resumed.denoised(), baseline.denoised());
+
+    // There is one pin: a resumable render at another size replaces it, so going back starts fresh.
+    let other_request = Request::new(16, 16, 8).expect("another size");
+    let _ = render_with_spec(&mut tracer, &device, &queue, &frame, camera, other_request, &no_ids, &spec);
+    assert_eq!(tracer.last_resumed_from(), None, "a changed size starts fresh");
+    let (back, _) = render_with_spec(&mut tracer, &device, &queue, &frame, camera, request64, &no_ids, &spec);
+    assert_eq!(tracer.last_resumed_from(), None, "the pin belongs to the last render, not the first size");
+    assert_eq!(tracer.last_samples_traced(), 64, "the previous size is not resumable after another render");
+    assert_eq!(back.sums(), baseline.sums());
+}
+
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
+#[test]
+fn a_cancel_during_a_resumed_run_stops_at_a_sample_boundary_and_drops_the_pin() {
+    let Some((device, queue, _guard)) = gpu_device() else {
+        println!("this machine has no GPU adapter to cancel a resumed run on");
+        return;
+    };
+    let (frame, camera) = fixture();
+    let no_ids = crate::LightIds::default();
+    let spec = WatchSpec::default();
+    let request8 = Request::new(16, 16, 8).expect("a small pinned request");
+    let request4096 = Request::new(16, 16, 4096).expect("a long resumed request");
+    let mut tracer = Tracer::new(&device).expect("the integrator compiles");
+    tracer.prepare(&device, &frame, 701).expect("the frame uploads");
+    let (_, progress) = render_with_spec(&mut tracer, &device, &queue, &frame, camera, request8, &no_ids, &spec);
+    assert_eq!(progress.done(), 8);
+    let resumed_progress = Progress::new(4096);
+    let resumed_snapshots = Snapshots::new();
+    let result = std::thread::scope(|scope| {
+        let poller = scope.spawn(|| {
+            while resumed_progress.done() <= 8 && !resumed_progress.cancelled() {
+                std::thread::yield_now();
+            }
+            resumed_progress.cancel();
+        });
+        let mut watch = Watch::new(&resumed_progress, &resumed_snapshots);
+        spec.apply(&mut watch, &no_ids);
+        let result = tracer.render(&device, &queue, camera, &frame.lighting, request4096, watch);
+        poller.join().expect("the cancel poller finishes");
+        result
+    });
+    let error = result.expect_err("the resumed run was cancelled");
+    let FinalError::Cancelled { samples, total } = error else {
+        panic!("a cancelled resumed run reports a cancel, not {error:?}");
+    };
+    assert_eq!(total, 4096);
+    assert_eq!(samples, resumed_progress.done(), "the cancel lands on a whole completed sample");
+    assert!(samples > 8 && samples < 4096, "the resume traced some samples before the cancel: {samples}");
+    assert_eq!(tracer.last_resumed_from(), Some(8));
+    assert_eq!(tracer.last_samples_traced(), samples - 8);
+    // The cancelled accumulator is part-way through a sample and is dropped; the next render starts
+    // cleanly from sample zero.
+    let (next, next_progress) =
+        render_with_spec(&mut tracer, &device, &queue, &frame, camera, request8, &no_ids, &spec);
+    assert_eq!(tracer.last_resumed_from(), None, "a cancelled accumulation is not resumable");
+    assert_eq!(tracer.last_samples_traced(), 8);
+    assert_eq!(next_progress.done(), 8);
+    assert_eq!(next.samples_taken(), 8);
+}
+
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
+#[test]
+fn the_entry_point_resumes_after_a_post_only_settings_change_and_reports_the_new_target() {
+    // Y74 through `render.final` itself: Settings::with_resume turns the pin on, exposure, denoise
+    // strength/levels and the learned pass do not invalidate the fingerprint, and the Pictures hand
+    // back the resumed target sample count (the record the page saves).
+    let Some((device, queue, _guard)) = gpu_device() else {
+        println!("this machine has no GPU adapter to resume through the entry point");
+        return;
+    };
+    let (frame, camera) = fixture();
+    let no_ids = crate::LightIds::default();
+    let input = |revisions: crate::Revisions| Input { frame: &frame, camera, revisions, light_ids: &no_ids };
+    let revisions = crate::Revisions::at(801);
+    let mut tracer = Tracer::new(&device).expect("the integrator compiles");
+    let request16 = Request::new(16, 16, 16).expect("a small request");
+    let request32 = Request::new(16, 16, 32).expect("a doubled sample request");
+    let first_settings = Settings::default_for(request16).expect("settings").with_resume(true);
+    assert!(first_settings.resumes());
+    let progress = Progress::new(16);
+    let first = run(&mut tracer, &device, &queue, input(revisions), &first_settings, &progress, &Snapshots::new())
+        .expect("the first render");
+    assert_eq!(first.samples_taken(), 16);
+    assert_eq!(progress.done(), 16);
+    assert_eq!(tracer.last_resumed_from(), None);
+
+    let post_settings = Settings::new(request32, 2.0)
+        .expect("two stops")
+        .with_resume(true)
+        .with_denoise_strength(0.5)
+        .expect("a strength")
+        .with_denoise_levels(1)
+        .expect("one filter level")
+        .with_neural_denoise();
+    let progress = Progress::new(32);
+    let resumed = run(&mut tracer, &device, &queue, input(revisions), &post_settings, &progress, &Snapshots::new())
+        .expect("the resumed render");
+    assert_eq!(progress.done(), 32);
+    assert_eq!(tracer.last_resumed_from(), Some(16), "exposure and post settings do not invalidate the pin");
+    assert_eq!(tracer.last_samples_traced(), 16, "only the missing samples are traced");
+    assert_eq!(resumed.samples_taken(), 32, "the pictures report the new target");
+    let mut fresh_tracer = Tracer::new(&device).expect("the integrator compiles");
+    let fresh = run(
+        &mut fresh_tracer,
+        &device,
+        &queue,
+        input(revisions),
+        &post_settings,
+        &Progress::new(32),
+        &Snapshots::new(),
+    )
+    .expect("a fresh render");
+    assert_eq!(
+        fresh.raw().linear(),
+        resumed.raw().linear(),
+        "the resumed raw picture matches a fresh 32-sample render"
+    );
+    assert_eq!(fresh.filtered().linear(), resumed.filtered().linear(), "and the post-filtered picture matches too");
+
+    // A target at or below the kept count performs no trace and keeps the same raw sums.
+    let again = Settings::default_for(request16)
+        .expect("settings")
+        .with_resume(true)
+        .with_denoise_strength(0.25)
+        .expect("a strength");
+    let progress = Progress::new(16);
+    let reused = run(&mut tracer, &device, &queue, input(revisions), &again, &progress, &Snapshots::new())
+        .expect("the reused render");
+    assert_eq!(progress.done(), 16);
+    assert_eq!(tracer.last_resumed_from(), Some(32));
+    assert_eq!(tracer.last_samples_traced(), 0, "a target at or below the kept count traces nothing");
+    assert_eq!(reused.samples_taken(), 32);
+    assert_eq!(reused.raw().linear(), resumed.raw().linear(), "the kept sums are reused");
 }

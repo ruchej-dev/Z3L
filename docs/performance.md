@@ -1222,3 +1222,38 @@ falloff and a sunlit-room render (mean brightness 0.0274 off → 0.0465 on, no d
 evidence PNGs are `target/volume-shafts-off.png` and `target/volume-shafts-on.png`. UI shots
 `target/ui-shots/render-volume-{dark,light}-{en,ru}.png` verify the Setup Volume section in both
 themes/languages.
+
+### 1.21 Resuming a full render from its accumulated samples (Y74)
+
+A resumable full render (`Settings::with_resume`, enabled by the Render place's
+`render_settings`) now keeps one pinned accumulation in the persistent worker's `Tracer`: the
+band accumulators (`GpuPixel` = 176 bytes per pixel, with the per-pixel `sum.w` counts, guides,
+second moments and direct/indirect parts), the light-mix channels and reservoir records in the
+mix buffers, the photon grid, the scene bind groups and the global `samples_taken` count. The
+pinned run is separate from the ordinary `RunCache`, so drafts, progressive previews and the
+overlay at another size cannot evict it. The check is one exact `TransportKey` equality (scene
+revisions, camera, effective lighting and environment map, width/height/frame/window, bounces,
+clamp, spectral, volume, photon settings, reservoir settings, light-mix channels/ids, retire and
+minimum samples); exposure, Look, denoise strength/levels and the learned pass are post-only and
+re-filter the kept sums without tracing.
+
+Raising Samples from 32 to 64 traces exactly the 32 missing samples and dispatches no photon
+pass (the preserved deterministic grid is reused); a target at or below the kept count performs
+no trace and reads back the kept sums. The resumed raw sums and filtered picture are bit-identical
+to an uninterrupted 64-sample render in the plain, early-retirement, no-retire, reservoir,
+light-mix and photon-map modes; a resume allocates no new run buffer and uploads no byte. The pin
+is capped at `MAX_PINNED_BYTES` = 1.5 GiB (the same ceiling as the light-mix and reservoir caps):
+a larger run renders normally but is released when it answers, so the next render starts fresh
+from sample zero. A cancel or failure drops the pin because a sample may be half written; a fresh
+start on a reused run cache clears the reservoir half before sample zero. Only the full Render
+place participates: the overlay and preview drafts run with resume off and keep their own scope.
+Tests: `crates/final/src/gpu/mod.rs` unit tests cover the fingerprint fields, the pin budget and
+`Progress::resume_from`; opt-in GPU tests
+`a_resumed_render_matches_an_uninterrupted_one_in_every_mode`,
+`a_changed_transport_input_starts_fresh_from_sample_zero`,
+`a_post_only_change_reuses_the_accumulation_and_a_target_at_or_below_it_traces_nothing`,
+`a_pinned_full_render_survives_an_intervening_run_at_another_size`,
+`a_cancel_during_a_resumed_run_stops_at_a_sample_boundary_and_drops_the_pin` and
+`the_entry_point_resumes_after_a_post_only_settings_change_and_reports_the_new_target`;
+`app/src/render_place.rs` checks the resume switch is on only for full renders and covers
+`changing_samples_up_continues_the_full_render_to_the_new_target`.
