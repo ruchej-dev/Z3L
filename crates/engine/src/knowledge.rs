@@ -656,7 +656,7 @@ const TOPICS: &[Topic] = &[
         rules: &[
             "The gate runs before any CAD command; if any check fails, stop and ask rather than build.",
             "12 checks: 1 overall width/depth/height equal confirmed sheet values with a stated unit; 2 width chain closes (sections + uprights/trims = overall within 0.5 mm); 3 height chain closes (base/plinth + openings + horizontal thicknesses = overall within 0.5 mm); 4 every space has top/bottom bounds and every shelf has coordinates and clear opening; 5 every drawer has its full part set; 6 every mezzanine has its own bottom and top; 7 no part sits in a free opening unless confirmed and no unapproved filler/dobor; 8 no overlapping parts and no unexplained gaps; 9 every part has confirmed material/thickness or a labelled non-structural assumption; 10 every blocking UNKNOWN is answered and no contradiction is silently repaired; 11 part/component counts match the Blueprint and sheet; 12 all arithmetic is computed once with `calculate` and stored in one table.",
-            "Validate the Blueprint with `blueprint_check` (schema, statuses, chains, drawers, mezzanines, classes, questions) before building.",
+            "Validate the Blueprint with `blueprint_check` (schema, statuses, chains, drawers, mezzanines, classes, questions, part sheet fit and cut-list stock feasibility) before building.",
         ],
         classes: &[],
         commands: &[],
@@ -680,7 +680,7 @@ const TOPICS: &[Topic] = &[
             "Record check, expected, actual, delta and verdict `PASS|FAIL|UNKNOWN` with tolerance 0.5 mm; a missing or extra part is `FAIL` even when `inspect` reports nothing.",
             "Check assemblies explicitly: each drawer has front + 2 sides + bottom + back; each mezzanine has its own bottom and top; each opening is empty or intentionally filled.",
             "Fix each named cause once in a new batch (or ask), then re-query; at most 3 check-fix cycles, then stop and report the exact failed rows. Never repeat an already-run batch and never claim success while a check is `FAIL`/`UNKNOWN`.",
-            "`blueprint_verify` compares the Blueprint with the scene and answers PASS/FAIL/UNKNOWN rows and an overall verdict; it is read-only and writes nothing.",
+            "`blueprint_verify` compares the Blueprint with the scene and answers PASS/FAIL/UNKNOWN rows and an overall verdict; it is read-only and writes nothing. Never claim the build is done or READY until it returns `verdict: PASS` on the current scene.",
             "Visual reverse check: with a picture tool call `render_preview` and compare regions for extra/missing panels or drawers, wrong shelf heights, missing mezzanine bottoms, filled voids and wrong front gaps; with no device record `visual_check: UNAVAILABLE`.",
             "Return `checks_passed/total`, `findings` (code + node ids), `missing`, `extra`, `coordinate_deltas`, `visual_check` and `verdict` (`READY|PARTIAL|BLOCKED`; READY only when the pre-build gate passed, post-build checks pass, no errors remain and built vs unknown/omitted is named).",
         ],

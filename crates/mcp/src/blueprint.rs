@@ -11,11 +11,13 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use engine::inspect::{MaterialSheet, material_sheet, part_fits_sheet};
 use engine::{Query, Session};
-use model::{ClassCode, Id, Project, Sheet};
+use model::{ClassCode, Id, ItemId, Project, Sheet};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use units::Length;
 
 /// The schema tag of a Furniture Blueprint.
 pub const BLUEPRINT_SCHEMA: &str = "z3l.furniture-blueprint/1";
@@ -1698,7 +1700,7 @@ pub fn verify_blueprint(session: &Session, request: &BlueprintVerifyRequest) -> 
     let blueprint = &request.blueprint;
     let project = session.project();
     let revision = project.revision().get();
-    let issues = validate_blueprint_with_sheet(blueprint, session.profile().sheet);
+    let issues = validate_blueprint_for_session(blueprint, session);
     let mut rows = Vec::new();
 
     if issues.is_empty() {
@@ -2033,36 +2035,109 @@ pub fn verify_blueprint(session: &Session, request: &BlueprintVerifyRequest) -> 
     VerifyReport { verdict, rows, issues, revision, revision_moved: false }
 }
 
-/// Validates a Blueprint and adds the pre-build sheet gate: every stated part size must fit the
-/// workshop's sheet in one of the two turns a saw allows (`SHEET_FIT`), so an oversized bottom is
-/// refused before a CAD command instead of only by `inspect` after the build.
-pub fn validate_blueprint_with_sheet(blueprint: &Blueprint, sheet: Sheet) -> Vec<BlueprintIssue> {
+/// The cut list of one catalogue material, accumulated for the aggregate feasibility gate.
+struct CutList {
+    material: ItemId,
+    sheet: Sheet,
+    available: u64,
+    area_mm2: f64,
+    part_ids: Vec<String>,
+}
+
+fn validate_with_material_sheets<F>(blueprint: &Blueprint, mut resolve: F) -> Vec<BlueprintIssue>
+where
+    F: FnMut(&Part) -> MaterialSheet,
+{
     let mut issues = validate_blueprint(blueprint);
-    let sheet_length = sheet.length.millimetres_f64();
-    let sheet_width = sheet.width.millimetres_f64();
+    let mut lists: BTreeMap<ItemId, CutList> = BTreeMap::new();
     for (index, part) in blueprint.parts.iter().enumerate() {
-        let (Some(length), Some(width)) = (part.length_mm, part.width_mm) else {
+        let (Some(length_mm), Some(width_mm)) = (part.length_mm, part.width_mm) else {
             continue;
         };
-        if !finite(length) || !finite(width) || length <= 0.0 || width <= 0.0 {
+        if !finite(length_mm) || !finite(width_mm) || length_mm <= 0.0 || width_mm <= 0.0 {
             continue;
         }
-        let fits = (length <= sheet_length + TOLERANCE_MM && width <= sheet_width + TOLERANCE_MM)
-            || (length <= sheet_width + TOLERANCE_MM && width <= sheet_length + TOLERANCE_MM);
-        if !fits {
+        let (Some(length), Some(width)) =
+            (Length::from_millimetres_f64(length_mm), Length::from_millimetres_f64(width_mm))
+        else {
+            continue;
+        };
+        let resolved = resolve(part);
+        let sheet = resolved.sheet;
+        if !part_fits_sheet(length, width, sheet) {
             issue(
                 &mut issues,
                 "SHEET_FIT",
                 format!("parts[{index}]"),
                 Some(&part.id),
                 format!(
-                    "part `{}` is {} x {} mm and leaves the workshop sheet {} x {} mm in both turns; split or resize it before building",
-                    part.id, length, width, sheet_length, sheet_width
+                    "part `{}` is {} x {} mm and leaves the sheet {} x {} mm in both turns; split or resize it before building",
+                    part.id,
+                    length.millimetres_f64(),
+                    width.millimetres_f64(),
+                    sheet.length.millimetres_f64(),
+                    sheet.width.millimetres_f64()
+                ),
+            );
+        }
+        if let (Some(material), Some(available)) = (resolved.material, resolved.available) {
+            let list = lists.entry(material).or_insert_with(|| CutList {
+                material,
+                sheet,
+                available,
+                area_mm2: 0.0,
+                part_ids: Vec::new(),
+            });
+            list.available = list.available.min(available);
+            list.area_mm2 += length_mm * width_mm;
+            list.part_ids.push(part.id.clone());
+        }
+    }
+    for list in lists.values() {
+        let sheet_area = list.sheet.length.millimetres_f64() * list.sheet.width.millimetres_f64();
+        if !finite(sheet_area) || sheet_area <= 0.0 || list.area_mm2 <= 0.0 {
+            continue;
+        }
+        let needed = (list.area_mm2 / sheet_area).ceil().max(1.0) as u64;
+        if needed > list.available {
+            let names = if list.part_ids.len() <= 12 {
+                list.part_ids.join(", ")
+            } else {
+                format!("{}, and {} more", list.part_ids[..12].join(", "), list.part_ids.len() - 12)
+            };
+            issue(
+                &mut issues,
+                "SHEET_FIT",
+                "parts",
+                Some(&list.material.to_string()),
+                format!(
+                    "cut list for material `{}` needs {needed} sheet(s) of {} x {} mm but the catalogue stocks {}; parts: {}",
+                    list.material,
+                    list.sheet.length.millimetres_f64(),
+                    list.sheet.width.millimetres_f64(),
+                    list.available,
+                    names
                 ),
             );
         }
     }
     issues
+}
+
+/// Validates a Blueprint and adds the pre-build sheet gate: every stated part size must fit the
+/// workshop's sheet in one of the two turns a saw allows (`SHEET_FIT`), so an oversized bottom is
+/// refused before a CAD command instead of only by `inspect` after the build.
+pub fn validate_blueprint_with_sheet(blueprint: &Blueprint, sheet: Sheet) -> Vec<BlueprintIssue> {
+    validate_with_material_sheets(blueprint, |_| MaterialSheet { material: None, sheet, available: None })
+}
+
+/// The same gate against the session's catalogue materials and workshop profile: each part reads
+/// the sheet of the material it names, and a material with a stock overlay also checks the cut list
+/// against the sheets on hand. Both checks share [`engine::inspect::part_fits_sheet`] with `inspect`.
+pub fn validate_blueprint_for_session(blueprint: &Blueprint, session: &Session) -> Vec<BlueprintIssue> {
+    validate_with_material_sheets(blueprint, |part| {
+        material_sheet(session.catalogue(), part.material.as_deref(), session.profile())
+    })
 }
 
 /// The JSON answer of `blueprint_check`: `{ok, issues:[{code,path,node_id,text}]}` against the
@@ -2075,6 +2150,155 @@ pub fn check_answer(blueprint: &Blueprint) -> Value {
 pub fn check_answer_with_sheet(blueprint: &Blueprint, sheet: Sheet) -> Value {
     let issues = validate_blueprint_with_sheet(blueprint, sheet);
     json!({ "ok": issues.is_empty(), "issues": issues })
+}
+
+/// The answer against the session's catalogue sheets and workshop profile.
+pub fn check_answer_for_session(session: &Session, blueprint: &Blueprint) -> Value {
+    let issues = validate_blueprint_for_session(blueprint, session);
+    json!({ "ok": issues.is_empty(), "issues": issues })
+}
+
+/// A field name quoted after `prefix` in a serde message, when the message has that shape.
+fn quoted_field<'a>(message: &'a str, prefix: &str) -> Option<&'a str> {
+    let rest = message.strip_prefix(prefix)?.strip_prefix('`')?;
+    let end = rest.find('`')?;
+    Some(&rest[..end])
+}
+
+/// The path of the first object key named `key` in `value`, as a JSON-ish dotted path.
+fn key_path(value: &Value, key: &str, prefix: &str) -> Option<String> {
+    match value {
+        Value::Object(map) => {
+            for (name, child) in map {
+                let path = if prefix.is_empty() { name.clone() } else { format!("{prefix}.{name}") };
+                if name == key {
+                    return Some(path);
+                }
+                if let Some(found) = key_path(child, key, &path) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        Value::Array(items) => {
+            for (index, child) in items.iter().enumerate() {
+                let path = format!("{prefix}[{index}]");
+                if let Some(found) = key_path(child, key, &path) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn first_missing_status(root: &Value, prefix: &str) -> Option<String> {
+    if let Some(items) = root.get("products").and_then(Value::as_array) {
+        for (index, product) in items.iter().enumerate() {
+            if let Some(envelope) = product.get("envelope")
+                && envelope.is_object()
+                && envelope.get("status").is_none()
+            {
+                return Some(format!("{prefix}products[{index}].envelope.status"));
+            }
+            if let Some(construction) = product.get("construction").filter(|value| value.is_object())
+                && construction.get("status").is_none()
+            {
+                return Some(format!("{prefix}products[{index}].construction.status"));
+            }
+        }
+    }
+    for key in ["sections", "spaces", "components", "dimensions", "parts", "checks"] {
+        if let Some(items) = root.get(key).and_then(Value::as_array) {
+            for (index, item) in items.iter().enumerate() {
+                if item.is_object() && item.get("status").is_none() {
+                    return Some(format!("{prefix}{key}[{index}].status"));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn missing_field_path(value: &Value, field: &str) -> String {
+    if field == "blueprint" {
+        return "blueprint".to_owned();
+    }
+    let (root, prefix) = match value.get("blueprint") {
+        Some(blueprint) => (blueprint, "blueprint.".to_owned()),
+        None => (value, String::new()),
+    };
+    if field == "status"
+        && let Some(path) = first_missing_status(root, &prefix)
+    {
+        return path;
+    }
+    if matches!(field, "x" | "y" | "z")
+        && let Some(products) = root.get("products").and_then(Value::as_array)
+    {
+        for (index, product) in products.iter().enumerate() {
+            if let Some(envelope) = product.get("envelope")
+                && envelope.is_object()
+                && envelope.get(field).is_none()
+            {
+                return format!("{prefix}products[{index}].envelope.{field}");
+            }
+        }
+    }
+    // A missing field names its record when the record is in a known collection.
+    for key in
+        ["products", "sections", "spaces", "components", "dimensions", "parts", "checks", "assumptions", "questions"]
+    {
+        if let Some(items) = root.get(key).and_then(Value::as_array) {
+            for (index, item) in items.iter().enumerate() {
+                if item.is_object() && item.get(field).is_none() && item.get("id").is_none() {
+                    return format!("{prefix}{key}[{index}].{field}");
+                }
+            }
+        }
+    }
+    let root_path = prefix.trim_end_matches('.');
+    if root_path.is_empty() { format!("$.{field}") } else { format!("{root_path}.{field}") }
+}
+
+fn schema_issue(error: &serde_json::Error, arguments: &Value) -> BlueprintIssue {
+    let raw = error.to_string();
+    let (path, text) = if let Some(field) = quoted_field(&raw, "unknown field ") {
+        let path = key_path(arguments, field, "").unwrap_or_else(|| field.to_owned());
+        let text = format!(
+            "schema error at `{path}`: unknown field `{field}`; the Blueprint schema refuses keys it does not name, so remove it or use a schema field"
+        );
+        (path, text)
+    } else if let Some(field) = quoted_field(&raw, "missing field ") {
+        let path = missing_field_path(arguments, field);
+        let text = format!(
+            "schema error at `{path}`: missing required field `{field}`; add it to the record before calling blueprint_check or blueprint_verify"
+        );
+        (path, text)
+    } else {
+        let path = "blueprint".to_owned();
+        let short: String = raw.chars().take(240).collect();
+        let text = format!("schema error at `{path}`: {short}");
+        (path, text)
+    };
+    BlueprintIssue { code: "SCHEMA_INVALID".to_owned(), path, node_id: None, text }
+}
+
+/// Parses `blueprint_check` arguments, reporting a schema failure as a named, actionable issue.
+pub fn parse_check_arguments(arguments: &Value) -> Result<BlueprintCheckRequest, BlueprintIssue> {
+    serde_json::from_value(arguments.clone()).map_err(|error| schema_issue(&error, arguments))
+}
+
+/// Parses `blueprint_verify` arguments with the same readable schema failure.
+pub fn parse_verify_arguments(arguments: &Value) -> Result<BlueprintVerifyRequest, BlueprintIssue> {
+    serde_json::from_value(arguments.clone()).map_err(|error| schema_issue(&error, arguments))
+}
+
+/// The failed answer of a schema error: the error sentence plus the same `{ok, issues}` shape the
+/// validation answer carries, so a caller can read either.
+pub fn schema_refusal(issue: &BlueprintIssue) -> Value {
+    json!({ "ok": false, "issues": [issue], "error": issue.text })
 }
 
 /// The JSON answer of `blueprint_verify`: the verdict, the table, issues and read-only facts.
@@ -2629,5 +2853,83 @@ mod tests {
         assert_eq!(report.verdict, "FAIL", "the empty sample product has no matching part: {report:?}");
         assert_eq!(session.project().revision().get(), before, "verify writes nothing");
         assert!(!session.can_undo());
+    }
+
+    #[test]
+    fn sheet_gate_uses_catalogue_material_sheet_and_reports_named_parts() {
+        let mut session = Session::with_directory(sample_product_project().0, sample_catalog());
+        let mut profile = session.profile().clone();
+        profile.sheet =
+            Sheet { length: Length::from_micrometres(4_000_000), width: Length::from_micrometres(4_000_000) };
+        session.set_profile(profile);
+        let mut blueprint = base_blueprint();
+        let mut bottom = part("p-bottom", "bottom", "10.11", Status::Confirmed);
+        bottom.material = Some("chipboard".to_owned());
+        bottom.length_mm = Some(2864.0);
+        bottom.width_mm = Some(600.0);
+        blueprint.parts = vec![bottom];
+        let answer = check_answer_for_session(&session, &blueprint);
+        assert_eq!(answer["ok"], json!(false), "{answer}");
+        let issues = answer["issues"].as_array().cloned().unwrap_or_default();
+        let issue = issues
+            .iter()
+            .find(|issue| issue["code"] == json!("SHEET_FIT"))
+            .expect("the sheet gate names the oversized part");
+        let text = issue["text"].as_str().unwrap_or_default();
+        assert!(text.contains("p-bottom"), "names the part: {text}");
+        assert!(
+            text.contains("2800") && text.contains("2070"),
+            "names the catalogue sheet, not the larger profile: {text}"
+        );
+        assert!(issue["path"].as_str().is_some_and(|path| path.contains("parts[0]")), "{issue}");
+        let report =
+            verify_blueprint(&session, &BlueprintVerifyRequest { blueprint: blueprint.clone(), product: None });
+        assert_eq!(report.verdict, "FAIL", "{report:?}");
+        assert!(report.issues.iter().any(|issue| issue.code == "SHEET_FIT"), "{report:?}");
+    }
+
+    #[test]
+    fn split_1120_592_1120_bottom_fits_and_oversized_2864_fails() {
+        let mut blueprint = base_blueprint();
+        let mut split = Vec::new();
+        for (id, length) in [("p-bottom-left", 1120.0), ("p-bottom-middle", 592.0), ("p-bottom-right", 1120.0)] {
+            let mut piece = part(id, "bottom", "10.11", Status::Confirmed);
+            piece.material = Some("board".to_owned());
+            piece.length_mm = Some(length);
+            piece.width_mm = Some(600.0);
+            split.push(piece);
+        }
+        blueprint.parts = split;
+        let answer = check_answer_with_sheet(&blueprint, Sheet::default());
+        assert_eq!(answer["ok"], json!(true), "the split cut list fits 2800 x 2070: {answer}");
+
+        let mut oversized = blueprint;
+        oversized.parts[0].length_mm = Some(2864.0);
+        let refused = check_answer_with_sheet(&oversized, Sheet::default());
+        assert_eq!(refused["ok"], json!(false), "{refused}");
+        let issue = refused["issues"]
+            .as_array()
+            .and_then(|issues| issues.iter().find(|issue| issue["code"] == json!("SHEET_FIT")))
+            .expect("2864 x 600 is refused");
+        let text = issue["text"].as_str().unwrap_or_default();
+        assert!(text.contains("p-bottom-left") && text.contains("2864") && text.contains("2800"), "{text}");
+    }
+
+    #[test]
+    fn schema_errors_name_unknown_parts_meta_and_missing_status_by_path() {
+        let mut value = serde_json::to_value(base_blueprint()).expect("serializes");
+        value["parts_meta"] = json!([{"foo": 1}]);
+        let issue = parse_check_arguments(&json!({ "blueprint": value })).expect_err("unknown field refused");
+        assert_eq!(issue.code, "SCHEMA_INVALID");
+        assert!(issue.path.contains("parts_meta"), "{issue:?}");
+        assert!(issue.text.contains("parts_meta") && issue.text.contains("unknown field"), "{issue:?}");
+
+        let mut missing = serde_json::to_value(base_blueprint()).expect("serializes");
+        missing["parts"][0].as_object_mut().expect("part object").remove("status");
+        let issue = parse_check_arguments(&json!({ "blueprint": missing })).expect_err("missing status refused");
+        assert_eq!(issue.code, "SCHEMA_INVALID");
+        assert!(issue.path.contains("parts[0].status"), "{issue:?}");
+        assert!(issue.text.contains("status") && issue.text.contains("missing"), "{issue:?}");
+        assert!(!issue.text.contains("parts_meta"));
     }
 }

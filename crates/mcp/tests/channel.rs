@@ -81,7 +81,9 @@ fn answer(session: &mut Session, call: &Call) -> Answer {
             mcp::session_request(&mcp::SessionStore::at("/tmp/z3l-channel-test-no-sessions"), request)
         }
         Call::Calculate(request) => mcp::calculate_answer(request),
-        Call::BlueprintCheck(request) => Answer::ok(mcp::blueprint::check_answer(&request.blueprint)),
+        Call::BlueprintCheck(request) => {
+            Answer::ok(mcp::blueprint::check_answer_for_session(session, &request.blueprint))
+        }
         Call::BlueprintVerify(request) => Answer::ok(mcp::blueprint::verify_answer(session, request)),
         Call::Knowledge(request) => mcp::knowledge_answer(request),
     }

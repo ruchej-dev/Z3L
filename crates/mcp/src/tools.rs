@@ -760,9 +760,11 @@ pub fn headless_definitions() -> Vec<Tool> {
              0.5 mm, complete drawers (front + 2 sides + bottom + back), mezzanines with their own \
              bottom and top, fillers only CONFIRMED or ASKED, no parts in free space, registered Z3L \
              classes, blocking questions for unknowns and unclosed chains, and that every stated \
-             part size fits the workshop sheet in either turn (`SHEET_FIT`). Returns `{ok, issues}` \
-             where each issue is `{code, path, node_id, text}`. Read-only in Plan and Build: writes \
-             no document field, moves no revision and leaves no undo entry.",
+             part size fits its material's catalogue sheet (or the workshop fallback) in either turn \
+             and that a cut list fits the sheets the catalogue stocks (`SHEET_FIT`, naming the parts \
+             and the sheet). Schema failures name the field and its path (`SCHEMA_INVALID`). Returns \
+             `{ok, issues}` where each issue is `{code, path, node_id, text}`. Read-only in Plan and \
+             Build: writes no document field, moves no revision and leaves no undo entry.",
             object_schema::<BlueprintCheckRequest>(),
         ),
         Tool::new(
@@ -770,11 +772,13 @@ pub fn headless_definitions() -> Vec<Tool> {
             "Compare a Furniture Blueprint with the actual document and return a PASS/FAIL/UNKNOWN \
              table and an overall `verdict`: the product envelope, node classes, the order package's \
              parts table (missing and extra parts), each Blueprint part's `at_mm` against world bounds, \
-             stated sizes and thickness, panel diagnostics and `inspect` findings. An empty `inspect` \
-             is never proof: a missing part, extra part or wrong coordinate fails even when the \
-             inspector reports nothing. Pass an optional document `product` id (or `product_id`); \
-             absent matches by name or the only product. Read-only in Plan and Build: writes nothing, \
-             moves no revision and leaves no undo entry.",
+             stated sizes and thickness, sheet-fit and cut-list feasibility, panel diagnostics and \
+             `inspect` findings. An empty `inspect` is never proof: a missing part, extra part or \
+             wrong coordinate fails even when the inspector reports nothing, and only `verdict: PASS` \
+             on the current scene allows declaring the build done. Pass an optional document `product` \
+             id (or `product_id`); absent matches by name or the only product. Schema failures name \
+             the field and path. Read-only in Plan and Build: writes nothing, moves no revision and \
+             leaves no undo entry.",
             object_schema::<BlueprintVerifyRequest>(),
         ),
         Tool::new(

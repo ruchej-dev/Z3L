@@ -27,8 +27,8 @@ use std::cmp::Ordering;
 use catalog::Catalogue;
 use geom::{Contact, DVec2, DVec3, Region};
 use model::{
-    ClassCode, EdgeRef, Envelope, Id, Leftover, Nesting, Node, NodeQuery, Opening, Operation, PanelNominalSize,
-    PanelOutline, Placement, Project, RectEdge, StructuralKind, WorkshopProfile,
+    ClassCode, EdgeRef, Envelope, Id, ItemId, Leftover, Nesting, Node, NodeQuery, Opening, Operation, PanelNominalSize,
+    PanelOutline, Placement, Project, RectEdge, Sheet, StructuralKind, WorkshopProfile,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -1735,10 +1735,80 @@ fn resize_along(project: &Project, product: Id, id: Id, target: f64) -> Vec<Sugg
     suggest("panel.resize", &PanelResize { panel: id, nominal_size })
 }
 
-/// `sheet_fit`: a part cut from a sheet fits it in one of the two turns a saw allows.
+/// Whether a part with nominal `length` x `width` fits `sheet` in one of the two turns a saw
+/// allows.
 ///
-/// The document stores no grain direction yet (ADR 0216), so both quarter turns are allowed; the day
-/// grain is document data this rule reads it and drops the turn the grain forbids.
+/// The document stores no grain direction yet (ADR 0216), so both quarter turns are allowed; the
+/// day grain is document data this rule reads it and drops the turn the grain forbids. This is the
+/// one size rule `sheet_fit` and the Blueprint feasibility gate both read.
+pub fn part_fits_sheet(length: Length, width: Length, sheet: Sheet) -> bool {
+    let length = length.millimetres_f64();
+    let width = width.millimetres_f64();
+    let sheet_length = sheet.length.millimetres_f64();
+    let sheet_width = sheet.width.millimetres_f64();
+    (length <= sheet_length + TOLERANCE_MM && width <= sheet_width + TOLERANCE_MM)
+        || (length <= sheet_width + TOLERANCE_MM && width <= sheet_length + TOLERANCE_MM)
+}
+
+/// The sheet a panel made from `material` is cut from: the catalogue board's own sheet when it
+/// names one, otherwise the workshop profile's sheet.
+pub fn sheet_for_board(catalogue: &Catalogue, material: Option<ItemId>, profile: &WorkshopProfile) -> Sheet {
+    material
+        .and_then(|id| catalogue.board(id))
+        .and_then(|board| board.sheet)
+        .map(|sheet| Sheet { length: sheet.length, width: sheet.width })
+        .unwrap_or(profile.sheet)
+}
+
+/// A Blueprint material resolved to the sheet it is cut from and, when the catalogue knows a stock
+/// overlay for that board, how many sheets are on hand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MaterialSheet {
+    /// The resolved board, when the material named one the catalogue carries.
+    pub material: Option<ItemId>,
+    /// The sheet the part is cut from.
+    pub sheet: Sheet,
+    /// The largest stock count any overlay reports for the board, when one does.
+    pub available: Option<u64>,
+}
+
+/// Resolves a Blueprint's free-form material reference (`1-2`, a board's name, slug or workshop
+/// material text) to the catalogue board's sheet; an unknown name keeps the profile's fallback.
+pub fn material_sheet(catalogue: &Catalogue, material: Option<&str>, profile: &WorkshopProfile) -> MaterialSheet {
+    let Some(material) = material.map(str::trim).filter(|value| !value.is_empty()) else {
+        return MaterialSheet { material: None, sheet: profile.sheet, available: None };
+    };
+    let id = material.parse::<ItemId>().ok().filter(|id| catalogue.board(*id).is_some()).or_else(|| {
+        let wanted = material.to_lowercase();
+        let boards: Vec<ItemId> =
+            catalogue.boards().filter(|board| board.sheet.is_some()).map(|board| board.id).collect();
+        boards
+            .iter()
+            .copied()
+            .find(|id| {
+                catalogue.item(*id).is_some_and(|item| {
+                    item.name().to_lowercase() == wanted || item.slug().as_str().to_lowercase() == wanted
+                })
+            })
+            .or_else(|| {
+                boards.iter().copied().find(|id| {
+                    catalogue
+                        .item(*id)
+                        .and_then(|item| catalogue.text(item, catalog::MATERIAL_SLUG))
+                        .is_some_and(|text| text.to_lowercase() == wanted)
+                })
+            })
+    });
+    let Some(id) = id else {
+        return MaterialSheet { material: None, sheet: profile.sheet, available: None };
+    };
+    let sheet = sheet_for_board(catalogue, Some(id), profile);
+    let available = catalogue.stocks(id).map(catalog::OnHand::count).max();
+    MaterialSheet { material: Some(id), sheet, available }
+}
+
+/// `sheet_fit`: a part cut from a sheet fits it in one of the two turns a saw allows, read through
+/// the one [`part_fits_sheet`] rule and the catalogue's face material.
 fn sheet_fit(
     project: &Project,
     directory: &Catalogue,
@@ -1756,24 +1826,24 @@ fn sheet_fit(
         if traits.nesting() != Nesting::Member {
             continue;
         }
-        let sheet = panel
-            .material()
-            .and_then(|material| directory.board(material))
-            .and_then(|board| board.sheet)
-            .map(|sheet| (sheet.length.millimetres_f64(), sheet.width.millimetres_f64()))
-            .unwrap_or((profile.sheet.length.millimetres_f64(), profile.sheet.width.millimetres_f64()));
-        let length = panel.nominal_size().length().millimetres_f64();
-        let width = panel.nominal_size().width().millimetres_f64();
-        let fits = (length <= sheet.0 + TOLERANCE_MM && width <= sheet.1 + TOLERANCE_MM)
-            || (length <= sheet.1 + TOLERANCE_MM && width <= sheet.0 + TOLERANCE_MM);
-        if !fits {
+        let sheet = sheet_for_board(directory, panel.material(), profile);
+        let size = panel.nominal_size();
+        let length = size.length();
+        let width = size.width();
+        if !part_fits_sheet(length, width, sheet) {
             push(
                 out,
                 Code::SheetFit,
                 Severity::Error,
                 vec![*id],
                 Message::FindingSheet,
-                vec![node_name(project, *id), mm_text(length), mm_text(width), mm_text(sheet.0), mm_text(sheet.1)],
+                vec![
+                    node_name(project, *id),
+                    mm_text(length.millimetres_f64()),
+                    mm_text(width.millimetres_f64()),
+                    mm_text(sheet.length.millimetres_f64()),
+                    mm_text(sheet.width.millimetres_f64()),
+                ],
                 Vec::new(),
             );
         }
@@ -2384,6 +2454,27 @@ mod tests {
             .expect("a part longer than the sheet is reported");
         assert_eq!(finding.nodes, vec![long]);
         assert!(finding.suggested_commands.is_empty(), "a shorter part is a decision, not a command");
+    }
+
+    #[test]
+    fn material_sheet_reads_the_catalogue_board_sheet_and_on_hand_stock() {
+        let catalogue = sample_catalog();
+        let board = catalogue.boards().next().expect("the sample catalogue carries a board");
+        let sheet = Sheet { length: mm(2_800), width: mm(2_070) };
+        for material in ["Chipboard", "chipboard", &board.id.to_string()] {
+            let resolved = material_sheet(&catalogue, Some(material), &WorkshopProfile::default());
+            assert_eq!(resolved.material, Some(board.id), "{material}");
+            assert_eq!(resolved.sheet, sheet, "{material}");
+            assert_eq!(resolved.available, None, "the sample catalogue carries no stock overlay");
+        }
+        let source = catalog::ExternalSystemId::new("erp").expect("a source id");
+        let date = catalog::Date::new(2026, 12, 24).expect("a date");
+        let overlay = catalog::StockOverlay::new("erp-stock", source, date, [(board.id, 2)]).expect("a stock overlay");
+        let stocked = catalogue.with_overlays([catalog::Overlay::Stock(overlay)]).expect("the overlay loads");
+        let resolved = material_sheet(&stocked, Some("chipboard"), &WorkshopProfile::default());
+        assert_eq!(resolved.available, Some(2), "the largest measured stock count is the available sheet count");
+        assert!(part_fits_sheet(mm(1_120), mm(600), sheet), "a split bottom piece fits");
+        assert!(!part_fits_sheet(mm(2_864), mm(600), sheet), "the unsplit 2864 mm bottom does not fit");
     }
 
     #[test]

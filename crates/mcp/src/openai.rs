@@ -817,8 +817,10 @@ fn tools() -> Value {
                                 complete drawers (front + 2 sides + bottom + back), mezzanines with \
                                 their own bottom and top, fillers only CONFIRMED or ASKED, no parts in \
                                 free space, registered Z3L classes, blocking questions for \
-                                unknowns and part sizes fitting the workshop sheet in either turn \
-                                (`SHEET_FIT`). Returns `{ok, issues:[{code,path,node_id,text}]}`. \
+                                unknowns, part sizes fitting the material's catalogue sheet in either \
+                                turn and cut lists fitting the sheets the catalogue stocks (`SHEET_FIT`, \
+                                naming the parts and sheet). Schema failures name the field and path \
+                                (`SCHEMA_INVALID`). Returns `{ok, issues:[{code,path,node_id,text}]}`. \
                                 Read-only in Plan and Build: writes nothing, moves no revision and \
                                 leaves no undo entry.",
                 "parameters": schema::<BlueprintCheckRequest>(),
@@ -831,12 +833,13 @@ fn tools() -> Value {
                 "description": "Compare a Furniture Blueprint with the actual document and return \
                                 PASS/FAIL/UNKNOWN rows and an overall `verdict`: envelope sizes, node \
                                 classes, the parts table (missing and extra parts), each part's \
-                                `at_mm` against actual world bounds, stated thickness/sizes, panel \
-                                diagnostics and `inspect` findings. Never treat an empty `inspect` as \
-                                proof: a missing part, extra part or wrong coordinate fails even when \
-                                inspect reports nothing. Optional `product` (or `product_id`) names \
-                                the document product. Read-only in Plan and Build: writes nothing, \
-                                moves no revision and leaves no undo entry.",
+                                `at_mm` against actual world bounds, stated thickness/sizes, sheet-fit \
+                                and cut-list feasibility, panel diagnostics and `inspect` findings. Never \
+                                treat an empty `inspect` as proof: a missing part, extra part or wrong \
+                                coordinate fails even when inspect reports nothing; only `verdict: PASS` \
+                                on the current scene allows claiming the build done. Optional `product` \
+                                (or `product_id`) names the document product. Read-only in Plan and \
+                                Build: writes nothing, moves no revision and leaves no undo entry.",
                 "parameters": schema::<BlueprintVerifyRequest>(),
             }
         },
@@ -972,8 +975,11 @@ fn system_message() -> String {
          cap and tells you to report what is done and ask the person before continuing. A turn also \n\
          pauses at its configured reply limit and shows Continue. After a build, call `{TOOL_PREVIEW}` \n\
          and compare the returned picture with the Blueprint; if the process has no device it \n\
-         refuses readably and you write `visual_check: UNAVAILABLE`. When a reply stops with \n\
-         `finish_reason=length` its text is visibly truncated: never claim it is complete.\n\n\
+         refuses readably and you write `visual_check: UNAVAILABLE`. After a build batch call \n\
+         `{TOOL_BLUEPRINT_VERIFY}` on the current scene and do not claim the build is done or \n\
+         `READY` until it returns `verdict: PASS`; a build after that invalidates the pass. When a \n\
+         reply stops with `finish_reason=length` its text is visibly truncated: never claim it is \n\
+         complete.\n\n\
          The program, as it describes itself:\n{guide}\n\n\
          The command ids of this build, each with its label:\n{catalogue}{skills}",
         guide = engine::guide(),

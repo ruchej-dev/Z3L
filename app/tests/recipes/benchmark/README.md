@@ -48,7 +48,9 @@ drawers, mezzanine own bottom, mismatched chain with a 100 mm `UNKNOWN` remainde
 views, inferred hidden member promotion, unknown class, ambiguous reading, photo without units and
 a combined drawing/spec sheet), sheet fit in both turns, a known-good reference wardrobe scene and
 Blueprint, seeded verification defects (missing part, invented part, wrong coordinate), a seeded
-scene envelope defect, and the 2026-12-24 text-only wardrobe scenario with scripted replies.
+scene envelope defect, the 2026-12-24 text-only wardrobe scenario with scripted replies, and the
+split `1120 + 592 + 1120` bottom that fits the 2800 x 2070 sheet beside the oversized 2864 x 600
+bottom that fails `SHEET_FIT` with its named part and sheet (J57).
 
 ## Learning loop rule
 

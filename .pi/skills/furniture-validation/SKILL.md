@@ -30,7 +30,8 @@ Follow `verification.post-build` after every batch: read `query` `tree`, `nodes`
 (`full`) or `bounds`, `diagnostics`, and `inspect`; compare with the Blueprint, call
 `blueprint_verify`, and report `PASS|FAIL|UNKNOWN` rows with tolerance 0.5 mm. A missing or extra
 part is `FAIL` even when `inspect` reports nothing. Fix one named cause in a new batch, at most 3
-cycles, then stop with the exact failed rows.
+cycles, then stop with the exact failed rows. Never claim the build is done or `READY` until
+`blueprint_verify` returns `verdict: PASS` on the current scene.
 
 ## C. Visual reverse comparison
 
