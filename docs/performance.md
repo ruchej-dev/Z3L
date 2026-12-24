@@ -1358,3 +1358,62 @@ Measured on the RTX 5060 Ti, dev profile, 2026-12-24:
 The Y78 one-winner estimator keeps the mean within 5 % and the error within 40 % of the off path on
 the half-hidden-window fixture at one shadow ray per reservoir vertex; the old multi-ray source pool
 was quieter on that fixture at the cost of tens of shadow rays, which is the trade this phase makes.
+
+### 1.24 Final render quality and GPU pipeline Phase 3 (Y79)
+
+Four device-side improvements in `crates/final`:
+
+- **Bounded VNDF sampling** (`bsdf.rs`, `gpu/shader.wgsl`): the opaque GGX reflection lobes draw
+  the visible normal from the reflection-validity cone's eigenbasis ellipse (Eto and Tokuyoshi 2023).
+  The quadratic form `2 p_z (Vh·p) - Vh_z |A p|²` is decomposed by a symmetric 3x3 Jacobi solver; the
+  eigenbasis ellipse of valid normals is sampled directly with no below-horizon rejection and the
+  pointwise `p_vndf / q` density ratio reweights both the sample and the pdf. The glass pane interface
+  (reflection and frosted transmission) keeps the Heitz VNDF draw so its Fresnel/refraction and
+  measured frosted-spread picture stay unchanged; the opaque metal, dielectric, coat and anisotropic
+  lobes use the bounded draw.
+- **32-dimensional Sobol table** (`sampler.rs`, `gpu/layout.rs`, `gpu/shader.wgsl`): the direction
+  table now carries 32 dimensions (the original eight rows plus Joe and Kuo's continuation), uploaded
+  as 1024 words to the same static tables binding. The shader keeps the surface pair's Owen scramble
+  per bounce and assigns the area and emitting-face light-strategy pairs to disjoint dimensions by
+  bounce (`DIMENSIONS = 32`, 16 pairs available), so secondary light draws do not repeat the surface
+  pair. Every one of the 32 individual dimensions is verified as a 1D net.
+- **GPU à-trous, firefly and distance passes** (`gpu/denoise.wgsl`, `gpu/denoise.rs`): prepare,
+  3x3 luminance-median firefly guard, distance-gradient, edge-avoiding à-trous levels (direct and
+  demodulated indirect split, variance- and signal-guided) and the blended combine now run as compute
+  passes on the band accumulators directly before the learned pass. The row-padded band slice is
+  gathered by GPU copies from the neighbouring band accumulators; the CPU `denoise::Frame` filter
+  remains the reference for headless tests and the budget diagnostic fallback (`keep_single`).
+- **Batched final submissions and convergence compaction** (`gpu/mod.rs`, `gpu/compact.wgsl`):
+  final mode (`FINAL_BATCH_TARGET`) packs up to `BATCH_TILES = 64` tile dispatches into one command
+  buffer and one completion wait; each band's uniform buffer holds 64 aligned dynamic-offset slices,
+  so no tile waits for another before its uniform is written. After `MIN_SAMPLES` a 8x8-block
+  compute pass compacts block activity into a small flags buffer; the host reads it once and folds
+  fully converged tiles out of later batches. Per-pixel retirement remains in the shader.
+
+Measured on the RTX 5060 Ti, dev profile, 2026-12-24:
+
+| Reference bench (32x24, 64 spp) | Y78 before RMSE / PSNR | Y79 after RMSE / PSNR |
+|---|---|---|
+| interior-daylight-glass | 0.295178 / 33.36 dB | 0.295154 / 33.36 dB |
+| glossy-metal-lacquer | 0.070889 / 31.55 dB | 0.011730 / 47.18 dB |
+| caustic-through-pane | 0.007124 / 37.44 dB | 0.008707 / 35.70 dB |
+| wood-and-parquet | 0.001441 / 38.41 dB | 0.001441 / 38.41 dB |
+
+The glossy fixture drops from 31.55 to 47.18 dB (the bounded draw spends no samples on
+below-horizon normals); the pane fixtures move by a few thousandths and stay well inside their
+limits. The bounded sampler removes all below-horizon rejection on the rough grazing fixture
+(`bounded_vndf_removes_below_horizon_rejections_and_keeps_the_density`); the wider Sobol table's 32
+individual dimensions are each verified as a 1D net.
+
+Batching probe on the small two-quad fixture (512x384, 8 spp, 32 px tiles, same GPU):
+
+| Mode | Batches | p50 / p95 batch | Wall |
+|---|---|---|---|
+| Per-tile (`16 ms` target) | 323 | 0.13–0.20 / 0.29–0.99 ms | 0.12–0.20 s |
+| Batched final (`FINAL_BATCH_TARGET`) | **10** | 3.13–3.59 / 5.31–7.21 ms | 0.13 s |
+
+Submitting 323 per-tile waits as 10 batched submissions leaves throughput unchanged on this tiny
+fixture while cutting queue submissions and fences 32x; on a real final plate the same shape keeps
+the GPU busy across a tile batch. The converged-tile compaction test (`a_converged_tile_is_compacted_out_after_min_samples`)
+confirms a constant-environment 40-sample request stops submitting after `MIN_SAMPLES` (32 batches
+instead of 40, sample count 32), while retirement off keeps all 40 submits and samples.

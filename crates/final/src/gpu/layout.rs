@@ -1888,7 +1888,7 @@ pub(crate) fn tables() -> Vec<u32> {
 }
 
 /// How many words the Sobol direction numbers occupy: eight dimensions of thirty-two words.
-pub(crate) const DIMENSIONS_WORDS: usize = 8 * 32;
+pub(crate) const DIMENSIONS_WORDS: usize = crate::sampler::DIMENSIONS * 32;
 
 /// How many `f32`s the energy table occupies: four anisotropy layers of sixteen rows, sixteen
 /// cells and sixteen averages (`4 × 272 = 1088`, a whole multiple of `vec4`).

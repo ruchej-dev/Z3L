@@ -26,6 +26,7 @@
 //!
 //! Changes when: the shader's interface, the accumulator's layout or the cache's key changes.
 
+pub(crate) mod denoise;
 pub(crate) mod layout;
 
 pub(crate) use layout::Uniform;
@@ -135,6 +136,10 @@ pub const PROGRESSIVE_BATCH_TARGET: Duration = Duration::from_millis(16);
 /// to within a few percent of the single-tile-per-band baseline (measured 1.37 vs 1.41 Msample-px/s).
 /// A cancel is answered inside the 50 ms budget by the timed poll in [`wait_tile`].
 pub const FINAL_BATCH_TARGET: Duration = Duration::from_millis(256);
+
+/// How many tiles one final-mode submission carries (Y79): each tile owns one aligned slice of its
+/// band's uniform buffer, and the whole batch crosses the queue as one submit and one completion wait.
+const BATCH_TILES: usize = 64;
 
 /// The target the initial tile side is scaled from (Y70): 64 px at 8 ms, square-root scaled.
 const REFERENCE_BATCH_TARGET_MS: f32 = 8.0;
@@ -416,6 +421,16 @@ struct Band {
     reading: wgpu::BindGroup,
 }
 
+/// One tile in a batched final-mode submission (Y79): the band and rectangle its dispatch covers.
+#[derive(Clone, Copy)]
+struct TileJob {
+    band: usize,
+    column: u32,
+    row: u32,
+    width: u32,
+    height: u32,
+}
+
 /// The accumulators of one run: every band of the image, and the picture its checkpoints are made of.
 struct Accumulators {
     /// The bands, in image order; they partition every row of the image exactly once.
@@ -586,6 +601,7 @@ pub struct Tracer {
     pipeline: wgpu::ComputePipeline,
     photon_pipeline: wgpu::ComputePipeline,
     reduce: wgpu::ComputePipeline,
+    denoise: denoise::GpuDenoise,
     scene_layout: wgpu::BindGroupLayout,
     image_layout: wgpu::BindGroupLayout,
     reduce_source_layout: wgpu::BindGroupLayout,
@@ -613,6 +629,8 @@ pub struct Tracer {
     last_resumed_from: Option<u32>,
     /// How many samples the last render traced in that call (Y74).
     last_samples_traced: u32,
+    /// The aligned byte stride between the dynamic-offset uniform slots of one band (Y79).
+    uniform_stride: u64,
 }
 
 impl Tracer {
@@ -641,7 +659,7 @@ impl Tracer {
                     visibility: wgpu::ShaderStages::COMPUTE,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
+                        has_dynamic_offset: true,
                         min_binding_size: wgpu::BufferSize::new(std::mem::size_of::<Uniform>() as u64),
                     },
                     count: None,
@@ -794,10 +812,15 @@ impl Tracer {
         if let Some(error) = pollster::block_on(scope.pop()) {
             return Err(FinalError::Device { reason: format!("the checkpoint's pass does not compile: {error}") });
         }
+        let gpu_denoise = denoise::GpuDenoise::new(device)?;
+        let alignment = u64::from(device.limits().min_uniform_buffer_offset_alignment).max(1);
+        let uniform_size = std::mem::size_of::<Uniform>() as u64;
+        let uniform_stride = uniform_size.div_ceil(alignment).saturating_mul(alignment);
         Ok(Self {
             pipeline,
             photon_pipeline,
             reduce,
+            denoise: gpu_denoise,
             scene_layout,
             image_layout,
             reduce_source_layout,
@@ -818,6 +841,7 @@ impl Tracer {
             last_batches: Mutex::new(BatchReport::default()),
             last_resumed_from: None,
             last_samples_traced: 0,
+            uniform_stride,
         })
     }
 
@@ -1429,6 +1453,29 @@ impl Tracer {
                 }
             }
             let frame = denoise_frame(request.width(), rows, &traced)?;
+            // An ordinary render filters the band on the device: the GPU prepare/median/gradient/
+            // à-trous/combine passes replace the host filter before the learned pass sees the picture.
+            // The budget diagnostic keeps the CPU filter because it asks for two pictures at once.
+            let use_gpu_filter = levels > 0 && !keep_single;
+            let gpu_plain = if use_gpu_filter {
+                let picture = self.denoise.denoise_band(
+                    device,
+                    queue,
+                    &accumulators.bands,
+                    request.width(),
+                    start,
+                    rows,
+                    band.first_row,
+                    band.rows,
+                    levels,
+                )?;
+                if watch.progress.outdated() {
+                    return Err(watch.progress.refusal());
+                }
+                Some(picture)
+            } else {
+                None
+            };
             let width = u64::from(request.width());
             let Ok(from) = usize::try_from(u64::from(band.first_row - start) * width) else { continue };
             let Ok(length) = usize::try_from(u64::from(band.rows) * width) else { continue };
@@ -1470,7 +1517,27 @@ impl Tracer {
                     None => Ok(plain),
                 }
             };
-            let split_plain = if levels > 0 {
+            let gpu_split = if let Some(plain) = gpu_plain.as_ref() {
+                let chosen = match &neural_pass {
+                    Some(pass) => {
+                        if watch.progress.outdated() {
+                            return Err(watch.progress.refusal());
+                        }
+                        let refined = pass.refine(device, queue, &frame, plain)?;
+                        if watch.progress.outdated() {
+                            return Err(watch.progress.refusal());
+                        }
+                        refined
+                    }
+                    None => plain.clone(),
+                };
+                Some((plain.clone(), chosen))
+            } else {
+                None
+            };
+            let split_plain = if let Some(pair) = gpu_split {
+                Some(pair)
+            } else if levels > 0 {
                 if watch.progress.outdated() {
                     return Err(watch.progress.refusal());
                 }
@@ -1680,13 +1747,14 @@ impl Tracer {
                 ],
             });
             binds = binds.saturating_add(1);
+            let uniform_bytes = self.uniform_stride.saturating_mul(BATCH_TILES as u64);
             let band_uniform = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Z3L final render band uniform"),
-                size: std::mem::size_of::<Uniform>() as u64,
+                size: uniform_bytes,
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
-            bytes = bytes.saturating_add(std::mem::size_of::<Uniform>() as u64);
+            bytes = bytes.saturating_add(uniform_bytes);
             let frame = self.scene_frame_bind_group(device, scene, photons, &band_uniform);
             binds = binds.saturating_add(1);
             let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -1743,7 +1811,14 @@ impl Tracer {
             label: Some("Z3L final render band scene"),
             layout: &self.scene_layout,
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: band_uniform.as_entire_binding() },
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: band_uniform,
+                        offset: 0,
+                        size: wgpu::BufferSize::new(std::mem::size_of::<Uniform>() as u64),
+                    }),
+                },
                 wgpu::BindGroupEntry { binding: 1, resource: scene.material._faces.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 2, resource: scene.geometry._nodes.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 3, resource: scene.material._tables.as_entire_binding() },
@@ -1883,7 +1958,7 @@ impl Tracer {
                     timestamp_writes: None,
                 });
                 pass.set_pipeline(&self.photon_pipeline);
-                pass.set_bind_group(0, &first.frame, &[]);
+                pass.set_bind_group(0, &first.frame, &[0]);
                 pass.dispatch_workgroups(photons.count.div_ceil(64).max(1), 1, 1);
             }
             let submission = queue.submit([encoder.finish()]);
@@ -1894,6 +1969,10 @@ impl Tracer {
         let mut scheduler = BatchScheduler::new(watch.batch_target, watch.batch_tile);
         let mut checkpoints = Checkpoints::new(request.samples());
         let started = Instant::now();
+        let batched = watch.batch_target >= FINAL_BATCH_TARGET;
+        // Converged 8x8 block flags, computed once after MIN_SAMPLES: a zero block can never
+        // become active again because a retired pixel never takes another sample.
+        let mut block_flags: Option<Vec<(u32, Vec<u32>)>> = None;
         for sample in plan.start..request.samples() {
             if watch.progress.outdated() {
                 return Err(watch.progress.refusal());
@@ -1905,63 +1984,172 @@ impl Tracer {
             let mut tile_total = Duration::ZERO;
             let mut tile_count = 0u32;
             let mut tile_max = Duration::ZERO;
-            for band in &accumulators.bands {
-                let mut band_quality = quality;
-                band_quality.reservoir_base = layout::reservoir_base(band.rows, request.width(), mix.channels);
+            if batched {
+                // Final mode batches up to BATCH_TILES tiles into one command buffer and one
+                // completion wait; each tile's uniform lives in its own aligned slice (Y79).
+                if sample >= watch.min_samples && block_flags.is_none() {
+                    let mut flags = Vec::with_capacity(accumulators.bands.len());
+                    for band in &accumulators.bands {
+                        let (blocks_x, words) = self.denoise.active_blocks(
+                            device,
+                            queue,
+                            band,
+                            request.width(),
+                            watch.min_samples,
+                            watch.retire,
+                        )?;
+                        flags.push((blocks_x, words));
+                    }
+                    block_flags = Some(flags);
+                }
+                let mut jobs: Vec<TileJob> = Vec::new();
                 let width = request.width();
-                // Balanced tile partition: no thin remainder strip whose low occupancy reads as
-                // "faster" or multiplies submissions (Y70).
-                let grid = tile_grid(width, band.rows, side);
-                for row_index in 0..grid.rows {
+                for (band_index, band) in accumulators.bands.iter().enumerate() {
+                    let grid = tile_grid(width, band.rows, side);
+                    for row_index in 0..grid.rows {
+                        let row = row_index.saturating_mul(grid.height);
+                        let tile_height = grid.height.min(band.rows.saturating_sub(row)).max(1);
+                        for column_index in 0..grid.columns {
+                            let column = column_index.saturating_mul(grid.width);
+                            let tile_width = grid.width.min(width.saturating_sub(column)).max(1);
+                            let mut active = true;
+                            if let Some(flags) = &block_flags
+                                && let Some((blocks_x, words)) = flags.get(band_index)
+                            {
+                                let bx0 = column / 8;
+                                let bx1 = (column + tile_width.saturating_sub(1)) / 8;
+                                let by0 = row / 8;
+                                let by1 = (row + tile_height.saturating_sub(1)) / 8;
+                                active = false;
+                                for by in by0..=by1 {
+                                    for bx in bx0..=bx1 {
+                                        let word = by.saturating_mul(*blocks_x).saturating_add(bx);
+                                        if words.get(word as usize).copied().unwrap_or(1) != 0 {
+                                            active = true;
+                                        }
+                                    }
+                                }
+                            }
+                            if active {
+                                jobs.push(TileJob {
+                                    band: band_index,
+                                    column,
+                                    row,
+                                    width: tile_width,
+                                    height: tile_height,
+                                });
+                            }
+                        }
+                    }
+                }
+                for chunk in jobs.chunks(BATCH_TILES) {
                     if watch.progress.outdated() {
                         return Err(watch.progress.refusal());
                     }
-                    let row = row_index.saturating_mul(grid.height);
-                    let tile_height = grid.height.min(band.rows.saturating_sub(row)).max(1);
-                    for column_index in 0..grid.columns {
-                        if watch.progress.outdated() {
-                            return Err(watch.progress.refusal());
-                        }
-                        let column = column_index.saturating_mul(grid.width);
-                        let tile_width = grid.width.min(width.saturating_sub(column)).max(1);
-                        band_quality.tile = [column, row, tile_width, tile_height];
-                        let uniform = layout::uniform_quality(
-                            camera,
-                            lighting,
-                            request,
-                            counts,
-                            (band.first_row, band.rows),
-                            sample,
-                            band_quality,
-                        )?;
-                        // The previous tile's submission completed before this write, so no
-                        // uniform write can race a live batch.
-                        queue.write_buffer(&band.uniform, 0, bytemuck::bytes_of(&uniform));
-                        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                            label: Some("Z3L final render sample tile"),
+                    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                        label: Some("Z3L final render tile batch"),
+                    });
+                    {
+                        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                            label: Some("Z3L final render tile batch"),
+                            timestamp_writes: None,
                         });
-                        {
-                            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                                label: Some("Z3L final render sample tile"),
-                                timestamp_writes: None,
-                            });
-                            pass.set_pipeline(&self.pipeline);
-                            pass.set_bind_group(0, &band.frame, &[]);
+                        pass.set_pipeline(&self.pipeline);
+                        for (slot, job) in chunk.iter().enumerate() {
+                            let band = &accumulators.bands[job.band];
+                            let mut band_quality = quality;
+                            band_quality.reservoir_base =
+                                layout::reservoir_base(band.rows, request.width(), mix.channels);
+                            band_quality.tile = [job.column, job.row, job.width, job.height];
+                            let uniform = layout::uniform_quality(
+                                camera,
+                                lighting,
+                                request,
+                                counts,
+                                (band.first_row, band.rows),
+                                sample,
+                                band_quality,
+                            )?;
+                            let offset = self.uniform_stride.saturating_mul(slot as u64);
+                            let dynamic = u32::try_from(offset).unwrap_or(u32::MAX);
+                            queue.write_buffer(&band.uniform, offset, bytemuck::bytes_of(&uniform));
+                            pass.set_bind_group(0, &band.frame, &[dynamic]);
                             pass.set_bind_group(1, &band.tracing, &[]);
                             let workgroups = |extent: u32| extent.div_ceil(8).max(1);
-                            pass.dispatch_workgroups(workgroups(tile_width), workgroups(tile_height), 1);
+                            pass.dispatch_workgroups(workgroups(job.width), workgroups(job.height), 1);
                         }
-                        let batch_started = Instant::now();
-                        let submission = queue.submit([encoder.finish()]);
-                        wait_tile(device, submission, watch.progress)?;
-                        let elapsed = batch_started.elapsed();
-                        report.record(elapsed);
-                        tile_total = tile_total.saturating_add(elapsed);
-                        tile_count = tile_count.saturating_add(1);
-                        tile_max = tile_max.max(elapsed);
-                        // A cancel is honoured after every batch, not at a sample boundary (Y65).
+                    }
+                    let batch_started = Instant::now();
+                    let submission = queue.submit([encoder.finish()]);
+                    wait_tile(device, submission, watch.progress)?;
+                    let elapsed = batch_started.elapsed();
+                    report.record(elapsed);
+                    tile_total = tile_total.saturating_add(elapsed);
+                    tile_count = tile_count.saturating_add(1);
+                    tile_max = tile_max.max(elapsed);
+                    if watch.progress.outdated() {
+                        return Err(watch.progress.refusal());
+                    }
+                }
+            } else {
+                for band in &accumulators.bands {
+                    let mut band_quality = quality;
+                    band_quality.reservoir_base = layout::reservoir_base(band.rows, request.width(), mix.channels);
+                    let width = request.width();
+                    // Balanced tile partition: no thin remainder strip whose low occupancy reads as
+                    // "faster" or multiplies submissions (Y70).
+                    let grid = tile_grid(width, band.rows, side);
+                    for row_index in 0..grid.rows {
                         if watch.progress.outdated() {
                             return Err(watch.progress.refusal());
+                        }
+                        let row = row_index.saturating_mul(grid.height);
+                        let tile_height = grid.height.min(band.rows.saturating_sub(row)).max(1);
+                        for column_index in 0..grid.columns {
+                            if watch.progress.outdated() {
+                                return Err(watch.progress.refusal());
+                            }
+                            let column = column_index.saturating_mul(grid.width);
+                            let tile_width = grid.width.min(width.saturating_sub(column)).max(1);
+                            band_quality.tile = [column, row, tile_width, tile_height];
+                            let uniform = layout::uniform_quality(
+                                camera,
+                                lighting,
+                                request,
+                                counts,
+                                (band.first_row, band.rows),
+                                sample,
+                                band_quality,
+                            )?;
+                            // The previous tile's submission completed before this write, so no
+                            // uniform write can race a live batch.
+                            queue.write_buffer(&band.uniform, 0, bytemuck::bytes_of(&uniform));
+                            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                                label: Some("Z3L final render sample tile"),
+                            });
+                            {
+                                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                                    label: Some("Z3L final render sample tile"),
+                                    timestamp_writes: None,
+                                });
+                                pass.set_pipeline(&self.pipeline);
+                                pass.set_bind_group(0, &band.frame, &[0]);
+                                pass.set_bind_group(1, &band.tracing, &[]);
+                                let workgroups = |extent: u32| extent.div_ceil(8).max(1);
+                                pass.dispatch_workgroups(workgroups(tile_width), workgroups(tile_height), 1);
+                            }
+                            let batch_started = Instant::now();
+                            let submission = queue.submit([encoder.finish()]);
+                            wait_tile(device, submission, watch.progress)?;
+                            let elapsed = batch_started.elapsed();
+                            report.record(elapsed);
+                            tile_total = tile_total.saturating_add(elapsed);
+                            tile_count = tile_count.saturating_add(1);
+                            tile_max = tile_max.max(elapsed);
+                            // A cancel is honoured after every batch, not at a sample boundary (Y65).
+                            if watch.progress.outdated() {
+                                return Err(watch.progress.refusal());
+                            }
                         }
                     }
                 }
