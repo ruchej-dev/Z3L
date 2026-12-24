@@ -15869,6 +15869,118 @@ fn a_folder_created_in_the_workspace_library_is_written_and_listed() {
 }
 
 #[test]
+fn dragging_a_tree_row_reparents_through_the_panel_scroller_into_a_container_and_to_the_root() {
+    // X175: the real panel path — floating side panel, scroll_wide_body and the editor's dispatch —
+    // must stop the scroller stealing the vertical drag, accept a drop on a container row (inside)
+    // and on a group heading or the empty tree background (root), refuse locked sources and targets,
+    // and leave exactly one undo entry for a drop.
+    let session = engine::Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
+    let mut harness = Harness::with_session("frame-tree-dnd", session);
+    harness.settle();
+    let shelf = Id::new(2).expect("shelf");
+    let drawer = Id::new(3).expect("drawer");
+    let front = Id::new(4).expect("front");
+    let root = harness.app.tabs.active().session.project().root().id();
+    assert_eq!(harness.app.tabs.active().session.project().parent_of(shelf), Some(root));
+    assert_eq!(harness.app.tabs.active().session.project().parent_of(front), Some(drawer));
+
+    let row_point = |harness: &Harness, prefix: &str| {
+        harness
+            .drawn_rects
+            .iter()
+            .find(|(rect, text)| text.starts_with(prefix) && rect.right() < harness.screen.center().x)
+            .map(|(rect, _)| egui::pos2(rect.left() + 4.0, rect.center().y))
+            .unwrap_or_else(|| panic!("the tree draws no row starting {prefix:?}: {:?}", harness.drawn))
+    };
+
+    // Into a container: the pointer travels across the scroller, the grab cursor shows while carrying
+    // and the drop lands inside Drawer in one document command.
+    let from = row_point(&harness, "Shelf");
+    let to = row_point(&harness, "Drawer");
+    harness.run(vec![egui::Event::PointerMoved(from)]);
+    harness.press_at(from, egui::PointerButton::Primary);
+    let mid = egui::pos2((from.x + to.x) * 0.5, (from.y + to.y) * 0.5);
+    harness.run(vec![egui::Event::PointerMoved(mid)]);
+    harness.run(vec![egui::Event::PointerMoved(to)]);
+    assert_eq!(harness.cursor, egui::CursorIcon::Grabbing, "the carried row asks for the grab cursor");
+    harness.release_at(to, egui::PointerButton::Primary);
+    harness.settle();
+    let revision = harness.revision();
+    assert_eq!(
+        harness.app.tabs.active().session.project().parent_of(shelf),
+        Some(drawer),
+        "dropping the row on the container reparents it inside"
+    );
+    harness.app.tabs.active_mut().session.undo().expect("one undo removes the reparent");
+    assert_eq!(
+        harness.app.tabs.active().session.project().parent_of(shelf),
+        Some(root),
+        "one Ctrl+Z restores the previous parent"
+    );
+    assert!(harness.revision() != revision, "undo is the previous document state");
+    harness.settle();
+
+    // Onto a group heading: the root is the target of the top-level heading.
+    let from = row_point(&harness, "Front");
+    let heading = row_point(&harness, "Other");
+    harness.drag(from, heading - from, egui::PointerButton::Primary);
+    assert_eq!(
+        harness.app.tabs.active().session.project().parent_of(front),
+        Some(root),
+        "dropping inside the tree onto a heading reparents to the root"
+    );
+    harness.app.tabs.active_mut().session.undo().expect("one undo removes the root move");
+    assert_eq!(harness.app.tabs.active().session.project().parent_of(front), Some(drawer));
+    harness.settle();
+
+    // Onto the empty tree background below the rows and asset section: also the root.
+    let chrome = harness.settle();
+    let panel = chrome.panels.left.expect("the scene tree is up");
+    let last_text = harness
+        .drawn_rects
+        .iter()
+        .filter(|(rect, _)| panel.expand(4.0).contains_rect(*rect))
+        .map(|(rect, _)| rect.bottom())
+        .fold(panel.top(), f32::max);
+    let from = row_point(&harness, "Front");
+    let background = egui::pos2(from.x, (last_text + panel.bottom()) * 0.5);
+    assert!(
+        panel.contains(background) && background.y > last_text + 4.0,
+        "the background probe is inside the panel below the last row: {background:?} in {panel:?}, last text {last_text}"
+    );
+    harness.drag(from, background - from, egui::PointerButton::Primary);
+    assert_eq!(
+        harness.app.tabs.active().session.project().parent_of(front),
+        Some(root),
+        "dropping on the empty tree background reparents to the root"
+    );
+    harness.app.tabs.active_mut().session.undo().expect("one undo removes the background move");
+    assert_eq!(harness.app.tabs.active().session.project().parent_of(front), Some(drawer));
+    harness.settle();
+
+    // A locked source carries no payload: the drag changes nothing and leaves no undo entry.
+    harness.app.tabs.active_mut().editor.set_locked(shelf, true);
+    harness.settle();
+    let revision = harness.revision();
+    let from = row_point(&harness, "Shelf");
+    let to = row_point(&harness, "Drawer");
+    harness.drag(from, to - from, egui::PointerButton::Primary);
+    assert_eq!(harness.app.tabs.active().session.project().parent_of(shelf), Some(root), "a locked source refuses");
+    assert_eq!(harness.revision(), revision, "and writes nothing");
+
+    // A locked target refuses the drop: the source stays where it is.
+    harness.app.tabs.active_mut().editor.set_locked(shelf, false);
+    harness.app.tabs.active_mut().editor.set_locked(drawer, true);
+    harness.settle();
+    let revision = harness.revision();
+    let from = row_point(&harness, "Shelf");
+    let to = row_point(&harness, "Drawer");
+    harness.drag(from, to - from, egui::PointerButton::Primary);
+    assert_eq!(harness.app.tabs.active().session.project().parent_of(shelf), Some(root), "a locked target refuses");
+    assert_eq!(harness.revision(), revision, "and writes nothing");
+}
+
+#[test]
 fn the_scene_tree_searches_and_filters_rows_with_a_match_count_and_no_revision() {
     // U182: the tree's search field and filters are view state: a search keeps the matches and
     // their path to them, a kind or material filter narrows the same way, the count equals the

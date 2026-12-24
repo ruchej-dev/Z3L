@@ -427,9 +427,10 @@ pub(crate) fn scroll_wide_body(
     let margin = egui::Margin { left: 0, right: 0, top: 0, bottom: bottom.round() as i8 };
     // Dragging the list sideways moves it, the way a finger moves a sheet of paper: a row claims its
     // drags, so the tree hands a horizontal drag's delta back to this area's scroll offset while a
-    // vertical drag is the node reparent gesture (U157, N47).
+    // vertical drag is the node reparent gesture (U157, N47). The scroller never starts a drag of
+    // its own, because that is what stole the vertical gesture from the row before X175.
     let source = egui::scroll_area::ScrollSource {
-        drag: egui::scroll_area::DragScroll::Always,
+        drag: egui::scroll_area::DragScroll::Never,
         ..egui::scroll_area::ScrollSource::default()
     };
     egui::ScrollArea::both()

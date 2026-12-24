@@ -449,6 +449,12 @@ pub(crate) fn show(
     if search_controls(ui, project, flags, filter, selection) {
         actions.push(NodeAction::FindInTree);
     }
+    // The empty tree background is a drop target for the root. It is created before the rows and
+    // the asset section so their own widgets cover it wherever they draw.
+    let drop_background = {
+        let rect = ui.available_rect_before_wrap();
+        ui.interact(rect, egui::Id::unique("scene_tree_drop_root"), Sense::hover())
+    };
     let keep = (!filter.is_empty()).then(|| kept_ids(project, flags, filter));
     let seen = RefCell::new(Vec::new());
     let rows = Rows {
@@ -473,6 +479,7 @@ pub(crate) fn show(
         }
         show_group(ui, &rows, group, &members, selection, flags, &mut actions);
     }
+    accept_root_drop(ui, &rows, flags, &drop_background, &mut actions);
     if !ui.ctx().text_edit_focused() {
         let mut direction = 0isize;
         ui.input_mut(|input| {
@@ -875,7 +882,9 @@ fn show_group(
     let label = RichText::new(format!("{label}  ({})", members.len())).strong();
     let mut clicked = false;
     let mut header = state.show_header(ui, |ui| {
-        clicked = row(ui, RowKey::Group(group), label, Role::default(), flags, false).clicked();
+        let response = row(ui, RowKey::Group(group), label, Role::default(), flags, rows.project, false);
+        accept_root_drop(ui, rows, flags, &response, actions);
+        clicked = response.clicked();
     });
     if clicked {
         header.toggle();
@@ -993,6 +1002,7 @@ fn set_reparent_drag(
         }
     } else if let Some(payload) = reparent_payload(rows, selection, flags, id) {
         egui::DragAndDrop::set_payload(ui.ctx(), payload);
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
     }
 }
 
@@ -1001,6 +1011,20 @@ fn can_reparent_into(project: &Project, container: Id, drag: &ReparentDrag) -> b
     !drag.nodes.is_empty()
         && project.validate_reparent(&drag.nodes, container, None).is_ok()
         && project.top_most_nodes(&drag.nodes).iter().any(|node| project.parent_of(*node) != Some(container))
+}
+
+/// Paints the accent outline of a valid drop target, never an invalid one.
+fn paint_drop_outline(ui: &Ui, rect: egui::Rect) {
+    let rect = rect.shrink(1.0).intersect(ui.clip_rect());
+    if rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return;
+    }
+    ui.painter_at(rect).rect_stroke(
+        rect,
+        theme::RADIUS,
+        egui::Stroke::new(1.0, theme::accent(ui)),
+        egui::StrokeKind::Inside,
+    );
 }
 
 /// Accepts a dragged node row on a container row and highlights the target under the pointer.
@@ -1024,13 +1048,32 @@ fn accept_reparent_drop(
     if let Some(drag) = response.dnd_hover_payload::<ReparentDrag>()
         && can_reparent_into(rows.project, container, &drag)
     {
-        let rect = response.rect.shrink(1.0);
-        ui.painter_at(rect).rect_stroke(
-            rect,
-            theme::RADIUS,
-            egui::Stroke::new(1.0, theme::accent(ui)),
-            egui::StrokeKind::Inside,
-        );
+        paint_drop_outline(ui, response.rect);
+    }
+}
+
+/// Accepts a dragged node row on a heading or the empty tree background, moving it to the root.
+fn accept_root_drop(
+    ui: &Ui,
+    rows: &Rows<'_>,
+    flags: &ViewFlags,
+    response: &egui::Response,
+    actions: &mut Vec<NodeAction>,
+) {
+    let root = rows.project.root().id();
+    if flags.is_locked(root) {
+        return;
+    }
+    if let Some(drag) = response.dnd_release_payload::<ReparentDrag>() {
+        if can_reparent_into(rows.project, root, &drag) {
+            actions.push(NodeAction::Reparent { nodes: drag.nodes.clone(), parent: root });
+        }
+        return;
+    }
+    if let Some(drag) = response.dnd_hover_payload::<ReparentDrag>()
+        && can_reparent_into(rows.project, root, &drag)
+    {
+        paint_drop_outline(ui, response.rect);
     }
 }
 
@@ -1086,7 +1129,7 @@ fn show_container(
     let role = role_of(rows, selection, id);
     rows.seen.borrow_mut().push(id);
     let (_toggle, header, _) =
-        state.show_header(ui, |ui| row(ui, RowKey::Node(id), label.0, role, flags, true)).body(|ui| {
+        state.show_header(ui, |ui| row(ui, RowKey::Node(id), label.0, role, flags, rows.project, true)).body(|ui| {
             for child in container.children() {
                 if !rows.visible(child.id()) {
                     continue;
@@ -1153,7 +1196,7 @@ fn show_leaf(
     let label = RichText::new(format!("{}  [{}]", node.name(), kind.text(crate::language(ui.ctx()))));
     let role = role_of(rows, selection, id);
     rows.seen.borrow_mut().push(id);
-    let response = row(ui, RowKey::Node(id), label, role, flags, true);
+    let response = row(ui, RowKey::Node(id), label, role, flags, rows.project, true);
     set_reparent_drag(ui, rows, selection, flags, id, &response);
     if rows.reveal == Some(id) {
         response.scroll_to_me_animation(Some(Align::Center), egui::style::ScrollAnimation::none());
@@ -1188,7 +1231,7 @@ fn show_object(
     let label = RichText::new(format!("{}  [{}]", object.name(), kind.text(lang)));
     let role = role_of(rows, selection, id);
     rows.seen.borrow_mut().push(id);
-    let response = row(ui, RowKey::Node(id), label, role, flags, true);
+    let response = row(ui, RowKey::Node(id), label, role, flags, rows.project, true);
     set_reparent_drag(ui, rows, selection, flags, id, &response);
     if rows.reveal == Some(id) {
         response.scroll_to_me_animation(Some(Align::Center), egui::style::ScrollAnimation::none());
@@ -1237,7 +1280,7 @@ fn show_panel(
     let id = panel.id();
     let role = role_of(rows, selection, id);
     rows.seen.borrow_mut().push(id);
-    let response = row(ui, RowKey::Node(id), RichText::new(panel.name()), role, flags, true);
+    let response = row(ui, RowKey::Node(id), RichText::new(panel.name()), role, flags, rows.project, true);
     set_reparent_drag(ui, rows, selection, flags, id, &response);
     if rows.reveal == Some(id) {
         response.scroll_to_me_animation(Some(Align::Center), egui::style::ScrollAnimation::none());
@@ -1293,19 +1336,29 @@ impl RowKey {
 
 /// One row: its label on the left and the eye and padlock on the right.
 ///
-/// The two toggles are revealed on hover, or kept visible while their flag is set, so a row at rest
-/// reads as a name and a hidden or locked row still says why it behaves differently. They are
-/// painted inside the row's own rectangle and reserve their cells at all times, so a hover never
-/// moves the text. `toggles` is false for a group, which is a heading and not an object.
+/// Both toggles are always visible on every node row: the icon is the state and the tooltip names
+/// the action. A hidden row (by its own flag or an ancestor's) dims its name, and the eye/ padlock
+/// glyphs draw strong while hidden/locked and dim while visible/unlocked. The cells are reserved at
+/// all times, so nothing moves when a state changes. `toggles` is false for a group, which is a
+/// heading and not an object.
 ///
 /// A name is laid out whole: never wrapped and never elided. A row is as wide as the panel for a
 /// name that fits and as wide as the name for one that does not, so the list under it is what
 /// scrolls sideways and every level keeps the column a maker reads (U157).
-fn row(ui: &mut Ui, key: RowKey, label: RichText, role: Role, flags: &mut ViewFlags, toggles: bool) -> egui::Response {
+fn row(
+    ui: &mut Ui,
+    key: RowKey,
+    label: RichText,
+    role: Role,
+    flags: &mut ViewFlags,
+    project: &Project,
+    toggles: bool,
+) -> egui::Response {
     let height = ui.spacing().interact_size.y.max(TOGGLE_GLYPH + 2.0);
     let label_text = label.text().to_owned();
     let node = key.node();
-    let hidden = node.is_some_and(|id| flags.is_hidden(id));
+    let hidden = node.is_some_and(|id| flags.hides(project, id));
+    let own_hidden = node.is_some_and(|id| flags.is_hidden(id));
     let locked = node.is_some_and(|id| flags.is_locked(id));
     let reserved = if toggles { 2.0 * TOGGLE_CELL } else { 0.0 };
     let padding = ui.spacing().button_padding.x;
@@ -1383,32 +1436,36 @@ fn row(ui: &mut Ui, key: RowKey, label: RichText, role: Role, flags: &mut ViewFl
         );
         let lock =
             egui::Rect::from_min_size(egui::pos2(eye.right(), rect.top()), egui::vec2(TOGGLE_CELL, rect.height()));
-        if hovered || hidden {
-            let (icon, caption) = if hidden {
-                (icons::actions::HIDDEN, Message::TreeShow)
-            } else {
-                (icons::actions::VISIBLE, Message::TreeHide)
-            };
-            if toggle(ui, eye, key, "visibility", icon, caption) {
-                flags.set_hidden(id, !hidden);
-            }
+        let (icon, caption, strong) = if own_hidden {
+            (icons::actions::HIDDEN, Message::TreeShow, true)
+        } else {
+            (icons::actions::VISIBLE, Message::TreeHide, false)
+        };
+        if toggle(ui, eye, key, "visibility", icon, caption, strong) {
+            flags.set_hidden(id, !own_hidden);
         }
-        if hovered || locked {
-            let (icon, caption) = if locked {
-                (icons::actions::UNLOCK, Message::TreeUnlock)
-            } else {
-                (icons::actions::LOCK, Message::TreeLock)
-            };
-            if toggle(ui, lock, key, "lock", icon, caption) {
-                flags.set_locked(id, !locked);
-            }
+        let (icon, caption, strong) = if locked {
+            (icons::actions::LOCK, Message::TreeUnlock, true)
+        } else {
+            (icons::actions::UNLOCK, Message::TreeLock, false)
+        };
+        if toggle(ui, lock, key, "lock", icon, caption, strong) {
+            flags.set_locked(id, !locked);
         }
     }
     response
 }
 
 /// One 16 pt row toggle: its glyph, or its caption while the asset is an empty placeholder.
-fn toggle(ui: &mut Ui, rect: egui::Rect, key: RowKey, kind: &str, icon: icons::Icon, caption: Message) -> bool {
+fn toggle(
+    ui: &mut Ui,
+    rect: egui::Rect,
+    key: RowKey,
+    kind: &str,
+    icon: icons::Icon,
+    caption: Message,
+    strong: bool,
+) -> bool {
     let response = ui.interact(rect, key.toggle_id(ui, kind), Sense::click());
     let wash = if response.is_pointer_button_down_on() {
         theme::control_active(ui)
@@ -1420,7 +1477,7 @@ fn toggle(ui: &mut Ui, rect: egui::Rect, key: RowKey, kind: &str, icon: icons::I
     if wash != Color32::TRANSPARENT {
         ui.painter().rect_filled(rect, CornerRadius::same(theme::RADIUS), wash);
     }
-    let ink = if response.hovered() { theme::text(ui) } else { theme::text_dim(ui) };
+    let ink = if response.hovered() || strong { theme::text(ui) } else { theme::text_dim(ui) };
     if icon.is_drawn() {
         let glyph = egui::Rect::from_center_size(rect.center(), Vec2::splat(TOGGLE_GLYPH));
         icons::paint_icon(ui, icon, glyph, TOGGLE_GLYPH, ink);
@@ -1637,31 +1694,51 @@ mod tests {
     }
 
     #[test]
-    fn a_row_at_rest_reveals_nothing_and_a_flagged_row_keeps_its_toggle() {
+    fn every_node_row_always_shows_its_eye_and_padlock() {
+        // X175: both toggles are visible on every node row at rest, not only on hover or when set.
+        // The sample draws three node rows (Shelf, Drawer and Drawer's Front), each with two glyphs.
         let session = Session::with_directory(sample_project(), sample_catalog());
         let shelf = Id::new(2).expect("shelf id");
+        let drawer = Id::new(3).expect("drawer id");
+        let front = Id::new(4).expect("front id");
         let mut flags = ViewFlags::default();
-        let (resting, resting_images) = draw(&session, &mut flags);
+        let (resting, resting_images) = draw_with(&session, &mut Selection::default(), &mut flags, None);
+        let resting_words: Vec<String> = resting.iter().map(|(text, _)| text.clone()).collect();
         assert!(
-            !resting.iter().any(|text| text == "Hide" || text == "Lock"),
-            "the eye and the padlock wait for the pointer: {resting:?}"
+            !resting_words.iter().any(|text| text == "Hide" || text == "Lock"),
+            "toggles are glyphs: {resting_words:?}"
         );
-        assert_eq!(resting_images, 0, "a row at rest paints no toggle glyph");
+        assert_eq!(resting_images, 6, "three node rows paint an eye and a padlock each");
 
+        let shelf_ink = ink_of_row(&resting, "Shelf");
         flags.set_hidden(shelf, true);
-        let (hidden, hidden_images) = draw(&session, &mut flags);
-        assert!(!hidden.iter().any(|text| text == "Show"), "the eye is a glyph, not a caption: {hidden:?}");
-        assert_eq!(hidden_images, 1, "a hidden row keeps its eye");
-        assert!(
-            !hidden.iter().any(|text| text == "Lock"),
-            "an unlocked row still hides its padlock until hovered: {hidden:?}"
-        );
+        let (hidden, hidden_images) = draw_with(&session, &mut Selection::default(), &mut flags, None);
+        let hidden_words: Vec<String> = hidden.iter().map(|(text, _)| text.clone()).collect();
+        assert!(!hidden_words.iter().any(|text| text == "Show"), "the eye is a glyph, not a caption: {hidden_words:?}");
+        assert_eq!(hidden_images, 6, "a hidden row keeps both toggles visible");
+        assert_ne!(ink_of_row(&hidden, "Shelf"), shelf_ink, "a hidden row dims its name");
+        assert_eq!(ink_of_row(&hidden, "Front"), ink_of_row(&resting, "Front"), "a sibling keeps its ink");
 
-        flags.set_locked(shelf, true);
+        // Hiding a container dims its child by the ancestor chain while the child carries no flag.
         flags.set_hidden(shelf, false);
-        let (locked, locked_images) = draw(&session, &mut flags);
-        assert!(!locked.iter().any(|text| text == "Unlock"), "the padlock is a glyph, not a caption: {locked:?}");
-        assert_eq!(locked_images, 1, "a locked row keeps its padlock");
+        flags.set_hidden(drawer, true);
+        let (ancestor_hidden, ancestor_images) = draw_with(&session, &mut Selection::default(), &mut flags, None);
+        assert_eq!(ancestor_images, 6, "both toggles stay drawn on every row");
+        assert_ne!(ink_of_row(&ancestor_hidden, "Front"), ink_of_row(&resting, "Front"), "the child dims too");
+        assert_ne!(ink_of_row(&ancestor_hidden, "Drawer"), ink_of_row(&resting, "Drawer"), "the container dims");
+        assert_eq!(ink_of_row(&ancestor_hidden, "Shelf"), shelf_ink, "an unrelated branch is unchanged");
+
+        flags.set_hidden(drawer, false);
+        flags.set_locked(shelf, true);
+        let (locked, locked_images) = draw_with(&session, &mut Selection::default(), &mut flags, None);
+        let locked_words: Vec<String> = locked.iter().map(|(text, _)| text.clone()).collect();
+        assert!(
+            !locked_words.iter().any(|text| text == "Unlock"),
+            "the padlock is a glyph, not a caption: {locked_words:?}"
+        );
+        assert_eq!(locked_images, 6, "a locked row keeps every toggle visible");
+        assert_eq!(ink_of_row(&locked, "Shelf"), shelf_ink, "locking does not hide the name");
+        let _ = front;
     }
 
     #[test]
