@@ -964,6 +964,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Fixed
 
+- In the look-through camera view, the viewed camera's aim and focus marker and its handles are shown and editable regardless of which node is selected, while a free view still shows the marker only for a selected camera (X173).
+
 - In the look-through camera view, the focus ring stays where a quick focus pick left it and can now be hovered, pressed and dragged there to change focus, while the aim cube still works at the axis centre (X172).
 
 - Creating panels no longer picks an arbitrary catalogue board, and arraying a panel no longer changes the displayed tone of a panel in another frame: panel fallback colours follow the node id instead of tree order, and new panels take the scene's configured board, edge band and render finish (U225, ADR 0391).

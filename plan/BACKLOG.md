@@ -208,31 +208,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: app/tests/recipes,docs/research,crates/mcp/src,crates/engine/src/inspect.rs,crates/testkit/src`
 
 ## Bugs
-- `[ ]` **X173** Look-through camera view has no focus marker unless the camera is selected in the tree: show the viewed camera marker regardless of selection
-  Why: Observation (owner forward, 2026-12-24): in the look-through camera view the focus/aim
-   marker (aim cube and focus ring) appears only when the viewed camera node is selected in the
-   tree or in a free view; in look-through the camera icon is hidden (U212), so the camera
-   cannot be selected in that view and the marker/handles are missing while adjusting that
-   camera. Expectation: in look-through the camera being looked through is the edited object,
-   so its aim/focus marker and handles are shown regardless of selection; the selection gate
-   stays only for free views. Suspected cause: Document::focus_target
-   (app/src/document.rs:3158) returns None for a look-through camera unless
-   selected.contains(id), and FocusGizmo::update/paint gate by camera_selected computed from
-   selected_nodes.contains(&target.camera) (document.rs:7102, 8106).
-  Shape: In app/src/document.rs focus_target: for a visible authored look-through camera return
-   FocusTarget { camera, look_through: true } regardless of selection; keep the selected-only
-   rule for free views. Split the editability/visibility flag from selection so look-through
-   updates and paints the marker even when the camera node is unselected (both call sites in
-   document.rs) and FocusGizmo pick/hover/press/drag work; selecting or deselecting other nodes
-   in look-through must not hide the marker; free view keeps U242 behaviour (marker only for a
-   selected visible camera). Aim/focus edits still go through the existing command/undo scope
-   and Escape cancel; no new document field.
-  Done: Tests prove focus_target returns the looked-through camera with empty selection and
-   hides nothing when another node is selected; FocusGizmo hover/press/drag edit aim/focus in
-   look-through without selection; free view still shows the marker only when a camera is
-   selected; both-theme shots of camera view with the marker; fmt/clippy/tests and cargo xtask
-   ci --changed green; committed in stream/core.
-  `files: app/src/document.rs,app/src/focus_gizmo.rs,app/src/frame_tests.rs,app/src/ui_shots.rs`
 - `[ ]` **X174** Inspector accuracy: adjacent coplanar split shelves are one run, drawer fronts check their own bay, and inspect stops duplicating warnings
   Why: Observation (incident 2026-12-24, wardrobe build): the engine inspector gives false
    positives and duplicates. (1) shelf_fit flags a bottom split as 1120/592/1120 in one
@@ -486,6 +461,32 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/catalog/src/starter.rs,crates/catalog/src/mechanism.rs,crates/catalog/src/catalogue.rs,docs/domain/classes.md`
 
 ## Done
+
+- `[x]` **X173** Look-through camera view has no focus marker unless the camera is selected in the tree: show the viewed camera marker regardless of selection
+  Why: Observation (owner forward, 2026-12-24): in the look-through camera view the focus/aim
+   marker (aim cube and focus ring) appears only when the viewed camera node is selected in the
+   tree or in a free view; in look-through the camera icon is hidden (U212), so the camera
+   cannot be selected in that view and the marker/handles are missing while adjusting that
+   camera. Expectation: in look-through the camera being looked through is the edited object,
+   so its aim/focus marker and handles are shown regardless of selection; the selection gate
+   stays only for free views. Suspected cause: Document::focus_target
+   (app/src/document.rs:3158) returns None for a look-through camera unless
+   selected.contains(id), and FocusGizmo::update/paint gate by camera_selected computed from
+   selected_nodes.contains(&target.camera) (document.rs:7102, 8106).
+  Shape: In app/src/document.rs focus_target: for a visible authored look-through camera return
+   FocusTarget { camera, look_through: true } regardless of selection; keep the selected-only
+   rule for free views. Split the editability/visibility flag from selection so look-through
+   updates and paints the marker even when the camera node is unselected (both call sites in
+   document.rs) and FocusGizmo pick/hover/press/drag work; selecting or deselecting other nodes
+   in look-through must not hide the marker; free view keeps U242 behaviour (marker only for a
+   selected visible camera). Aim/focus edits still go through the existing command/undo scope
+   and Escape cancel; no new document field.
+  Done: Tests prove focus_target returns the looked-through camera with empty selection and
+   hides nothing when another node is selected; FocusGizmo hover/press/drag edit aim/focus in
+   look-through without selection; free view still shows the marker only when a camera is
+   selected; both-theme shots of camera view with the marker; fmt/clippy/tests and cargo xtask
+   ci --changed green; committed in stream/core.
+  `files: app/src/document.rs,app/src/focus_gizmo.rs,app/src/frame_tests.rs,app/src/ui_shots.rs` — `60c7e64`
 
 - `[x]` **X172** A picked focus ring in the camera view stays dead: hover and drag hit-test the axis centre instead of the drawn ring
   Why: Observation (owner forward, 2026-12-24): in the look-through camera view, after a quick
