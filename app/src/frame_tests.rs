@@ -10395,6 +10395,48 @@ fn the_settings_scene_page_edits_the_active_scenes_factory_material_defaults() {
     );
 }
 
+#[test]
+fn freshly_built_panels_draw_one_consistent_neutral_tone() {
+    // X182, ADR 0416: four panels created through the same command and configuration used to draw
+    // in a palette hashed by node id (two orange tones and one grey). Every panel with no render
+    // material now draws the single neutral placeholder, whatever its id.
+    let (project, product) = testkit::sample_product_project();
+    let mut session = engine::Session::with_directory(project, testkit::sample_catalog());
+    assert!(session.open_product(product), "the fixture product opens");
+    let mut panels = Vec::new();
+    for index in 0..4 {
+        let panel = session
+            .dispatch(
+                "panel.create",
+                &serde_json::json!({
+                    "parent": product.get(),
+                    "name": format!("Fresh {index}"),
+                    "nominal_size": {"length": 400_000, "width": 300_000},
+                    "material": "1-1",
+                    "placement": {
+                        "translation": [f64::from(index) * 500.0, 0.0, 0.0],
+                        "rotation": [0.0, 0.0, 0.0, 1.0],
+                    },
+                }),
+            )
+            .expect("the fresh panel lands")
+            .created_id()
+            .expect("a panel id");
+        panels.push(panel);
+    }
+    let mut harness = Harness::with_session("frame-fresh-panel-tone", session);
+    harness.settle();
+    for panel in &panels {
+        let colour = panel_colour(&harness, *panel);
+        assert_eq!(
+            colour,
+            crate::scene_build::PANEL_PLACEHOLDER_COLOR,
+            "freshly built panel #{} draws the same neutral placeholder",
+            panel.get()
+        );
+    }
+}
+
 /// A headless window around one session with a product open and one panel it can rename.
 ///
 /// The assistant's turn needs something to change, and a part is born only inside an open product

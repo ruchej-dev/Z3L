@@ -581,7 +581,7 @@ and a frame derives nothing. The panel itself stores no hole.
 ### 8.1. Colours
 
 - Colours are not stored in the scene document.
-- The base colour of a panel comes from its render appearance when one is assigned; a panel with no render material (or a missing one) uses one of the three neutral fallback tones chosen deterministically from `panel.id()`, so the tone never moves when the scene is rebuilt, a panel is deleted or an array is created (U225).
+- The base colour of a panel comes from its render appearance when one is assigned; a panel with no render material (or a missing one) uses one neutral placeholder grey shared with unresolved instances, so freshly built panels with the same configuration draw the same colour and the tone never moves when the scene is rebuilt, a panel is deleted or an array is created (U225, X182, ADR 0416).
 - All bandings on one panel get one common colour, different from the body colour. For now this is a debug colour, not the colour of a specific banding material.
 - If the panel material is missing, the panel is drawn in a neutral colour.
 - Later, colour and texture will come from the material; textures are a separate rendering task.
