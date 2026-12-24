@@ -344,6 +344,41 @@ impl CatalogueWindow {
     }
 }
 
+/// Attaches one dropped `.z3l` part through the same validated path as the file picker.
+fn attach_dropped_models(
+    editor: &mut CatalogueEditor,
+    paths: &[std::path::PathBuf],
+    pointer: Option<egui::Pos2>,
+    lang: ui::Lang,
+) {
+    if paths.is_empty() {
+        editor.set_status(ui::Message::CatalogueDropNoPath.text(lang).to_owned());
+        return;
+    }
+    let path = match editor.dropped_model_path(paths, pointer, lang) {
+        Ok(path) => path,
+        Err(sentence) => {
+            if !sentence.is_empty() {
+                editor.set_status(sentence);
+            }
+            return;
+        }
+    };
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            editor.set_status(error.to_string());
+            return;
+        }
+    };
+    let name = path.file_name().map(std::path::PathBuf::from).unwrap_or_default();
+    if let Err(error) = project::parse_part(&bytes, &name) {
+        editor.set_status(ui::Message::CatalogueDropNotPart.with(lang, [error.to_string().as_str()]));
+        return;
+    }
+    let _ = editor.attach_model(&path, &bytes, lang);
+}
+
 /// Writes the preferred supplier into the workspace settings, keeping every other field.
 fn save_preferred_source(store: &SettingsStore, preferred: Option<String>) -> Result<(), String> {
     let mut loaded = store.load();
@@ -376,6 +411,14 @@ impl eframe::App for CatalogueWindow {
             self.editor.set_answer(answered.query, answered.answer);
         }
         self.editor.show(ui);
+        let dropped: Vec<std::path::PathBuf> =
+            ui.ctx().input(|input| input.raw.dropped_files.iter().map(|file| file.path().to_path_buf()).collect());
+        if !dropped.is_empty() {
+            let described: Vec<std::path::PathBuf> =
+                dropped.into_iter().filter(|path| !path.as_os_str().is_empty()).collect();
+            let pointer = ui.ctx().input(|input| input.pointer.hover_pos().or_else(|| input.pointer.interact_pos()));
+            attach_dropped_models(&mut self.editor, &described, pointer, ui::language(ui.ctx()));
+        }
         if let Some(preferred) = self.editor.take_preferred_source_request()
             && let Err(error) = save_preferred_source(&self.settings_store, preferred)
         {
@@ -783,5 +826,149 @@ mod tests {
             "Discard releases the close the OS asked for"
         );
         assert!(window.closing);
+    }
+
+    /// A package with one expandable record and a valid scene outside it for drop tests.
+    fn droppable_scene(root: &std::path::Path, name: &str) -> std::path::PathBuf {
+        let outside = testkit::scratch_dir(name);
+        let scene = outside.join("drawer.z3l");
+        let empty = model::Project::new(model::Container::new(
+            model::Id::new(1).expect("a document id"),
+            "Part",
+            model::Placement::IDENTITY,
+            Vec::new(),
+        ))
+        .expect("a document");
+        project::SceneFile::new(empty).write(&scene).expect("the scene writes");
+        let _ = root;
+        scene
+    }
+
+    fn openeable_model_package(name: &str) -> std::path::PathBuf {
+        let root = testkit::scratch_dir(name);
+        let package = root.join("packages").join("starter");
+        std::fs::create_dir_all(package.join("items")).expect("the package folder");
+        std::fs::write(
+            root.join("directory.json"),
+            serde_json::json!({ "version": 1, "packages": ["starter"] }).to_string(),
+        )
+        .expect("the listing");
+        std::fs::write(
+            package.join("manifest.json"),
+            serde_json::to_string(&catalog::ManifestWire::new(1, "Starter")).expect("a manifest"),
+        )
+        .expect("the manifest");
+        std::fs::write(
+            package.join("registry.json"),
+            serde_json::json!({
+                "version": catalog::REGISTRY_VERSION,
+                "properties": [
+                    { "code": 1, "slug": "thickness", "label": "Thickness", "type": "length", "min_um": 1000, "max_um": 40000 }
+                ],
+                "kinds": [{
+                    "code": 1, "slug": "component", "label": "Component",
+                    "accepts": [1], "required": [1], "traits": ["expandable"]
+                }]
+            })
+            .to_string(),
+        )
+        .expect("the registry");
+        std::fs::write(
+            package.join("items").join("component-1.json"),
+            serde_json::json!({
+                "id": "1-1", "kind": "component", "name": "Drawer part", "slug": "drawer-part",
+                "props": { "thickness": { "type": "length", "value": 18000 } }
+            })
+            .to_string(),
+        )
+        .expect("the record");
+        root
+    }
+
+    #[test]
+    fn a_dropped_z3l_part_attaches_and_refusals_write_nothing() {
+        let root = openeable_model_package("catalogue-drop-part");
+        let scene = droppable_scene(&root, "catalogue-drop-source");
+        let ctx = egui::Context::default();
+        ui::set_language(&ctx, ui::Lang::En);
+        let mut window = CatalogueWindow::new(root.clone(), &ctx);
+        let id = model::ItemId::new(1, 1).expect("an id");
+        window.editor.select(id);
+        let before = catalog::FolderSource::at(&root).manifest("starter").expect("manifest").package_version;
+
+        // Wrong extension and multiple files refuse readably without writing.
+        let wrong = scene.with_extension("txt");
+        std::fs::write(&wrong, b"not a scene").expect("the wrong file");
+        attach_dropped_models(&mut window.editor, std::slice::from_ref(&wrong), None, ui::Lang::En);
+        assert_eq!(window.editor.status(), Some(ui::Message::CatalogueDropWrongType.text(ui::Lang::En)));
+        attach_dropped_models(&mut window.editor, &[scene.clone(), scene.clone()], None, ui::Lang::En);
+        assert_eq!(window.editor.status(), Some(ui::Message::CatalogueDropOneFile.text(ui::Lang::En)));
+
+        // A dirty draft refuses instead of writing its unsaved fields with the part.
+        let drawn = window_frame(&ctx, &mut window, Vec::new());
+        let name = drawn
+            .iter()
+            .find(|(text, _)| text.starts_with("Name"))
+            .map(|(_, rect)| *rect)
+            .expect("the card paints the Name label");
+        let field = egui::pos2(name.right() + 80.0, name.center().y);
+        for pressed in [true, false] {
+            let events = vec![
+                egui::Event::PointerMoved(field),
+                egui::Event::PointerButton {
+                    pos: field,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ];
+            let _ = window_frame(&ctx, &mut window, events);
+        }
+        let _ = window_frame(&ctx, &mut window, vec![egui::Event::Text("Unsaved".to_owned())]);
+        assert!(window.editor.is_dirty(), "typing into the open record makes a dirty draft");
+        attach_dropped_models(&mut window.editor, std::slice::from_ref(&scene), None, ui::Lang::En);
+        assert_eq!(window.editor.status(), Some(ui::Message::CatalogueModelSaveFirst.text(ui::Lang::En)));
+        assert_eq!(
+            catalog::FolderSource::at(&root).manifest("starter").expect("manifest").package_version,
+            before,
+            "no refused drop wrote anything"
+        );
+        assert!(
+            window
+                .editor
+                .catalogue()
+                .and_then(|catalogue| catalogue.item(id))
+                .and_then(catalog::NomenclatureItem::part)
+                .is_none(),
+            "a dirty draft attaches nothing"
+        );
+
+        // Discarding the rename lets the one dropped file attach through the same write.
+        window.editor = ui::CatalogueEditor::open(&root);
+        window.editor.select(id);
+        attach_dropped_models(&mut window.editor, std::slice::from_ref(&scene), None, ui::Lang::En);
+        assert_eq!(window.editor.status(), Some(ui::Message::CatalogueModelAttached.text(ui::Lang::En)));
+        assert!(
+            window
+                .editor
+                .catalogue()
+                .and_then(|catalogue| catalogue.item(id))
+                .and_then(catalog::NomenclatureItem::part)
+                .is_some(),
+            "the part is linked"
+        );
+        assert_eq!(catalog::FolderSource::at(&root).manifest("starter").expect("manifest").package_version, before + 1);
+
+        // A .z3l that is not a part is refused with a readable sentence and writes nothing.
+        let bad = testkit::scratch_dir("catalogue-drop-bad").join("broken.z3l");
+        std::fs::write(&bad, b"not a scene").expect("the broken file");
+        let after = catalog::FolderSource::at(&root).manifest("starter").expect("manifest").package_version;
+        attach_dropped_models(&mut window.editor, &[bad], None, ui::Lang::En);
+        assert!(
+            window.editor.status().is_some_and(|status| status.starts_with("The dropped file is not a part")),
+            "status names the refusal: {:?}",
+            window.editor.status()
+        );
+        assert_eq!(catalog::FolderSource::at(&root).manifest("starter").expect("manifest").package_version, after);
     }
 }

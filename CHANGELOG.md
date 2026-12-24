@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- The catalogue window is now easier to work in: a resizable detail card beside the list, kind and class quick-filter chips with counts, decor swatches in rows, supplier quotes and stock compared side by side in a matrix with preferred source first, property templates that fill empty fields or save the record's values as a new set (asking before overwriting), and `.z3l` part models attached by drag-and-drop on the Model block or record list with a readable fallback (O53).
+
 - Bought fittings — a cup hinge, runner or handle — can now be created and placed from their catalogue records by command, the container context menu, the fitting insertion card and the command palette, with the record's class deciding the attachment surface and a readable refusal for a record that is not a fitting, in one undo entry (U251).
 
 - Blueprint checks now refuse parts or cut lists that cannot fit the catalogue sheet before anything is built, schema failures name the field, and the assistant must pass verification on the current scene before claiming a build is done (J57).

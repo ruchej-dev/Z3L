@@ -7,7 +7,7 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use model::ItemId;
+use model::{ClassCode, ItemId};
 use units::Length;
 
 use crate::error::CatalogError;
@@ -139,6 +139,8 @@ impl FolderFilter {
 pub struct Query {
     /// One kind, or every kind the packages declare.
     pub kind: Option<KindCode>,
+    /// One semantic class, or every class the records carry.
+    pub class: Option<ClassCode>,
     /// Where the record is filed.
     pub folder: FolderFilter,
     /// A fragment matched without case inside the name, the slug and the foreign keys.
@@ -169,6 +171,7 @@ impl Query {
 pub struct Answer {
     ids: Vec<ItemId>,
     kinds: BTreeMap<KindCode, usize>,
+    classes: BTreeMap<ClassCode, usize>,
     folders: BTreeMap<FolderCode, usize>,
     unfiled: usize,
 }
@@ -192,6 +195,16 @@ impl Answer {
     /// How many records of `kind` match the query's text and archived switch.
     pub fn of_kind(&self, kind: KindCode) -> usize {
         self.kinds.get(&kind).copied().unwrap_or(0)
+    }
+
+    /// How many records of `class` match the query's text and archived switch.
+    pub fn of_class(&self, class: ClassCode) -> usize {
+        self.classes.get(&class).copied().unwrap_or(0)
+    }
+
+    /// The classes the matching records carry, in class code order, with their counts.
+    pub fn classes(&self) -> impl Iterator<Item = (ClassCode, usize)> + '_ {
+        self.classes.iter().map(|(class, count)| (*class, *count))
     }
 
     /// How many matching records are filed directly under `folder`.
@@ -218,6 +231,7 @@ impl Answer {
 struct Entry {
     id: ItemId,
     kind: KindCode,
+    class: Option<ClassCode>,
     folder: Option<FolderCode>,
     archived: bool,
     text: Arc<str>,
@@ -412,6 +426,7 @@ impl Catalogue {
             let entry = Entry {
                 id,
                 kind,
+                class: item.class(),
                 folder: item.folder(),
                 archived: item.is_archived(),
                 text: Arc::from(item.search_text()),
@@ -559,11 +574,17 @@ impl Catalogue {
             return;
         }
         *answer.kinds.entry(entry.kind).or_default() += 1;
+        if let Some(class) = entry.class {
+            *answer.classes.entry(class).or_default() += 1;
+        }
         match entry.folder {
             Some(folder) => *answer.folders.entry(folder).or_default() += 1,
             None => answer.unfiled += 1,
         }
         if query.kind.is_some_and(|kind| kind != entry.kind) {
+            return;
+        }
+        if query.class.is_some_and(|class| entry.class != Some(class)) {
             return;
         }
         if !query.folder.admits(entry.folder) {
@@ -2288,6 +2309,26 @@ mod tests {
         assert_eq!(narrowed.len(), 1);
         assert_eq!(narrowed.of_kind(sheet), 3, "a kind filter does not narrow the counts beside it");
         assert_eq!(narrowed.total(), 4);
+    }
+
+    #[test]
+    fn a_class_filter_narrows_records_and_counts_keep_the_text_and_archived_scope() {
+        let shelf: ClassCode = "10.11".parse().expect("a shelf class");
+        let drawer: ClassCode = "10.12".parse().expect("a drawer class");
+        let directory = query_directory([
+            board(34, "Oak shelf", "oak-shelf").classed_as(shelf),
+            board(35, "Oak drawer", "oak-drawer").classed_as(drawer),
+            screw(36, "Oak pin", "oak-pin"),
+        ]);
+        let answer = directory.query(&Query { text: "oak".to_owned(), ..Query::all() });
+        assert_eq!(answer.len(), 3);
+        assert_eq!(answer.of_class(shelf), 1);
+        assert_eq!(answer.of_class(drawer), 1);
+        let query = Query { class: Some(shelf), text: "oak".to_owned(), ..Query::all() };
+        let filtered = directory.query(&query);
+        assert_eq!(names(&directory, &query), vec!["Oak shelf"]);
+        assert_eq!(filtered.of_class(drawer), 1, "a class filter leaves the counts beside it whole");
+        assert_eq!(filtered.of_kind(KindCode::new(2).expect("a kind code")), 1);
     }
 
     #[test]
