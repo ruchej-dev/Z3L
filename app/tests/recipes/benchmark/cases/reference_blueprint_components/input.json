@@ -1,0 +1,269 @@
+{
+  "schema": "z3l.furniture-benchmark-input/1",
+  "id": "reference_blueprint_components",
+  "mode": "blueprint_check",
+  "description": "Known-good blueprint with a complete drawer and a complete mezzanine",
+  "blueprint": {
+    "schema": "z3l.furniture-blueprint/1",
+    "units": "mm",
+    "products": [
+      {
+        "id": "P1",
+        "name": "Cabinet",
+        "class": "10.01.03",
+        "envelope": {
+          "x": 1200,
+          "y": 600,
+          "z": 2000,
+          "status": "CONFIRMED"
+        },
+        "construction": {
+          "door_type": "hinged",
+          "gaps": [
+            2.0
+          ],
+          "two_sided": false,
+          "status": "CONFIRMED"
+        }
+      }
+    ],
+    "sections": [
+      {
+        "id": "S1",
+        "product": "P1",
+        "x0": 0,
+        "x1": 600,
+        "status": "CONFIRMED"
+      }
+    ],
+    "spaces": [
+      {
+        "id": "A1",
+        "section": "S1",
+        "kind": "mezzanine",
+        "x0": 0,
+        "x1": 600,
+        "z0": 1800,
+        "z1": 2000,
+        "bottom_part": "p-mez-bottom",
+        "top_part": "p-roof",
+        "status": "CONFIRMED"
+      }
+    ],
+    "components": [
+      {
+        "id": "D1",
+        "kind": "drawer",
+        "space": "S1",
+        "class": "10.30",
+        "front_class": "10.26",
+        "parts": [
+          "p-d-front",
+          "p-d-side-l",
+          "p-d-side-r",
+          "p-d-bottom",
+          "p-d-back"
+        ],
+        "height_mm": 180,
+        "status": "CONFIRMED",
+        "blockers": []
+      },
+      {
+        "id": "M1",
+        "kind": "mezzanine",
+        "space": "A1",
+        "class": "10.30",
+        "parts": [
+          "p-mez-bottom",
+          "p-roof"
+        ],
+        "status": "CONFIRMED",
+        "blockers": [],
+        "has_bottom": true,
+        "has_top": true,
+        "bottom_part": "p-mez-bottom",
+        "top_part": "p-roof"
+      }
+    ],
+    "dimensions": [
+      {
+        "id": "D1",
+        "value": 1200,
+        "unit": "mm",
+        "measures": "overall width",
+        "view": "front",
+        "status": "CONFIRMED",
+        "evidence": "front dimension",
+        "product": "P1",
+        "source": "sheet"
+      }
+    ],
+    "parts": [
+      {
+        "id": "p-left",
+        "role": "upright",
+        "class": "10.10",
+        "product": "P1",
+        "material": "board",
+        "thickness_mm": 18,
+        "length_mm": 2000,
+        "width_mm": 580,
+        "at_mm": [
+          0,
+          0,
+          0
+        ],
+        "stance": "shelf",
+        "edge_band": [],
+        "status": "CONFIRMED",
+        "source": "sheet"
+      },
+      {
+        "id": "p-mez-bottom",
+        "role": "bottom",
+        "class": "10.11",
+        "product": "P1",
+        "material": "board",
+        "thickness_mm": 18,
+        "length_mm": 600,
+        "width_mm": 580,
+        "at_mm": [
+          0,
+          0,
+          0
+        ],
+        "stance": "shelf",
+        "edge_band": [],
+        "status": "CONFIRMED",
+        "source": "sheet"
+      },
+      {
+        "id": "p-roof",
+        "role": "top",
+        "class": "10.11",
+        "product": "P1",
+        "material": "board",
+        "thickness_mm": 18,
+        "length_mm": 600,
+        "width_mm": 580,
+        "at_mm": [
+          0,
+          0,
+          0
+        ],
+        "stance": "shelf",
+        "edge_band": [],
+        "status": "CONFIRMED",
+        "source": "sheet"
+      },
+      {
+        "id": "p-d-front",
+        "role": "drawer_front",
+        "class": "10.26",
+        "product": "P1",
+        "material": "board",
+        "thickness_mm": 18,
+        "length_mm": 560,
+        "width_mm": 180,
+        "at_mm": [
+          0,
+          0,
+          0
+        ],
+        "stance": "shelf",
+        "edge_band": [],
+        "status": "CONFIRMED",
+        "source": "sheet"
+      },
+      {
+        "id": "p-d-side-l",
+        "role": "side",
+        "class": "10.13",
+        "product": "P1",
+        "material": "board",
+        "thickness_mm": 16,
+        "length_mm": 500,
+        "width_mm": 180,
+        "at_mm": [
+          0,
+          0,
+          0
+        ],
+        "stance": "shelf",
+        "edge_band": [],
+        "status": "CONFIRMED",
+        "source": "sheet"
+      },
+      {
+        "id": "p-d-side-r",
+        "role": "side",
+        "class": "10.13",
+        "product": "P1",
+        "material": "board",
+        "thickness_mm": 16,
+        "length_mm": 500,
+        "width_mm": 180,
+        "at_mm": [
+          0,
+          0,
+          0
+        ],
+        "stance": "shelf",
+        "edge_band": [],
+        "status": "CONFIRMED",
+        "source": "sheet"
+      },
+      {
+        "id": "p-d-bottom",
+        "role": "bottom",
+        "class": "10.13",
+        "product": "P1",
+        "material": "board",
+        "thickness_mm": 16,
+        "length_mm": 520,
+        "width_mm": 460,
+        "at_mm": [
+          0,
+          0,
+          0
+        ],
+        "stance": "shelf",
+        "edge_band": [],
+        "status": "CONFIRMED",
+        "source": "sheet"
+      },
+      {
+        "id": "p-d-back",
+        "role": "back",
+        "class": "10.13",
+        "product": "P1",
+        "material": "board",
+        "thickness_mm": 16,
+        "length_mm": 560,
+        "width_mm": 160,
+        "at_mm": [
+          0,
+          0,
+          0
+        ],
+        "stance": "shelf",
+        "edge_band": [],
+        "status": "CONFIRMED",
+        "source": "sheet"
+      }
+    ],
+    "checks": [
+      {
+        "name": "width_chain",
+        "expression": "600+600",
+        "result": 1200,
+        "expected": 1200,
+        "ok": true,
+        "status": "CONFIRMED"
+      }
+    ],
+    "assumptions": [],
+    "questions": [],
+    "next": "furniture-validation"
+  }
+}

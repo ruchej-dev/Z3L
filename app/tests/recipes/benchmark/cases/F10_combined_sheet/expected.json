@@ -1,0 +1,13 @@
+{
+  "schema": "z3l.furniture-benchmark-expected/1",
+  "id": "F10_combined_sheet",
+  "verdict": "PASS",
+  "criteria": {
+    "ok": true,
+    "forbidden_issue_codes": [
+      "FREE_SPACE_PART",
+      "UNIT_UNKNOWN",
+      "QUESTION_REQUIRED"
+    ]
+  }
+}

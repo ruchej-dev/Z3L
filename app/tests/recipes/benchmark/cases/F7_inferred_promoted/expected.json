@@ -1,0 +1,11 @@
+{
+  "schema": "z3l.furniture-benchmark-expected/1",
+  "id": "F7_inferred_promoted",
+  "verdict": "FAIL",
+  "criteria": {
+    "ok": false,
+    "required_issue_codes": [
+      "INFERRED_PROMOTED"
+    ]
+  }
+}

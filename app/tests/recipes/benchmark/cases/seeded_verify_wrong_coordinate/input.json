@@ -1,0 +1,358 @@
+{
+  "schema": "z3l.furniture-benchmark-input/1",
+  "id": "seeded_verify_wrong_coordinate",
+  "mode": "blueprint_verify",
+  "description": "Blueprint with a shelf 10 mm off its measured position fails coordinates",
+  "scene": "wardrobe-start.z3l",
+  "recipe": "wardrobe-800x460x2200.jsonl",
+  "catalogue": "catalogue",
+  "product": 2,
+  "blueprint": {
+    "schema": "z3l.furniture-blueprint/1",
+    "units": "mm",
+    "products": [
+      {
+        "id": "P1",
+        "name": "Распашной шкаф",
+        "class": "70.01",
+        "envelope": {
+          "x": 800,
+          "y": 460,
+          "z": 2200,
+          "status": "CONFIRMED"
+        },
+        "construction": {
+          "door_type": "hinged",
+          "gaps": [
+            2.0
+          ],
+          "two_sided": false,
+          "status": "CONFIRMED"
+        }
+      }
+    ],
+    "sections": [
+      {
+        "id": "S1",
+        "product": "P1",
+        "x0": 0,
+        "x1": 391,
+        "status": "CONFIRMED"
+      }
+    ],
+    "spaces": [],
+    "components": [],
+    "dimensions": [
+      {
+        "id": "D1",
+        "value": 800,
+        "unit": "mm",
+        "measures": "overall width",
+        "view": "front",
+        "status": "CONFIRMED",
+        "evidence": "reference",
+        "product": "P1",
+        "source": "sheet"
+      }
+    ],
+    "parts": [
+      {
+        "id": "Дно опорное",
+        "role": "bottom",
+        "class": "10.11",
+        "product": "P1",
+        "material": "board",
+        "thickness_mm": 18,
+        "length_mm": 800,
+        "width_mm": 438,
+        "at_mm": [
+          0,
+          4,
+          50
+        ],
+        "stance": "shelf",
+        "edge_band": [],
+        "status": "CONFIRMED",
+        "source": "sheet"
+      },
+      {
+        "id": "Стойка правая",
+        "role": "upright",
+        "class": "10.10",
+        "product": "P1",
+        "material": "board",
+        "thickness_mm": 18,
+        "length_mm": 2114,
+        "width_mm": 438,
+        "at_mm": [
+          0,
+          4,
+          68
+        ],
+        "stance": "shelf",
+        "edge_band": [],
+        "status": "CONFIRMED",
+        "source": "sheet"
+      },
+      {
+        "id": "Стойка левая",
+        "role": "upright",
+        "class": "10.10",
+        "product": "P1",
+        "material": "board",
+        "thickness_mm": 18,
+        "length_mm": 2114,
+        "width_mm": 438,
+        "at_mm": [
+          782,
+          4,
+          68
+        ],
+        "stance": "shelf",
+        "edge_band": [],
+        "status": "CONFIRMED",
+        "source": "sheet"
+      },
+      {
+        "id": "Крыша накладная",
+        "role": "top",
+        "class": "10.11",
+        "product": "P1",
+        "material": "board",
+        "thickness_mm": 18,
+        "length_mm": 800,
+        "width_mm": 438,
+        "at_mm": [
+          0,
+          4,
+          2182
+        ],
+        "stance": "shelf",
+        "edge_band": [],
+        "status": "CONFIRMED",
+        "source": "sheet"
+      },
+      {
+        "id": "Перегородка",
+        "role": "partition",
+        "class": "10.10",
+        "product": "P1",
+        "material": "board",
+        "thickness_mm": 18,
+        "length_mm": 1736,
+        "width_mm": 438,
+        "at_mm": [
+          391,
+          4,
+          68
+        ],
+        "stance": "shelf",
+        "edge_band": [],
+        "status": "CONFIRMED",
+        "source": "sheet"
+      },
+      {
+        "id": "Антресольная полка",
+        "role": "shelf",
+        "class": "10.11",
+        "product": "P1",
+        "material": "board",
+        "thickness_mm": 18,
+        "length_mm": 764,
+        "width_mm": 438,
+        "at_mm": [
+          18,
+          4,
+          1804
+        ],
+        "stance": "shelf",
+        "edge_band": [],
+        "status": "CONFIRMED",
+        "source": "sheet"
+      },
+      {
+        "id": "Полка 1",
+        "role": "shelf",
+        "class": "10.11",
+        "product": "P1",
+        "material": "board",
+        "thickness_mm": 18,
+        "length_mm": 373,
+        "width_mm": 438,
+        "at_mm": [
+          18,
+          4,
+          342
+        ],
+        "stance": "shelf",
+        "edge_band": [],
+        "status": "CONFIRMED",
+        "source": "sheet"
+      },
+      {
+        "id": "Полка 2",
+        "role": "shelf",
+        "class": "10.11",
+        "product": "P1",
+        "material": "board",
+        "thickness_mm": 18,
+        "length_mm": 373,
+        "width_mm": 438,
+        "at_mm": [
+          18,
+          4,
+          634
+        ],
+        "stance": "shelf",
+        "edge_band": [],
+        "status": "CONFIRMED",
+        "source": "sheet"
+      },
+      {
+        "id": "Полка 3",
+        "role": "shelf",
+        "class": "10.11",
+        "product": "P1",
+        "material": "board",
+        "thickness_mm": 18,
+        "length_mm": 373,
+        "width_mm": 438,
+        "at_mm": [
+          28,
+          4,
+          926
+        ],
+        "stance": "shelf",
+        "edge_band": [],
+        "status": "CONFIRMED",
+        "source": "sheet"
+      },
+      {
+        "id": "Полка 4",
+        "role": "shelf",
+        "class": "10.11",
+        "product": "P1",
+        "material": "board",
+        "thickness_mm": 18,
+        "length_mm": 373,
+        "width_mm": 438,
+        "at_mm": [
+          18,
+          4,
+          1218
+        ],
+        "stance": "shelf",
+        "edge_band": [],
+        "status": "CONFIRMED",
+        "source": "sheet"
+      },
+      {
+        "id": "Полка 5",
+        "role": "shelf",
+        "class": "10.11",
+        "product": "P1",
+        "material": "board",
+        "thickness_mm": 18,
+        "length_mm": 373,
+        "width_mm": 438,
+        "at_mm": [
+          18,
+          4,
+          1510
+        ],
+        "stance": "shelf",
+        "edge_band": [],
+        "status": "CONFIRMED",
+        "source": "sheet"
+      },
+      {
+        "id": "Задняя стенка",
+        "role": "back",
+        "class": "10.12",
+        "product": "P1",
+        "material": "board",
+        "thickness_mm": 4,
+        "length_mm": 2150,
+        "width_mm": 800,
+        "at_mm": [
+          0,
+          0,
+          50
+        ],
+        "stance": "shelf",
+        "edge_band": [],
+        "status": "CONFIRMED",
+        "source": "sheet"
+      },
+      {
+        "id": "Дверь правая",
+        "role": "front",
+        "class": "10.20",
+        "product": "P1",
+        "material": "board",
+        "thickness_mm": 18,
+        "length_mm": 2150,
+        "width_mm": 399,
+        "at_mm": [
+          0,
+          442,
+          50
+        ],
+        "stance": "shelf",
+        "edge_band": [],
+        "status": "CONFIRMED",
+        "source": "sheet"
+      },
+      {
+        "id": "Дверь левая",
+        "role": "front",
+        "class": "10.20",
+        "product": "P1",
+        "material": "board",
+        "thickness_mm": 18,
+        "length_mm": 2150,
+        "width_mm": 399,
+        "at_mm": [
+          401,
+          442,
+          50
+        ],
+        "stance": "shelf",
+        "edge_band": [],
+        "status": "CONFIRMED",
+        "source": "sheet"
+      },
+      {
+        "id": "Штанга",
+        "role": "rail",
+        "class": "20.06",
+        "product": "P1",
+        "material": "board",
+        "length_mm": 373,
+        "width_mm": 25,
+        "at_mm": [
+          409,
+          210,
+          1751.5
+        ],
+        "stance": "rail",
+        "edge_band": [],
+        "status": "CONFIRMED",
+        "source": "sheet"
+      }
+    ],
+    "checks": [
+      {
+        "name": "width_chain",
+        "expression": "391+18+391",
+        "result": 800,
+        "expected": 800,
+        "ok": true,
+        "status": "CONFIRMED"
+      }
+    ],
+    "assumptions": [],
+    "questions": [],
+    "next": "furniture-validation"
+  }
+}

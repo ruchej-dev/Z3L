@@ -1,0 +1,203 @@
+{
+  "schema": "z3l.furniture-benchmark-expected/1",
+  "id": "reference_wardrobe_scene",
+  "verdict": "PASS",
+  "parts": [
+    {
+      "name": "Дно опорное",
+      "class": "10.11",
+      "length_mm": 800,
+      "width_mm": 438,
+      "thickness_mm": 18,
+      "at_mm": [
+        0,
+        4,
+        50
+      ]
+    },
+    {
+      "name": "Стойка правая",
+      "class": "10.10",
+      "length_mm": 2114,
+      "width_mm": 438,
+      "thickness_mm": 18,
+      "at_mm": [
+        0,
+        4,
+        68
+      ]
+    },
+    {
+      "name": "Стойка левая",
+      "class": "10.10",
+      "length_mm": 2114,
+      "width_mm": 438,
+      "thickness_mm": 18,
+      "at_mm": [
+        782,
+        4,
+        68
+      ]
+    },
+    {
+      "name": "Крыша накладная",
+      "class": "10.11",
+      "length_mm": 800,
+      "width_mm": 438,
+      "thickness_mm": 18,
+      "at_mm": [
+        0,
+        4,
+        2182
+      ]
+    },
+    {
+      "name": "Перегородка",
+      "class": "10.10",
+      "length_mm": 1736,
+      "width_mm": 438,
+      "thickness_mm": 18,
+      "at_mm": [
+        391,
+        4,
+        68
+      ]
+    },
+    {
+      "name": "Антресольная полка",
+      "class": "10.11",
+      "length_mm": 764,
+      "width_mm": 438,
+      "thickness_mm": 18,
+      "at_mm": [
+        18,
+        4,
+        1804
+      ]
+    },
+    {
+      "name": "Полка 1",
+      "class": "10.11",
+      "length_mm": 373,
+      "width_mm": 438,
+      "thickness_mm": 18,
+      "at_mm": [
+        18,
+        4,
+        342
+      ]
+    },
+    {
+      "name": "Полка 2",
+      "class": "10.11",
+      "length_mm": 373,
+      "width_mm": 438,
+      "thickness_mm": 18,
+      "at_mm": [
+        18,
+        4,
+        634
+      ]
+    },
+    {
+      "name": "Полка 3",
+      "class": "10.11",
+      "length_mm": 373,
+      "width_mm": 438,
+      "thickness_mm": 18,
+      "at_mm": [
+        18,
+        4,
+        926
+      ]
+    },
+    {
+      "name": "Полка 4",
+      "class": "10.11",
+      "length_mm": 373,
+      "width_mm": 438,
+      "thickness_mm": 18,
+      "at_mm": [
+        18,
+        4,
+        1218
+      ]
+    },
+    {
+      "name": "Полка 5",
+      "class": "10.11",
+      "length_mm": 373,
+      "width_mm": 438,
+      "thickness_mm": 18,
+      "at_mm": [
+        18,
+        4,
+        1510
+      ]
+    },
+    {
+      "name": "Задняя стенка",
+      "class": "10.12",
+      "length_mm": 2150,
+      "width_mm": 800,
+      "thickness_mm": 4,
+      "at_mm": [
+        0,
+        0,
+        50
+      ]
+    },
+    {
+      "name": "Дверь правая",
+      "class": "10.20",
+      "length_mm": 2150,
+      "width_mm": 399,
+      "thickness_mm": 18,
+      "at_mm": [
+        0,
+        442,
+        50
+      ]
+    },
+    {
+      "name": "Дверь левая",
+      "class": "10.20",
+      "length_mm": 2150,
+      "width_mm": 399,
+      "thickness_mm": 18,
+      "at_mm": [
+        401,
+        442,
+        50
+      ]
+    },
+    {
+      "name": "Штанга",
+      "class": "20.06",
+      "length_mm": 373,
+      "width_mm": 25,
+      "thickness_mm": 0,
+      "at_mm": [
+        409,
+        210,
+        1751.5
+      ]
+    }
+  ],
+  "criteria": {
+    "part_recall": 1.0,
+    "part_precision": 1.0,
+    "class_accuracy": 1.0,
+    "max_coordinate_error_mm": 0.5,
+    "max_size_error_mm": 0.5,
+    "max_missing_parts": 0,
+    "max_extra_parts": 0,
+    "max_inspect_errors": 0,
+    "forbidden_inspect_codes": [
+      "envelope_out",
+      "sheet_fit",
+      "shelf_fit"
+    ],
+    "budget_ms": 4000
+  }
+}

@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use engine::{Query, Session};
-use model::{ClassCode, Id, Project};
+use model::{ClassCode, Id, Project, Sheet};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -1698,7 +1698,7 @@ pub fn verify_blueprint(session: &Session, request: &BlueprintVerifyRequest) -> 
     let blueprint = &request.blueprint;
     let project = session.project();
     let revision = project.revision().get();
-    let issues = validate_blueprint(blueprint);
+    let issues = validate_blueprint_with_sheet(blueprint, session.profile().sheet);
     let mut rows = Vec::new();
 
     if issues.is_empty() {
@@ -2033,9 +2033,47 @@ pub fn verify_blueprint(session: &Session, request: &BlueprintVerifyRequest) -> 
     VerifyReport { verdict, rows, issues, revision, revision_moved: false }
 }
 
-/// The JSON answer of `blueprint_check`: `{ok, issues:[{code,path,node_id,text}]}`.
+/// Validates a Blueprint and adds the pre-build sheet gate: every stated part size must fit the
+/// workshop's sheet in one of the two turns a saw allows (`SHEET_FIT`), so an oversized bottom is
+/// refused before a CAD command instead of only by `inspect` after the build.
+pub fn validate_blueprint_with_sheet(blueprint: &Blueprint, sheet: Sheet) -> Vec<BlueprintIssue> {
+    let mut issues = validate_blueprint(blueprint);
+    let sheet_length = sheet.length.millimetres_f64();
+    let sheet_width = sheet.width.millimetres_f64();
+    for (index, part) in blueprint.parts.iter().enumerate() {
+        let (Some(length), Some(width)) = (part.length_mm, part.width_mm) else {
+            continue;
+        };
+        if !finite(length) || !finite(width) || length <= 0.0 || width <= 0.0 {
+            continue;
+        }
+        let fits = (length <= sheet_length + TOLERANCE_MM && width <= sheet_width + TOLERANCE_MM)
+            || (length <= sheet_width + TOLERANCE_MM && width <= sheet_length + TOLERANCE_MM);
+        if !fits {
+            issue(
+                &mut issues,
+                "SHEET_FIT",
+                format!("parts[{index}]"),
+                Some(&part.id),
+                format!(
+                    "part `{}` is {} x {} mm and leaves the workshop sheet {} x {} mm in both turns; split or resize it before building",
+                    part.id, length, width, sheet_length, sheet_width
+                ),
+            );
+        }
+    }
+    issues
+}
+
+/// The JSON answer of `blueprint_check`: `{ok, issues:[{code,path,node_id,text}]}` against the
+/// default workshop sheet.
 pub fn check_answer(blueprint: &Blueprint) -> Value {
-    let issues = validate_blueprint(blueprint);
+    check_answer_with_sheet(blueprint, Sheet::default())
+}
+
+/// The same answer against the session's workshop sheet.
+pub fn check_answer_with_sheet(blueprint: &Blueprint, sheet: Sheet) -> Value {
+    let issues = validate_blueprint_with_sheet(blueprint, sheet);
     json!({ "ok": issues.is_empty(), "issues": issues })
 }
 
@@ -2401,6 +2439,32 @@ mod tests {
         let mut bad_class = blueprint.clone();
         bad_class.parts.push(part("p-unknown", "shelf", "99.99.99", Status::Confirmed));
         assert!(codes(&validate_blueprint(&bad_class)).contains(&"UNKNOWN_CLASS"));
+    }
+
+    #[test]
+    fn sheet_fit_refuses_an_oversized_part_before_building_and_allows_a_turned_fit() {
+        let mut blueprint = base_blueprint();
+        let mut bottom = part("p-bottom", "bottom", "10.11", Status::Confirmed);
+        bottom.length_mm = Some(2864.0);
+        bottom.width_mm = Some(600.0);
+        blueprint.parts.push(bottom);
+        let found = validate_blueprint_with_sheet(&blueprint, Sheet::default());
+        assert!(codes(&found).contains(&"SHEET_FIT"), "{found:?}");
+        assert_eq!(check_answer_with_sheet(&blueprint, Sheet::default())["ok"], json!(false));
+        assert!(
+            validate_blueprint(&blueprint).is_empty(),
+            "the size rule is the sheet gate, not the pure schema check"
+        );
+
+        let mut turned = base_blueprint();
+        let mut side = part("p-turned", "side", "10.10", Status::Confirmed);
+        side.length_mm = Some(2000.0);
+        side.width_mm = Some(2800.0);
+        turned.parts.push(side);
+        assert!(
+            !codes(&validate_blueprint_with_sheet(&turned, Sheet::default())).contains(&"SHEET_FIT"),
+            "a 2000 x 2800 part fits the 2800 x 2070 sheet turned"
+        );
     }
 
     #[test]

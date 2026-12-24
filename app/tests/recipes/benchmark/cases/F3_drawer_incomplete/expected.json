@@ -1,0 +1,11 @@
+{
+  "schema": "z3l.furniture-benchmark-expected/1",
+  "id": "F3_drawer_incomplete",
+  "verdict": "FAIL",
+  "criteria": {
+    "ok": false,
+    "required_issue_codes": [
+      "DRAWER_INCOMPLETE"
+    ]
+  }
+}

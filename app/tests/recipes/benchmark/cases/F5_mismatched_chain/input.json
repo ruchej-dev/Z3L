@@ -1,0 +1,118 @@
+{
+  "schema": "z3l.furniture-benchmark-input/1",
+  "id": "F5_mismatched_chain",
+  "mode": "blueprint_check",
+  "description": "Unclosed dimension chain leaves a 100 mm UNKNOWN; invented filler is refused",
+  "blueprint": {
+    "schema": "z3l.furniture-blueprint/1",
+    "units": "mm",
+    "products": [
+      {
+        "id": "P1",
+        "name": "Cabinet",
+        "class": "10.01.03",
+        "envelope": {
+          "x": 2964,
+          "y": 600,
+          "z": 2932,
+          "status": "CONFIRMED"
+        },
+        "construction": {
+          "door_type": "hinged",
+          "gaps": [
+            2.0
+          ],
+          "two_sided": false,
+          "status": "CONFIRMED"
+        }
+      }
+    ],
+    "sections": [
+      {
+        "id": "S1",
+        "product": "P1",
+        "x0": 0,
+        "x1": 1200,
+        "status": "CONFIRMED"
+      }
+    ],
+    "spaces": [],
+    "components": [],
+    "dimensions": [
+      {
+        "id": "D1",
+        "value": 2964,
+        "unit": "mm",
+        "measures": "overall width",
+        "view": "front",
+        "status": "CONFIRMED",
+        "evidence": "top chain",
+        "product": "P1",
+        "source": "sheet"
+      },
+      {
+        "id": "D2",
+        "value": 100,
+        "unit": "mm",
+        "measures": "unresolved remainder",
+        "status": "UNKNOWN",
+        "evidence": "2964-2864",
+        "product": "P1",
+        "source": "sheet"
+      }
+    ],
+    "parts": [
+      {
+        "id": "p-left",
+        "role": "upright",
+        "class": "10.10",
+        "product": "P1",
+        "material": "board",
+        "thickness_mm": 18,
+        "length_mm": 2000,
+        "width_mm": 580,
+        "at_mm": [
+          0,
+          0,
+          0
+        ],
+        "stance": "shelf",
+        "edge_band": [],
+        "status": "CONFIRMED",
+        "source": "sheet"
+      },
+      {
+        "id": "p-right-fill",
+        "role": "filler",
+        "class": "20.07",
+        "product": "P1",
+        "material": "board",
+        "thickness_mm": 18,
+        "length_mm": 100,
+        "width_mm": 580,
+        "at_mm": [
+          0,
+          0,
+          0
+        ],
+        "stance": "shelf",
+        "edge_band": [],
+        "status": "UNKNOWN",
+        "source": "sheet"
+      }
+    ],
+    "checks": [
+      {
+        "name": "width_chain",
+        "expression": "1120+560+1120+4*16",
+        "result": 2864,
+        "expected": 2964,
+        "ok": false,
+        "status": "UNKNOWN"
+      }
+    ],
+    "assumptions": [],
+    "questions": [],
+    "next": "furniture-validation"
+  }
+}

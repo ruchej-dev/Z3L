@@ -17,7 +17,7 @@
 use engine::{BatchOptions, BatchReport, BatchStep, EditScope, Session};
 use materials::{MaterialRequest, Workshop};
 
-use crate::blueprint::{BlueprintCheckRequest, BlueprintVerifyRequest, check_answer, verify_answer};
+use crate::blueprint::{BlueprintCheckRequest, BlueprintVerifyRequest, check_answer_with_sheet, verify_answer};
 use crate::chat::{BATCH_TOOL, CHECKLIST_TOOL, ToolCall, Tools};
 use crate::server::{asking, calculate_answer, findings, listing, material_request};
 use crate::tools::{
@@ -267,7 +267,7 @@ fn answer_unbounded(session: &Session, call: &ToolCall) -> Answer {
             Err(error) => Answer::refused(format!("`{}` cannot read its arguments: {error}", call.name)),
         },
         TOOL_BLUEPRINT_CHECK => match serde_json::from_value::<BlueprintCheckRequest>(call.arguments.clone()) {
-            Ok(request) => Answer::ok(check_answer(&request.blueprint)),
+            Ok(request) => Answer::ok(check_answer_with_sheet(&request.blueprint, session.profile().sheet)),
             Err(error) => Answer::refused(format!("`{}` cannot read its arguments: {error}", call.name)),
         },
         TOOL_BLUEPRINT_VERIFY => match serde_json::from_value::<BlueprintVerifyRequest>(call.arguments.clone()) {
@@ -598,6 +598,23 @@ mod tests {
         }]);
         let bad_issue = answer(&session, &ToolCall::new("c4", TOOL_BLUEPRINT_CHECK, json!({ "blueprint": bad })));
         assert!(bad_issue.failed(), "an unknown Blueprint field is refused by the schema");
+        // The session's workshop sheet is what the gate reads: a part over that sheet is refused
+        // with SHEET_FIT before any CAD command (J56).
+        let mut oversized = blueprint.clone();
+        oversized["parts"] = json!([{
+            "id": "p-bottom", "role": "bottom", "class": "10.11", "status": "CONFIRMED",
+            "length_mm": 2864, "width_mm": 600
+        }]);
+        let checked = answer(&session, &ToolCall::new("c5", TOOL_BLUEPRINT_CHECK, json!({ "blueprint": oversized })));
+        assert!(!checked.failed(), "the sheet check answers: {:?}", checked.body());
+        assert_eq!(checked.body()["ok"], json!(false));
+        assert!(
+            checked.body()["issues"]
+                .as_array()
+                .is_some_and(|issues| issues.iter().any(|issue| issue["code"] == json!("SHEET_FIT"))),
+            "the oversized part is refused before building: {:?}",
+            checked.body()
+        );
         let _: BlueprintCheckRequest = serde_json::from_value(json!({ "blueprint": blueprint })).expect("parses");
         let _: BlueprintVerifyRequest =
             serde_json::from_value(json!({ "blueprint": blueprint, "product_id": 1 })).expect("parses alias");

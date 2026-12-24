@@ -29,7 +29,7 @@ use text::{Lang, Message};
 use units::expression::{self, ExpressionError};
 
 use crate::SceneSink;
-use crate::blueprint::{BlueprintCheckRequest, BlueprintVerifyRequest, check_answer, verify_answer};
+use crate::blueprint::{BlueprintCheckRequest, BlueprintVerifyRequest, check_answer_with_sheet, verify_answer};
 use crate::preview::{MAX_BYTES, PreviewSize, Previewer, base64};
 use crate::report::{self, Write};
 use crate::sessions::{ExportFormat, SessionStore, signals};
@@ -377,9 +377,13 @@ impl CommandServer {
         }
     }
 
-    /// The read-only `blueprint_check` answer: validate one Blueprint, writing nothing (J53).
+    /// The read-only `blueprint_check` answer: validate one Blueprint against the session's
+    /// workshop sheet, writing nothing (J53, J56).
     pub fn blueprint_check(&self, request: &BlueprintCheckRequest) -> Answer {
-        Answer::ok(check_answer(&request.blueprint))
+        match self.session.lock() {
+            Ok(session) => Answer::ok(check_answer_with_sheet(&request.blueprint, session.profile().sheet)),
+            Err(_) => Answer::refused(BUSY),
+        }
     }
 
     /// The read-only `blueprint_verify` answer: compare the Blueprint with the scene (J53).

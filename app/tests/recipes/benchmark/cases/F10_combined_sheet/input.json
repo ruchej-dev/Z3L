@@ -1,0 +1,85 @@
+{
+  "schema": "z3l.furniture-benchmark-input/1",
+  "id": "F10_combined_sheet",
+  "mode": "observation_check",
+  "description": "Drawing plus specification layers stay separate and clean",
+  "observation": {
+    "schema": "z3l.observation/1",
+    "images": [
+      {
+        "source": "sheet-1",
+        "kind": "drawing",
+        "unit": "mm",
+        "language": "ru",
+        "relevance": "furniture",
+        "views": [
+          "front",
+          "top"
+        ]
+      },
+      {
+        "source": "spec-1",
+        "kind": "spec",
+        "unit": "mm",
+        "language": "ru",
+        "relevance": "furniture",
+        "views": []
+      }
+    ],
+    "products": [
+      {
+        "id": "P1",
+        "name": "Cabinet",
+        "views": [
+          {
+            "source": "sheet-1",
+            "view": "front"
+          }
+        ]
+      }
+    ],
+    "layers": [
+      {
+        "source": "sheet-1",
+        "geometry": [
+          "carcass"
+        ],
+        "background": [
+          "grid"
+        ],
+        "free_space": [
+          "opening"
+        ]
+      }
+    ],
+    "dimensions": [
+      {
+        "id": "D1",
+        "value": 1200,
+        "unit": "mm",
+        "measures": "overall width",
+        "view": "front",
+        "source": "sheet-1",
+        "status": "CONFIRMED",
+        "evidence": "front dimension"
+      }
+    ],
+    "crops": [
+      {
+        "region": "0,0,100,100",
+        "found": "drawer front"
+      }
+    ],
+    "symbols": [
+      {
+        "kind": "hinge",
+        "where": "left side",
+        "status": "CONFIRMED"
+      }
+    ],
+    "contradictions": [],
+    "unknowns": [],
+    "questions": [],
+    "next": "furniture-blueprint"
+  }
+}

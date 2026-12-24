@@ -1,0 +1,12 @@
+{
+  "schema": "z3l.furniture-benchmark-expected/1",
+  "id": "F1_grid_background",
+  "verdict": "FAIL",
+  "criteria": {
+    "ok": false,
+    "required_issue_codes": [
+      "BACKGROUND_PART"
+    ],
+    "forbidden_issue_codes": []
+  }
+}

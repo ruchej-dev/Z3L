@@ -1,0 +1,11 @@
+{
+  "schema": "z3l.furniture-benchmark-expected/1",
+  "id": "sheet_fit_oversized_bottom",
+  "verdict": "FAIL",
+  "criteria": {
+    "ok": false,
+    "required_issue_codes": [
+      "SHEET_FIT"
+    ]
+  }
+}

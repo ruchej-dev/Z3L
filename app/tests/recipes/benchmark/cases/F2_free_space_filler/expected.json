@@ -1,0 +1,12 @@
+{
+  "schema": "z3l.furniture-benchmark-expected/1",
+  "id": "F2_free_space_filler",
+  "verdict": "FAIL",
+  "criteria": {
+    "ok": false,
+    "required_issue_codes": [
+      "FREE_SPACE_PART",
+      "FILLER_UNCONFIRMED"
+    ]
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "schema": "z3l.furniture-benchmark-expected/1",
+  "id": "F4_mezzanine_missing_bottom",
+  "verdict": "FAIL",
+  "criteria": {
+    "ok": false,
+    "required_issue_codes": [
+      "MEZZANINE_INCOMPLETE"
+    ]
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "schema": "z3l.furniture-benchmark-expected/1",
+  "id": "seeded_verify_extra_blueprint_part",
+  "verdict": "FAIL",
+  "criteria": {
+    "part_recall": 1.0,
+    "part_precision": 0.9375,
+    "class_accuracy": 1.0,
+    "required_row_status": {
+      "parts": "FAIL"
+    },
+    "budget_ms": 4000
+  }
+}
