@@ -73,6 +73,31 @@ fn write_json(path: &Path, value: serde_json::Value) {
     std::fs::write(path, value.to_string()).expect("the fixture folder is writable");
 }
 
+/// Collects the filled rectangle of every rectangle shape with its fill, nested ones too.
+///
+/// A pixel-free test asks whether a row under the pointer actually painted its hover fill: the
+/// shape carries the rectangle and the theme token's colour in one pair.
+pub(crate) fn drawn_fills(shapes: &[egui::epaint::ClippedShape]) -> Vec<(egui::Rect, egui::Color32)> {
+    fn walk(shape: &egui::Shape, out: &mut Vec<(egui::Rect, egui::Color32)>) {
+        match shape {
+            egui::Shape::Rect(rect) => out.push((rect.rect, rect.fill)),
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    walk(shape, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for clipped in shapes {
+        if clipped.clip_rect.is_positive() {
+            walk(&clipped.shape, &mut out);
+        }
+    }
+    out
+}
+
 /// Collects the text of every text shape, including nested ones.
 pub(crate) fn drawn_text(shapes: &[egui::epaint::ClippedShape]) -> Vec<String> {
     drawn_text_rects(shapes).into_iter().map(|(_, text)| text).collect()

@@ -655,6 +655,18 @@ pub fn control_active(ui: &egui::Ui) -> Color32 {
     ui.visuals().widgets.active.bg_fill
 }
 
+/// The fill of a row under the pointer in a floating popup.
+///
+/// A popup rests on the translucent [`floating`] surface, not on an opaque [`control`], so the
+/// control's hover token is almost the same colour as the light popup and reads as no highlight at
+/// all. This token steps off the popup surface on its own variant: on paper it lifts to the opaque
+/// [`surface`]; in the dark it moves 13% of the way to [`text`], the largest step that still keeps
+/// the accent tick at 3:1. Both keep body text at 4.5:1 or better, and `menu::show` pairs the fill
+/// with an accent hairline so the row still reads over a bright model behind the translucent popup.
+pub fn menu_hover(ui: &egui::Ui) -> Color32 {
+    if ui.visuals().dark_mode { mix(floating(ui), text(ui), 13) } else { surface(ui) }
+}
+
 /// The translucent fill of a floating cluster.
 pub fn floating(ui: &egui::Ui) -> Color32 {
     ui.visuals().faint_bg_color
@@ -1578,6 +1590,36 @@ mod tests {
                 assert!(measured < relative_luminance(high), "{preset:?} {dark}: the band climbed onto a control");
                 let ratio = contrast_ratio(dim, caption);
                 assert!(ratio >= 3.0, "{preset:?} {dark}: the caption is {ratio:.2}:1 on its band, under 3:1");
+            }
+        }
+    }
+
+    #[test]
+    fn a_menu_row_hover_stands_off_the_floating_surface_and_keeps_its_marks_readable() {
+        // X179: the menu row's hover cannot be the control's hover token, because the popup sits on
+        // the translucent floating surface and on paper the two are almost the same colour. The
+        // token must be a visible step from the surface and still carry the text, the accent tick
+        // and the switch box in both variants of every preset.
+        for preset in ThemePreset::ALL {
+            for dark in [true, false] {
+                let ctx = egui::Context::default();
+                let preference = if dark { egui::ThemePreference::Dark } else { egui::ThemePreference::Light };
+                install_with(&ctx, preference, preset, None);
+                let mut measured = [Color32::TRANSPARENT; 4];
+                ctx.run_ui(Default::default(), |ui| {
+                    measured = [floating(ui), menu_hover(ui), text(ui), accent(ui)];
+                })
+                .drop_without_applying_deltas();
+                let [floating, hover, text, accent] = measured;
+                let step = (i32::from(hover.r()) - i32::from(floating.r()))
+                    .abs()
+                    .max((i32::from(hover.g()) - i32::from(floating.g())).abs())
+                    .max((i32::from(hover.b()) - i32::from(floating.b())).abs());
+                assert!(step >= 20, "{preset:?} {dark}: a menu row hover moves only {step} counts off the popup");
+                let text_ratio = contrast_ratio(hover, text);
+                assert!(text_ratio >= 4.5, "{preset:?} {dark}: hovered row text is {text_ratio:.2}:1");
+                let accent_ratio = contrast_ratio(hover, accent);
+                assert!(accent_ratio >= 3.0, "{preset:?} {dark}: hovered tick is {accent_ratio:.2}:1");
             }
         }
     }
