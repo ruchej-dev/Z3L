@@ -161,6 +161,57 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: app/tests/recipes,docs/research,crates/mcp/src,crates/engine/src/inspect.rs,crates/testkit/src`
 
 ## Bugs
+- `[ ]` **X172** A picked focus ring in the camera view stays dead: hover and drag hit-test the axis centre instead of the drawn ring
+  Why: Observation (owner forward, 2026-12-24): in the look-through camera view, after a quick
+   focus pick the ring stays at the picked screen point (FocusGizmo::picked) but hovering it
+   does not highlight it and pressing it does not drag the focus target; only a press 14-36 pt
+   from the axis centre reacts. Expectation: the ring where it is drawn can be hovered and
+   dragged, and dragging from it moves the focus target held at that point. Suspected cause:
+   FocusGizmo::update (app/src/focus_gizmo.rs:360) measures pointer distance to
+   overlay.target_screen for both hover and PressTarget, not to the drawn ring anchor
+   target_pointer(), so a picked ring farther than TARGET_HIT_RADIUS from the axis centre is a
+   dead marker.
+  Shape: In app/src/focus_gizmo.rs FocusGizmo::update use the drawn ring anchor
+   (target_pointer() when a target drag is live or a picked ring exists; otherwise
+   overlay.target_screen) for target_hover and the PressTarget hit-test within
+   TARGET_HIT_RADIUS, so hover, press and drag start where the ring is drawn; keep the aim-cube
+   hit-test on overlay.target_screen with HANDLE_HIT_RADIUS and its precedence; a press on the
+   moved ring returns PressTarget at that pointer and the drag path uses the focus captured by
+   that pick; keep picked cleared on view/camera change and outside look-through. Add
+   focus_gizmo regression tests: with a picked ring > TARGET_HIT_RADIUS from
+   overlay.target_screen, hover sets target_hover, press returns PressTarget at the ring
+   pointer, drag edits focus and the ring follows the pointer; the old axis-centre point no
+   longer grabs the ring; the aim cube is unaffected; look-through and free-view cases covered.
+  Done: A regression test that failed before the fix proves a moved ring can be hovered,
+   pressed and dragged to change focus while the cube still works; both views covered; painted
+   visuals unchanged beyond hover state (both-theme shots if any); fmt/clippy/tests and cargo
+   xtask ci --changed green; committed in stream/core.
+  `files: app/src/focus_gizmo.rs,app/src/document.rs,app/src/frame_tests.rs,app/src/ui_shots.rs`
+- `[ ]` **X173** Look-through camera view has no focus marker unless the camera is selected in the tree: show the viewed camera marker regardless of selection
+  Why: Observation (owner forward, 2026-12-24): in the look-through camera view the focus/aim
+   marker (aim cube and focus ring) appears only when the viewed camera node is selected in the
+   tree or in a free view; in look-through the camera icon is hidden (U212), so the camera
+   cannot be selected in that view and the marker/handles are missing while adjusting that
+   camera. Expectation: in look-through the camera being looked through is the edited object,
+   so its aim/focus marker and handles are shown regardless of selection; the selection gate
+   stays only for free views. Suspected cause: Document::focus_target
+   (app/src/document.rs:3158) returns None for a look-through camera unless
+   selected.contains(id), and FocusGizmo::update/paint gate by camera_selected computed from
+   selected_nodes.contains(&target.camera) (document.rs:7102, 8106).
+  Shape: In app/src/document.rs focus_target: for a visible authored look-through camera return
+   FocusTarget { camera, look_through: true } regardless of selection; keep the selected-only
+   rule for free views. Split the editability/visibility flag from selection so look-through
+   updates and paints the marker even when the camera node is unselected (both call sites in
+   document.rs) and FocusGizmo pick/hover/press/drag work; selecting or deselecting other nodes
+   in look-through must not hide the marker; free view keeps U242 behaviour (marker only for a
+   selected visible camera). Aim/focus edits still go through the existing command/undo scope
+   and Escape cancel; no new document field.
+  Done: Tests prove focus_target returns the looked-through camera with empty selection and
+   hides nothing when another node is selected; FocusGizmo hover/press/drag edit aim/focus in
+   look-through without selection; free view still shows the marker only when a camera is
+   selected; both-theme shots of camera view with the marker; fmt/clippy/tests and cargo xtask
+   ci --changed green; committed in stream/core.
+  `files: app/src/document.rs,app/src/focus_gizmo.rs,app/src/frame_tests.rs,app/src/ui_shots.rs`
 
 ## Next
 - `[ ]` **J12** the profile becomes skill cards, and a card becomes a recorded prototype
@@ -252,6 +303,34 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    cargo xtask ci --changed green; ADR/docs/domain/plan/map/kb updated as needed; committed in
    stream/render.
   `files: crates/final/src/gpu/mod.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/job.rs,crates/final/src/lib.rs,app/src/render_place.rs,app/src/render_overlay.rs,crates/ui/src/render_page.rs,crates/text/src/messages.rs,docs/decisions`
+- `[ ]` **U250** Camera card explains the lens depth of field in place: f/0 pinhole and viewport preview vs final render
+  Why: Observation (owner forward, 2026-12-24): it is not obvious how to see the real lens
+   effect. A new camera is a pinhole (CameraLens::PINHOLE, f-stop 0), so nothing is blurred;
+   blur appears only with f-stop > 0 (or a lens preset) plus a focus distance. The final render
+   applies the lens immediately while the viewport applies it only when the per-leaf
+   'Depth-of-field preview' switch is on (default off, perspective look-through only). The card
+   tells the maker that f/0 blurs nothing only when the preview switch is already on, and with
+   the switch off a non-zero f-stop gives no hint why the viewport stays sharp. Expectation:
+   the card explains in place why a pinhole has no blur and that the viewport needs the preview
+   switch while the render applies the lens.
+  Shape: In crates/ui/src/camera_card.rs Lens section and crates/text/src/messages.rs (EN/RU)
+   make the conditions visible without changing defaults or render/viewport logic: (a) show the
+   pinhole explanation (f-stop 0 is a pinhole and blurs nothing) also when DOF preview is off,
+   so focus changes are explained; (b) when a perspective lens has f-stop > 0 and viewport DOF
+   preview is off, show a short inline hint that the final render uses the lens now while the
+   viewport previews the blur only with Depth-of-field preview, with a one-click control that
+   switches the existing per-leaf preview on from the card (view state only, existing preview
+   request, no undo entry or document change); (c) when preview is on with an open aperture no
+   hint is shown. Keep existing not-looking-through / orthographic messages, no new document
+   field, command or default. Do the pre/post UI audit, use existing dim hint style and shared
+   EN/RU messages; headless RawInput tests cover pinhole hint with preview off/on,
+   open-aperture hint with preview off and its disappearance after the one-click on, EN/RU;
+   both-theme UI shots.
+  Done: RawInput tests prove the hints and the one-click preview on in EN/RU without changing
+   document revision or undo; both-theme shots show readable non-clipped hints in the camera
+   card; existing camera card tests stay green; fmt/clippy/tests and cargo xtask ci --changed
+   green; committed in stream/core.
+  `files: crates/ui/src/camera_card.rs,crates/text/src/messages.rs,app/src/document.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
 
 ## Done
 
