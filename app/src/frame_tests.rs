@@ -2901,6 +2901,147 @@ fn a_piece_in_hand_goes_back_on_escape_and_a_click_that_never_moved_writes_nothi
     assert_eq!(harness.revision(), revision, "a zero move is no undo entry");
 }
 
+/// Right-clicks `node` and picks its Duplicate entry, returning the pointer place the row sat at.
+///
+/// The returned point is where the hand was when the copy was made: the carry hangs the copy from
+/// that point, so a test carries it by moving away from here (X180).
+fn duplicate_from_menu(harness: &mut Harness, node: Id) -> egui::Pos2 {
+    let at = harness.node_point(node);
+    harness.click(at, egui::PointerButton::Secondary);
+    let menu = harness.app.tabs.active().menu_rect().expect("the node menu opens over the scene");
+    let entry = harness
+        .drawn_rects
+        .iter()
+        .find(|(rect, text)| menu.contains_rect(*rect) && *text == Message::CmdDuplicate.text(Lang::En))
+        .map(|(rect, _)| rect.center())
+        .unwrap_or_else(|| panic!("the node menu offers Duplicate: {:?}", harness.drawn));
+    harness.click(entry, egui::PointerButton::Primary);
+    entry
+}
+
+#[test]
+fn duplicating_a_panel_carries_the_copy_from_its_source_and_places_it_in_one_undo_entry() {
+    // X180: Duplicate enters the measured object move and takes the copy in hand at once; pointer
+    // motion carries it from the source point without panning the camera, a click puts it down, and
+    // the copy and its move share one undo entry.
+    let (session, panel) = one_wide_panel();
+    let mut harness = Harness::with_session("frame-duplicate-carry", session);
+    harness.settle();
+    harness.app.tabs.active_mut().frame_all();
+    harness.settle();
+    let camera = harness.camera();
+    let revision = harness.revision();
+    let source = harness.app.tabs.active().session.project().world_box(panel).expect("the board box").0;
+
+    let at = duplicate_from_menu(&mut harness, panel);
+    assert_eq!(harness.app.shell.mode, TransformMode::Object, "Duplicate arms the object move, not the free move");
+    assert!(harness.app.tabs.active().holding_piece(), "the new copy is already in hand");
+    assert_eq!(harness.revision().get(), revision.get() + 1, "the duplicate is the one command written so far");
+    let copy = harness.selected().first().copied().expect("the copy is selected");
+    assert_ne!(copy, panel, "a new node is selected");
+    let copy_start = harness.app.tabs.active().session.project().world_box(copy).expect("the copy box").0;
+    assert!(
+        (copy_start - source).length() < 1.0e-6,
+        "the copy starts at the source point: {copy_start:?} from {source:?}"
+    );
+
+    let target = at + egui::vec2(60.0, -80.0);
+    harness.hover(target);
+    let carried = harness.app.tabs.active().carried_delta();
+    assert!(carried.length() > 0.0, "pointer motion carries the copy: {carried:?}");
+    assert_eq!(harness.revision().get(), revision.get() + 1, "the carry is a preview, not a write");
+    assert_eq!(harness.camera(), camera, "the pointer motion moved the copy, not the camera");
+
+    harness.click(target, egui::PointerButton::Primary);
+    assert!(!harness.app.tabs.active().holding_piece(), "the click puts the copy down");
+    let project = harness.app.tabs.active().session.project();
+    let copy_after = project.world_box(copy).expect("the copy box").0;
+    assert!((copy_after - copy_start).length() > 1.0, "the placed copy moved from its source: {copy_after:?}");
+    let source_after = project.world_box(panel).expect("the original box").0;
+    assert!((source_after - source).length() < 1.0e-6, "the original stayed at the source: {source_after:?}");
+
+    let session = &mut harness.app.tabs.active_mut().session;
+    session.undo().expect("one undo reverses copy and move");
+    assert!(session.project().node(copy).is_none(), "the copy is gone after undo");
+    assert_eq!(session.project().world_box(panel).expect("the board box").0, source, "the original is untouched");
+    assert!(!session.can_undo(), "the copy and its placement shared one undo entry");
+}
+
+#[test]
+fn duplicating_from_the_tree_row_also_carries_the_copy_from_the_source_point() {
+    // X180: the tree row opens the same node menu and its Duplicate row takes the copy in hand even
+    // though the pointer is still over the chrome when the row runs.
+    let (session, panel) = one_wide_panel();
+    let mut harness = Harness::with_session("frame-duplicate-tree", session);
+    harness.settle();
+    harness.app.tabs.active_mut().frame_all();
+    let chrome = harness.settle();
+    let row = harness.tree_row(&chrome, "Board");
+    harness.click(row, egui::PointerButton::Secondary);
+    let menu = harness.app.tabs.active().menu_rect().expect("the tree row opens the node menu");
+    let entry = harness
+        .drawn_rects
+        .iter()
+        .find(|(rect, text)| menu.contains_rect(*rect) && *text == Message::CmdDuplicate.text(Lang::En))
+        .map(|(rect, _)| rect.center())
+        .expect("the tree menu offers Duplicate");
+    harness.click(entry, egui::PointerButton::Primary);
+    assert!(harness.app.tabs.active().holding_piece(), "the copy is in hand from the tree row");
+    let copy = harness.selected().first().copied().expect("the copy is selected");
+    assert_ne!(copy, panel);
+    let camera = harness.camera();
+    let target = harness.scene().center();
+    harness.hover(target);
+    assert!(harness.app.tabs.active().carried_delta().length() > 0.0, "the pointer carries the copy");
+    assert_eq!(harness.camera(), camera, "and never pans the camera");
+    harness.click(target, egui::PointerButton::Primary);
+    assert!(!harness.app.tabs.active().holding_piece(), "the click places the copy");
+    let session = &mut harness.app.tabs.active_mut().session;
+    session.undo().expect("one undo");
+    assert!(session.project().node(copy).is_none(), "the copy and its place were one undo entry");
+}
+
+#[test]
+fn a_duplicated_copy_cancels_with_escape_and_places_with_enter() {
+    // X180: Escape rolls the copy and its scope back leaving no stray node and no undo entry;
+    // Enter, outside a field, places a carried copy exactly as a click does.
+    let (session, panel) = one_wide_panel();
+    let mut harness = Harness::with_session("frame-duplicate-cancel", session);
+    harness.settle();
+    harness.app.tabs.active_mut().frame_all();
+    harness.settle();
+    harness.app.tabs.active_mut().editor.select_node(Some(panel));
+    harness.settle();
+    let before = harness.app.tabs.active().session.project().clone();
+
+    let _ = duplicate_from_menu(&mut harness, panel);
+    let copy = harness.selected().first().copied().expect("the copy is selected");
+    assert_ne!(copy, panel);
+    assert!(harness.app.tabs.active().holding_piece(), "the copy is carried");
+    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(!harness.app.tabs.active().holding_piece(), "Escape dismisses the carry");
+    let session = &harness.app.tabs.active().session;
+    assert!(session.project().node(copy).is_none(), "no stray copy is left behind");
+    assert!(before.same_content(session.project()), "the document content is the one before the duplicate");
+    assert!(!session.can_undo(), "a cancelled duplicate leaves no undo entry");
+    assert_eq!(harness.selected(), vec![panel], "the previous selection is restored");
+
+    let at = duplicate_from_menu(&mut harness, panel);
+    let placed = harness.selected().first().copied().expect("the new copy is selected");
+    assert_ne!(placed, panel);
+    assert!(harness.app.tabs.active().holding_piece(), "the second copy is carried");
+    let target = at + egui::vec2(60.0, -80.0);
+    harness.hover(target);
+    assert!(harness.app.tabs.active().carried_delta().length() > 0.0, "the hand carried the second copy");
+    harness.press(egui::Key::Enter, egui::Modifiers::NONE);
+    assert!(!harness.app.tabs.active().holding_piece(), "Enter places the carried copy");
+    let session = &mut harness.app.tabs.active_mut().session;
+    assert!(session.project().node(placed).is_some(), "the placed copy stays");
+    session.undo().expect("one undo");
+    assert!(session.project().node(placed).is_none(), "the placed copy was one undo entry");
+    assert!(!session.can_undo(), "and no second entry was left");
+}
+
 #[test]
 fn the_object_move_answers_the_place_the_board_lands_and_never_inside_its_neighbour() {
     // X72 gave the object move its contact, and X77 makes it a rule about the place the board lands:

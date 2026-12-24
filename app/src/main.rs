@@ -4207,15 +4207,33 @@ impl App {
     /// never mutates the document itself. A successful dispatch selects a node the command created
     /// and lets the next frame rebuild the scene from the new revision.
     fn command_palette(&mut self, ui: &mut egui::Ui) {
-        let Self { palette, tabs, .. } = self;
+        let Self { palette, tabs, shell, .. } = self;
         let context = tabs.active().palette_context();
         let Some(id) = palette.show(ui.ctx(), &tabs.active().session, &context) else {
             return;
         };
         // A locked node refuses a destructive command here, before the dispatch: the lock is a
         // guard on a gesture, so it never becomes a document rule (ADR 0065).
-        if let Some(refusal) = tabs.active().locked_command_refusal(&id, ui::language(ui.ctx())) {
+        let lang = ui::language(ui.ctx());
+        if let Some(refusal) = tabs.active().locked_command_refusal(&id, lang) {
             tabs.active_mut().last_error = Some(refusal);
+            return;
+        }
+        // Duplicate enters the object move on its new copy (X180), so its dispatch and scope belong
+        // to the shell rather than to the palette's plain command dispatch.
+        if id == engine::node_cmds::NODE_DUPLICATE_ID
+            && let Some(node) = context.selection.last().copied()
+        {
+            let outcome = tabs.active_mut().duplicate_for_carry(node, lang);
+            match outcome {
+                Ok(()) => {
+                    if let Some(mode) = tabs.active_mut().take_mode_request() {
+                        shell.mode = mode;
+                    }
+                    palette.completed(&id);
+                }
+                Err(error) => tabs.active_mut().last_error = Some(error),
+            }
             return;
         }
         match palette.activate(&mut tabs.active_mut().session, &context, &id) {
