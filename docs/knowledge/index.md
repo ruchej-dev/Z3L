@@ -249,6 +249,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `map:camera-lens-depth-of-field` | map | Camera lens (depth of field) | `plan/map.md` |
 | `map:camera-look-profiles` | map | Camera look profiles | `plan/map.md` |
 | `map:capability-inventory` | map | Capability inventory | `plan/map.md` |
+| `map:chat-image-attachment-crop` | map | Chat image attachment crop | `plan/map.md` |
 | `map:chat-sessions-local-sidecar` | map | Chat sessions (local sidecar) | `plan/map.md` |
 | `map:command-palette` | map | Command palette | `plan/map.md` |
 | `map:contact-plane-and-host-binding` | map | Contact plane and host binding | `plan/map.md` |

@@ -40,7 +40,10 @@ Regular grid/hatch is paper, never a back panel, shelf, wall or decor. Dimension
 centre lines and text baselines are never edges. Shadows, reflections and perspective edges are
 never boundaries. Create a part only when its own boundaries are visible. Inspect crops of overall
 outline, each section, top strip, bottom strip, side/detail views and dimensions; record each crop
-and what it confirmed.
+and what it confirmed. Call `image_crop` with the image's 1-based attachment number and a pixel or
+normalized `[x0,y0,x1,y1]` rectangle (optional `zoom`) to read a region at detail; the enlarged crop
+returns as an image content part in the next request, so crop again on any label or number that
+stays unclear instead of guessing.
 
 ## 3. Read sizes and symbols
 

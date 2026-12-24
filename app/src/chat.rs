@@ -2177,11 +2177,13 @@ impl Chat {
             // The door the window is: every batch of the message in its one scope, the reads and
             // material operations answered by the functions the tool server publishes, and a view
             // operation queued for the shell to open after this step (J36).
+            let images = self.conversation.images().to_vec();
             let conversation = &mut self.conversation;
             let mut door = mcp::MessageDoor::new(session, scope)
                 .with_workshop(workshop)
                 .with_surfaces(surfaces)
-                .with_actions(actions);
+                .with_actions(actions)
+                .with_images(&images);
             if let Some(window) = window {
                 door = door.with_window(window);
             }

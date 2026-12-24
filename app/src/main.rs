@@ -2488,6 +2488,10 @@ impl App {
                 mcp::Answer::ok(mcp::blueprint::verify_answer(&self.tabs.active().session, request))
             }
             mcp::Call::Knowledge(request) => mcp::knowledge_answer(request),
+            mcp::Call::Crop(request) => {
+                let images = self.chat().conversation.images();
+                mcp::image_crop(images, request)
+            }
             mcp::Call::Dispatch(request) => {
                 // A batch that arrives while a chat turn is open lands in the turn's own edit scope,
                 // so a process that edits in several calls of one message leaves one undo entry

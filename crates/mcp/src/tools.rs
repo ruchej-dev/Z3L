@@ -46,6 +46,8 @@ pub const TOOL_SCRATCHPAD: &str = "scratchpad";
 pub const TOOL_INSPECT: &str = "ui_inspect";
 /// The tool that draws the scene and answers the picture, which only a process with a device can.
 pub const TOOL_PREVIEW: &str = "render_preview";
+/// The read-only tool that crops and enlarges a chat image attachment (J58).
+pub const TOOL_CROP: &str = "image_crop";
 /// The tool that performs the material-library operations the window and the CLI share (J34).
 pub const TOOL_MATERIALS: &str = "materials";
 /// The tool that opens or focuses a user-interface surface of the running window (J36).
@@ -71,6 +73,10 @@ pub const NO_WINDOW_OPEN: &str = "this process serves a document without a windo
 /// The sentence `ui_action` answers with in a process that has no window to act on.
 pub const NO_WINDOW_ACTION: &str = "this process serves a document without a window: `ui_action` asks the window a person is \
      looking at to change its view state, and there is none here";
+
+/// The sentence `image_crop` answers a door with no chat image history.
+pub const NO_CHAT_IMAGES: &str = "this door has no chat image attachments: `image_crop` reads an image from the \
+     assistant conversation in the window, and a served or headless door carries none";
 
 /// The sentence `ui_inspect` answers a chat turn with when the door has no window snapshot.
 pub const NO_WINDOW_INSPECT: &str = "this turn has no window attached: `ui_inspect` reports the running window's view state \
@@ -133,6 +139,26 @@ impl PreviewRequest {
     pub fn selection(&self) -> engine::FrameSelection {
         engine::FrameSelection { only: self.only, hide: self.hide.clone() }
     }
+}
+
+/// The arguments of `image_crop`: one chat image attachment, a rectangle and an optional zoom (J58).
+///
+/// `attachment` is the 1-based position of the image among the conversation's image parts, in wire
+/// order; `rect` is `[x0, y0, x1, y1]` with a top-left origin and exclusive right and bottom edges,
+/// read as pixels or, when `normalized` is true, as fractions of the image width and height.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CropRequest {
+    /// The 1-based number of the image attachment in this chat's history, in arrival order.
+    pub attachment: u32,
+    /// The crop rectangle `[x0, y0, x1, y1]`: top-left origin, right and bottom edges exclusive.
+    pub rect: [f64; 4],
+    /// Read `rect` as fractions of the image width and height (0..=1) instead of pixels.
+    #[serde(default)]
+    pub normalized: bool,
+    /// Enlargement factor, default 1; the output scale is reduced when a side would pass 1024 px.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zoom: Option<f64>,
 }
 
 /// The width a call that names none asks for: 4:3, which is the viewport's own shape.
@@ -644,6 +670,23 @@ pub fn headless_definitions() -> Vec<Tool> {
              picture is what a person would look at, so look at it before describing what you \
              built. The call writes nothing and moves no revision.",
             object_schema::<PreviewRequest>(),
+        ),
+        Tool::new(
+            TOOL_CROP,
+            "Read one region of a chat image attachment as an enlarged PNG image block. `attachment` \
+             is the 1-based number of an image in this chat's history, in the order the images \
+             arrived (the person's attachments, then tool pictures such as `render_preview` and \
+             earlier crops). `rect` is `[x0, y0, x1, y1]` with a top-left origin and exclusive right \
+             and bottom edges, in pixels unless `normalized` is true where the coordinates are \
+             0..=1 fractions of the image size; an optional `zoom` (default 1, at most 16) \
+             enlarges the crop. The output is capped at 1024 pixels a side — the scale is reduced \
+             uniformly to fit — and at 1 MiB encoded, which refuses rather than sends an oversized \
+             picture. Out-of-bounds, degenerate, non-finite, unknown, missing or undecodable \
+             attachments are refused with a readable sentence naming the image size or count. \
+             Read-only in Plan and Build: writes no document field, moves no revision, leaves no \
+             undo entry and reads no file or disk path; the crop returns through the chat's own \
+             image content-part path, so inspect sketches and dimensions with repeated crops.",
+            object_schema::<CropRequest>(),
         ),
         Tool::new(
             TOOL_MATERIALS,
@@ -1196,6 +1239,7 @@ mod tests {
                 TOOL_QUERY,
                 TOOL_FINDINGS,
                 TOOL_PREVIEW,
+                TOOL_CROP,
                 TOOL_MATERIALS,
                 TOOL_OPEN,
                 TOOL_ACTION,
@@ -1218,6 +1262,7 @@ mod tests {
                 TOOL_QUERY,
                 TOOL_FINDINGS,
                 TOOL_PREVIEW,
+                TOOL_CROP,
                 TOOL_MATERIALS,
                 TOOL_OPEN,
                 TOOL_ACTION,

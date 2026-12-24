@@ -62,7 +62,10 @@ use rmcp::ServerHandler;
 use tokio::io::{AsyncRead, AsyncWrite};
 
 pub use acp::{Acp, PROTOCOL_VERSION, Program, Scripted as ScriptedProcess, Spawner, Started};
-pub use attachment::{AttachmentError, ImageAttachment, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENT_SIDE, MAX_ATTACHMENTS};
+pub use attachment::{
+    AttachmentError, ChatImage, CropError, CropResult, ImageAttachment, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENT_SIDE,
+    MAX_ATTACHMENTS, MAX_CROP_BYTES, MAX_CROP_SIDE, MAX_CROP_ZOOM,
+};
 pub use blueprint::{
     BLUEPRINT_SCHEMA, Blueprint, BlueprintCheckRequest, BlueprintIssue, BlueprintVerifyRequest, OBSERVATION_SCHEMA,
     Observation, Status, VerifyReport, VerifyRow, validate_blueprint, validate_observation,
@@ -80,7 +83,7 @@ pub use openai::{
     DEFAULT_IDLE_TIMEOUT, Endpoint, GO_SESSION_HEADER, KEY_ENV, KEY_FILE, ModelInfo, OpenAi, go_gateway, key, models,
 };
 pub use preview::{MAX_BYTES, MAX_SIDE, MIN_SIDE, PreviewSize, Previewer};
-pub use reads::MessageDoor;
+pub use reads::{MessageDoor, image_crop};
 pub use report::PLAN_NOTE;
 pub use server::calculate_answer;
 pub use server::{
@@ -95,12 +98,13 @@ pub use sessions::{
 };
 pub use skills::{SKILLS, Skill, system_section as skills_section};
 pub use tools::{
-    Answer, BatchRequest, CalculateRequest, CommandListRequest, FindingsRequest, InspectRequest, KnowledgeRequest,
-    MAX_FILTER_CHARS, MAX_INSPECT_LIMIT, MaterialsTab, NO_WINDOW_ACTION, NO_WINDOW_INSPECT, NO_WINDOW_OPEN,
-    OpenRequest, PreviewRequest, RunRequest, ScratchpadCall, SessionsRequest, StepRequest, Surface, TOOL_ACTION,
-    TOOL_BATCH, TOOL_BLUEPRINT_CHECK, TOOL_BLUEPRINT_VERIFY, TOOL_CALCULATE, TOOL_FINDINGS, TOOL_INSPECT,
-    TOOL_KNOWLEDGE, TOOL_LIST, TOOL_MATERIALS, TOOL_OPEN, TOOL_PREVIEW, TOOL_QUERY, TOOL_RUN, TOOL_SCRATCHPAD,
-    TOOL_SESSIONS, TOOL_UNDO, UiControl, UiField, UiPanel, UiPanelState, UiRequest, UndoRequest,
+    Answer, BatchRequest, CalculateRequest, CommandListRequest, CropRequest, FindingsRequest, InspectRequest,
+    KnowledgeRequest, MAX_FILTER_CHARS, MAX_INSPECT_LIMIT, MaterialsTab, NO_CHAT_IMAGES, NO_WINDOW_ACTION,
+    NO_WINDOW_INSPECT, NO_WINDOW_OPEN, OpenRequest, PreviewRequest, RunRequest, ScratchpadCall, SessionsRequest,
+    StepRequest, Surface, TOOL_ACTION, TOOL_BATCH, TOOL_BLUEPRINT_CHECK, TOOL_BLUEPRINT_VERIFY, TOOL_CALCULATE,
+    TOOL_CROP, TOOL_FINDINGS, TOOL_INSPECT, TOOL_KNOWLEDGE, TOOL_LIST, TOOL_MATERIALS, TOOL_OPEN, TOOL_PREVIEW,
+    TOOL_QUERY, TOOL_RUN, TOOL_SCRATCHPAD, TOOL_SESSIONS, TOOL_UNDO, UiControl, UiField, UiPanel, UiPanelState,
+    UiRequest, UndoRequest,
 };
 
 /// Where a served session writes the document a batch changed.
