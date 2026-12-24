@@ -442,6 +442,27 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    green; triangle counts and performance are measured; cargo xtask ci --changed green;
    committed in stream/core.
   `files: crates/kernel-truck/src,crates/kernel/src,crates/mesh/src,crates/param/src`
+- `[ ]` **M73** Rayon parallelization for independent body evaluations and content-addressable parameter hashing caches in the mesh/engine layers
+  Why: Independent body evaluations run sequentially and repeated parameter derivations/caches
+   are keyed too coarsely or recomputed, costing CPU on larger projects; owner-requested task
+   to parallelize independent body evaluations with Rayon and add content-addressable hashing
+   caches for parameter and derived geometry in the mesh and engine layers.
+  Shape: Use Rayon (`rayon` is pure Rust and permissively licensed; if not already a workspace
+   dependency, add it with a one-sentence justification per AGENTS §2/§4.8 and pass `cargo
+   xtask layers` and Cargo gates) to evaluate independent bodies and derived items in parallel
+   while keeping deterministic output ordering and revision-keyed caches; implement
+   content-addressable parameter/value hashing (stable hash with a collision-safe key or
+   verified value) to cache derived meshes and invariants in mesh/engine with correct
+   invalidation on revision and parameter changes; respect layering (mesh/engine layers, no
+   forbidden dependencies) and §4.4 non-panic and thread-safety rules; add tests for
+   deterministic parallel results, cache hit/miss invalidation, equal content reaching equal
+   cache entries, hash collision/verification behaviour, and measure the CPU overhead
+   improvement.
+  Done: Rayon parallelization for independent body evaluations and content-addressable
+   parameter hashing caches are implemented with deterministic tests, correct invalidation and
+   measured CPU improvement; existing mesh/engine/param tests stay green; cargo xtask ci
+   --changed green; committed in stream/core.
+  `files: crates/mesh/src,crates/engine/src,crates/param/src,Cargo.toml`
 
 ## Done
 
