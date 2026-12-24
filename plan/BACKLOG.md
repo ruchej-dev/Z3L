@@ -260,6 +260,29 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    tests green; ADR 0413 updated; fmt/clippy/tests and cargo xtask ci --changed green;
    committed in stream/agent.
   `files: crates/mcp/src/openai.rs,crates/mcp/src/chat.rs,crates/mcp/src/sessions.rs,crates/mcp/src/tools.rs,app/src/chat.rs,docs/decisions/0413-assistant-preview-images-turn-caps-and-bounded-context.md`
+- `[ ]` **O53** Catalogue UX and Feature Audit: unified master-detail workspace, supplier price matrices, property tuples and model drag-and-drop
+  Why: Owner request: the catalogue application (z3l catalogue) is cumbersome and hard to
+   navigate. Pain points: (1) split master-detail navigation requires constant context
+   switching between lists and property cards; (2) multi-source pricing and stock management
+   are hidden away; (3) there are no property tuples/templates for rapid multi-property entry;
+   (4) 3D part models are picked as files manually instead of by drag-and-drop. Inspired by
+   K3-Mebel directory patterns (behaviour and look only, clean room).
+  Shape: Redesign the catalogue application into a unified Master-Detail workspace with
+   side-by-side supplier price comparison matrices, kind/class quick-filter chips, visual
+   material swatches in rows, and property template groups (tuples) to streamline workshop
+   cataloguing; support drag-and-drop for 3D part model files where applicable. Follow the
+   ui-design skill and its pre/post interface audit, and keep the starter catalogue, tests,
+   docs/domain, plan/map and kb index in sync; no new document fields or dependencies for a
+   catalogue-owned surface.
+  Done: The catalogue application has a unified Master-Detail workspace (list/filter and record
+   card visible together with no context-switch), kind/class quick-filter chips, row swatches
+   and side-by-side supplier price/stock comparison; property tuple/template groups create and
+   apply multi-property sets with validation; 3D part model files can be set by drag-and-drop
+   where the platform describes files, with a readable fallback; existing
+   catalogue/registry/price behaviour and tests stay green, both-theme shots show the layout in
+   EN/RU, the starter catalogue and docs/domain are updated, kb index is regenerated, and cargo
+   xtask ci --changed is green; committed in stream/catalog.
+  `files: crates/ui/src/catalogue.rs,app/src/catalogue_app.rs,crates/catalog/src,crates/text/src/messages.rs,docs/domain`
 
 ## Done
 
