@@ -56,8 +56,9 @@ bar and the Findings panel show them with no modal.
   `BatchReport`, and stay `effect: landed`, `failed: false` with one undo entry and no rollback. The
   drag tools' contact stop and `Project::resting_conflict` remain the preview/drag rule; structural
   validation, class gates and impossible geometry still refuse. MCP answers add a top-level
-  `warnings` array and per-step warnings; `inspect` adds `warnings` beside `findings`; the CLI run
-  prints warning lines and `inspect` includes the same fields; the assistant summary counts them.
+  `warnings` array and per-step warnings; `inspect` reports warnings once in its single `findings`
+  list (X174 dropped the duplicated `warnings` mirror); the CLI run prints warning lines and
+  `inspect` includes the same fields; the assistant summary counts them.
 - **No modal; a visible check action.** The status bar shows a compact warning summary, and the U243
   Findings panel rows show object names, ids and the world location. A visible unchecked header
   `Check scene` action (`scene.check`, `Ctrl+Shift+K`, inventory ACTIONS/KEYS) and a button in the

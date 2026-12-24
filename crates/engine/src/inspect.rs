@@ -702,6 +702,14 @@ fn is_a(project: &Project, id: Id, code: ClassCode) -> bool {
     project.class(id).is_some_and(|class| !class.is_unclassified() && class.is_ancestor_or_self(code))
 }
 
+/// Whether a node is a drawer front (`10.26` or `10.27`).
+///
+/// A drawer front closes its own drawer bay rather than the whole product opening, so `door_gap`
+/// leaves its width to that bay and keeps the pairwise checks (X174).
+fn is_drawer_front(project: &Project, id: Id) -> bool {
+    is_a(project, id, ClassCode::DRAWER_FRONT_MADE) || is_a(project, id, ClassCode::DRAWER_FRONT_BOUGHT)
+}
+
 /// A number in millimetres, as a sentence writes it: whole when it is whole.
 fn mm_text(value: f64) -> String {
     if !value.is_finite() || value.abs() > 1.0e12 {
@@ -1238,6 +1246,9 @@ fn opening_around(part: (DVec3, DVec3), axis: Axis, uprights: &[(DVec3, DVec3)])
 /// The rule reads a shelf by geometry and not by a name: the class registry keeps a bottom, a top and
 /// a shelf in one row (`10.11`), so what makes a shelf is an upright on each side at its own height
 /// (ADR 0094, `docs/domain/classes.md` §6.4). A load-bearing bottom and an overlaid top have none.
+///
+/// Adjacent coplanar horizontals at one height in one opening are one shelf run, not three loose
+/// boards: a split bottom of 1120/592/1120 fills a 2832 mm opening as one shelf (X174).
 fn shelf_fit(project: &Project, product: Id, parts: &[Id], profile: &WorkshopProfile, out: &mut Vec<Finding>) {
     let gap = profile.shelf_gap.millimetres_f64();
     let loose = profile.shelf_loose.millimetres_f64();
@@ -1251,18 +1262,64 @@ fn shelf_fit(project: &Project, product: Id, parts: &[Id], profile: &WorkshopPro
         .filter(|id| is_a(project, **id, ClassCode::VERTICAL_PANEL))
         .filter_map(|id| box_in(project, product, *id))
         .collect();
-    for (id, part) in &horizontals {
-        let Some(axis) = length_axis(project, product, *id) else {
+    struct Run {
+        ids: Vec<Id>,
+        axis: Axis,
+        box_: (DVec3, DVec3),
+        opening: (f64, f64),
+    }
+    let mut runs: Vec<Run> = Vec::new();
+    for (id, part) in horizontals {
+        let Some(axis) = length_axis(project, product, id) else {
             continue;
         };
-        let Some((left, right)) = opening_around(*part, axis, &uprights) else {
+        let Some(opening) = opening_around(part, axis, &uprights) else {
             continue;
         };
-        let opening = right - left;
-        let width = span(*part, axis);
+        let part_span = span(part, axis);
+        let depth_axis = match axis {
+            Axis::X => Axis::Y,
+            Axis::Y => Axis::X,
+        };
+        let part_depth = span(part, depth_axis);
+        let mut merged = false;
+        for run in &mut runs {
+            if run.axis != axis {
+                continue;
+            }
+            let run_span = span(run.box_, axis);
+            let run_depth = span(run.box_, depth_axis);
+            let same_plane =
+                (run.box_.0.z - part.0.z).abs() <= TOLERANCE_MM && (run.box_.1.z - part.1.z).abs() <= TOLERANCE_MM;
+            let same_opening =
+                (run.opening.0 - opening.0).abs() <= TOLERANCE_MM && (run.opening.1 - opening.1).abs() <= TOLERANCE_MM;
+            let touches = part_span.0 <= run_span.1 + TOLERANCE_MM && part_span.1 >= run_span.0 - TOLERANCE_MM;
+            let shares_depth = overlaps(part_depth, run_depth);
+            if same_plane && same_opening && touches && shares_depth {
+                run.ids.push(id);
+                run.box_ = (run.box_.0.min(part.0), run.box_.1.max(part.1));
+                merged = true;
+                break;
+            }
+        }
+        if !merged {
+            runs.push(Run { ids: vec![id], axis, box_: part, opening });
+        }
+    }
+    for run in &runs {
+        let width = span(run.box_, run.axis);
+        let opening = run.opening.1 - run.opening.0;
         let measured = width.1 - width.0;
         let target = opening - 2.0 * gap;
+        let name = if run.ids.len() == 1 {
+            node_name(project, run.ids[0])
+        } else {
+            run.ids.iter().map(|id| node_name(project, *id)).collect::<Vec<_>>().join(", ")
+        };
         let suggestion = |target: f64| -> Vec<SuggestedCommand> {
+            let [id] = run.ids.as_slice() else {
+                return Vec::new();
+            };
             let Some(panel) = project.panel(*id) else {
                 return Vec::new();
             };
@@ -1289,9 +1346,9 @@ fn shelf_fit(project: &Project, product: Id, parts: &[Id], profile: &WorkshopPro
                 out,
                 Code::ShelfFit,
                 Severity::Error,
-                vec![*id],
+                run.ids.clone(),
                 Message::FindingShelfWide,
-                vec![node_name(project, *id), mm_text(measured - opening), mm_text(opening)],
+                vec![name, mm_text(measured - opening), mm_text(opening)],
                 suggestion(target),
             );
         } else if target - measured > loose + TOLERANCE_MM {
@@ -1299,9 +1356,9 @@ fn shelf_fit(project: &Project, product: Id, parts: &[Id], profile: &WorkshopPro
                 out,
                 Code::ShelfFit,
                 Severity::Warning,
-                vec![*id],
+                run.ids.clone(),
                 Message::FindingShelfLoose,
-                vec![node_name(project, *id), mm_text(target - measured), mm_text(opening)],
+                vec![name, mm_text(target - measured), mm_text(opening)],
                 suggestion(target),
             );
         }
@@ -1509,6 +1566,10 @@ fn edge_band(project: &Project, product: Id, parts: &[Id], out: &mut Vec<Finding
 }
 
 /// `door_gap`: the fronts of one opening share it, and the gap between them is the workshop's.
+///
+/// Drawer fronts (classes `10.26` and `10.27`) close their own drawer bay and are exempt from the
+/// product-envelope width rule: a stack of four 552 mm drawer fronts in a 2860 mm product opening is
+/// not four undersized doors (X174). Their pairwise gaps and overlaps are still checked.
 fn door_gap(
     project: &Project,
     product: Id,
@@ -1533,13 +1594,13 @@ fn door_gap(
                 && overlaps((last.1.0.y, last.1.1.y), (front.1.0.y, front.1.1.y))
                 && front.1.0.x - last.1.1.x <= ROW_GAP_MM;
             if !adjacent {
-                check_row(project, product, &row, opening, gap, tolerance, out);
+                check_row(project, product, &row, row_opening(project, &row, opening), gap, tolerance, out);
                 row.clear();
             }
         }
         row.push(front);
     }
-    check_row(project, product, &row, opening, gap, tolerance, out);
+    check_row(project, product, &row, row_opening(project, &row, opening), gap, tolerance, out);
     for (front, _) in parts
         .iter()
         .filter(|id| traits_of(project, **id).and_then(|traits| traits.opening()) == Some(Opening::Closes))
@@ -1561,12 +1622,22 @@ fn door_gap(
     }
 }
 
+/// The opening one row of fronts closes, or `None` when the row is drawer fronts whose own bay the
+/// product envelope does not describe.
+fn row_opening(project: &Project, row: &[(Id, (DVec3, DVec3))], product_opening: f64) -> Option<f64> {
+    if !row.is_empty() && row.iter().all(|(id, _)| is_drawer_front(project, *id)) {
+        None
+    } else {
+        Some(product_opening)
+    }
+}
+
 /// Checks one row of fronts against the opening it shares.
 fn check_row(
     project: &Project,
     product: Id,
     row: &[(Id, (DVec3, DVec3))],
-    opening: f64,
+    opening: Option<f64>,
     gap: f64,
     tolerance: f64,
     out: &mut Vec<Finding>,
@@ -1575,6 +1646,9 @@ fn check_row(
         return;
     };
     if row.len() == 1 {
+        let Some(opening) = opening else {
+            return;
+        };
         let width = first.1.1.x - first.1.0.x;
         let wanted = opening - 2.0 * gap;
         if (width - wanted).abs() > tolerance + TOLERANCE_MM {
@@ -1590,8 +1664,6 @@ fn check_row(
         }
         return;
     }
-    let count = row.len() as f64;
-    let wanted = (opening - (count - 1.0) * gap) / count;
     for pair in row.windows(2) {
         let (Some(left), Some(right)) = (pair.first(), pair.get(1)) else {
             continue;
@@ -1619,6 +1691,11 @@ fn check_row(
             );
         }
     }
+    let Some(opening) = opening else {
+        return;
+    };
+    let count = row.len() as f64;
+    let wanted = (opening - (count - 1.0) * gap) / count;
     for (front, box_) in row {
         let width = box_.1.x - box_.0.x;
         if (width - wanted).abs() > tolerance + TOLERANCE_MM {
@@ -2442,5 +2519,128 @@ mod tests {
         assert!(text.contains("degenerate extrusions 1"), "{text}");
         assert!(text.contains("empty containers 1"), "{text}");
         assert!(finding.suggested_commands.is_empty(), "removing garbage is the person's decision");
+    }
+
+    #[test]
+    fn a_split_bottom_spanning_one_opening_is_one_shelf_run() {
+        // The 2026-12-24 wardrobe numbers: side walls 16 mm apart leave a 2832 mm opening, and the
+        // bottom is split 1120/592/1120 inside it. The three pieces are one run and no warning.
+        let mut project = empty_project();
+        let root = project.root().id();
+        let envelope = Envelope::new(mm(2964), mm(600), mm(2932)).expect("the wardrobe envelope");
+        let product = project
+            .add_product(root, "Wardrobe", ClassCode::GENERAL_PRODUCT, envelope, Placement::IDENTITY)
+            .expect("a product");
+        let size = |length: i64, width: i64| PanelNominalSize::new(mm(length), mm(width)).expect("a size");
+        let mut add = |name: &str, length: i64, width: i64, thickness: i64, class: ClassCode, at: Placement| {
+            let id = project
+                .add_panel(product, name, size(length, width), Some(sample_material_id()), mm(thickness), at)
+                .expect("a panel");
+            project.set_property(id, SYSTEM_CLASS, PropertyValue::class(class)).expect("the class");
+            id
+        };
+        let _left = add("Side left", 2476, 560, 16, ClassCode::VERTICAL_PANEL, post(16.0, 4.0, 0.0));
+        let _right = add("Side right", 2476, 560, 16, ClassCode::VERTICAL_PANEL, post(2864.0, 4.0, 0.0));
+        add("Bottom left", 1120, 560, 16, ClassCode::HORIZONTAL_PANEL, flat(16.0, 4.0, 0.0));
+        add("Bottom middle", 592, 560, 16, ClassCode::HORIZONTAL_PANEL, flat(1136.0, 4.0, 0.0));
+        add("Bottom right", 1120, 560, 16, ClassCode::HORIZONTAL_PANEL, flat(1728.0, 4.0, 0.0));
+        let findings = Session::with_directory(project, sample_catalog()).inspect();
+        let shelf: Vec<&Finding> = findings.iter().filter(|finding| finding.code == Code::ShelfFit).collect();
+        assert!(
+            shelf.is_empty(),
+            "the split bottom fills its one opening as one run: {:?}",
+            shelf.iter().map(|finding| (finding.severity, finding.text(text::Lang::En))).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn a_true_loose_split_shelf_still_warns_once_for_the_run() {
+        let mut project = empty_project();
+        let root = project.root().id();
+        let envelope = Envelope::new(mm(2964), mm(600), mm(2932)).expect("the wardrobe envelope");
+        let product = project
+            .add_product(root, "Wardrobe", ClassCode::GENERAL_PRODUCT, envelope, Placement::IDENTITY)
+            .expect("a product");
+        let size = |length: i64, width: i64| PanelNominalSize::new(mm(length), mm(width)).expect("a size");
+        let mut add = |name: &str, length: i64, width: i64, thickness: i64, class: ClassCode, at: Placement| {
+            let id = project
+                .add_panel(product, name, size(length, width), Some(sample_material_id()), mm(thickness), at)
+                .expect("a panel");
+            project.set_property(id, SYSTEM_CLASS, PropertyValue::class(class)).expect("the class");
+            id
+        };
+        let _left = add("Side left", 2476, 560, 16, ClassCode::VERTICAL_PANEL, post(16.0, 4.0, 0.0));
+        let _right = add("Side right", 2476, 560, 16, ClassCode::VERTICAL_PANEL, post(2864.0, 4.0, 0.0));
+        let first = add("Bottom left", 1000, 560, 16, ClassCode::HORIZONTAL_PANEL, flat(16.0, 4.0, 0.0));
+        let middle = add("Bottom middle", 592, 560, 16, ClassCode::HORIZONTAL_PANEL, flat(1016.0, 4.0, 0.0));
+        let last = add("Bottom right", 1000, 560, 16, ClassCode::HORIZONTAL_PANEL, flat(1608.0, 4.0, 0.0));
+        let findings = Session::with_directory(project, sample_catalog()).inspect();
+        let shelf: Vec<&Finding> = findings.iter().filter(|finding| finding.code == Code::ShelfFit).collect();
+        assert_eq!(shelf.len(), 1, "one loose run is one warning");
+        assert_eq!(shelf[0].severity, Severity::Warning);
+        assert_eq!(shelf[0].nodes, vec![first, middle, last], "the run names all three pieces");
+    }
+
+    #[test]
+    fn drawer_fronts_are_not_measured_against_the_product_opening() {
+        // Four 552 mm drawer fronts stacked in a 2860 mm product opening are a drawer bank, not
+        // four undersized doors (X174).
+        let mut project = empty_project();
+        let root = project.root().id();
+        let envelope = Envelope::new(mm(2860), mm(600), mm(2932)).expect("the product envelope");
+        let product = project
+            .add_product(root, "Drawer bank", ClassCode::GENERAL_PRODUCT, envelope, Placement::IDENTITY)
+            .expect("a product");
+        let drawer = "10.26".parse::<ClassCode>().expect("drawer front class");
+        for (index, name) in ["Drawer 1", "Drawer 2", "Drawer 3", "Drawer 4"].into_iter().enumerate() {
+            let id = project
+                .add_panel(
+                    product,
+                    name,
+                    PanelNominalSize::new(mm(226), mm(552)).expect("a drawer front size"),
+                    Some(sample_material_id()),
+                    mm(18),
+                    wall(1154.0, 542.0, 226.0 * index as f64),
+                )
+                .expect("a drawer front");
+            project.set_property(id, SYSTEM_CLASS, PropertyValue::class(drawer)).expect("the class");
+        }
+        let findings = Session::with_directory(project, sample_catalog()).inspect();
+        let doors: Vec<&Finding> = findings.iter().filter(|finding| finding.code == Code::DoorGap).collect();
+        assert!(
+            doors.is_empty(),
+            "drawer fronts do not check the 2860 mm product opening: {:?}",
+            doors.iter().map(|finding| finding.text(text::Lang::En)).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn a_wrong_gap_between_side_by_side_drawer_fronts_still_warns() {
+        let mut project = empty_project();
+        let root = project.root().id();
+        let envelope = Envelope::new(mm(2860), mm(600), mm(2932)).expect("the product envelope");
+        let product = project
+            .add_product(root, "Drawer bank", ClassCode::GENERAL_PRODUCT, envelope, Placement::IDENTITY)
+            .expect("a product");
+        let drawer = "10.26".parse::<ClassCode>().expect("drawer front class");
+        for (name, x) in [("Left drawer", 1154.0), ("Right drawer", 1464.0)] {
+            let id = project
+                .add_panel(
+                    product,
+                    name,
+                    PanelNominalSize::new(mm(226), mm(300)).expect("a drawer front size"),
+                    Some(sample_material_id()),
+                    mm(18),
+                    wall(x, 542.0, 0.0),
+                )
+                .expect("a drawer front");
+            project.set_property(id, SYSTEM_CLASS, PropertyValue::class(drawer)).expect("the class");
+        }
+        let findings = Session::with_directory(project, sample_catalog()).inspect();
+        assert!(
+            findings.iter().any(|finding| finding.code == Code::DoorGap && finding.severity == Severity::Warning),
+            "a 10 mm gap between drawer fronts is still the workshop's warning: {:?}",
+            findings.iter().map(|finding| (finding.code.id(), finding.text(text::Lang::En))).collect::<Vec<_>>()
+        );
     }
 }

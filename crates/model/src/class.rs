@@ -93,6 +93,17 @@ impl ClassCode {
     /// creates a fitting yet, so a rail is a body or a panel a caller classes by hand.
     pub const HANGING_RAIL: Self = Self(200_600);
 
+    /// The `drawer front, made` row (`10.26`), «фасад ящика, свой».
+    ///
+    /// The inspector reads the row so a drawer front is measured against its drawer bay rather
+    /// than the product's own front opening (X174).
+    pub const DRAWER_FRONT_MADE: Self = Self(102_600);
+
+    /// The `drawer front, bought` row (`10.27`), «фасад ящика, покупной».
+    ///
+    /// A bought drawer front closes the same bay as a made one (X174).
+    pub const DRAWER_FRONT_BOUGHT: Self = Self(102_700);
+
     /// The largest assignable code.
     pub const MAX: Self = Self(CLASS_MAX_CODE);
 
