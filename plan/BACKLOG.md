@@ -103,30 +103,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    end numbers with no refusal counted; an unrepresentable bend is still refused naming its
    object; cargo xtask ci is green.
   `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
-- `[ ]` **U252** A panel can be created with an explicit thickness (3 mm HDF back) without losing its catalogue material link
-  Why: Incident 2026-12-24 (in-app wardrobe build): the build needed a 3 mm HDF back and boards
-   whose thickness differs from the catalogue record, but panel.create takes thickness only
-   from the material record, while panel.thickness.set clears the catalogue material link by
-   design (D8: a panel carries either a record's thickness or its own, never both); the default
-   catalogue only held a 4 mm HDF row, so a 3 mm HDF back could not be created linked to its
-   material.
-  Shape: Make creating a board with an explicit thickness possible while keeping its catalogue
-   material reference: choose and implement the smallest model-consistent path as an explicit
-   decision (ADR if D8 or PanelCreate changes): either panel.create gains an optional thickness
-   that keeps the material link/price and the panel carries both the record reference and its
-   own thickness, or (if the one-or-the-other rule stays) the thickness is selected through a
-   catalogue record and the create/UI path chooses the 3 mm HDF record (O52);
-   panel.thickness.set's clearing stays documented if unchanged. Update the panel card and
-   EN/RU messages to name what happens to the material link; no silent loss. Tests: creating a
-   3 mm HDF back from a record or explicit thickness yields thickness 3 mm with the material
-   link and export price intact, panel.thickness.set's documented behaviour is unchanged or
-   updated by the ADR, invalid/thin thickness refused readably, both-theme UI shots if the card
-   changes.
-  Done: A 3 mm HDF back board can be created with the material linked in one command (and via
-   the catalog record O52), its thickness, material link and order price survive export,
-   existing D8/thickness tests are updated or preserved per ADR, tests and shots green,
-   fmt/clippy and cargo xtask ci --changed green; committed in stream/core.
-  `files: crates/engine/src/panel_cmds/panel.rs,crates/model/src/lib.rs,crates/model/src/project/instance_cmds.rs,crates/ui/src/panel_card.rs,crates/text/src/messages.rs,app/src/document.rs,crates/catalog/src/starter.rs`
 - `[ ]` **U253** Context menus: four-kind rule ADR (R1-R8), node/selection/empty-space cleanup, and audit fixes (lock guard, Show all, width/rows, one popup host)
   Why: Owner brief 2026-12-24 after the clean-room study of K3 context menus
    (MebelMenuFullPKM.xml/MebelMenuMy.xml behaviour only, wiki «Организация работы в К3-Мебель»;
@@ -465,6 +441,31 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/mesh/src,crates/engine/src,crates/param/src,Cargo.toml`
 
 ## Done
+
+- `[x]` **U252** A panel can be created with an explicit thickness (3 mm HDF back) without losing its catalogue material link
+  Why: Incident 2026-12-24 (in-app wardrobe build): the build needed a 3 mm HDF back and boards
+   whose thickness differs from the catalogue record, but panel.create takes thickness only
+   from the material record, while panel.thickness.set clears the catalogue material link by
+   design (D8: a panel carries either a record's thickness or its own, never both); the default
+   catalogue only held a 4 mm HDF row, so a 3 mm HDF back could not be created linked to its
+   material.
+  Shape: Make creating a board with an explicit thickness possible while keeping its catalogue
+   material reference: choose and implement the smallest model-consistent path as an explicit
+   decision (ADR if D8 or PanelCreate changes): either panel.create gains an optional thickness
+   that keeps the material link/price and the panel carries both the record reference and its
+   own thickness, or (if the one-or-the-other rule stays) the thickness is selected through a
+   catalogue record and the create/UI path chooses the 3 mm HDF record (O52);
+   panel.thickness.set's clearing stays documented if unchanged. Update the panel card and
+   EN/RU messages to name what happens to the material link; no silent loss. Tests: creating a
+   3 mm HDF back from a record or explicit thickness yields thickness 3 mm with the material
+   link and export price intact, panel.thickness.set's documented behaviour is unchanged or
+   updated by the ADR, invalid/thin thickness refused readably, both-theme UI shots if the card
+   changes.
+  Done: A 3 mm HDF back board can be created with the material linked in one command (and via
+   the catalog record O52), its thickness, material link and order price survive export,
+   existing D8/thickness tests are updated or preserved per ADR, tests and shots green,
+   fmt/clippy and cargo xtask ci --changed green; committed in stream/core.
+  `files: crates/engine/src/panel_cmds/panel.rs,crates/model/src/lib.rs,crates/model/src/project/instance_cmds.rs,crates/ui/src/panel_card.rs,crates/text/src/messages.rs,app/src/document.rs,crates/catalog/src/starter.rs` — `6ae5d06`
 
 - `[x]` **J58** Bounded crop and zoom tool for assistant image attachments so sketch details can be inspected
   Why: Incident 2026-12-24: the chat image attachment in the wardrobe build was 765x715 with no
