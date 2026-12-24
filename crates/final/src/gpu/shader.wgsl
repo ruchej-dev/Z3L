@@ -3851,6 +3851,135 @@ fn mix_add(mix: ptr<function, array<vec3<f32>, MIX_CHANNELS>>, channel: u32, val
     }
 }
 
+// The key light's direct term at one vertex (Y78 factored out of direct_light).
+fn key_light_term(
+    material: Material,
+    frame: Frame,
+    wo: vec3<f32>,
+    position: vec3<f32>,
+    inside: bool,
+    geometric: vec3<f32>,
+    hit_distance: f32,
+) -> vec3<f32> {
+    if (!(camera.key.w > 0.5)) {
+        return vec3<f32>(0.0);
+    }
+    let local = to_local(frame, camera.key_direction.xyz);
+    if (!(local.z > 0.0)) {
+        return vec3<f32>(0.0);
+    }
+    let value = bsdf_eval(material, wo, local, inside);
+    let origin = position + surface_offset(geometric, hit_distance);
+    let through = visibility(origin, camera.key_direction.xyz, 1.0e7, inside, medium_absorption(material, inside));
+    return value * through * local.z * spectral_colour(camera.key.xyz);
+}
+
+// One point light's direct term, drawn by emitted power (Y78 factored out of direct_light).
+fn point_light_term(
+    material: Material,
+    frame: Frame,
+    wo: vec3<f32>,
+    position: vec3<f32>,
+    u: vec2<f32>,
+    inside: bool,
+    geometric: vec3<f32>,
+    hit_distance: f32,
+) -> vec3<f32> {
+    let picked = pick_point_light(u);
+    if (picked == NO_LIGHT || picked >= camera.counts.w) {
+        return vec3<f32>(0.0);
+    }
+    let share = point_share(picked);
+    let to_light = camera.point_position[picked].xyz - position;
+    let distance_squared = dot(to_light, to_light);
+    if (!(share > 0.0) || !(distance_squared > 0.0)) {
+        return vec3<f32>(0.0);
+    }
+    let distance = sqrt(distance_squared);
+    let direction = to_light / distance;
+    let local = to_local(frame, direction);
+    if (!(local.z > 0.0)) {
+        return vec3<f32>(0.0);
+    }
+    let offset = surface_offset(geometric, hit_distance);
+    let origin = position + offset;
+    let reach = surface_reach(distance, offset, direction);
+    let through = visibility(origin, direction, reach, inside, medium_absorption(material, inside));
+    let value = bsdf_eval(material, wo, local, inside);
+    let irradiance = LIGHT_EXPOSURE * camera.point_colour[picked].a * 1.0e6 / (4.0 * PI * distance_squared);
+    let ies = point_ies_weight(picked, -direction);
+    let mis = balance(1.0 / share, 0.0);
+    return value * through * local.z * spectral_colour(camera.point_colour[picked].rgb) * irradiance * ies * (mis / share);
+}
+
+// The class weights of the secondary-bounce stochastic NEE (Y78): each active light family's
+// emitted power (or a positive fallback when only its count is known), so one class can be drawn
+// instead of tracing all five shadow rays per bounce.
+struct NeeWeights {
+    key: f32,
+    point: f32,
+    area: f32,
+    emitter: f32,
+    environment: f32,
+};
+
+fn nee_weights(skip_light_samples: bool, frame: Frame, position: vec3<f32>) -> NeeWeights {
+    let normal = safe_normalize(frame.normal);
+    var key_weight = 0.0;
+    if (camera.key.w > 0.5) {
+        let cosine = max(dot(normal, camera.key_direction.xyz), 0.0);
+        key_weight = max(luminance_of(camera.key.xyz), 0.0) * cosine;
+    }
+    var point_weight = 0.0;
+    if (!skip_light_samples) {
+        let count = min(camera.counts.w, MAX_POINT_LIGHTS);
+        for (var index = 0u; index < count; index = index + 1u) {
+            let colour = camera.point_colour[index];
+            let to_light = camera.point_position[index].xyz - position;
+            let distance_squared = dot(to_light, to_light);
+            if (distance_squared > 0.0) {
+                let direction = to_light * inverseSqrt(distance_squared);
+                let cosine = max(dot(normal, direction), 0.0);
+                point_weight = point_weight
+                    + max(luminance_of(colour.rgb), 0.0) * max(colour.a, 0.0) * LIGHT_EXPOSURE * 1.0e6
+                        * cosine / (4.0 * PI * distance_squared);
+            }
+        }
+    }
+    var area_weight = 0.0;
+    if (!skip_light_samples) {
+        let count = min(camera.area_count.x, MAX_AREA_LIGHTS);
+        for (var index = 0u; index < count; index = index + 1u) {
+            let value = camera.area_radiance[index];
+            let to_light = camera.area_origin[index].xyz - position;
+            let distance_squared = dot(to_light, to_light);
+            if (distance_squared > 0.0) {
+                let direction = to_light * inverseSqrt(distance_squared);
+                let cosine = max(dot(normal, direction), 0.0);
+                let light_cosine = max(dot(area_normal(index), -direction), 0.0);
+                area_weight = area_weight
+                    + max(luminance_of(value.rgb), 0.0) * LIGHT_EXPOSURE * max(value.a, 0.0)
+                        * cosine * light_cosine / distance_squared;
+            }
+        }
+    }
+    var emitter_weight = 0.0;
+    if (emitter_count() > 0u) {
+        emitter_weight = min(f32(emitter_count()), 8.0) * 0.1;
+    }
+    var environment_weight = 0.0;
+    if (camera.sky_zenith.w > 0.5) {
+        environment_weight = max(luminance_of(camera.sky_zenith.xyz), 0.0) * PI
+            + max(luminance_of(camera.sky_sun_irradiance.xyz), 0.0);
+    } else if (camera.environment_map.z > 0.5) {
+        environment_weight = max(camera.environment_map.y, 0.0) * 0.5;
+    }
+    if (camera.sky_zenith.w > 0.5 || camera.environment_map.z > 0.5) {
+        environment_weight = max(environment_weight, 1.0e-3);
+    }
+    return NeeWeights(key_weight, point_weight, area_weight, emitter_weight, environment_weight);
+}
+
 // The direct light one vertex receives from the key light, one point light drawn by emitted power,
 // one rectangle drawn by emitted power and sampled by solid angle, and one emitting face drawn by
 // emitted power. `skip_light_samples` keeps the key light, the emitting faces and the environment
@@ -3942,6 +4071,99 @@ fn direct_light(
         emitter_light(material, frame, wo, position, emitter_pick, emitter_corners, inside, geometric, hit_distance),
         environment_light(material, frame, wo, position, env_pick, env_uv, inside, geometric, hit_distance),
     );
+}
+
+
+// The stochastic secondary-bounce variant of direct_light (Y78): one active class by vertex
+// contribution weights, scaled by its inverse selection probability.
+fn direct_light_stochastic(
+    material: Material,
+    frame: Frame,
+    wo: vec3<f32>,
+    position: vec3<f32>,
+    u: vec2<f32>,
+    pick: vec2<f32>,
+    across_down: vec2<f32>,
+    portal_pick: f32,
+    portal_uv: vec2<f32>,
+    emitter_pick: vec2<f32>,
+    emitter_corners: vec2<f32>,
+    env_pick: vec2<f32>,
+    env_uv: vec2<f32>,
+    inside: bool,
+    skip_light_samples: bool,
+    stochastic: bool,
+    class_u: u32,
+    geometric: vec3<f32>,
+    hit_distance: f32,
+) -> DirectLight {
+    let weights = nee_weights(skip_light_samples, frame, position);
+    let total = weights.key + weights.point + weights.area + weights.emitter + weights.environment;
+    if (!stochastic || !(total > 0.0)) {
+        return DirectLight(vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0));
+    }
+    let goal = clamp(rand01(class_u), 0.0, 0.999999) * total;
+    var key_term = vec3<f32>(0.0);
+    var point_term = vec3<f32>(0.0);
+    var area_term = vec3<f32>(0.0);
+    var emitter_term = vec3<f32>(0.0);
+    var environment_term = vec3<f32>(0.0);
+    var boundary = weights.key;
+    if (goal < boundary && weights.key > 0.0) {
+        key_term = key_light_term(material, frame, wo, position, inside, geometric, hit_distance)
+            * (total / weights.key);
+    } else {
+        boundary = boundary + weights.point;
+        if (goal < boundary && weights.point > 0.0) {
+            point_term = point_light_term(material, frame, wo, position, u, inside, geometric, hit_distance)
+                * (total / weights.point);
+        } else {
+            boundary = boundary + weights.area;
+            if (goal < boundary && weights.area > 0.0) {
+                area_term = area_light(
+                    material,
+                    frame,
+                    wo,
+                    position,
+                    pick,
+                    across_down,
+                    portal_pick,
+                    portal_uv,
+                    inside,
+                    geometric,
+                    hit_distance,
+                ) * (total / weights.area);
+            } else {
+                boundary = boundary + weights.emitter;
+                if (goal < boundary && weights.emitter > 0.0) {
+                    emitter_term = emitter_light(
+                        material,
+                        frame,
+                        wo,
+                        position,
+                        emitter_pick,
+                        emitter_corners,
+                        inside,
+                        geometric,
+                        hit_distance,
+                    ) * (total / weights.emitter);
+                } else if (weights.environment > 0.0) {
+                    environment_term = environment_light(
+                        material,
+                        frame,
+                        wo,
+                        position,
+                        env_pick,
+                        env_uv,
+                        inside,
+                        geometric,
+                        hit_distance,
+                    ) * (total / weights.environment);
+                }
+            }
+        }
+    }
+    return DirectLight(key_term, point_term, area_term, emitter_term, environment_term);
 }
 
 // The light one rectangular emitter gives a vertex: a point on its face, the shadow ray to it, and
@@ -4527,8 +4749,13 @@ fn gather_photons(position: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
 }
 
 // ---------------------------------------------------------------------------------------------------
-// The direct-light reservoir (Y29): a weighted reservoir of a light sample carried across neighbour
-// pixels. `plan/notes/Y29.md` carries the measurement and the MIS derivation.
+// The direct-light reservoir: true ReSTIR DI (Y29 reworked by Y78).
+//
+// A pixel keeps one weighted winner per bounce depth (two halves, double buffered by sample). The
+// target p_hat is evaluated without visibility during resampling; one shadow ray is traced for the
+// final selected sample. Neighbour reservoirs are reused only across matching geometry (normal,
+// depth, material), converted by the area-light solid-angle Jacobian (stored source density over
+// current source density), and merged with weighted reservoir sampling.
 // ---------------------------------------------------------------------------------------------------
 
 // The light word's top bit marks a rectangular light; its low bits are the light's index. A point
@@ -4536,25 +4763,27 @@ fn gather_photons(position: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
 const RESERVOIR_AREA_BIT: u32 = 2147483648u;
 const RESERVOIR_INVALID: u32 = 0u;
 
-// What a pixel leaves for its neighbours: up to five source samples, each a light index plus the
-// uniform point on its face, drawn from the pixel-independent light distribution (Y29).
+struct ReservoirTarget {
+    colour: vec3<f32>,
+    p_hat: f32,
+    source: f32,
+    direction: vec3<f32>,
+    distance: f32,
+};
+
 struct ReservoirRecord {
-    words: array<u32, 5>,
-    uvs: array<vec2<f32>, 5>,
-    count: u32,
+    word: u32,
+    uv: vec2<f32>,
+    weight: f32,
+    count: f32,
+    position: vec3<f32>,
+    material: u32,
+    normal: vec3<f32>,
 };
 
 struct ReservoirCandidate {
     word: u32,
     uv: vec2<f32>,
-};
-
-// The target of one light sample at the current vertex: the contribution with its source-pdf MIS
-// weight, its luminance (the scalar the reservoir resamples by), and its source density.
-struct ReservoirTarget {
-    colour: vec3<f32>,
-    p_hat: f32,
-    source: f32,
 };
 
 struct ReservoirLight {
@@ -4567,51 +4796,84 @@ fn rand01(seed: u32) -> f32 {
     return fraction(hash(seed));
 }
 
+// Octahedral unit-normal packing into two eight-bit coordinates and a sixteen-bit material hash,
+// enough for the 25-degree neighbour normal test (Y78).
+fn reservoir_normal_pack(normal: vec3<f32>) -> u32 {
+    let u = safe_normalize(normal);
+    let l1 = abs(u.x) + abs(u.y) + abs(u.z);
+    if (!(l1 > 0.0)) {
+        return 0u;
+    }
+    var oct = u.xy / l1;
+    if (u.z < 0.0) {
+        let sx = select(-1.0, 1.0, oct.x >= 0.0);
+        let sy = select(-1.0, 1.0, oct.y >= 0.0);
+        oct = (vec2<f32>(1.0) - abs(oct.yx)) * vec2<f32>(sx, sy);
+    }
+    let q = vec2<i32>(clamp(floor((oct * 0.5 + vec2<f32>(0.5)) * 31.0 + vec2<f32>(0.5)), vec2<f32>(0.0), vec2<f32>(31.0)));
+    return (u32(q.x) << 5u) | (u32(q.y) & 31u);
+}
+
+fn reservoir_normal_unpack(packed: u32) -> vec3<f32> {
+    let qx = (packed >> 5u) & 31u;
+    let qy = packed & 31u;
+    let x = f32(qx) / 31.0 * 2.0 - 1.0;
+    let y = f32(qy) / 31.0 * 2.0 - 1.0;
+    var n = vec3<f32>(x, y, 1.0 - abs(x) - abs(y));
+    if (n.z < 0.0) {
+        let sx = select(-1.0, 1.0, n.x >= 0.0);
+        let sy = select(-1.0, 1.0, n.y >= 0.0);
+        n = vec3<f32>((1.0 - abs(n.y)) * sx, (1.0 - abs(n.x)) * sy, n.z);
+    }
+    return safe_normalize(n);
+}
+
+// One record is two `vec4`s: `[word, uv.x, uv.y, weight]` and `[position, packed normal and
+// material as an exact f32 integer]`. The packed integer is 24 bits (7+7 octahedral normal bits
+// and a 10-bit material hash), so it stays an ordinary finite float rather than a bit-cast NaN.
+// Two bounce depths share the four `vec4`s of one pixel's half (128 bytes per pixel total).
 fn reservoir_load(index: u32) -> ReservoirRecord {
     let a = light_mix[index];
     let b = light_mix[index + 1u];
-    let c = light_mix[index + 2u];
-    let d = light_mix[index + 3u];
-    let words = array<u32, 5>(
-        bitcast<u32>(a.x),
-        bitcast<u32>(a.w),
-        bitcast<u32>(b.z),
-        bitcast<u32>(c.y),
-        bitcast<u32>(d.x),
-    );
-    let uvs = array<vec2<f32>, 5>(
-        a.yz,
-        vec2<f32>(b.x, b.y),
-        vec2<f32>(b.w, c.x),
-        vec2<f32>(c.z, c.w),
-        d.yz,
-    );
-    var count = 0u;
-    for (var k = 0u; k < 5u; k = k + 1u) {
-        if (words[k] != RESERVOIR_INVALID) {
-            count = count + 1u;
-        }
+    let word = bitcast<u32>(a.x);
+    if (word == RESERVOIR_INVALID) {
+        return ReservoirRecord(
+            RESERVOIR_INVALID,
+            vec2<f32>(0.0),
+            0.0,
+            0.0,
+            vec3<f32>(0.0),
+            0u,
+            vec3<f32>(0.0, 0.0, 1.0),
+        );
     }
-    return ReservoirRecord(words, uvs, count);
+    let packed = u32(clamp(b.w, 0.0, 16777215.0));
+    return ReservoirRecord(
+        word,
+        a.yz,
+        a.w,
+        f32(packed & 255u),
+        b.xyz,
+        (packed >> 8u) & 63u,
+        reservoir_normal_unpack(packed >> 14u),
+    );
 }
 
-// Five source samples are packed into four `vec4` words per pixel: `[word0, u0, v0, word1]`,
-// `[u1, v1, word2, u2]`, `[v2, word3, u3, v3]`, `[word4, u4, v4, 0]`.
-fn reservoir_store(index: u32, words: array<u32, 5>, uvs: array<vec2<f32>, 5>) {
-    light_mix[index] = vec4<f32>(bitcast<f32>(words[0]), uvs[0].x, uvs[0].y, bitcast<f32>(words[1]));
-    light_mix[index + 1u] = vec4<f32>(uvs[1].x, uvs[1].y, bitcast<f32>(words[2]), uvs[2].x);
-    light_mix[index + 2u] = vec4<f32>(uvs[2].y, bitcast<f32>(words[3]), uvs[3].x, uvs[3].y);
-    light_mix[index + 3u] = vec4<f32>(bitcast<f32>(words[4]), uvs[4].x, uvs[4].y, 0.0);
+fn reservoir_store(index: u32, record: ReservoirRecord) {
+    let count_bits = min(u32(record.count), 255u);
+    let material_bits = record.material & 63u;
+    let normal_bits = reservoir_normal_pack(record.normal) & 1023u;
+    let packed = count_bits | (material_bits << 8u) | (normal_bits << 14u);
+    light_mix[index] = vec4<f32>(bitcast<f32>(record.word), record.uv.x, record.uv.y, record.weight);
+    light_mix[index + 1u] = vec4<f32>(record.position.x, record.position.y, record.position.z, f32(packed));
 }
 
-// The target of `word`/`uv` seen from the vertex at `position`: the light's contribution times its
-// multiple-importance weight against BSDF sampling, where the weight uses the source density the
-// light distribution samples from (the class share times the light's share times the area
-// density). A point light is a delta, so its BSDF density is zero and its weight is one; a diffuse
-// surface under the photon map ends on this vertex (`direct_only`), so its weight is one too. The
-// visibility is retraced here at every vertex, so a neighbour's sample is charged only where it is
-// actually seen. A rectangular light is sampled uniformly over its face when the reservoir is on
-// (not through its portal): every candidate then has the same source distribution at every vertex.
+// The unshadowed target of `word`/`uv` at the current vertex: the light's contribution times its
+// multiple-importance weight against BSDF sampling, its luminance (the RIS scalar), and its source
+// density `q`. No shadow ray is traced here (Y78); the selected winner alone gets one visibility
+// test at the end of reservoir_light. A point light is a delta, so its weight is one; a diffuse
+// surface under the photon map ends on this vertex (`direct_only`), so its weight is one too. A
+// rectangle is sampled uniformly over its face when the reservoir is on, not through a portal.
 fn reservoir_target(
     material: Material,
     frame: Frame,
@@ -4620,10 +4882,8 @@ fn reservoir_target(
     inside: bool,
     word: u32,
     uv: vec2<f32>,
-    geometric: vec3<f32>,
-    hit_distance: f32,
 ) -> ReservoirTarget {
-    let zero = ReservoirTarget(vec3<f32>(0.0), 0.0, 0.0);
+    let zero = ReservoirTarget(vec3<f32>(0.0), 0.0, 0.0, vec3<f32>(0.0), 0.0);
     if (word == 0u) {
         return zero;
     }
@@ -4648,15 +4908,11 @@ fn reservoir_target(
         if (!(local.z > 0.0)) {
             return zero;
         }
-        let offset = surface_offset(geometric, hit_distance);
-        let origin = position + offset;
-        let reach = surface_reach(distance, offset, direction);
-        let through = visibility(origin, direction, reach, inside, medium_absorption(material, inside));
         let value = bsdf_eval(material, wo, local, inside);
         let irradiance = LIGHT_EXPOSURE * camera.point_colour[index].a * 1.0e6 / (4.0 * PI * distance_squared);
         let ies = point_ies_weight(index, -direction);
-        let colour = value * through * local.z * camera.point_colour[index].rgb * irradiance * ies;
-        return ReservoirTarget(colour, luminance_of(colour), source);
+        let colour = value * local.z * spectral_colour(camera.point_colour[index].rgb) * irradiance * ies;
+        return ReservoirTarget(colour, luminance_of(colour), source, direction, distance);
     }
     let index = word & 2147483647u;
     if (index >= min(camera.area_count.x, MAX_AREA_LIGHTS)) {
@@ -4686,17 +4942,13 @@ fn reservoir_target(
     if (!(source > 0.0)) {
         return zero;
     }
-    let offset = surface_offset(geometric, hit_distance);
-    let origin = position + offset;
-    let reach = surface_reach(distance, offset, direction);
-    let through = visibility(origin, direction, reach, inside, medium_absorption(material, inside));
     let value = bsdf_eval(material, wo, local, inside);
     let ies = area_ies_weight(index, -direction);
-    let unweighted = value * through * local.z * camera.area_radiance[index].rgb * LIGHT_EXPOSURE * ies;
+    let unweighted = value * local.z * spectral_colour(camera.area_radiance[index].rgb) * LIGHT_EXPOSURE * ies;
     let bsdf_density = bsdf_pdf(material, wo, local, inside);
     let mis = select(balance(source, bsdf_density), 1.0, direct_only(material));
     let colour = unweighted * mis;
-    return ReservoirTarget(colour, luminance_of(colour), source);
+    return ReservoirTarget(colour, luminance_of(colour), source, direction, distance);
 }
 
 // One fresh candidate: a class (point or rectangle) by emitted power, a light inside the class by
@@ -4719,20 +4971,41 @@ fn reservoir_candidate(position: vec3<f32>, class_u: f32, pick_u: f32, uv: vec2<
     return ReservoirCandidate(picked | RESERVOIR_AREA_BIT, uv);
 }
 
-// The reservoir-lighting estimator at one vertex of a reservoir depth: a weighted reservoir over a
-// pool of source samples — fresh draws of this sample plus the eight neighbour pixels' stored
-// source samples from the previous sample, each evaluated at this vertex with the source weight
-// (visibility included). Every candidate is a light sample drawn from the same pixel-independent
-// distribution, so its target/source weight is an unbiased estimate of this vertex's direct light
-// and their mean carries the reservoir's result, even where a neighbour's visibility differs. The
-// five samples the pool draws are stored for the next sample's neighbours, so the reuse stays
-// spatially local and deterministic.
+// The source density q of `word`/`uv` at a receiver position: the stored-record conversion reads
+// it from the neighbour's stored position to apply the area-light solid-angle Jacobian.
+fn reservoir_source(word: u32, uv: vec2<f32>, position: vec3<f32>) -> f32 {
+    if (word == RESERVOIR_INVALID) {
+        return 0.0;
+    }
+    if ((word & RESERVOIR_AREA_BIT) == 0u) {
+        let index = word - 1u;
+        if (index >= camera.counts.w) {
+            return 0.0;
+        }
+        return camera.reservoir_share.x * point_share(index);
+    }
+    let index = word & 2147483647u;
+    if (index >= min(camera.area_count.x, MAX_AREA_LIGHTS)) {
+        return 0.0;
+    }
+    let share = area_share_of(index);
+    if (!(share > 0.0)) {
+        return 0.0;
+    }
+    let point = area_point(index, uv);
+    return camera.reservoir_share.y * share * area_pdf(index, point, position);
+}
+
+// The ReSTIR DI estimator at one vertex (Y78): weighted reservoir sampling over the fresh draws
+// and the geometry-compatible temporal/spatial neighbours' one stored winner each. The target is
+// unshadowed during resampling; one visibility() ray is traced for the final selected winner.
 fn reservoir_light(
     material: Material,
     frame: Frame,
     wo: vec3<f32>,
     position: vec3<f32>,
     inside: bool,
+    material_key: u32,
     coords: vec2<u32>,
     pixel: u32,
     sample: u32,
@@ -4754,22 +5027,23 @@ fn reservoir_light(
         hash(full_pixel * 0x9e3779b9u) ^ hash(sample * 0x85ebca6bu + bounce * 0x1b873593u + 0x165667b1u),
     );
     let lights = max(camera.reservoir.z, 1u);
-    var colour_sum = vec3<f32>(0.0);
+    let current_normal = safe_normalize(frame.normal);
+    let current_depth = max(dot(position - camera.eye.xyz, camera.forward.xyz), 1.0e-4);
+    let current_material = hash(material_key) & 63u;
+    // Opaque frames trace one shadow ray per fresh candidate and include its visibility in the
+    // resampling target (Y78); spatial neighbours reuse the visibility of their stored winner,
+    // which is why the final selected sample needs no second shadow ray there. Pane frames keep
+    // the unshadowed target and trace the final winner's glass-aware visibility once.
+    let opaque_shadows = camera.scene_flags.x == 0u;
+    var total_weight = 0.0;
     var count = 0.0;
-    var store_words = array<u32, 5>(
-        RESERVOIR_INVALID,
-        RESERVOIR_INVALID,
-        RESERVOIR_INVALID,
-        RESERVOIR_INVALID,
-        RESERVOIR_INVALID,
-    );
-    var store_uvs = array<vec2<f32>, 5>(
-        vec2<f32>(0.0),
-        vec2<f32>(0.0),
-        vec2<f32>(0.0),
-        vec2<f32>(0.0),
-        vec2<f32>(0.0),
-    );
+    var winner_word = RESERVOIR_INVALID;
+    var winner_uv = vec2<f32>(0.0);
+    var winner_colour = vec3<f32>(0.0);
+    var winner_hat = 0.0;
+    var winner_source = 0.0;
+    var winner_direction = vec3<f32>(0.0, 0.0, 1.0);
+    var winner_distance = 0.0;
     for (var k = 0u; k < lights; k = k + 1u) {
         let seed = hash(base_seed ^ hash(k * 0x9e3779b9u + 0x7f4a7c15u));
         var class_u = sobol_u.y;
@@ -4781,27 +5055,33 @@ fn reservoir_light(
             uv = vec2<f32>(rand01(seed ^ 0x846ca68bu), rand01(seed ^ 0x9e3779b9u));
         }
         let candidate = reservoir_candidate(position, class_u, pick_u, uv);
-        if (k < 5u) {
-            store_words[k] = candidate.word;
-            store_uvs[k] = candidate.uv;
-        }
-        let seen = reservoir_target(
-            material,
-            frame,
-            wo,
-            position,
-            inside,
-            candidate.word,
-            candidate.uv,
-            geometric,
-            hit_distance,
-        );
-        if (seen.source > 0.0 && seen.p_hat > 0.0) {
-            colour_sum = colour_sum + seen.colour / seen.source;
-        }
+        let seen = reservoir_target(material, frame, wo, position, inside, candidate.word, candidate.uv);
         count = count + 1.0;
+        var visible = true;
+        if (opaque_shadows && seen.p_hat > 0.0 && seen.source > 0.0) {
+            let offset = surface_offset(geometric, hit_distance);
+            let origin = position + offset;
+            let reach = surface_reach(seen.distance, offset, seen.direction);
+            let through = visibility(origin, seen.direction, reach, inside, medium_absorption(material, inside));
+            visible = through.r + through.g + through.b > 0.0;
+        }
+        if (visible && seen.p_hat > 0.0 && seen.source > 0.0) {
+            let weight = seen.p_hat / seen.source;
+            total_weight = total_weight + weight;
+            let draw = rand01(hash(seed ^ 0xa511e9b3u));
+            if (draw * total_weight < weight) {
+                winner_word = candidate.word;
+                winner_uv = candidate.uv;
+                winner_colour = seen.colour;
+                winner_hat = seen.p_hat;
+                winner_source = seen.source;
+                winner_direction = seen.direction;
+                winner_distance = seen.distance;
+            }
+        }
     }
-    let offsets = array<vec2<i32>, 8>(
+    let offsets = array<vec2<i32>, 9>(
+        vec2<i32>(0, 0),
         vec2<i32>(1, 0),
         vec2<i32>(-1, 0),
         vec2<i32>(0, 1),
@@ -4811,39 +5091,89 @@ fn reservoir_light(
         vec2<i32>(1, -1),
         vec2<i32>(-1, -1),
     );
-    for (var n = 0u; n < 8u; n = n + 1u) {
+    for (var n = 1u; n < 9u; n = n + 1u) {
         let nx = i32(coords.x) + offsets[n].x;
         let ny = i32(coords.y) + offsets[n].y;
         if (nx < 0 || ny < 0 || nx >= i32(width) || ny >= i32(rows)) {
             continue;
         }
         let neighbour = u32(ny) * width + u32(nx);
-        let record = reservoir_load(base + (previous * band_pixels + neighbour) * 4u);
-        for (var k = 0u; k < record.count; k = k + 1u) {
-            let word = record.words[k];
-            let seen = reservoir_target(
-                material,
-                frame,
-                wo,
-                position,
-                inside,
-                word,
-                record.uvs[k],
-                geometric,
-                hit_distance,
-            );
-            if (seen.source > 0.0 && seen.p_hat > 0.0) {
-                colour_sum = colour_sum + seen.colour / seen.source;
+        let record_index = base + (previous * band_pixels + neighbour) * 4u + bounce * 2u;
+        let record = reservoir_load(record_index);
+        if (record.word == RESERVOIR_INVALID || !(record.weight > 0.0)) {
+            continue;
+        }
+        // Geometry-aware rejection (Y78): the neighbour's winner is usable only on the same
+        // surface patch — matching normal (25 degrees), relative depth (10%), world proximity
+        // (10% of depth) and material.
+        let neighbour_depth = max(dot(record.position - camera.eye.xyz, camera.forward.xyz), 1.0e-4);
+        if (abs(current_depth - neighbour_depth) > 0.1 * current_depth) {
+            continue;
+        }
+        if (length(position - record.position) > 0.1 * current_depth) {
+            continue;
+        }
+        if (dot(current_normal, record.normal) < 0.9063078) {
+            continue;
+        }
+        if (record.material != current_material) {
+            continue;
+        }
+        let seen = reservoir_target(material, frame, wo, position, inside, record.word, record.uv);
+        let neighbour_source = reservoir_source(record.word, record.uv, record.position);
+        count = count + 1.0;
+        if (seen.p_hat > 0.0 && seen.source > 0.0 && neighbour_source > 0.0) {
+            let weight = seen.p_hat * record.weight * (neighbour_source / seen.source);
+            total_weight = total_weight + weight;
+            let draw = rand01(hash(base_seed ^ hash((n + 11u) * 0x9e3779b9u + 0x7f4a7c15u)));
+            if (draw * total_weight < weight) {
+                winner_word = record.word;
+                winner_uv = record.uv;
+                winner_colour = seen.colour;
+                winner_hat = seen.p_hat;
+                winner_source = seen.source;
+                winner_direction = seen.direction;
+                winner_distance = seen.distance;
             }
-            count = count + 1.0;
         }
     }
-    let current = base + (half * band_pixels + pixel) * 4u;
-    reservoir_store(current, store_words, store_uvs);
-    if (!(count > 0.0)) {
+    let current_index = base + (half * band_pixels + pixel) * 4u + bounce * 2u;
+    if (!(total_weight > 0.0) || !(winner_hat > 0.0) || !(winner_source > 0.0) || !(count > 0.0)) {
+        reservoir_store(
+            current_index,
+            ReservoirRecord(
+                RESERVOIR_INVALID,
+                vec2<f32>(0.0),
+                0.0,
+                0.0,
+                position,
+                current_material,
+                current_normal,
+            ),
+        );
         return zero;
     }
-    return ReservoirLight(colour_sum / count);
+    let weight = total_weight / (count * winner_hat);
+    reservoir_store(
+        current_index,
+        ReservoirRecord(
+            winner_word,
+            winner_uv,
+            weight,
+            min(count, 255.0),
+            position,
+            current_material,
+            current_normal,
+        ),
+    );
+    if (opaque_shadows) {
+        return ReservoirLight(winner_colour * weight);
+    }
+    let offset = surface_offset(geometric, hit_distance);
+    let origin = position + offset;
+    let reach = surface_reach(winner_distance, offset, winner_direction);
+    let through = visibility(origin, winner_direction, reach, inside, medium_absorption(material, inside));
+    return ReservoirLight(winner_colour * weight * through);
 }
 
 // The photon pass: one thread per photon, emitted from a point light, a rectangular light or the
@@ -5256,26 +5586,52 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             env_uv = sample_pair(1u, sample, env_seed);
         }
         let use_reservoir = reservoir_active && bounce < reservoir_slots;
+        let material_key = select(0u, material_id_of(face), use_reservoir);
         guide_visibility_active = bounce == 0u;
-        let direct_light_parts = direct_light(
-            material,
-            frame,
-            wo,
-            position,
-            u,
-            area_pick,
-            area_point_uv,
-            portal_pick,
-            portal_uv,
-            emitter_pick,
-            emitter_corners,
-            env_pick,
-            env_uv,
-            inside,
-            use_reservoir,
-            hit.geometric,
-            hit.t,
-        );
+        var direct_light_parts = DirectLight(vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0));
+        if (bounce >= 1u && reservoir_active) {
+            direct_light_parts = direct_light_stochastic(
+                material,
+                frame,
+                wo,
+                position,
+                u,
+                area_pick,
+                area_point_uv,
+                portal_pick,
+                portal_uv,
+                emitter_pick,
+                emitter_corners,
+                env_pick,
+                env_uv,
+                inside,
+                use_reservoir,
+                true,
+                hash(bounce_seed ^ 0x68e31da4u),
+                hit.geometric,
+                hit.t,
+            );
+        } else {
+            direct_light_parts = direct_light(
+                material,
+                frame,
+                wo,
+                position,
+                u,
+                area_pick,
+                area_point_uv,
+                portal_pick,
+                portal_uv,
+                emitter_pick,
+                emitter_corners,
+                env_pick,
+                env_uv,
+                inside,
+                use_reservoir,
+                hit.geometric,
+                hit.t,
+            );
+        };
         guide_visibility_active = false;
         // The reservoir replaces the point and rectangle terms at its two vertex depths (Y29); the
         // key light, the emitting faces and the environment keep their own terms above.
@@ -5288,6 +5644,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 wo,
                 position,
                 inside,
+                material_key,
                 vec2<u32>(col, band_row),
                 pixel,
                 sample,

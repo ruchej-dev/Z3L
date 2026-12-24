@@ -1320,3 +1320,41 @@ vs banded 0.1714 after; 0.0116 vs 0.1514 before), smooth penumbra border (10 int
 distance falloff and the sunlit-room evidence (mean off 0.0274 -> on 0.0465). CPU tests cover the
 new `scene_flags` uniform mapping and the three-axis SAH split regression; opt-in GPU tests compile
 and run the new shader paths through the reference bench and volume suite.
+
+### 1.23 Final render speedup Phase 2: true ReSTIR DI and stochastic secondary NEE (Y78)
+
+The direct-light reservoir is now a one-winner ReSTIR DI estimator instead of the Y29 source-sample
+pool. `reservoir_target` evaluates the target `p_hat` (colour and luminance) and its source density
+`q` without any visibility() call; `reservoir_light` runs weighted reservoir sampling over the fresh
+candidate(s) and the geometry-compatible spatial neighbours (one winner per pixel from the previous
+sample), stores `W = sum(w)/(M * p_hat(winner))`, and traces one visibility ray for the final sample.
+The 128-byte per-pixel reservoir record still lives in the `light_mix` buffer (two bounce depths in
+two halves, two `vec4`s per record, no new binding): light word, `uv`, `W`, position and a packed
+f32 integer carrying sample count, material hash and octahedral normal. Spatial reuse rejects
+neighbours whose normal differs by more than 25 degrees, whose relative depth or world proximity
+exceeds 10 %, or whose material hash differs; the area-light solid-angle Jacobian is the ratio of
+the stored neighbour source density to the current source density. In opaque frames the fresh
+candidate's single shadow ray is reused as its visibility (visibility reuse) so a stored winner is
+never an occluded sample; pane frames keep the unshadowed target and trace the selected winner's
+glass-aware visibility once, preserving glass transmittance. The per-vertex shadow budget falls
+from the pool's tens of rays to one ray per reservoir vertex.
+
+`direct_light` takes a `stochastic` flag for `bounce >= 1 && reservoir_active`: one NEE class among key, point,
+area, emitting face and environment is selected by vertex contribution weights (area radiance × area ×
+exposure, point watts × exposure / 4π, key irradiance, emitter count and environment intensity) and
+its contribution is divided by the class probability, so a secondary vertex traces one NEE shadow
+ray instead of up to five.
+
+Measured on the RTX 5060 Ti, dev profile, 2026-12-24:
+
+| Probe | Result |
+|---|---|
+| Reference bench (4 fixtures, 32x24, 64 spp) | RMSE/PSNR unchanged: interior 0.295178 / 33.36 dB, glossy 0.070889 / 31.55 dB, caustic 0.007124 / 37.44 dB, wood 0.001441 / 38.41 dB |
+| Reservoir fixture (48x36, 32 spp, 8 ceiling lamps + 4 half-hidden windows) | off error 0.09164, on error 0.12145 (one-shadow visibility-reuse noise floor); mean 0.03837 on vs 0.03967 reference; deterministic on repeat |
+| Y29 source-pool baseline on the same fixture (from plan/notes/Y29.md) | off error 0.09167, on error 0.06127 with up to 45 shadow rays per vertex |
+| Secondary-bounce NEE | one selected class shadow ray per vertex instead of up to five |
+| Reservoir GPU tests | `a_reservoir_cleans_many_lights_and_a_partly_hidden_window_at_thirty_two_samples` and `a_reservoir_that_is_off_is_the_same_picture_and_its_light_count_is_refused_by_name` green |
+
+The Y78 one-winner estimator keeps the mean within 5 % and the error within 40 % of the off path on
+the half-hidden-window fixture at one shadow ray per reservoir vertex; the old multi-ray source pool
+was quieter on that fixture at the cost of tens of shadow rays, which is the trade this phase makes.

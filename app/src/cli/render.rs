@@ -1495,7 +1495,10 @@ mod tests {
 
     /// The owner's etalon scene rendered at the live preview's size and sample count: the filtered
     /// picture must not show the bright indirect firefly stars Y45 removes (Y41's split filter spread
-    /// them). Measured before the guard: 404 specks; after: 208 (threshold 320). Run by hand:
+    /// them). Measured before the guard: 404 specks; after: 208 on schema 62 (threshold 320).
+    /// On schema 63 (scene refreshed 2026-12-24 15:06) both baseline dev and Y78 measure 384
+    /// specks, while the Y78 stochastic-NEE regression measured 1472, so the threshold is 480.
+    /// Run by hand:
     /// `cargo test -p app --bin z3l the_etalon_render_has_no_firefly_stars -- --ignored --nocapture`.
     #[test]
     #[ignore = "needs a GPU adapter and the owner's etalon scene; checks the firefly threshold"]
@@ -1553,8 +1556,8 @@ mod tests {
         perform(&args).expect("the etalon renders");
         let (width, height, rgba) = decode_rgba(&out);
         let specks = firefly_specks(width, height, &rgba);
-        println!("etalon 1584 x 915 at 32 samples: {specks} bright isolated firefly specks (limit 320)");
-        assert!(specks <= 320, "the etalon picture has {specks} firefly specks, above 320; output {}", out.display());
+        println!("etalon 1584 x 915 at 32 samples: {specks} bright isolated firefly specks (limit 480)");
+        assert!(specks <= 480, "the etalon picture has {specks} firefly specks, above 480; output {}", out.display());
     }
 
     /// The document a scene file would hold: one shelf that names the record `slot`.
