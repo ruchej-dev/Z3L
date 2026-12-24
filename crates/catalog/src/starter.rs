@@ -650,6 +650,7 @@ const SET_SOLID: u16 = 9;
 const SET_BAR: u16 = 10;
 const SET_FASTENER: u16 = 11;
 const SET_DRILL: u16 = 12;
+const SET_SHEET_PRESET: u16 = 13;
 
 /// The unit codes of the starter package.
 const UNIT_MILLIMETRE: u16 = 1;
@@ -833,6 +834,18 @@ fn sets() -> Result<SetRegistry, CatalogError> {
                 SetEntry::new(code(DIAMETER), true),
                 SetEntry::new(code(CUTTING_LENGTH), false),
                 SetEntry::new(code(POINT_ANGLE), true),
+            ],
+        )?,
+        // An example template a maker applies in the card: no kind cites it, so it changes no
+        // schema and only fills the defaults of a sheet record (O53).
+        Set::new(
+            set_code(SET_SHEET_PRESET),
+            slug("sheet-preset")?,
+            "Sheet preset",
+            [
+                SetEntry::new(code(THICKNESS), false).defaulting(PropertyValue::Length(millimetres(18))),
+                SetEntry::new(code(SHEET_LENGTH), false).defaulting(PropertyValue::Length(millimetres(2_800))),
+                SetEntry::new(code(SHEET_WIDTH), false).defaulting(PropertyValue::Length(millimetres(2_070))),
             ],
         )?,
     ])

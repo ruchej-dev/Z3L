@@ -3084,6 +3084,58 @@ messages! {
         "Материала отделки {} нет в библиотеке; выберите другой."
     ],
 
+    CatalogueChipAll = ["All", "Все"],
+    CatalogueSectionTemplate = ["Template", "Шаблон"],
+    CatalogueTemplate = ["Template", "Шаблон"],
+    CatalogueTemplateNone = ["No template", "Без шаблона"],
+    CatalogueTemplateApply = ["Apply", "Применить"],
+    CatalogueTemplateSave = ["Save as template…", "Сохранить как шаблон…"],
+    CatalogueTemplateName = ["Template name", "Название шаблона"],
+    CatalogueTemplateHint = [
+        "Fills empty fields from the template's defaults",
+        "Заполняет пустые поля значениями шаблона по умолчанию"
+    ],
+    CatalogueTemplatePick = ["Choose a template", "Выберите шаблон"],
+    CatalogueTemplateApplied = ["Applied {} fields; skipped {}", "Применено {} полей; пропущено {}"],
+    CatalogueTemplateAppliedOverwrite = ["Applied {} fields", "Применено {} полей"],
+    CatalogueTemplateOverwriteConfirm = [
+        "The template fills {} fields and differs on {} filled fields.",
+        "Шаблон заполнит {} полей и отличается от {} заполненных полей."
+    ],
+    CatalogueTemplateOverwrite = ["Overwrite and apply", "Перезаписать и применить"],
+    CatalogueTemplateFillEmpty = ["Fill empty only", "Заполнить только пустые"],
+    CatalogueTemplateSaved = ["Template `{}` saved, and the revision moved", "Шаблон `{}` сохранён, ревизия сменилась"],
+    CatalogueTemplateExists = ["A template `{}` already exists", "Шаблон `{}` уже существует"],
+    CatalogueTemplateNameRequired = ["Name the template", "Укажите название шаблона"],
+    CatalogueTemplateEmpty = [
+        "Fill at least one field before saving a template",
+        "Заполните хотя бы одно поле перед сохранением шаблона"
+    ],
+    CatalogueMatrixQuote = ["Quote", "Цена"],
+    CatalogueMatrixFreshness = ["Freshness", "Свежесть"],
+    CatalogueMatrixEmpty = ["No quote or stock", "Нет котировки или остатка"],
+    CatalogueEditQuote = ["Edit quote", "Изменить цену"],
+    CatalogueRemoveQuote = ["Remove quote", "Удалить цену"],
+    CatalogueEditStock = ["Edit stock", "Изменить остаток"],
+    CatalogueRemoveStock = ["Remove stock", "Удалить остаток"],
+    CatalogueModelDropHint = ["Drop a .z3l part here", "Перетащите сюда деталь .z3l"],
+    CatalogueModelSaveFirst = ["Save the record first", "Сначала сохраните запись"],
+    CatalogueDropOneFile = ["Drop one model file at a time", "Перетащите один файл модели"],
+    CatalogueDropNoPath = [
+        "The dropped item carries no file path; use Choose a model file…",
+        "У перетащенного элемента нет пути к файлу; используйте «Выбрать файл модели…»"
+    ],
+    CatalogueDropWrongType = ["Drop a .z3l part file", "Перетащите файл детали .z3l"],
+    CatalogueDropNotPart = ["The dropped file is not a part: {}", "Перетащенный файл не является деталью: {}"],
+    CatalogueDropTarget = [
+        "Drop the part on the Model block or the record list",
+        "Перетащите деталь на блок «Модель» или список записей"
+    ],
+    CatalogueDropNeedsPart = [
+        "This kind does not carry a part model",
+        "Этот вид не хранит модель детали"
+    ],
+
     // ── The words a package brings ────────────────────────────────────────
     // The starter rows are shipped with this build, so their words are ours; any other slug keeps
     // the label its package wrote (X140).
