@@ -177,29 +177,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    end numbers with no refusal counted; an unrepresentable bend is still refused naming its
    object; cargo xtask ci is green.
   `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
-- `[ ]` **U254** Close frame and Close group: view-level exits in the context menus with Editor::close_group and MenuSource.open_group
-  Why: Owner brief 2026-12-24: a context menu needs level exits Закрыть каркас and Закрыть
-   группу (Close frame / Close group) as in the K3 behaviour study; today the wording is
-   Open/Close the product and there is no way to close an open group from the context menu
-   (only Escape selection-based).
-  Shape: Rename TreeOpenProduct/TreeCloseProduct messages to Open frame/Close frame (EN/RU
-   «Открыть каркас»/«Закрыть каркас») and use them on the tree and menu. Close frame closes the
-   open product frame via the existing Editor::close_product. Add NodeAction::CloseGroup {
-   group } and Editor::close_group(project, group): remove the group from the open levels,
-   select the group when the selection was on or inside it, touch no document/undo/arm state;
-   Escape keeps the existing selection-based exit_level. Resolve the candidate open group into
-   MenuSource.open_group: Option<Id> - the innermost open group whose world box (same
-   level_bounds/open_frame::OpenBoxes corners the brackets draw) the pointer ray crosses
-   (viewport empty space) or which is/contains the pointed node/row (tree; tree background
-   never has it); enabled even on locked nodes. Update node/selection/empty menus and exact-set
-   tests for open frame and open group states, wording EN/RU, both-theme shots.
-  Done: Tests prove Close frame closes the open product frame and Close group closes the
-   innermost open group via the menu/action in one view-state change with no document revision
-   or undo, selects the group when the selection was inside it, has no effect outside an open
-   group/frame, and is enabled on locked nodes; exact menu sets updated for both states;
-   wording EN/RU shown; fmt/clippy/tests and cargo xtask ci --changed green; committed in
-   stream/core.
-  `files: crates/ui/src/node_actions.rs,crates/ui/src/scene_tree.rs,crates/ui/src/menu.rs,crates/ui/src/editor/creation.rs,crates/text/src/messages.rs,app/src/document.rs,app/src/open_frame.rs`
 - `[ ]` **Y78** Final Render Speedup & Quality — Phase 2: True ReSTIR DI and stochastic NEE on secondary bounces
   Why: Owner-requested final render speedup and quality Phase 2 (true ReSTIR DI and stochastic
    NEE on secondary bounces) to cut shadow-ray cost and spatial-reuse variance in
@@ -590,6 +567,30 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: app/src/cli,app/src/cli.rs,app/src/file_menu.rs,app/src/main.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,crates/ui/src/inventory.rs,crates/text/src/messages.rs`
 
 ## Done
+
+- `[x]` **U254** Close frame and Close group: view-level exits in the context menus with Editor::close_group and MenuSource.open_group
+  Why: Owner brief 2026-12-24: a context menu needs level exits Закрыть каркас and Закрыть
+   группу (Close frame / Close group) as in the K3 behaviour study; today the wording is
+   Open/Close the product and there is no way to close an open group from the context menu
+   (only Escape selection-based).
+  Shape: Rename TreeOpenProduct/TreeCloseProduct messages to Open frame/Close frame (EN/RU
+   «Открыть каркас»/«Закрыть каркас») and use them on the tree and menu. Close frame closes the
+   open product frame via the existing Editor::close_product. Add NodeAction::CloseGroup {
+   group } and Editor::close_group(project, group): remove the group from the open levels,
+   select the group when the selection was on or inside it, touch no document/undo/arm state;
+   Escape keeps the existing selection-based exit_level. Resolve the candidate open group into
+   MenuSource.open_group: Option<Id> - the innermost open group whose world box (same
+   level_bounds/open_frame::OpenBoxes corners the brackets draw) the pointer ray crosses
+   (viewport empty space) or which is/contains the pointed node/row (tree; tree background
+   never has it); enabled even on locked nodes. Update node/selection/empty menus and exact-set
+   tests for open frame and open group states, wording EN/RU, both-theme shots.
+  Done: Tests prove Close frame closes the open product frame and Close group closes the
+   innermost open group via the menu/action in one view-state change with no document revision
+   or undo, selects the group when the selection was inside it, has no effect outside an open
+   group/frame, and is enabled on locked nodes; exact menu sets updated for both states;
+   wording EN/RU shown; fmt/clippy/tests and cargo xtask ci --changed green; committed in
+   stream/core.
+  `files: crates/ui/src/node_actions.rs,crates/ui/src/scene_tree.rs,crates/ui/src/menu.rs,crates/ui/src/editor/creation.rs,crates/text/src/messages.rs,app/src/document.rs,app/src/open_frame.rs` — `a63e4fa`
 
 - `[x]` **U253** Context menus: four-kind rule ADR (R1-R8), node/selection/empty-space cleanup, and audit fixes (lock guard, Show all, width/rows, one popup host)
   Why: Owner brief 2026-12-24 after the clean-room study of K3 context menus
