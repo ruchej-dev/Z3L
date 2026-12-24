@@ -373,6 +373,20 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    both-theme EN/RU screenshot/headless check for the entry, cargo xtask ci --changed green;
    committed in stream/core.
   `files: app/src/cli,app/src/cli.rs,app/src/file_menu.rs,app/src/main.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,crates/ui/src/inventory.rs,crates/text/src/messages.rs`
+- `[ ]` **Y81** BUG: GPU denoise breaks the frame across band boundaries: bands shift, black strips at the bottom, top doubles — fix combine and add a multi-band test
+  Why: GPU denoise introduced by Y79 breaks the frame across band boundaries: bands shift,
+   black strips appear at the bottom and the top doubles; combine writes each band rows from
+   index 0 while gpu/mod.rs reads them at the pad_rows offset.
+  Shape: Fix combine in crates/final/src/gpu/denoise.wgsl so each band writes its rows at the
+   same padded offset gpu/mod.rs reads (matching the CPU filter row layout and padding), audit
+   the GPU denoise pass offsets for all bands, and add a multi-band GPU test that renders with
+   at least three bands and asserts the combined frame equals the per-band reference with no
+   shifted rows, black strips or doubled top.
+  Done: A multi-band GPU denoise test proves combine/output row offsets align with gpu/mod.rs
+   for every band (no shifted strips, black bottom strips or doubled top) and matches the
+   reference picture; existing denoise and render tests stay green; cargo xtask ci --changed
+   green; committed in stream/render.
+  `files: crates/final/src/gpu/denoise.wgsl,crates/final/src/gpu/denoise.rs,crates/final/src/gpu/mod.rs,crates/final/src/device_tests.rs`
 
 ## Done
 
