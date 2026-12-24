@@ -7674,6 +7674,13 @@ impl Document {
         {
             self.translate_gizmo.cancel();
         }
+        // A transform drag owns Escape while it runs: the gizmo cancels the drag and the shell
+        // then leaves the mode, unless a pinned exact-distance field still owns the key and kept
+        // the drag alive (X181).
+        let translate_was_dragging = self.translate_gizmo.is_dragging();
+        let rotate_was_dragging = self.rotate_gizmo.is_dragging();
+        let move_was_pinned = self.move_pinned().is_some();
+        let escape_pressed = ui.input(|input| input.key_pressed(egui::Key::Escape));
         let update: Result<Option<PlacementCommit>, String> = if !interactive
             || contour_editing
             || drawing
@@ -7737,6 +7744,15 @@ impl Document {
             Err(error) => self.last_error = Some(error),
         }
         self.settle_duplicate_carry();
+        if escape_pressed
+            && !ui.ctx().text_edit_focused()
+            && !shell.text_field_focused
+            && !move_was_pinned
+            && (translate_was_dragging && !self.translate_gizmo.is_dragging()
+                || rotate_was_dragging && !self.rotate_gizmo.is_dragging())
+        {
+            shell.mode = TransformMode::Select;
+        }
         // The camera gestures are the input of a move of the eye: the middle button, the right
         // button and the wheel, whatever tool holds the piece.
         let gesture = ui.input(|input| {
@@ -10032,8 +10048,28 @@ impl Document {
         // A parameter card is a window with a field in it: while it is up, Escape closes the card
         // and Enter is the field's, so neither reaches the scene (U146).
         let card = self.editor.operation_card_is_open();
-        let escape = !list && !card && ui.input(|input| input.key_pressed(egui::Key::Escape));
+        // An open context or draft menu owns Escape: it closes itself and the key must not also
+        // leave a tool, a transform mode or a container level (X181).
+        let menu = self.context_menu.is_open() || self.draft_menu.is_open();
+        let escape = !list && !card && !menu && ui.input(|input| input.key_pressed(egui::Key::Escape));
         let enter = !list && !card && ui.input(|input| input.key_pressed(egui::Key::Enter));
+        let popover = shell.cluster.settings_open
+            || shell.cluster.layout_open
+            || shell.cluster.style_open
+            || shell.cluster.camera_open;
+        // egui cleared the field's focus at the start of this Escape frame, so the field owns the
+        // key if it was focused either now or at the end of the last drawn frame (X181). A live
+        // distance plate that merely took the keyboard without a typed number is not such a field.
+        let field = (ui.ctx().text_edit_focused() || shell.text_field_focused)
+            && self.distances.as_ref().is_none_or(|measured| !measured.is_active() || measured.has_number());
+        let dragging = self.translate_gizmo.is_dragging()
+            || self.rotate_gizmo.is_dragging()
+            || self.vertex_gizmo.is_dragging()
+            || self.contour_gizmo.is_dragging()
+            || self.focus_gizmo.is_dragging()
+            || self.box_grips.is_dragging()
+            || self.extrude_gizmo.is_dragging()
+            || self.gizmo.is_dragging();
         if self.focus_gizmo.is_dragging() {
             // Escape rolls a live focus drag back to the distance it started from (U227).
             if escape {
@@ -10189,7 +10225,7 @@ impl Document {
             && !self.translate_gizmo.is_dragging()
             && !self.rotate_gizmo.is_dragging()
             && !self.vertex_gizmo.is_dragging()
-            && !ui.ctx().text_edit_focused()
+            && !field
             // The exact-distance field owns Escape only while it holds a number the maker typed:
             // the key returns that direction to the pointer and the armed tool stays armed
             // (ADR 0103). A plate that merely took the keyboard from the pointer is not a promise,
@@ -10203,7 +10239,7 @@ impl Document {
         {
             if modals {
                 // The modal owns Escape for this frame and closes itself.
-            } else if shell.cluster.settings_open {
+            } else if popover {
                 // The popover owns Escape for this frame and closes itself.
             } else if shell.cluster.navigation.is_some() {
                 shell.cluster.navigation = None;
@@ -10250,6 +10286,11 @@ impl Document {
                 // the rectangle is a gesture and not content, so the release that follows selects
                 // nothing and nothing was written to undo (ADR 0137).
                 self.band = None;
+            } else if shell.mode != TransformMode::Select {
+                // A transform mode is the window's armed tool, so Escape returns it to Select
+                // before it gives up a container level or changes the selection (X181). View state
+                // only: no revision and no undo entry.
+                shell.mode = TransformMode::Select;
             } else {
                 let before = self.editor.selected_nodes().to_vec();
                 if self.editor.exit_level(&mut self.session) {
@@ -10264,6 +10305,14 @@ impl Document {
                     self.last_error = Some(error);
                 }
             }
+        }
+        // Escape that no menu, card, popover, modal or focused field owns also leaves an armed
+        // transform mode, even when an earlier tool branch consumed the key to drop its own tool:
+        // the maker is never stuck in a mode after pressing Escape (X181). A live gesture or a
+        // pinned move distance keeps the mode for its own Escape, and the viewport resets it when
+        // the gesture is dropped.
+        if escape && !modals && !popover && !field && !dragging && self.move_pinned().is_none() {
+            shell.mode = TransformMode::Select;
         }
         // A drawing shortcut starts its tool from anywhere outside a text field and outside a modal,
         // including while another draft runs: choosing a tool ends the running draft and starts the

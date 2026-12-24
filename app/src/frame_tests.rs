@@ -2189,6 +2189,8 @@ fn a_move_lands_on_the_workspaces_step_and_alt_hands_it_back() {
     let travel = -up * 33.0;
     // Takes the piece, carries it by the same travel and answers the distance the drag resolved.
     let carry = |harness: &mut Harness, modifiers: egui::Modifiers| {
+        // Escape left the mode in Select (X181), so each carry arms the object move again.
+        harness.app.shell.mode = TransformMode::Object;
         harness.click(body, egui::PointerButton::Primary);
         assert!(harness.app.tabs.active().holding_piece(), "the shelf is in hand");
         harness.run_with(modifiers, vec![egui::Event::PointerMoved(body + travel)]);
@@ -2402,6 +2404,117 @@ fn each_of_the_five_gestures_answers_its_key_and_the_bar_shows_only_the_gesture(
             harness.drawn
         );
     }
+}
+
+#[test]
+fn escape_returns_every_transform_mode_to_select_without_a_document_change() {
+    // X181: an armed transform mode is view state, so Escape leaves it for Select without moving
+    // the revision, the selection or the undo stack.
+    let mut harness = Harness::new("frame-escape-mode");
+    harness.settle();
+    let revision = harness.revision();
+    let undo = harness.app.tabs.active().can_undo();
+    for (key, modifiers, mode) in [
+        (egui::Key::W, egui::Modifiers::NONE, TransformMode::Move),
+        (egui::Key::W, egui::Modifiers::SHIFT, TransformMode::Object),
+        (egui::Key::E, egui::Modifiers::NONE, TransformMode::Rotate),
+        (egui::Key::E, egui::Modifiers::SHIFT, TransformMode::ObjectRotate),
+    ] {
+        harness.press(key, modifiers);
+        assert_eq!(harness.app.shell.mode, mode, "`{key:?}` with {modifiers:?} arms {mode:?}");
+        harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+        assert_eq!(harness.app.shell.mode, TransformMode::Select, "Escape returns {mode:?} to Select");
+        assert_eq!(harness.revision(), revision, "leaving {mode:?} writes no document");
+        assert_eq!(harness.app.tabs.active().can_undo(), undo, "and adds no undo entry");
+    }
+}
+
+#[test]
+fn escape_clears_an_armed_tool_and_an_armed_transform_mode_together() {
+    // X181: when a tool owns the pointer and a transform mode is still armed, one Escape leaves
+    // both states; nothing reached the document, so the revision and history stay untouched.
+    let mut harness = Harness::new("frame-escape-tool-mode");
+    harness.settle();
+    let revision = harness.revision();
+    let undo = harness.app.tabs.active().can_undo();
+    harness.app.shell.mode = TransformMode::Move;
+    harness.press(egui::Key::M, egui::Modifiers::NONE);
+    assert!(harness.app.tabs.active().editor.measure().is_some(), "M arms the ruler");
+    assert_eq!(harness.app.shell.mode, TransformMode::Move, "the transform mode stays armed beside it");
+    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(harness.app.tabs.active().editor.measure().is_none(), "Escape leaves the ruler");
+    assert_eq!(harness.app.shell.mode, TransformMode::Select, "and returns the transform mode to Select");
+    assert_eq!(harness.revision(), revision, "Escape writes no document");
+    assert_eq!(harness.app.tabs.active().can_undo(), undo, "and adds no undo entry");
+}
+
+#[test]
+fn escape_is_owned_by_a_menu_popover_dialog_and_field_before_the_mode() {
+    // X181: the layered Escape order stays intact — an open menu, popover, dialog or focused field
+    // receives the key first and an armed transform mode stays as it was.
+    let (session, panel) = one_wide_panel();
+    let mut harness = Harness::with_session("frame-escape-mode-precedence", session);
+    harness.settle();
+    harness.app.tabs.active_mut().frame_all();
+    harness.settle();
+    harness.app.shell.mode = TransformMode::Move;
+    harness.settle();
+
+    // A context menu closes and keeps the mode.
+    let at = harness.node_point(panel);
+    harness.click(at, egui::PointerButton::Secondary);
+    assert!(harness.app.tabs.active().menu_rect().is_some(), "the right click opens the node menu");
+    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(harness.app.tabs.active().menu_rect().is_none(), "Escape closes the menu first");
+    assert_eq!(harness.app.shell.mode, TransformMode::Move, "and leaves the armed mode alone");
+
+    // The display popover closes and keeps the mode.
+    harness.app.shell.cluster.settings_open = true;
+    harness.settle();
+    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(!harness.app.shell.cluster.settings_open, "Escape closes the popover first");
+    assert_eq!(harness.app.shell.mode, TransformMode::Move, "and leaves the armed mode alone");
+
+    // A dialog (the command palette) closes and keeps the mode.
+    harness.app.palette.open();
+    harness.settle();
+    assert!(harness.app.palette.is_open(), "the palette is up");
+    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(!harness.app.palette.is_open(), "Escape closes the dialog first");
+    assert_eq!(harness.app.shell.mode, TransformMode::Move, "and leaves the armed mode alone");
+
+    // A focused field owns the key and keeps the mode.
+    let hint = harness.text_rect(Message::TreeSearchHint.text(Lang::En));
+    harness.click(hint.center(), egui::PointerButton::Primary);
+    assert!(harness.ctx.text_edit_focused(), "the tree search field takes the keyboard");
+    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+    assert_eq!(harness.app.shell.mode, TransformMode::Move, "the field owns Escape, so the mode stays armed");
+}
+
+#[test]
+fn a_transform_drag_cancelled_with_escape_returns_to_select() {
+    // X181: Escape during a live handle drag cancels the drag and drops the mode; the revision and
+    // undo stack do not move because the drag preview wrote nothing.
+    let (session, panel) = one_wide_panel();
+    let mut harness = Harness::with_session("frame-escape-drag-mode", session);
+    harness.settle();
+    harness.app.tabs.active_mut().frame_all();
+    harness.settle();
+    harness.app.tabs.active_mut().editor.select_node(Some(panel));
+    harness.settle();
+    let revision = harness.revision();
+    let undo = harness.app.tabs.active().can_undo();
+    harness.press(egui::Key::W, egui::Modifiers::NONE);
+    assert_eq!(harness.app.shell.mode, TransformMode::Move, "`W` arms the free move");
+    let (at, direction) = handle_point(&harness, panel);
+    harness.press_at(at, egui::PointerButton::Primary);
+    harness.run(vec![egui::Event::PointerMoved(at + direction * 30.0)]);
+    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+    assert_eq!(harness.app.shell.mode, TransformMode::Select, "Escape cancels the drag and the mode");
+    harness.release_at(at + direction * 30.0, egui::PointerButton::Primary);
+    harness.settle();
+    assert_eq!(harness.revision(), revision, "the cancelled drag wrote no document");
+    assert_eq!(harness.app.tabs.active().can_undo(), undo, "and left no undo entry");
 }
 
 #[test]
@@ -2827,6 +2940,7 @@ fn a_frames_class_decides_whether_it_may_be_hung() {
     harness.settle();
 
     let body = piece_middle(&harness, frame);
+    harness.app.shell.mode = TransformMode::Object;
     harness.click(body, egui::PointerButton::Primary);
     harness.hover(body + upward);
     assert!(harness.app.tabs.active().holding_piece(), "the hung cabinet is in hand");
@@ -2894,6 +3008,7 @@ fn a_piece_in_hand_goes_back_on_escape_and_a_click_that_never_moved_writes_nothi
     assert!((restored - start).length() < 1.0e-6, "the board is where it was: {restored:?} from {start:?}");
 
     // A click that takes the piece and a click that puts it back without travelling: no command.
+    harness.app.shell.mode = TransformMode::Object;
     harness.click(body, egui::PointerButton::Primary);
     assert!(harness.app.tabs.active().holding_piece(), "the board is taken again");
     harness.click(body, egui::PointerButton::Primary);
@@ -3020,6 +3135,11 @@ fn a_duplicated_copy_cancels_with_escape_and_places_with_enter() {
     assert!(harness.app.tabs.active().holding_piece(), "the copy is carried");
     harness.press(egui::Key::Escape, egui::Modifiers::NONE);
     assert!(!harness.app.tabs.active().holding_piece(), "Escape dismisses the carry");
+    assert_eq!(
+        harness.app.shell.mode,
+        TransformMode::Select,
+        "Escape returns the duplicate's object move to Select (X181)"
+    );
     let session = &harness.app.tabs.active().session;
     assert!(session.project().node(copy).is_none(), "no stray copy is left behind");
     assert!(before.same_content(session.project()), "the document content is the one before the duplicate");
@@ -19754,6 +19874,7 @@ fn a_carried_cube_chooses_its_contact_plane_cycles_the_second_with_tab_and_break
     assert_eq!(harness.revision(), revision, "Escape cancels the carry without a write");
     assert!(!harness.app.tabs.active().holding_piece(), "the piece is back where it was taken");
     // The default drop binds the first plane in one undo; then undo restores the item.
+    harness.app.shell.mode = TransformMode::Object;
     harness.click(piece_middle(&harness, item), egui::PointerButton::Primary);
     harness.hover(target_at);
     harness.click(target_at, egui::PointerButton::Primary);
@@ -19766,6 +19887,7 @@ fn a_carried_cube_chooses_its_contact_plane_cycles_the_second_with_tab_and_break
     assert_eq!(harness.app.tabs.active().session.project().world_placement(item), Some(before));
     // With Consider contact planes off, carrying near the host previews no contact pair at all.
     harness.app.settings.gizmo.contact_move = false;
+    harness.app.shell.mode = TransformMode::Object;
     harness.settle();
     harness.click(piece_middle(&harness, item), egui::PointerButton::Primary);
     harness.hover(target_at);

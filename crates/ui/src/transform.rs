@@ -1,7 +1,8 @@
 //! The viewport's five gestures, the axes their handles follow, and the key each one answers.
 //!
 //! The transform mode is view state: it belongs to the window rather than to a document, it is never
-//! serialized and a change of mode writes no undo entry (ADR 0113). It is named here rather than in
+//! serialized and a change of mode writes no undo entry (ADR 0113). Escape returns an armed mode to
+//! `Select` when no menu, popup, dialog or focused field owns the key (X181). It is named here rather than in
 //! the shell because three surfaces read it — the viewport cluster's band, the node menu the tree and
 //! the viewport draw, and the Settings pages — and a value offered by two hand-written lists drifts
 //! apart the moment either moves.
