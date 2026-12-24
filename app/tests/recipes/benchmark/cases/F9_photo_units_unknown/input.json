@@ -1,0 +1,70 @@
+{
+  "schema": "z3l.furniture-benchmark-input/1",
+  "id": "F9_photo_units_unknown",
+  "mode": "observation_check",
+  "description": "A photo without readable units records UNKNOWN and asks before millimetres",
+  "observation": {
+    "schema": "z3l.observation/1",
+    "images": [
+      {
+        "source": "photo-1",
+        "kind": "photo",
+        "unit": "UNKNOWN",
+        "language": "ru",
+        "relevance": "furniture",
+        "views": [
+          "front"
+        ]
+      }
+    ],
+    "products": [
+      {
+        "id": "P1",
+        "name": "Cabinet",
+        "views": [
+          {
+            "source": "photo-1",
+            "view": "front"
+          }
+        ]
+      }
+    ],
+    "layers": [
+      {
+        "source": "photo-1",
+        "geometry": [
+          "body"
+        ],
+        "background": [
+          "wall"
+        ],
+        "free_space": [
+          "opening"
+        ]
+      }
+    ],
+    "dimensions": [
+      {
+        "id": "D1",
+        "value": 800,
+        "unit": null,
+        "measures": "overall width",
+        "view": "front",
+        "source": "photo-1",
+        "status": "UNKNOWN",
+        "evidence": "label has no unit"
+      }
+    ],
+    "crops": [],
+    "symbols": [],
+    "contradictions": [],
+    "unknowns": [
+      {
+        "what": "unit of 800",
+        "status": "UNKNOWN"
+      }
+    ],
+    "questions": [],
+    "next": "furniture-blueprint"
+  }
+}

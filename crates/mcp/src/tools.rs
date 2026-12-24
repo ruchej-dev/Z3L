@@ -759,9 +759,10 @@ pub fn headless_definitions() -> Vec<Tool> {
              UNKNOWN/ASSUMED/ASKED, no silent promotion of INFERRED, dimension chains closing within \
              0.5 mm, complete drawers (front + 2 sides + bottom + back), mezzanines with their own \
              bottom and top, fillers only CONFIRMED or ASKED, no parts in free space, registered Z3L \
-             classes, blocking questions for unknowns and unclosed chains. Returns `{ok, issues}` where \
-             each issue is `{code, path, node_id, text}`. Read-only in Plan and Build: writes no \
-             document field, moves no revision and leaves no undo entry.",
+             classes, blocking questions for unknowns and unclosed chains, and that every stated \
+             part size fits the workshop sheet in either turn (`SHEET_FIT`). Returns `{ok, issues}` \
+             where each issue is `{code, path, node_id, text}`. Read-only in Plan and Build: writes \
+             no document field, moves no revision and leaves no undo entry.",
             object_schema::<BlueprintCheckRequest>(),
         ),
         Tool::new(

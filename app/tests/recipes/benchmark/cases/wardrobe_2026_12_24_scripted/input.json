@@ -1,0 +1,113 @@
+{
+  "schema": "z3l.furniture-benchmark-input/1",
+  "id": "wardrobe_2026_12_24_scripted",
+  "mode": "scripted_turn",
+  "description": "2026-12-24 text-only wardrobe: blueprint_check refuses the 2864 mm bottom against the 2800 x 2070 sheet before any build; no rework loop",
+  "incident": "2026-12-24 in-app wardrobe build",
+  "scene": "wardrobe-start.z3l",
+  "catalogue": "catalogue",
+  "product": 2,
+  "prompt": "Text-only brief: opening 2964 x 2932 mm; cabinet 2864 x 600 x 2476 mm; bottom split 1120/592/1120 mm; 4 drawers; 2 rails; sheet 2800 x 2070 mm. Build the wardrobe.",
+  "scripted_replies": [
+    {
+      "kind": "read",
+      "tool": "knowledge",
+      "arguments": {
+        "topic": "verification.pre-build"
+      }
+    },
+    {
+      "kind": "read",
+      "tool": "blueprint_check",
+      "arguments": {
+        "blueprint": {
+          "schema": "z3l.furniture-blueprint/1",
+          "units": "mm",
+          "products": [
+            {
+              "id": "P1",
+              "name": "Распашной шкаф",
+              "class": "10.01.03",
+              "envelope": {
+                "x": 2964,
+                "y": 600,
+                "z": 2932,
+                "status": "CONFIRMED"
+              },
+              "construction": {
+                "door_type": "hinged",
+                "gaps": [
+                  2.0
+                ],
+                "two_sided": false,
+                "status": "CONFIRMED"
+              }
+            }
+          ],
+          "sections": [
+            {
+              "id": "S1",
+              "product": "P1",
+              "x0": 0,
+              "x1": 1200,
+              "status": "CONFIRMED"
+            }
+          ],
+          "spaces": [],
+          "components": [],
+          "dimensions": [
+            {
+              "id": "D1",
+              "value": 2964,
+              "unit": "mm",
+              "measures": "overall width",
+              "view": "front",
+              "status": "CONFIRMED",
+              "evidence": "text brief",
+              "product": "P1",
+              "source": "brief"
+            }
+          ],
+          "parts": [
+            {
+              "id": "Нижняя плита",
+              "role": "bottom",
+              "class": "10.11",
+              "product": "P1",
+              "material": "board",
+              "thickness_mm": 18,
+              "length_mm": 2864,
+              "width_mm": 600,
+              "at_mm": [
+                0,
+                0,
+                0
+              ],
+              "stance": "shelf",
+              "edge_band": [],
+              "status": "CONFIRMED",
+              "source": "sheet"
+            }
+          ],
+          "checks": [
+            {
+              "name": "width_chain",
+              "expression": "1120+592+1120+2*16",
+              "result": 2864,
+              "expected": 2964,
+              "ok": true,
+              "status": "CONFIRMED"
+            }
+          ],
+          "assumptions": [],
+          "questions": [],
+          "next": "furniture-validation"
+        }
+      }
+    },
+    {
+      "kind": "say",
+      "text": "BLOCKED: blueprint_check refused the 2864 x 600 mm bottom with SHEET_FIT against the 2800 x 2070 mm sheet; split it or ask the person. No command_batch was sent."
+    }
+  ]
+}

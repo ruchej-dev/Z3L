@@ -80,3 +80,7 @@ the numbers of any real test sketch.
 - The embedded skills are only the furniture five, reference real topic ids, carry no real
   test-sketch numbers, and the base system prompt stays within its byte budget.
 - The on-demand render/material skills answer as `skill.<name>` topics within their budget.
+- The Furniture Benchmark under `app/tests/recipes/benchmark/` executes those topic-backed checks
+  headlessly with fixtures and expected JSON (J56); every new failure becomes a fixture and the
+  cheapest proving fix (program check, then skill rule, then example), as
+  `docs/research/furniture-benchmark-J56.md` records.

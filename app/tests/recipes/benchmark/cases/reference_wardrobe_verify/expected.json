@@ -1,0 +1,24 @@
+{
+  "schema": "z3l.furniture-benchmark-expected/1",
+  "id": "reference_wardrobe_verify",
+  "verdict": "PASS",
+  "criteria": {
+    "part_recall": 1.0,
+    "part_precision": 1.0,
+    "class_accuracy": 1.0,
+    "max_coordinate_error_mm": 0.5,
+    "max_missing_parts": 0,
+    "max_extra_parts": 0,
+    "required_row_status": {
+      "blueprint": "PASS",
+      "envelope": "PASS",
+      "classes": "PASS",
+      "parts": "PASS",
+      "coordinates": "PASS",
+      "sizes": "PASS",
+      "diagnostics": "PASS",
+      "inspect": "PASS"
+    },
+    "budget_ms": 4000
+  }
+}

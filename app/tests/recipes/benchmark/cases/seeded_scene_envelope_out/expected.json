@@ -1,0 +1,30 @@
+{
+  "schema": "z3l.furniture-benchmark-expected/1",
+  "id": "seeded_scene_envelope_out",
+  "verdict": "FAIL",
+  "parts": [
+    {
+      "name": "Вне габарита",
+      "class": "10.11",
+      "length_mm": 800,
+      "width_mm": 438,
+      "thickness_mm": 18,
+      "at_mm": [
+        0,
+        4,
+        2500
+      ]
+    }
+  ],
+  "criteria": {
+    "part_recall": 1.0,
+    "part_precision": 1.0,
+    "class_accuracy": 1.0,
+    "max_coordinate_error_mm": 0.5,
+    "max_size_error_mm": 0.5,
+    "required_inspect_codes": [
+      "envelope_out"
+    ],
+    "budget_ms": 2000
+  }
+}

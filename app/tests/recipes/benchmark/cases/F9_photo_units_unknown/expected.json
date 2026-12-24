@@ -1,0 +1,12 @@
+{
+  "schema": "z3l.furniture-benchmark-expected/1",
+  "id": "F9_photo_units_unknown",
+  "verdict": "FAIL",
+  "criteria": {
+    "ok": false,
+    "required_issue_codes": [
+      "UNIT_UNKNOWN",
+      "QUESTION_REQUIRED"
+    ]
+  }
+}

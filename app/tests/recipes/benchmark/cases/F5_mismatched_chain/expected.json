@@ -1,0 +1,15 @@
+{
+  "schema": "z3l.furniture-benchmark-expected/1",
+  "id": "F5_mismatched_chain",
+  "verdict": "FAIL",
+  "criteria": {
+    "ok": false,
+    "required_issue_codes": [
+      "CHAIN_MISMATCH",
+      "FILLER_UNCONFIRMED",
+      "QUESTION_REQUIRED",
+      "UNRESOLVED_UNKNOWN"
+    ],
+    "forbidden_issue_codes": []
+  }
+}

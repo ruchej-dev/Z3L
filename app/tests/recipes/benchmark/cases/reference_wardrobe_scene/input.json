@@ -1,0 +1,10 @@
+{
+  "schema": "z3l.furniture-benchmark-input/1",
+  "id": "reference_wardrobe_scene",
+  "mode": "scene_recipe",
+  "description": "Known-good reference wardrobe recipe builds 15 ordered parts with a clean inspector",
+  "scene": "wardrobe-start.z3l",
+  "recipe": "wardrobe-800x460x2200.jsonl",
+  "catalogue": "catalogue",
+  "product": 2
+}

@@ -1,0 +1,16 @@
+{
+  "schema": "z3l.furniture-benchmark-expected/1",
+  "id": "reference_blueprint_components",
+  "verdict": "PASS",
+  "criteria": {
+    "ok": true,
+    "forbidden_issue_codes": [
+      "DRAWER_INCOMPLETE",
+      "MEZZANINE_INCOMPLETE",
+      "BACKGROUND_PART",
+      "FILLER_UNCONFIRMED",
+      "CHAIN_MISMATCH",
+      "QUESTION_REQUIRED"
+    ]
+  }
+}

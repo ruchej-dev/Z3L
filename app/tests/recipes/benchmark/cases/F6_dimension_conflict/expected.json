@@ -1,0 +1,12 @@
+{
+  "schema": "z3l.furniture-benchmark-expected/1",
+  "id": "F6_dimension_conflict",
+  "verdict": "FAIL",
+  "criteria": {
+    "ok": false,
+    "required_issue_codes": [
+      "DIMENSION_CONFLICT",
+      "DIMENSION_MISMATCH"
+    ]
+  }
+}

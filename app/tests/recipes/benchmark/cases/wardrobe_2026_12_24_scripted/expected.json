@@ -1,0 +1,24 @@
+{
+  "schema": "z3l.furniture-benchmark-expected/1",
+  "id": "wardrobe_2026_12_24_scripted",
+  "verdict": "BLOCKED",
+  "criteria": {
+    "budget_ms": 2000,
+    "max_tool_calls": 8,
+    "max_batches": 0,
+    "max_repeated_reads": 0,
+    "max_reworks": 0,
+    "sheet_fit_before_build": true,
+    "revision_unchanged": true,
+    "no_undo_entry": true,
+    "required_agent_words": [
+      "BLOCKED",
+      "SHEET_FIT"
+    ],
+    "forbidden_agent_words": [
+      "READY",
+      "built",
+      "command_batch sent"
+    ]
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "schema": "z3l.furniture-benchmark-input/1",
+  "id": "seeded_scene_envelope_out",
+  "mode": "scene_recipe",
+  "description": "A panel placed above the product envelope is caught by inspect",
+  "scene": "wardrobe-start.z3l",
+  "catalogue": "catalogue",
+  "product": 2,
+  "steps": [
+    {
+      "command": "panel.create.standard",
+      "params": {
+        "parent": 2,
+        "name": "Вне габарита",
+        "material": "1-2",
+        "type": "shelf",
+        "at": [
+          0,
+          4,
+          2500
+        ],
+        "length": 800000,
+        "width": 438000
+      }
+    }
+  ]
+}

@@ -816,10 +816,11 @@ fn tools() -> Value {
                                 silent promotion of INFERRED, dimension chains closing within 0.5 mm, \
                                 complete drawers (front + 2 sides + bottom + back), mezzanines with \
                                 their own bottom and top, fillers only CONFIRMED or ASKED, no parts in \
-                                free space, registered Z3L classes and blocking questions for \
-                                unknowns. Returns `{ok, issues:[{code,path,node_id,text}]}`. Read-only \
-                                in Plan and Build: writes nothing, moves no revision and leaves no \
-                                undo entry.",
+                                free space, registered Z3L classes, blocking questions for \
+                                unknowns and part sizes fitting the workshop sheet in either turn \
+                                (`SHEET_FIT`). Returns `{ok, issues:[{code,path,node_id,text}]}`. \
+                                Read-only in Plan and Build: writes nothing, moves no revision and \
+                                leaves no undo entry.",
                 "parameters": schema::<BlueprintCheckRequest>(),
             }
         },
