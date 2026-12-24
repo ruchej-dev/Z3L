@@ -464,6 +464,20 @@ mod tests {
     }
 
     #[test]
+    fn the_starter_three_millimetre_hdf_back_is_offered_as_a_board() {
+        // U252, O52: the panel card's picker must reach the 3 mm HDF back record so a linked back
+        // can be chosen without typing a thickness that would clear the link.
+        let directory = catalog::default_catalogue().expect("the starter package");
+        let rows = visible_boards(&directory, None, "3 mm");
+        let three = rows
+            .iter()
+            .find(|board| board.name == "HDF back sheet 3 mm")
+            .unwrap_or_else(|| panic!("the 3 mm HDF record is offered: {rows:?}"));
+        assert_eq!(three.thickness, units::Length::from_millimetres(3).expect("3 mm"));
+        assert!(!three.built_in, "it is a catalogue record, not a plain built-in board");
+    }
+
+    #[test]
     fn plain_boards_follow_the_directories_rows_and_obey_the_same_filter() {
         let directory = catalog::default_catalogue().expect("the starter package");
         let all = visible_boards(&directory, None, "");

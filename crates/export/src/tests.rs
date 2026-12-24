@@ -784,6 +784,60 @@ fn a_plain_board_cuts_a_panel_at_its_thickness_and_never_enters_a_price_or_a_she
 }
 
 #[test]
+fn a_three_millimetre_hdf_back_keeps_its_record_link_price_and_sheet() {
+    // U252, O52: a back created from the catalogue's 3 mm HDF record is cut at 3 mm, names the
+    // record in the parts table, enters the priced materials and sheets tables and carries a price.
+    let (mut project, product) = testkit::sample_product_project();
+    let catalog = catalog::default_catalogue().expect("the starter package");
+    let board = catalog.boards().find(|board| board.name == "HDF back sheet 3 mm").expect("the O52 3 mm HDF record");
+    let back = project
+        .add_panel(
+            product,
+            "Back",
+            PanelNominalSize::new(millimetres(700), millimetres(500)).expect("a valid size"),
+            Some(board.id),
+            millimetres(3),
+            Placement::IDENTITY,
+        )
+        .expect("a back is added");
+
+    let package = OrderPackage::build(&project, &catalog, golden_options(&project)).expect("the package");
+    let parts = package.table("parts").expect("the parts table");
+    let row = parts
+        .rows()
+        .iter()
+        .find(|row| matches!(row.first(), Some(Cell::Integer(id)) if *id == back.get() as i64))
+        .expect("the back is a part");
+    assert_eq!(row.get(3), Some(&Cell::Text(board.id.to_string())), "the part names the catalogue record");
+    assert_eq!(row.get(4), Some(&Cell::Integer(3_000)), "and is 3 mm thick");
+    assert_eq!(row.get(14), Some(&Cell::Text("HDF back sheet 3 mm".to_owned())), "and prints its name");
+    let price = match row.get(13) {
+        Some(Cell::Integer(price)) => *price,
+        other => panic!("the part carries a price, got {other:?}"),
+    };
+    assert!(price > 0, "the stocked 3 mm HDF record prices the back");
+    let record = board.id.to_string();
+    assert!(
+        package
+            .table("materials")
+            .expect("the materials table")
+            .rows()
+            .iter()
+            .any(|row| row.first() == Some(&Cell::Text(record.clone()))),
+        "the record is a material the order uses"
+    );
+    assert!(
+        package
+            .table("sheets")
+            .expect("the sheets table")
+            .rows()
+            .iter()
+            .any(|row| row.first() == Some(&Cell::Text(record.clone()))),
+        "and a sheet is bought for it"
+    );
+}
+
+#[test]
 fn a_board_authored_by_thickness_is_unpriced_and_prints_its_own_name() {
     // D8: a panel with no catalogue record is a board by its own thickness. The package never
     // invents a zero-priced material or sheet for it — nothing in the file claims a price, which is

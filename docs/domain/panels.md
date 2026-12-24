@@ -160,7 +160,7 @@ When creating or editing a panel, the user sets:
 A contour panel is the exception: its nominal size comes from the ring, so creation chooses the
 source ring and the material, and the card shows no length or width fields.
 
-Thickness is not editable: it comes from the panel material (see [Nomenclature catalogue](nomenclature.md)). The card shows it as a read-only property. If the material is not found, the card shows `<no material id %d>` (or a similar marker) and the last known thickness with a warning; the loading behaviour is described in [Scene document](document.md).
+The third side is authored in one of two ways (D8, [ADR 0277](../decisions/0277-a-panels-thickness-is-authored-and-a-material-is-one-way.md)): through a catalogue material record, whose thickness the panel then takes, or directly by `panel.thickness.set`, which clears the catalogue material link in the same write. The card's Material/Thickness switch reads its side from the document, and the Thickness side states that writing a thickness or name there clears the material link. A 3 mm HDF back is created linked to its material by naming the starter catalogue's 3 mm HDF record (`HDF back sheet 3 mm`); a number that differs from every record is a board authored by its own thickness and names no material. If the material is not found, the card shows `<no material id %d>` (or a similar marker) and the last known thickness with a warning; the loading behaviour is described in [Scene document](document.md).
 
 The document stores nominal length and width only; core and overall are derived. A panel may have no material (`None`); that is different from a material id that is absent from the catalogue.
 
@@ -248,8 +248,8 @@ constructive object into a new panel:
   or another panel;
 - the body is the ring extruded from `z = 0` to the material thickness, and a band strip follows each
   banded ring segment;
-- thickness and the missing-material rules are the same as for a rectangle panel. The thickness stays
-  read-only and comes from the material.
+- thickness and the missing-material rules are the same as for a rectangle panel. A contour panel
+  takes its thickness from its material record, or its own number when authored by thickness (D8).
 
 The card shows the ring summary — the number of segments and, when there are any, the number of arcs
 — instead of length and width fields, and offers one `Edit contour` entry. It shows no corner, bow or
@@ -606,7 +606,7 @@ A panel with an issue stays in the document, is drawn where possible and shows a
 
 All changes are `engine` commands with stable ids and typed parameters. The UI never writes to the document directly.
 
-- `panel.create` — parent, name, nominal length, nominal width, material, placement, optional kind/class/outline/bevels/trims/bend, and optional `edge_band` and `finish` factory defaults. Thickness is not passed. The edge band covers all four ends of a rectangle panel (contour ring ends stay bare) and finish assigns a base-only render appearance, all in the same revision and undo entry (U225, ADR 0391).
+- `panel.create` — parent, name, nominal length, nominal width, material, placement, optional kind/class/outline/bevels/trims/bend, and optional `edge_band` and `finish` factory defaults. Thickness is not passed: the named record's thickness is taken and the material link is kept, so the starter catalogue's 3 mm HDF back sheet creates a linked 3 mm back in one command (O52, U252). The edge band covers all four ends of a rectangle panel (contour ring ends stay bare) and finish assigns a base-only render appearance, all in the same revision and undo entry (U225, ADR 0391).
 - `panel.fill` — parent, a point in world millimetres, a class and a fill mode, with an optional place
   on the free axis and an optional name. It measures the niche at the point, plans the part exactly
   as the empty-space tool does, and writes it through `panel.create`'s own path: one revision and one
@@ -623,7 +623,8 @@ All changes are `engine` commands with stable ids and typed parameters. The UI n
   bounds become the nominal size; the placement (the origin) and machining move with the frame so the
   world shape stays fixed, the derived pivot stays zero, and an edit that drops a banded segment is
   refused.
-- `panel.material.set` — panel, material.
+- `panel.material.set` — panel, material; takes the record's thickness and clears any board name.
+- `panel.thickness.set` — panel, thickness, name; writes the board's own number and name and clears the catalogue material link in one revision (D8, ADR 0277).
 - `panel.machining.add` — panel, anchor and tagged parameters. Allocates a `MachiningId` and appends
   the record. A cutout must use a face anchor.
 - `panel.machining.update` — panel, machining id, anchor and parameters. Replaces the anchor and
