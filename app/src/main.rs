@@ -261,6 +261,11 @@ pub(crate) struct Shell {
     pub(crate) material_pick: Option<materials::MaterialId>,
     /// What the armed pick answered this frame, for the material window to show (U229).
     pub(crate) material_pick_outcome: Option<MaterialPickOutcome>,
+    /// Whether the last drawn frame ended with a text field holding the keyboard.
+    ///
+    /// egui clears focus on Escape before the frame's own key handling runs, so the previous
+    /// frame's answer is what lets a field keep Escape from a transform mode reset (X181).
+    pub(crate) text_field_focused: bool,
 }
 
 impl Default for Shell {
@@ -282,6 +287,7 @@ impl Default for Shell {
             colors: SceneColors::DARK,
             material_pick: None,
             material_pick_outcome: None,
+            text_field_focused: false,
         }
     }
 }
@@ -5592,6 +5598,7 @@ impl App {
         self.home_surface(ui.ctx());
         self.opening_surface(ui.ctx());
         self.draw_work_cursor(ui.ctx());
+        self.shell.text_field_focused = ui.ctx().text_edit_focused();
         self.ui_targets = ui::targets::snapshot(ui.ctx());
         // The close command needs the context, which only the frame has: everything else a quit
         // touches — the questions, the settings write — has already happened by now.
