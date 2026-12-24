@@ -423,6 +423,25 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    kernel/param tests stay green; tessellation/normals and performance are checked; cargo xtask
    ci --changed green; committed in stream/core.
   `files: crates/kernel-truck/src,crates/kernel/src,crates/param/src`
+- `[ ]` **F7** Curvature-adaptive Delaunay meshing and sliver triangle post-processing (Laplacian smoothing) to optimize mesh density and visual quality
+  Why: Tessellation currently produces overly dense flat regions and sliver/thin triangles on
+   curved or complex surfaces, hurting mesh quality and performance; owner-requested kernel
+   task for curvature-adaptive Delaunay meshing with sliver post-processing and Laplacian
+   smoothing to optimize density and visual quality.
+  Shape: Implement curvature-adaptive refinement and anisotropic sizing for Delaunay
+   triangulation in crates/kernel-truck (or the mesh/kernel tessellation path behind the kernel
+   port), with sliver-triangle detection/removal/flipping and boundary-preserving Laplacian
+   smoothing; respect feature edges, creases and tolerances; pure Rust, non-panic §4.4,
+   layering unchanged; add tests for curvature-adaptive density (fewer triangles on flat
+   regions, more on high curvature), sliver removal and surface deviation bounds, boundary
+   preservation and tessellation validity; regression tests fail before and pass after; measure
+   triangle counts and performance.
+  Done: Curvature-adaptive Delaunay meshing and sliver/Laplacian post-processing are
+   implemented with tests proving adaptive density, sliver reduction, surface deviation and
+   boundary preservation, and tessellation validity; existing kernel/mesh/param tests stay
+   green; triangle counts and performance are measured; cargo xtask ci --changed green;
+   committed in stream/core.
+  `files: crates/kernel-truck/src,crates/kernel/src,crates/mesh/src,crates/param/src`
 
 ## Done
 
