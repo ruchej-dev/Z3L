@@ -48,41 +48,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
-- `[ ]` **J56** Furniture Benchmark: fixtures, expected results and regression harness for the assistant learning loop
-  Why: Owner's external expert analysis: a persistent Furniture Benchmark of test tasks with
-   reference results is needed for the learning loop (new task -> agent build -> human/program
-   check -> error analysis -> rule/algorithm update -> regression test) without relying on
-   rebuilding one wardrobe; J51 defines F1-F10 fixtures and measurable criteria but no
-   executable benchmark exists. Incident evidence 2026-12-24: the in-app wardrobe build
-   (text-only brief: opening 2964x2932, cabinet 2864x600x2476, split bottom 1120/592/1120, 4
-   drawers, 2 rails) took 42.5 min and 55 tool calls, passed blueprint_check, then diverged
-   when the 2864x600 bottom did not fit the 2800x2070 sheet and was found only via sheet_fit
-   after building.
-  Shape: Create a deterministic, headless Furniture Benchmark suite per J51 section 11: fixture
-   drawings/descriptions or structured blueprint inputs plus reference expected outputs for
-   grid background, empty side space, drawers, mezzanine with own bottom, mismatched dimension
-   chains, multiple views, hidden members, ambiguous labels and mixed photo/sketch/measure/spec
-   cases; store fixtures and expected JSON under existing test/recipe/research directories; add
-   a headless runner/harness (Rust test and/or CLI helper wired to existing mcp/engine
-   validation tools and z3l commands) that evaluates blueprint/scene against expected
-   parts/classes/count/coordinates/completeness, forbidden extra parts, readiness verdict and
-   measured tool/time metrics where deterministic; include this 2026-12-24 wardrobe scenario as
-   a deterministic text-only fixture with scripted replies asserting the round/reply caps, the
-   sheet-fit failure before build and no rework loop; include an optional documented canary
-   protocol for a real model run with metrics thresholds and audit evidence, never required in
-   ordinary cargo test/CI; capture each discovered failure as a regression fixture and define
-   the loop/update rule (skill rule vs program check vs example).
-  Done: Benchmark runner executes all deterministic fixtures headlessly and asserts measurable
-   criteria (parts recall/precision, required drawer/mezzanine components, zero
-   grid/free-space/invented parts, chain closure/UNKNOWN behavior, coordinate tolerance, no
-   false READY when FAIL/UNKNOWN, tool/batch limits, hard time budget); known-good reference
-   scenes/blueprints PASS and seeded defects FAIL with named fixture; the 2026-12-24 wardrobe
-   scenario runs as a regression fixture with scripted replies and asserts the caps, sheet-fit
-   refusal before build and no rework; benchmark fixtures include expected JSON and are not
-   tied to one wardrobe; optional canary protocol documents metrics/thresholds without network
-   in CI; tests green and cargo xtask ci --changed green; committed in stream/agent.
-  `files: app/tests/recipes,docs/research,crates/mcp/src,crates/engine/src/inspect.rs,crates/testkit/src`
-
 ## Bugs
 - `[ ]` **X175** Tree drag-and-drop does not work in the app (scroll area steals the drag) and row state toggles stay hidden: fix DnD through the real panel path, always show eye/lock with state
   Why: Observation (owner, 2026-12-24): dragging a row in the scene tree does nothing in the
@@ -408,6 +373,41 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/mcp/src/openai.rs,crates/mcp/src/chat.rs,crates/mcp/src/sessions.rs,crates/mcp/src/tools.rs,app/src/chat.rs,docs/decisions/0413-assistant-preview-images-turn-caps-and-bounded-context.md`
 
 ## Done
+
+- `[x]` **J56** Furniture Benchmark: fixtures, expected results and regression harness for the assistant learning loop
+  Why: Owner's external expert analysis: a persistent Furniture Benchmark of test tasks with
+   reference results is needed for the learning loop (new task -> agent build -> human/program
+   check -> error analysis -> rule/algorithm update -> regression test) without relying on
+   rebuilding one wardrobe; J51 defines F1-F10 fixtures and measurable criteria but no
+   executable benchmark exists. Incident evidence 2026-12-24: the in-app wardrobe build
+   (text-only brief: opening 2964x2932, cabinet 2864x600x2476, split bottom 1120/592/1120, 4
+   drawers, 2 rails) took 42.5 min and 55 tool calls, passed blueprint_check, then diverged
+   when the 2864x600 bottom did not fit the 2800x2070 sheet and was found only via sheet_fit
+   after building.
+  Shape: Create a deterministic, headless Furniture Benchmark suite per J51 section 11: fixture
+   drawings/descriptions or structured blueprint inputs plus reference expected outputs for
+   grid background, empty side space, drawers, mezzanine with own bottom, mismatched dimension
+   chains, multiple views, hidden members, ambiguous labels and mixed photo/sketch/measure/spec
+   cases; store fixtures and expected JSON under existing test/recipe/research directories; add
+   a headless runner/harness (Rust test and/or CLI helper wired to existing mcp/engine
+   validation tools and z3l commands) that evaluates blueprint/scene against expected
+   parts/classes/count/coordinates/completeness, forbidden extra parts, readiness verdict and
+   measured tool/time metrics where deterministic; include this 2026-12-24 wardrobe scenario as
+   a deterministic text-only fixture with scripted replies asserting the round/reply caps, the
+   sheet-fit failure before build and no rework loop; include an optional documented canary
+   protocol for a real model run with metrics thresholds and audit evidence, never required in
+   ordinary cargo test/CI; capture each discovered failure as a regression fixture and define
+   the loop/update rule (skill rule vs program check vs example).
+  Done: Benchmark runner executes all deterministic fixtures headlessly and asserts measurable
+   criteria (parts recall/precision, required drawer/mezzanine components, zero
+   grid/free-space/invented parts, chain closure/UNKNOWN behavior, coordinate tolerance, no
+   false READY when FAIL/UNKNOWN, tool/batch limits, hard time budget); known-good reference
+   scenes/blueprints PASS and seeded defects FAIL with named fixture; the 2026-12-24 wardrobe
+   scenario runs as a regression fixture with scripted replies and asserts the caps, sheet-fit
+   refusal before build and no rework; benchmark fixtures include expected JSON and are not
+   tied to one wardrobe; optional canary protocol documents metrics/thresholds without network
+   in CI; tests green and cargo xtask ci --changed green; committed in stream/agent.
+  `files: app/tests/recipes,docs/research,crates/mcp/src,crates/engine/src/inspect.rs,crates/testkit/src` — `3453d3d`
 
 - `[x]` **X174** Inspector accuracy: adjacent coplanar split shelves are one run, drawer fronts check their own bay, and inspect stops duplicating warnings
   Why: Observation (incident 2026-12-24, wardrobe build): the engine inspector gives false

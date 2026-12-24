@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- The assistant and its checks now have a deterministic Furniture Benchmark: a headless suite of blueprint, scene and scripted-turn fixtures with reference results proves known-good cases pass and seeded defects fail, and blueprint checks refuse a stated part that misses the workshop sheet before any build (J56).
+
 - The inspector reports a split shelf as one run, checks drawer fronts against their own bay, and stops duplicating warnings (X174).
 
 - The starter catalogue ships a 3 mm HDF back sheet and classed records with articles and prices for a cup hinge, a ball-bearing runner and a handle (O52).
