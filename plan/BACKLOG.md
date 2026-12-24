@@ -369,6 +369,24 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    fail before and pass after; existing kernel-truck and kernel tests stay green; performance
    is measured with no regression; cargo xtask ci --changed green; committed in stream/core.
   `files: crates/kernel-truck/src,crates/kernel/src,crates/param/src`
+- `[ ]` **F4** Robust 2D polygon normalization (self-intersection resolution, winding correction) and analytical ruled surface generation for extrusion in the kernel
+  Why: 2D contours fed to kernel extrusion may self-intersect or have inconsistent winding, and
+   extrusion should generate analytical ruled surfaces rather than relying on fragile
+   generic/approximate paths; owner-requested kernel robustness and quality task, follow-up to
+   robust kernel booleans.
+  Shape: Implement robust 2D polygon normalization in kernel/kernel-truck: detect and resolve
+   self-intersections by splitting at intersections and keeping valid regions per rule, and
+   normalize winding/orientation including mixed/HOLES rings; implement and generate analytical
+   ruled surfaces for extrusion (exact rulings and side surfaces, normals, UVs and tessellation
+   consistency) in kernel-truck behind the kernel port. Keep layering/API, pure Rust
+   dependencies and non-panic rules (§4.4); add tests for self-intersecting contours,
+   mixed/HOLES winding, extrusion side surfaces exactness/normals and tessellation; regression
+   tests fail before and pass after; check performance.
+  Done: 2D polygon normalization resolves self-intersections and corrects winding with passing
+   tests; extrusion emits analytical ruled surfaces with correct normals, UVs and tessellation
+   with passing tests; existing kernel/param tests stay green; performance checked; cargo xtask
+   ci --changed green; committed in stream/core.
+  `files: crates/kernel-truck/src,crates/kernel/src,crates/param/src,crates/geom/src`
 
 ## Done
 
