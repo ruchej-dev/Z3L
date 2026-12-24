@@ -103,31 +103,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    end numbers with no refusal counted; an unrepresentable bend is still refused naming its
    object; cargo xtask ci is green.
   `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
-- `[ ]` **J57** Blueprint feasibility gate: refuse parts and cut lists that do not fit the catalogue sheet before building, and require a passing blueprint_verify before claiming done
-  Why: Incident 2026-12-24 (in-app wardrobe build): blueprint_check passed the brief, then the
-   build diverged because the 2864x600 bottom did not fit the 2800x2070 sheet and nobody
-   checked before building; blueprint_verify was never called (0 calls in turn 3). Schema
-   failures (unknown field parts_meta, missing field status) were only reported as parse errors
-   during the build loop. The program must catch stock/sheet infeasibility before a single
-   panel is created and must not let the assistant declare a build done without a passing
-   verification.
-  Shape: Extend blueprint_check/blueprint_verify with sheet-fit and cut-list feasibility
-   against the catalogue sheet size and the materials the blueprint names: every part larger
-   than the sheet in any orientation, or a cut list that cannot be nested/stocked on available
-   sheets (e.g. 2864x600 vs 2800x2070), fails before build with the named parts and sheet;
-   reuse the engine's existing sheet_fit logic so there is one source, not a copy. Make schema
-   failures for unknown/missing status/parts_meta fields readable and named. Add the agent-loop
-   rule and test that a build command_batch is not declared done without a passing
-   blueprint_verify on the current projected scene (pair with J54's turn caps; no duplicate
-   loop limits). Update blueprint skill text to run verify after build and before claiming
-   done. Golden tests use the 2026-12-24 numbers: 2864x600 on 2800x2070 fails with named parts;
-   split 1120/592/1120 passes when it fits.
-  Done: Tests prove blueprint_check/blueprint_verify refuse the 2864x600 bottom on a 2800x2070
-   sheet with named parts before any document change, accept the split parts that fit, and
-   report schema failures by field name; a scripted turn cannot claim completion without a
-   passing verification; existing blueprint tests stay green; fmt/clippy/tests and cargo xtask
-   ci --changed green; committed in stream/agent.
-  `files: crates/mcp/src/blueprint.rs,crates/mcp/src/tools.rs,crates/mcp/src/chat.rs,crates/engine/src/inspect.rs,crates/mcp/src/skills.rs,docs/research`
 - `[ ]` **J58** Bounded crop and zoom tool for assistant image attachments so sketch details can be inspected
   Why: Incident 2026-12-24: the chat image attachment in the wardrobe build was 765x715 with no
    way to look closer, while the image-brief skill requires inspecting crops (dimensions,
@@ -308,6 +283,32 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/mcp/src/openai.rs,crates/mcp/src/chat.rs,crates/mcp/src/sessions.rs,crates/mcp/src/tools.rs,app/src/chat.rs,docs/decisions/0413-assistant-preview-images-turn-caps-and-bounded-context.md`
 
 ## Done
+
+- `[x]` **J57** Blueprint feasibility gate: refuse parts and cut lists that do not fit the catalogue sheet before building, and require a passing blueprint_verify before claiming done
+  Why: Incident 2026-12-24 (in-app wardrobe build): blueprint_check passed the brief, then the
+   build diverged because the 2864x600 bottom did not fit the 2800x2070 sheet and nobody
+   checked before building; blueprint_verify was never called (0 calls in turn 3). Schema
+   failures (unknown field parts_meta, missing field status) were only reported as parse errors
+   during the build loop. The program must catch stock/sheet infeasibility before a single
+   panel is created and must not let the assistant declare a build done without a passing
+   verification.
+  Shape: Extend blueprint_check/blueprint_verify with sheet-fit and cut-list feasibility
+   against the catalogue sheet size and the materials the blueprint names: every part larger
+   than the sheet in any orientation, or a cut list that cannot be nested/stocked on available
+   sheets (e.g. 2864x600 vs 2800x2070), fails before build with the named parts and sheet;
+   reuse the engine's existing sheet_fit logic so there is one source, not a copy. Make schema
+   failures for unknown/missing status/parts_meta fields readable and named. Add the agent-loop
+   rule and test that a build command_batch is not declared done without a passing
+   blueprint_verify on the current projected scene (pair with J54's turn caps; no duplicate
+   loop limits). Update blueprint skill text to run verify after build and before claiming
+   done. Golden tests use the 2026-12-24 numbers: 2864x600 on 2800x2070 fails with named parts;
+   split 1120/592/1120 passes when it fits.
+  Done: Tests prove blueprint_check/blueprint_verify refuse the 2864x600 bottom on a 2800x2070
+   sheet with named parts before any document change, accept the split parts that fit, and
+   report schema failures by field name; a scripted turn cannot claim completion without a
+   passing verification; existing blueprint tests stay green; fmt/clippy/tests and cargo xtask
+   ci --changed green; committed in stream/agent.
+  `files: crates/mcp/src/blueprint.rs,crates/mcp/src/tools.rs,crates/mcp/src/chat.rs,crates/engine/src/inspect.rs,crates/mcp/src/skills.rs,docs/research` — `c9236cb`
 
 - `[x]` **Y74** Resume a full render from its accumulated samples when only the sample count or post-only settings change
   Why: Owner request: render a picture to 32 samples, then set 64; if no other parameter
