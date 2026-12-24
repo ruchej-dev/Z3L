@@ -1,6 +1,6 @@
 # 0402. Assistant chat sessions are local sidecars outside the document
 
-- Status: Accepted
+- Status: Accepted; attachment restore amended by 0413
 - Date: 2026-12-23
 
 ## Context

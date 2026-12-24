@@ -941,8 +941,8 @@ impl Default for AssistantSettings {
             model: String::new(),
             consent: Vec::new(),
             idle_timeout_secs: DEFAULT_IDLE_TIMEOUT_SECS,
-            turn_reply_limit: None,
-            soft_token_limit: None,
+            turn_reply_limit: Some(DEFAULT_TURN_REPLY_LIMIT),
+            soft_token_limit: Some(DEFAULT_SOFT_TOKEN_LIMIT),
             soft_cost_limit: None,
             session_retention_days: Some(DEFAULT_SESSION_RETENTION_DAYS),
             session_max_count: Some(DEFAULT_SESSION_MAX_COUNT),
@@ -2920,10 +2920,10 @@ mod tests {
     }
 
     #[test]
-    fn assistant_limits_default_off_and_clamp_on_read() {
+    fn assistant_limits_default_on_for_replies_and_tokens_and_clamp_on_read() {
         let fresh = AssistantSettings::default();
-        assert_eq!(fresh.turn_reply_limit, None, "no reply limit until explicitly enabled");
-        assert_eq!(fresh.soft_token_limit, None, "no token warning until explicitly enabled");
+        assert_eq!(fresh.turn_reply_limit, Some(DEFAULT_TURN_REPLY_LIMIT), "a fresh workspace pauses at 12 replies");
+        assert_eq!(fresh.soft_token_limit, Some(DEFAULT_SOFT_TOKEN_LIMIT), "and warns at 100 000 turn tokens");
         assert_eq!(fresh.soft_cost_limit, None, "no cost warning until explicitly enabled");
 
         let off = Settings::from_json(

@@ -3613,8 +3613,8 @@ messages! {
         "Прекратить чтение после стольких секунд без байтов; это не ограничивает весь ответ."
     ],
     AssistantLimitsSafety = [
-        "Limits are off by default. Consent and dangerous-action confirmations are still asked, and Stop always works.",
-        "По умолчанию ограничений нет. Согласие на отправку и подтверждение опасных действий спрашиваются всегда, «Остановить» работает всегда."
+        "Default: 12 replies per turn and a warning at 100 000 turn tokens. Consent and dangerous-action confirmations are still asked, and Stop always works.",
+        "По умолчанию: 12 ответов за ход и предупреждение на 100 000 токенов хода. Согласие на отправку и подтверждение опасных действий спрашиваются всегда, «Остановить» работает всегда."
     ],
     AssistantInputHint = [
         "Enter sends · Shift+Enter adds a line",
@@ -3813,6 +3813,26 @@ messages! {
     AssistantRepeatedLine = [
         "The same steps already ran in this turn; nothing was dispatched a second time.",
         "Эти же шаги уже выполнились в этом ходе; второй раз ничего не отправлено."
+    ],
+    AssistantReplyTruncatedLine = [
+        "The model reply stopped at its output-token limit (finish_reason=length); it is truncated, not complete.",
+        "Ответ модели оборван на лимите выходных токенов (finish_reason=length); он неполный."
+    ],
+    AssistantBatchLimitLine = [
+        "Stopped: this turn reached its {}-batch limit. Report what is done so far and ask the person before continuing.",
+        "Остановлено: ход достиг лимита в {} пакетов. Сообщите, что сделано, и спросите человека, прежде чем продолжить."
+    ],
+    AssistantToolLimitLine = [
+        "Stopped: this turn reached its {}-tool-call limit. Report what is done so far and ask the person before continuing.",
+        "Остановлено: ход достиг лимита в {} вызовов инструментов. Сообщите, что сделано, и спросите человека, прежде чем продолжить."
+    ],
+    AssistantRepeatedReadLine = [
+        "This identical read already ran in this turn; its answer is in the history. Use it and proceed instead of asking again.",
+        "Этот же запрос на чтение уже выполнялся в этом ходе; его ответ есть в истории. Используйте его и продолжайте."
+    ],
+    AssistantIdleLoopLine = [
+        "Stopped: this turn made no document change for {} rounds. Report the decision state and ask the person before continuing.",
+        "Остановлено: ход не менял документ {} раундов. Сообщите состояние решения и спросите человека, прежде чем продолжить."
     ],
     ShortcutProjection = ["Perspective / orthographic", "Перспектива / ортогональ"],
     ShortcutGrid = ["Toggle the drawing grid", "Переключить сетку рисования"],

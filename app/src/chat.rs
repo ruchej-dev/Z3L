@@ -517,6 +517,25 @@ impl Default for Chat {
     }
 }
 
+/// Everything one frame's turn step needs from the shell, kept in one value so the call carries
+/// no long parameter list (AGENTS.md §1.5).
+pub(crate) struct ServeInput<'a> {
+    /// The document session the batch edits.
+    pub(crate) session: &'a mut Session,
+    /// The interface language for notes.
+    pub(crate) lang: Lang,
+    /// The workshop material library for `materials` reads.
+    pub(crate) workshop: &'a materials::Workshop,
+    /// The running window's UI target snapshot when there is one.
+    pub(crate) window: Option<&'a mcp::Window>,
+    /// Where `ui_open` queues surfaces for the shell to open.
+    pub(crate) surfaces: &'a mut Vec<mcp::Surface>,
+    /// Where `ui_action` queues view operations for the shell.
+    pub(crate) actions: &'a mut Vec<mcp::UiRequest>,
+    /// The shell's picture port for `render_preview`, absent in a headless test.
+    pub(crate) previewer: Option<&'a dyn mcp::Previewer>,
+}
+
 impl Chat {
     /// A panel with nothing said, nothing typed and no model connected.
     pub(crate) fn new() -> Self {
@@ -2137,15 +2156,8 @@ impl Chat {
     /// Every batch of the message lands in one scope, so `undo` takes the whole answer back in one
     /// step; the scope closes here when the turn is over, whether it spoke, failed, ran out of
     /// calls or was stopped. A turn that dispatches nothing leaves no entry at all.
-    pub(crate) fn serve(
-        &mut self,
-        session: &mut Session,
-        lang: Lang,
-        workshop: &materials::Workshop,
-        window: Option<&mcp::Window>,
-        surfaces: &mut Vec<mcp::Surface>,
-        actions: &mut Vec<mcp::UiRequest>,
-    ) {
+    pub(crate) fn serve(&mut self, input: ServeInput<'_>) {
+        let ServeInput { session, lang, workshop, window, surfaces, actions, previewer } = input;
         self.tick_sessions();
         self.poll_prune(lang);
         let Some(mut turn) = self.turn.take() else {
@@ -2172,6 +2184,9 @@ impl Chat {
                 .with_actions(actions);
             if let Some(window) = window {
                 door = door.with_window(window);
+            }
+            if let Some(previewer) = previewer {
+                door = door.with_previewer(previewer);
             }
             turn.advance(backend, conversation, lang, &mut door);
         }

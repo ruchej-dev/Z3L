@@ -38,9 +38,9 @@ use text::Lang;
 use crate::blueprint::{BlueprintCheckRequest, BlueprintVerifyRequest};
 use crate::chat::{BATCH_TOOL, BackendError, CHECKLIST_TOOL, ChatBackend, Conversation, Reply, ToolCall, Usage};
 use crate::tools::{
-    CalculateRequest, CommandListRequest, FindingsRequest, InspectRequest, OpenRequest, StepRequest, TOOL_ACTION,
-    TOOL_BLUEPRINT_CHECK, TOOL_BLUEPRINT_VERIFY, TOOL_CALCULATE, TOOL_FINDINGS, TOOL_INSPECT, TOOL_LIST,
-    TOOL_MATERIALS, TOOL_OPEN, TOOL_QUERY, UiRequest,
+    CalculateRequest, CommandListRequest, FindingsRequest, InspectRequest, OpenRequest, PreviewRequest, StepRequest,
+    TOOL_ACTION, TOOL_BLUEPRINT_CHECK, TOOL_BLUEPRINT_VERIFY, TOOL_CALCULATE, TOOL_FINDINGS, TOOL_INSPECT, TOOL_LIST,
+    TOOL_MATERIALS, TOOL_OPEN, TOOL_PREVIEW, TOOL_QUERY, TOOL_SCRATCHPAD, UiRequest,
 };
 
 /// The environment variable a key is read from first.
@@ -496,6 +496,28 @@ fn ready(result: Result<Reply, BackendError>) -> Receiver<Result<Reply, BackendE
     answer
 }
 
+/// The output-token bound sent with every completion request (J54).
+///
+/// It caps both spoken text and hidden reasoning so one reply cannot spend minutes thinking
+/// silently; a provider that stops at the bound reports `finish_reason=length`, which the turn
+/// draws as a visible truncation note instead of pretending the answer is whole.
+pub const MAX_REPLY_TOKENS: u32 = 4096;
+
+/// The reasoning parameter a model family supports, when this build knows one (J54).
+fn reasoning_effort_for(model: &str) -> Option<&'static str> {
+    let lower = model.to_ascii_lowercase();
+    if lower.contains("deepseek")
+        || lower.contains("reasoner")
+        || lower.contains("gpt-5")
+        || lower.starts_with("o1")
+        || lower.starts_with("o3")
+        || lower.starts_with("o4")
+    {
+        return Some("low");
+    }
+    None
+}
+
 /// The arguments of the wire's `command_batch`: the steps of one answer, in order.
 ///
 /// Narrower than the served tool's [`crate::BatchRequest`] by design, and the doc comment below is
@@ -524,7 +546,7 @@ fn request_body(endpoint: &Endpoint, transcript: &Conversation) -> Value {
     }
     let mut messages = vec![json!({ "role": "system", "content": system })];
     messages.extend(transcript.messages().iter().cloned());
-    json!({
+    let mut body = json!({
         "model": endpoint.model(),
         "messages": messages,
         "tools": tools(),
@@ -534,7 +556,14 @@ fn request_body(endpoint: &Endpoint, transcript: &Conversation) -> Value {
         // the whole completion, which is read exactly as before.
         "stream": true,
         "stream_options": { "include_usage": true },
-    })
+        "max_tokens": MAX_REPLY_TOKENS,
+    });
+    if let Some(effort) = reasoning_effort_for(endpoint.model())
+        && let Some(object) = body.as_object_mut()
+    {
+        object.insert("reasoning_effort".to_owned(), json!(effort));
+    }
+    body
 }
 
 /// The tools a model may call, with the schema each one's own argument type publishes.
@@ -579,15 +608,15 @@ fn tools() -> Value {
             "type": "function",
             "function": {
                 "name": TOOL_LIST,
-                "description": "Read what this build can dispatch: every command id with its English \
-                                label and the world it serves, plus the domain guide. The answer \
-                                carries the chat's `mode` and, in plan mode, a `mode_note`: make this \
-                                call as the first step of a turn to check the mode before anything \
-                                else. Name one command with `command` to read the JSON Schema of its \
-                                parameters — the field names, the unit of each and what the command \
-                                refuses. Call it before you send a command whose parameters you have \
-                                not read in this conversation: a step whose parameters do not match \
-                                is refused and takes the whole batch back.",
+                "description": "Call this as the first step of a turn to check the mode: with no \
+                                `command` the answer is a compact `mode`/`mode_note` report, \
+                                because the system message already carries the domain guide \
+                                and every command id with its label — nothing is duplicated. Name one \
+                                command with `command` to read the JSON Schema of its parameters — \
+                                the field names, the unit of each and what the command refuses. Call \
+                                it before you send a command whose parameters you have not read in \
+                                this conversation: a step whose parameters do not match is refused \
+                                and takes the whole batch back.",
                 "parameters": schema::<CommandListRequest>(),
             }
         },
@@ -600,10 +629,14 @@ fn tools() -> Value {
                                 one node's box or measured bounds, the parts table, the panel \
                                 diagnostics, the niche around a point, `materials` — the records \
                                 the workshop's catalogue carries, with the id a board or a band is \
-                                named by and its thickness — or `render_materials`, the merged \
-                                render library with ids, origins, read-only flags, channels and \
-                                decor/roughness summaries. Call it to see what a batch left before \
-                                you say what it did, and to name a material a command needs.",
+                                named by and its thickness, filtered and paged with `filter` \
+                                (`text`, `class`, `sheet`, `thickness`, `cursor`, `limit`; \
+                                100 rows by default) — or `render_materials`, the merged render \
+                                library with ids, origins, read-only flags, channels and \
+                                decor/roughness summaries. Every read answer is bounded to 64 KiB: \
+                                narrow with filters or paging instead of pulling the whole \
+                                catalogue. Call it to see what a batch left before you say what \
+                                it did, and to name a material a command needs.",
                 "parameters": schema::<Query>(),
             }
         },
@@ -739,6 +772,38 @@ fn tools() -> Value {
         {
             "type": "function",
             "function": {
+                "name": TOOL_PREVIEW,
+                "description": "Draw the open scene as one PNG picture for visual verification \
+                                after a build: `width` and `height` are 64 to 1600 pixels (640x480 \
+                                default), optional `only`/`hide` node ids narrow a diagnostic \
+                                picture; the picture is returned to you as an image content part \
+                                in the next request, with the JSON report carrying revision, \
+                                width, height and bytes. Call it after a batch and compare the \
+                                picture with the Blueprint regions instead of claiming a closed \
+                                cabinet or a door gap by numbers alone. Writes nothing and moves \
+                                no revision. A process with no GPU device refuses readably: then \
+                                write `visual_check: UNAVAILABLE` and never claim visual \
+                                verification.",
+                "parameters": schema::<PreviewRequest>(),
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": TOOL_SCRATCHPAD,
+                "description": "Record the one-line working state and decisions of this turn so \
+                                later tool rounds read it in the wire history instead of \
+                                re-deriving everything from scratch. Send the one-line state in \
+                                your assistant text with each tool call too; call `scratchpad` \
+                                whenever the state, confirmed dimensions or completed parts \
+                                change. It is chat state only: writes no document, moves no \
+                                revision and leaves no undo entry.",
+                "parameters": schema::<crate::tools::ScratchpadCall>(),
+            }
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": TOOL_BLUEPRINT_CHECK,
                 "description": "Validate a Furniture Blueprint (`z3l.furniture-blueprint/1`) \
                                 before any CAD action: typed schema with unknown fields refused, \
@@ -868,6 +933,18 @@ fn system_message() -> String {
          one request; then `node.material.set` dresses a node). Never say the program cannot open a \
          window: call `{TOOL_OPEN}` when attached, and if it answers that no window is attached, \
          explain the interface path and offer the materials-tool alternative.\n\n\
+         The system message already carries the domain guide and every command id \n\n\
+         Budget and loop rules: keep one-line working state in your assistant text beside each tool \n\
+         call and update `{TOOL_SCRATCHPAD}` whenever it changes, so later rounds read it back \n\
+         instead of re-deriving from scratch. Do not repeat an identical read in one turn and do not \n\
+         loop without a document change: every read answer is capped at 64 KiB and `query` \n\
+         `materials` takes `filter` (`text`, `class`, `sheet`, `thickness`, `cursor`, `limit`). \n\
+         One turn allows at most 4 `{BATCH_TOOL}` calls and 32 tool calls; a limit refusal names the \n\
+         cap and tells you to report what is done and ask the person before continuing. A turn also \n\
+         pauses at its configured reply limit and shows Continue. After a build, call `{TOOL_PREVIEW}` \n\
+         and compare the returned picture with the Blueprint; if the process has no device it \n\
+         refuses readably and you write `visual_check: UNAVAILABLE`. When a reply stops with \n\
+         `finish_reason=length` its text is visibly truncated: never claim it is complete.\n\n\
          The program, as it describes itself:\n{guide}\n\n\
          The command ids of this build, each with its label:\n{catalogue}{skills}",
         guide = engine::guide(),
@@ -965,6 +1042,7 @@ fn read_stream(
     let mut thinking = String::new();
     let mut calls: Vec<StreamedCall> = Vec::new();
     let mut usage: Option<Usage> = None;
+    let mut finish_reason: Option<String> = None;
     loop {
         line.clear();
         let read = std::io::BufRead::read_line(&mut reader, &mut line)
@@ -989,6 +1067,9 @@ fn read_stream(
             usage = Some(reported);
         }
         let choice = value.get("choices").and_then(Value::as_array).and_then(|choices| choices.first());
+        if let Some(reason) = choice.and_then(|choice| choice.get("finish_reason")).and_then(Value::as_str) {
+            finish_reason = Some(reason.to_owned());
+        }
         let Some(delta) = choice.and_then(|choice| choice.get("delta")) else { continue };
         let text = delta_text(delta.get("content"));
         let reasoning = reasoning_of(delta);
@@ -1008,7 +1089,7 @@ fn read_stream(
         }
         collect_calls(delta.get("tool_calls"), &mut calls);
     }
-    let mut reply = Reply { text: said, reasoning: thinking, usage, ..Reply::default() };
+    let mut reply = Reply { text: said, reasoning: thinking, usage, finish_reason, ..Reply::default() };
     for call in &calls {
         read_call(&call.as_wire(), &mut reply)?;
     }
@@ -1262,16 +1343,20 @@ fn list_body_failure(base: &str, error: &(dyn std::error::Error + 'static), time
 
 /// The reply one completion holds: its words, its checklist and the batch its tool calls name.
 fn reply_from(value: &Value) -> Result<Reply, BackendError> {
-    let message = value
+    let choice = value
         .get("choices")
         .and_then(Value::as_array)
         .and_then(|choices| choices.first())
-        .and_then(|choice| choice.get("message"))
         .ok_or_else(|| BackendError::new("the endpoint answered no choice: the reply has no message to read"))?;
+    let message = choice
+        .get("message")
+        .ok_or_else(|| BackendError::new("the endpoint answered no choice: the reply has no message to read"))?;
+    let finish_reason = choice.get("finish_reason").and_then(Value::as_str).map(str::to_owned);
     let mut reply = Reply {
         text: words(message.get("content")),
         reasoning: reasoning_of(message),
         usage: value.get("usage").and_then(Usage::from_wire),
+        finish_reason,
         ..Reply::default()
     };
     if let Some(calls) = message.get("tool_calls").and_then(Value::as_array) {
@@ -1477,10 +1562,12 @@ mod tests {
                 TOOL_ACTION,
                 TOOL_INSPECT,
                 TOOL_CALCULATE,
+                TOOL_PREVIEW,
+                TOOL_SCRATCHPAD,
                 TOOL_BLUEPRINT_CHECK,
                 TOOL_BLUEPRINT_VERIFY
             ],
-            "one write, one checklist, the three reads, the materials tool and the view operations"
+            "one write, one checklist, the reads, materials, view operations, preview and scratchpad"
         );
         assert_eq!(name(&session, panel).as_deref(), Some("Left"), "the answer landed");
         session.undo().expect("the whole answer is one entry");
@@ -2582,5 +2669,142 @@ mod tests {
         let line = captured_line_for(&chat_url);
         assert!(line.contains("failed") && line.contains("chat backend broke"), "the chat failure is logged: {line}");
         assert!(!line.contains(KEY_TEXT), "and still never logs the key: {line}");
+    }
+    fn sample_png_bytes() -> Vec<u8> {
+        let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+        bytes.extend_from_slice(&13u32.to_be_bytes());
+        bytes.extend_from_slice(b"IHDR");
+        bytes.extend_from_slice(&64u32.to_be_bytes());
+        bytes.extend_from_slice(&64u32.to_be_bytes());
+        bytes.extend_from_slice(&[8, 6, 0, 0, 0]);
+        bytes
+    }
+
+    #[derive(Debug)]
+    struct SamplePreview;
+
+    impl crate::Previewer for SamplePreview {
+        fn preview(
+            &self,
+            _session: &Session,
+            _size: crate::PreviewSize,
+            _selection: &engine::FrameSelection,
+        ) -> Result<Vec<u8>, String> {
+            Ok(sample_png_bytes())
+        }
+    }
+
+    #[test]
+    fn a_render_preview_picture_reaches_the_next_model_request_as_an_image_part() {
+        let mut served = 0u32;
+        let (url, requests) = testkit::stub_stream(move |stream| {
+            served += 1;
+            let body = if served == 1 {
+                json!({
+                    "choices": [{
+                        "message": {
+                            "content": Value::Null,
+                            "tool_calls": [{
+                                "id": "call-preview",
+                                "type": "function",
+                                "function": {
+                                    "name": TOOL_PREVIEW,
+                                    "arguments": "{\"width\":64,\"height\":64}",
+                                },
+                            }],
+                        },
+                        "finish_reason": "tool_calls",
+                    }]
+                })
+            } else {
+                json!({ "choices": [{ "message": { "content": "I can see the cabinet." }, "finish_reason": "stop" }] })
+            }
+            .to_string();
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = std::io::Write::write_all(stream, response.as_bytes());
+        });
+        let (mut session, _panel) = fixture();
+        let scope = session.edit_scope();
+        let mut conversation = Conversation::new();
+        conversation.push(Speaker::Person, "draw the scene and look at it");
+        let mut backend = OpenAi::new(Endpoint::new(url, "stub-model"), Some(keyed("openai-preview")));
+        let mut turn = Turn::new();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        {
+            let preview = SamplePreview;
+            let mut door = crate::reads::MessageDoor::new(&mut session, scope).with_previewer(&preview);
+            while !turn.is_done() && Instant::now() < deadline {
+                turn.advance(&mut backend, &mut conversation, Lang::En, &mut door);
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+        session.end_edit();
+        assert!(turn.is_done(), "the turn finished after the preview");
+
+        let first = requests.recv_timeout(Duration::from_secs(5)).expect("the first completion request");
+        let second = requests.recv_timeout(Duration::from_secs(5)).expect("the second completion request");
+        let offered: Vec<&str> = first.body["tools"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|tool| tool["function"]["name"].as_str())
+            .collect();
+        assert!(offered.contains(&TOOL_PREVIEW), "render_preview is listed in chat tools: {offered:?}");
+        let messages = second.body["messages"].as_array().expect("the next request carries the history");
+        let image = messages
+            .iter()
+            .flat_map(|message| message["content"].as_array().into_iter().flatten())
+            .find(|part| part["type"] == "image_url")
+            .expect("the next request contains an image content part");
+        let url = image["image_url"]["url"].as_str().unwrap_or_default();
+        assert!(url.starts_with("data:image/png;base64,"), "the picture is an inline data URL: {url}");
+        assert!(!second.body.to_string().contains(KEY_TEXT), "the key never enters the request body");
+        assert!(
+            !conversation.lines().iter().any(|line| line.text.contains(KEY_TEXT)),
+            "and never enters the transcript"
+        );
+    }
+
+    #[test]
+    fn generation_bounds_travel_with_the_request_and_finish_reason_length_is_kept() {
+        let deepseek =
+            request_body(&Endpoint::new("https://api.example.com/v1", "deepseek-v4.1-flash"), &Conversation::new());
+        assert_eq!(deepseek["max_tokens"], json!(MAX_REPLY_TOKENS), "max_tokens bounds every reply");
+        assert_eq!(deepseek["reasoning_effort"], json!("low"), "a reasoning model gets its reasoning bound");
+        let local = request_body(&Endpoint::new("https://api.example.com/v1", "local-model"), &Conversation::new());
+        assert_eq!(local["max_tokens"], json!(MAX_REPLY_TOKENS));
+        assert!(local.get("reasoning_effort").is_none(), "a model with no reasoning parameter is not sent one");
+
+        let whole = reply_from(&json!({
+            "choices": [{ "message": { "content": "cut" }, "finish_reason": "length" }]
+        }))
+        .expect("a whole reply");
+        assert_eq!(whole.finish_reason.as_deref(), Some("length"));
+
+        let (url, _requests) = testkit::stub_events(vec![
+            json!({
+                "choices": [{ "delta": { "content": "cut" }, "finish_reason": "length" }]
+            })
+            .to_string(),
+        ]);
+        let mut backend = OpenAi::new(Endpoint::new(url, "stub-model"), Some(keyed("openai-length")));
+        let mut transcript = Conversation::new();
+        transcript.push(Speaker::Person, "write a lot");
+        backend.ask(&transcript);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut last = None;
+        while Instant::now() < deadline {
+            if let Some(answer) = backend.take() {
+                last = Some(answer.expect("a reply"));
+                if last.as_ref().is_some_and(|reply| !reply.more) {
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(last.expect("the stream ended").finish_reason.as_deref(), Some("length"));
     }
 }

@@ -22,8 +22,9 @@ use crate::chat::{BATCH_TOOL, CHECKLIST_TOOL, ToolCall, Tools};
 use crate::server::{asking, calculate_answer, findings, listing, material_request};
 use crate::tools::{
     Answer, CalculateRequest, CommandListRequest, FindingsRequest, InspectRequest, NO_WINDOW_ACTION, NO_WINDOW_INSPECT,
-    NO_WINDOW_OPEN, OpenRequest, Surface, TOOL_ACTION, TOOL_BLUEPRINT_CHECK, TOOL_BLUEPRINT_VERIFY, TOOL_CALCULATE,
-    TOOL_FINDINGS, TOOL_INSPECT, TOOL_LIST, TOOL_MATERIALS, TOOL_OPEN, TOOL_QUERY, UiRequest,
+    NO_WINDOW_OPEN, OpenRequest, PreviewRequest, ScratchpadCall, Surface, TOOL_ACTION, TOOL_BLUEPRINT_CHECK,
+    TOOL_BLUEPRINT_VERIFY, TOOL_CALCULATE, TOOL_FINDINGS, TOOL_INSPECT, TOOL_LIST, TOOL_MATERIALS, TOOL_OPEN,
+    TOOL_PREVIEW, TOOL_QUERY, TOOL_SCRATCHPAD, UiRequest,
 };
 
 /// The door one chat message is: the session it edits, the scope every batch of it lands in, and
@@ -43,12 +44,14 @@ pub struct MessageDoor<'a> {
     /// (J44). A headless door (`z3l assistant` tests, the headless server) has none and refuses
     /// `ui_inspect` in one sentence instead of guessing a window.
     window: Option<&'a crate::inspect::Window>,
+    /// The shell's picture port for `render_preview`; `None` answers the no-device sentence (J54).
+    previewer: Option<&'a dyn crate::Previewer>,
 }
 
 impl<'a> MessageDoor<'a> {
     /// The door over `session`, whose every batch lands inside `scope`.
     pub const fn new(session: &'a mut Session, scope: EditScope) -> Self {
-        Self { session, scope, workshop: None, surfaces: None, actions: None, window: None }
+        Self { session, scope, workshop: None, surfaces: None, actions: None, window: None, previewer: None }
     }
 
     /// The same door over the workshop material library the window and the CLI read (J36).
@@ -76,6 +79,12 @@ impl<'a> MessageDoor<'a> {
         self.window = Some(window);
         self
     }
+
+    /// The same door with the shell's picture port, so `render_preview` draws the scene (J54).
+    pub fn with_previewer(mut self, previewer: &'a dyn crate::Previewer) -> Self {
+        self.previewer = Some(previewer);
+        self
+    }
 }
 
 impl Tools for MessageDoor<'_> {
@@ -84,6 +93,12 @@ impl Tools for MessageDoor<'_> {
     }
 
     fn read(&mut self, call: &ToolCall) -> Answer {
+        crate::chat::bound_answer(self.read_unbounded(call))
+    }
+}
+
+impl<'a> MessageDoor<'a> {
+    fn read_unbounded(&mut self, call: &ToolCall) -> Answer {
         if call.name == TOOL_FINDINGS {
             self.session.resolve_instances();
         }
@@ -96,7 +111,7 @@ impl Tools for MessageDoor<'_> {
                     }
                 };
                 match self.workshop {
-                    Some(workshop) => material_request(&request, workshop, None),
+                    Some(workshop) => material_request(&request, workshop, self.previewer),
                     None => Answer::refused(
                         "this door has no workshop material library: use `z3l materials`, the material window \
                          or the MCP `materials` tool, and read channels with `query` (`render_materials`)",
@@ -187,6 +202,23 @@ impl Tools for MessageDoor<'_> {
                     None => Answer::refused(NO_WINDOW_ACTION),
                 }
             }
+            TOOL_PREVIEW => {
+                let request = match serde_json::from_value::<PreviewRequest>(call.arguments.clone()) {
+                    Ok(request) => request,
+                    Err(error) => {
+                        return Answer::refused(format!("`{}` cannot read its arguments: {error}", call.name));
+                    }
+                };
+                crate::server::preview(self.session, &request, self.previewer)
+            }
+            TOOL_SCRATCHPAD => match serde_json::from_value::<ScratchpadCall>(call.arguments.clone()) {
+                Ok(scratchpad) => Answer::ok(serde_json::json!({
+                    "ok": true,
+                    "state": scratchpad.state,
+                    "next": scratchpad.next,
+                })),
+                Err(error) => Answer::refused(format!("`{}` cannot read its arguments: {error}", call.name)),
+            },
             _ => answer(self.session, call),
         }
     }
@@ -198,9 +230,28 @@ impl Tools for MessageDoor<'_> {
 /// the model's own words and the turn goes on: the parser is the tool's, and the tool's own sentence
 /// is what it can act on.
 pub fn answer(session: &Session, call: &ToolCall) -> Answer {
+    crate::chat::bound_answer(answer_unbounded(session, call))
+}
+
+fn answer_unbounded(session: &Session, call: &ToolCall) -> Answer {
     match call.name.as_str() {
         TOOL_LIST => match serde_json::from_value::<CommandListRequest>(call.arguments.clone()) {
-            Ok(request) => listing(session, request.command.as_deref()),
+            Ok(request) => match request.command.as_deref() {
+                Some(command) => listing(session, Some(command)),
+                None => crate::server::chat_listing(session),
+            },
+            Err(error) => Answer::refused(format!("`{}` cannot read its arguments: {error}", call.name)),
+        },
+        TOOL_SCRATCHPAD => match serde_json::from_value::<ScratchpadCall>(call.arguments.clone()) {
+            Ok(scratchpad) => Answer::ok(serde_json::json!({
+                "ok": true,
+                "state": scratchpad.state,
+                "next": scratchpad.next,
+            })),
+            Err(error) => Answer::refused(format!("`{}` cannot read its arguments: {error}", call.name)),
+        },
+        TOOL_PREVIEW => match serde_json::from_value::<PreviewRequest>(call.arguments.clone()) {
+            Ok(request) => crate::server::preview(session, &request, None),
             Err(error) => Answer::refused(format!("`{}` cannot read its arguments: {error}", call.name)),
         },
         TOOL_QUERY => match serde_json::from_value(call.arguments.clone()) {
@@ -228,7 +279,8 @@ pub fn answer(session: &Session, call: &ToolCall) -> Answer {
         }
         other => Answer::refused(format!(
             "`{other}` is not a read the assistant makes: it knows `{TOOL_LIST}`, `{TOOL_QUERY}`, \
-             `{TOOL_FINDINGS}`, `{TOOL_CALCULATE}`, `{TOOL_BLUEPRINT_CHECK}` and `{TOOL_BLUEPRINT_VERIFY}`"
+             `{TOOL_FINDINGS}`, `{TOOL_CALCULATE}`, `{TOOL_PREVIEW}`, `{TOOL_SCRATCHPAD}`, \
+             `{TOOL_BLUEPRINT_CHECK}` and `{TOOL_BLUEPRINT_VERIFY}`"
         )),
     }
 }
@@ -545,6 +597,82 @@ mod tests {
         let _: BlueprintCheckRequest = serde_json::from_value(json!({ "blueprint": blueprint })).expect("parses");
         let _: BlueprintVerifyRequest =
             serde_json::from_value(json!({ "blueprint": blueprint, "product_id": 1 })).expect("parses alias");
+    }
+
+    #[test]
+    fn a_no_argument_command_list_is_a_compact_mode_report_not_the_guide_again() {
+        let mut session = session();
+        let build = answer(&session, &ToolCall::new("c1", TOOL_LIST, json!({})));
+        assert!(!build.failed(), "the mode report answers: {:?}", build.body());
+        assert_eq!(build.body()["mode"], json!("build"));
+        assert!(build.body().get("domain").is_none(), "the guide already in the system message is not repeated");
+        assert!(build.body().get("commands").is_none(), "nor are the command ids already in the system message");
+        assert!(build.body()["note"].as_str().is_some_and(|text| text.contains("system message")));
+
+        let full = answer(&session, &ToolCall::new("c2", TOOL_LIST, json!({ "command": "panel.create" })));
+        assert!(!full.failed());
+        assert_eq!(full.body()["commands"][0]["params"]["type"], json!("object"));
+
+        session.set_agent_mode(engine::AgentMode::Plan);
+        let plan = answer(&session, &ToolCall::new("c3", TOOL_LIST, json!({})));
+        assert_eq!(plan.body()["mode"], json!("plan"));
+        assert_eq!(plan.body()["mode_note"], json!(crate::report::PLAN_NOTE));
+    }
+
+    #[derive(Debug)]
+    struct FixedPreview {
+        png: Vec<u8>,
+    }
+
+    impl crate::Previewer for FixedPreview {
+        fn preview(
+            &self,
+            _session: &Session,
+            _size: crate::PreviewSize,
+            _selection: &engine::FrameSelection,
+        ) -> Result<Vec<u8>, String> {
+            Ok(self.png.clone())
+        }
+    }
+
+    fn sample_png() -> Vec<u8> {
+        let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+        bytes.extend_from_slice(&13u32.to_be_bytes());
+        bytes.extend_from_slice(b"IHDR");
+        bytes.extend_from_slice(&64u32.to_be_bytes());
+        bytes.extend_from_slice(&64u32.to_be_bytes());
+        bytes.extend_from_slice(&[8, 6, 0, 0, 0]);
+        bytes
+    }
+
+    #[test]
+    fn render_preview_answers_a_picture_in_chat_and_refuses_readably_without_a_device() {
+        let (store, previewer) = {
+            let (project, _) = sample_product_project();
+            let mut session = Session::with_directory(project, sample_catalog());
+            let png = sample_png();
+            let previewer = FixedPreview { png: png.clone() };
+            let scope = session.edit_scope();
+            let mut door = MessageDoor::new(&mut session, scope).with_previewer(&previewer);
+            let answer = door.read(&ToolCall::new("c1", TOOL_PREVIEW, json!({ "width": 64, "height": 64, "only": 1 })));
+            assert!(!answer.failed(), "the preview draws with a previewer: {:?}", answer.body());
+            assert_eq!(answer.body()["mime_type"], json!("image/png"));
+            assert_eq!(answer.body()["width"], json!(64));
+            assert_eq!(answer.image().map(<[u8]>::len), Some(png.len()));
+            let refused = door.read(&ToolCall::new("c2", TOOL_PREVIEW, json!({ "width": 32, "height": 64 })));
+            assert!(refused.failed(), "a size outside 64..1600 is refused");
+            assert!(refused.body()["error"].as_str().is_some_and(|text| text.contains("64")));
+            session.end_edit();
+            ((), previewer)
+        };
+        let _ = (store, previewer);
+
+        let (project, _) = sample_product_project();
+        let session = Session::with_directory(project, sample_catalog());
+        let no_device = answer(&session, &ToolCall::new("c1", TOOL_PREVIEW, json!({ "width": 64, "height": 64 })));
+        assert!(no_device.failed(), "a headless door with no device refuses");
+        let sentence = no_device.body()["error"].as_str().unwrap_or_default();
+        assert!(sentence.contains("no device"), "the refusal names the missing device: {sentence}");
     }
 
     #[test]

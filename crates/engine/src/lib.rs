@@ -146,8 +146,8 @@ pub use profile_cmds::{
     ObjectProfileOrientationSet, ObjectProfileSectionSet,
 };
 pub use read::{
-    BoundsFilter, DEFAULT_NODE_LIMIT, FrameSelection, MAX_NODE_LIMIT, MaterialLibrary, NearFilter, NodeFilter, Query,
-    QueryError, RenderMaterialFilter,
+    BoundsFilter, DEFAULT_MATERIAL_LIMIT, DEFAULT_NODE_LIMIT, FrameSelection, MAX_MATERIAL_LIMIT, MAX_NODE_LIMIT,
+    MaterialFilter, MaterialLibrary, NearFilter, NodeFilter, Query, QueryError, RenderMaterialFilter,
 };
 pub use resolve::{SelectionCache, Stamp, anchor_of, appearance, choice_of, resolve_slot};
 pub use scene_cmds::{

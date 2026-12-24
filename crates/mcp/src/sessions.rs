@@ -2,9 +2,10 @@
 //!
 //! Sessions are assistant data, not scene or workshop data: they live under the operating system's
 //! data directory, one directory per session with an atomic `meta.json` and an append-only
-//! `transcript.jsonl`. Nothing here ever writes a key, an authorization header, an image payload or
-//! a full data URL, and nothing here changes a document or an undo entry (ADR 0028, ADR 0187,
-//! AGENTS §4.11, ADR 0402).
+//! `transcript.jsonl`. Nothing here ever writes a key, an authorization header or a secret; the
+//! local owner-only sidecar keeps an attachment's data URL so restored wire history keeps its
+//! `image_url` part (ADR 0413), and nothing here changes a document or an undo entry (ADR 0028,
+//! ADR 0187, AGENTS §4.11, ADR 0402).
 //!
 //! Changes when: the sidecar schema, naming rule, retention policy or export format changes.
 
@@ -719,6 +720,9 @@ pub struct AttachmentMeta {
     pub width: u32,
     pub height: u32,
     pub bytes: u64,
+    /// The image as a data URL so restored wire history keeps its `image_url` content part (J54).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_url: Option<String>,
 }
 
 impl AttachmentMeta {
@@ -730,6 +734,7 @@ impl AttachmentMeta {
             width: image.width,
             height: image.height,
             bytes: image.bytes().len() as u64,
+            data_url: Some(image.data_url()),
         }
     }
 }
@@ -785,6 +790,11 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         original_bytes: Option<u64>,
     },
+    /// A tool's picture block, kept as a data URL for restored wire history (J54).
+    Image {
+        call_id: String,
+        attachment: AttachmentMeta,
+    },
     Checklist {
         items: Vec<String>,
     },
@@ -822,6 +832,7 @@ pub enum Captured {
     Stream { speaker: StoredSpeaker, text: String, at: u64 },
     ToolCall { id: String, name: String, arguments: Value, fault: Option<String>, at: u64 },
     ToolResult { id: String, ok: bool, result: Value, at: u64 },
+    Image { call_id: String, attachment: AttachmentMeta, at: u64 },
 }
 
 /// The complete start of one turn written into a sidecar transcript (J47).
@@ -942,7 +953,7 @@ impl SessionWriter {
                     self.flush_pending()?;
                     self.pending = Some((turn, speaker, text, at));
                 }
-                self.maybe_flush(at)
+                Ok(())
             }
             Captured::ToolCall { id, name, arguments, fault, at } => {
                 self.flush_pending()?;
@@ -953,6 +964,10 @@ impl SessionWriter {
                 self.flush_pending()?;
                 let (result, original_bytes) = bound_result(result);
                 self.record(turn, at, Event::ToolResult { id, ok, result, original_bytes }, true)
+            }
+            Captured::Image { call_id, attachment, at } => {
+                self.flush_pending()?;
+                self.record(turn, at, Event::Image { call_id, attachment }, true)
             }
         }
     }
@@ -1037,19 +1052,9 @@ impl SessionWriter {
         self.write_meta()
     }
 
-    /// Flushes a pending stream at most once per second.
-    pub fn tick(&mut self, now: u64) -> Result<(), StoreError> {
-        if self.pending.is_some() {
-            self.maybe_flush(now)?;
-        }
-        Ok(())
-    }
-
-    fn maybe_flush(&mut self, now: u64) -> Result<(), StoreError> {
-        let due = self.pending.as_ref().is_some_and(|(_, _, _, at)| now.saturating_sub(*at) >= 1000);
-        if due {
-            self.flush_pending()?;
-        }
+    /// Kept for callers; stream snapshots are coalesced in memory and written once per stream run
+    /// at a semantic boundary or turn end, so the transcript is O(answer), not O(chunks) (J54).
+    pub fn tick(&mut self, _now: u64) -> Result<(), StoreError> {
         Ok(())
     }
 
@@ -1282,6 +1287,7 @@ fn record_text(event: &Event) -> &str {
         | Event::Note { text }
         | Event::Error { text, .. } => text,
         Event::ToolCall { name, .. } => name,
+        Event::Image { attachment, .. } => &attachment.name,
         _ => "",
     }
 }
@@ -1448,7 +1454,11 @@ pub fn display_lines(records: &[Record]) -> Vec<StoredLine> {
                     turn: record.turn,
                 });
             }
-            Event::ToolCall { .. } | Event::ToolResult { .. } | Event::Checklist { .. } | Event::TurnEnd { .. } => {}
+            Event::ToolCall { .. }
+            | Event::ToolResult { .. }
+            | Event::Image { .. }
+            | Event::Checklist { .. }
+            | Event::TurnEnd { .. } => {}
         }
     }
     lines
@@ -1485,13 +1495,29 @@ pub fn wire_messages(records: &[Record]) -> Vec<Value> {
         match &record.event {
             Event::TurnStart { text, attachments, .. } => {
                 flush_assistant(&mut out, &mut pending_text, &mut pending_calls);
-                let content = if text.trim().is_empty() && !attachments.is_empty() {
-                    let names: Vec<&str> = attachments.iter().map(|a| a.name.as_str()).collect();
-                    format!("[images: {}]", names.join(", "))
+                let mut parts = Vec::new();
+                if !text.trim().is_empty() {
+                    parts.push(json!({ "type": "text", "text": text }));
+                }
+                for attachment in attachments {
+                    if let Some(url) = &attachment.data_url {
+                        parts.push(json!({
+                            "type": "image_url",
+                            "image_url": { "url": url },
+                        }));
+                    }
+                }
+                if parts.iter().any(|part| part["type"] == "image_url") {
+                    out.push(json!({ "role": "user", "content": parts }));
                 } else {
-                    text.clone()
-                };
-                out.push(json!({ "role": "user", "content": content }));
+                    let content = if text.trim().is_empty() && !attachments.is_empty() {
+                        let names: Vec<&str> = attachments.iter().map(|a| a.name.as_str()).collect();
+                        format!("[images: {}]", names.join(", "))
+                    } else {
+                        text.clone()
+                    };
+                    out.push(json!({ "role": "user", "content": content }));
+                }
             }
             Event::Stream { speaker: StoredSpeaker::Agent, text } => pending_text = text.clone(),
             Event::Line { speaker: StoredSpeaker::Agent, text } => pending_text = text.clone(),
@@ -1505,6 +1531,20 @@ pub fn wire_messages(records: &[Record]) -> Vec<Value> {
             Event::ToolResult { id, result, .. } => {
                 flush_assistant(&mut out, &mut pending_text, &mut pending_calls);
                 out.push(json!({ "role": "tool", "tool_call_id": id, "content": result.to_string() }));
+            }
+            Event::Image { attachment, .. } => {
+                if let Some(url) = &attachment.data_url {
+                    out.push(json!({
+                        "role": "user",
+                        "content": [
+                            { "type": "text", "text": format!(
+                                "The program reports an image ({} x {}, {} bytes):",
+                                attachment.width, attachment.height, attachment.bytes
+                            ) },
+                            { "type": "image_url", "image_url": { "url": url } },
+                        ],
+                    }));
+                }
             }
             Event::TurnEnd { .. } => flush_assistant(&mut out, &mut pending_text, &mut pending_calls),
             _ => {}
@@ -1660,6 +1700,12 @@ pub fn export_markdown(loaded: &LoadedSession) -> String {
                     out.push_str(&format!("Truncated from {bytes} bytes.\n\n"));
                 }
             }
+            Event::Image { call_id, attachment } => {
+                out.push_str(&format!(
+                    "**Image** ({call_id}): {} ({}×{}, {} bytes, {})\n\n",
+                    attachment.name, attachment.width, attachment.height, attachment.bytes, attachment.mime
+                ));
+            }
             Event::Checklist { items } => {
                 out.push_str("**Checklist:**\n\n");
                 for item in items {
@@ -1742,6 +1788,7 @@ mod tests {
                         width: 10,
                         height: 10,
                         bytes: 42,
+                        data_url: None,
                     }],
                     backend: backend(),
                     project: ProjectBinding::from_path(Some(Path::new("/tmp/Kitchen-800.z3l"))),
@@ -1944,8 +1991,124 @@ mod tests {
             let dir_mode = fs::metadata(&dir).expect("dir").permissions().mode() & 0o777;
             assert_eq!(dir_mode, 0o700);
         }
-        // The attachment metadata path never writes image payload data URLs on purpose; this note
-        // stays literal text because program notes are transcript content, not an encoded image.
+        // Attachment metadata now keeps its data URL so restored history replays image_url (J54);
+        // keys and headers still never enter the file, while a program note stays literal text.
+    }
+
+    #[test]
+    fn streamed_snapshots_are_written_once_per_run_so_the_transcript_is_o_answer() {
+        let store = store("sessions-stream-once");
+        let now = 1_700_000_000_000;
+        let meta = SessionMeta::new("chat-stream", "stream a long answer", ProjectBinding::default(), backend(), now);
+        let mut writer = store.create(meta, Vec::new()).expect("creates");
+        writer
+            .turn_start(
+                1,
+                now,
+                TurnStart {
+                    text: "stream".into(),
+                    attachments: Vec::new(),
+                    backend: backend(),
+                    project: ProjectBinding::default(),
+                    revision: None,
+                },
+            )
+            .expect("start");
+        let mut text = String::new();
+        for index in 1..=500u64 {
+            text.push('x');
+            writer
+                .record_captured(
+                    1,
+                    Captured::Stream { speaker: StoredSpeaker::Agent, text: text.clone(), at: now + index },
+                )
+                .expect("stream snapshot");
+            writer.tick(now + index * 2_000).expect("tick is quiet");
+        }
+        writer.turn_end(1, now + 2_000, "done", 1, 1, StoredUsage::default()).expect("end");
+        let dir = writer.dir().to_path_buf();
+        let id = writer.id().to_owned();
+        drop(writer);
+
+        let loaded = store.load(&id).expect("loads");
+        let streams = loaded.records.iter().filter(|record| matches!(record.event, Event::Stream { .. })).count();
+        assert_eq!(streams, 1, "the whole stream is one record, not one per snapshot");
+        let transcript = fs::read_to_string(dir.join("transcript.jsonl")).expect("transcript");
+        assert!(transcript.len() < 4_096, "the transcript stays O(answer), got {} bytes", transcript.len());
+        let lines = display_lines(&loaded.records);
+        assert!(
+            lines.iter().any(|line| line.speaker == StoredSpeaker::Agent && line.text.len() == 500),
+            "the final snapshot replays whole"
+        );
+    }
+
+    #[test]
+    fn restored_wire_history_keeps_image_url_attachments_and_tool_pictures() {
+        let store = store("sessions-restore-image");
+        let now = now_millis();
+        let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+        bytes.extend_from_slice(&13u32.to_be_bytes());
+        bytes.extend_from_slice(b"IHDR");
+        bytes.extend_from_slice(&2u32.to_be_bytes());
+        bytes.extend_from_slice(&2u32.to_be_bytes());
+        bytes.extend_from_slice(&[8, 6, 0, 0, 0]);
+        let image = crate::ImageAttachment::from_bytes("plan.png", bytes).expect("a PNG");
+        let meta = SessionMeta::new("chat-images", "look", ProjectBinding::default(), backend(), now);
+        let mut writer = store.create(meta, Vec::new()).expect("creates");
+        writer
+            .turn_start(
+                1,
+                now,
+                TurnStart {
+                    text: "look at this".into(),
+                    attachments: vec![AttachmentMeta::of(&image)],
+                    backend: backend(),
+                    project: ProjectBinding::default(),
+                    revision: None,
+                },
+            )
+            .expect("start");
+        writer
+            .record_captured(
+                1,
+                Captured::ToolCall {
+                    id: "c1".into(),
+                    name: "render_preview".into(),
+                    arguments: json!({"width": 64, "height": 64}),
+                    fault: None,
+                    at: now + 1,
+                },
+            )
+            .expect("call");
+        writer
+            .record_captured(
+                1,
+                Captured::ToolResult { id: "c1".into(), ok: true, result: json!({"bytes": 29}), at: now + 2 },
+            )
+            .expect("result");
+        writer
+            .record_captured(
+                1,
+                Captured::Image { call_id: "c1".into(), attachment: AttachmentMeta::of(&image), at: now + 3 },
+            )
+            .expect("image");
+        writer.turn_end(1, now + 4, "done", 4, 1, StoredUsage::default()).expect("end");
+        let dir = writer.dir().to_path_buf();
+        let id = writer.id().to_owned();
+        drop(writer);
+
+        let loaded = store.load(&id).expect("loads");
+        let transcript = fs::read_to_string(dir.join("transcript.jsonl")).expect("transcript");
+        assert!(transcript.contains("image/png"));
+        let wire = wire_messages(&loaded.records);
+        let urls: Vec<&str> = wire
+            .iter()
+            .flat_map(|message| message["content"].as_array().into_iter().flatten())
+            .filter(|part| part["type"] == "image_url")
+            .filter_map(|part| part["image_url"]["url"].as_str())
+            .collect();
+        assert_eq!(urls.len(), 2, "the person's attachment and the tool picture both restore as image_url: {wire:?}");
+        assert!(urls.iter().all(|url| url.starts_with("data:image/png;base64,")), "{urls:?}");
     }
 
     #[test]

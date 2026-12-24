@@ -9719,9 +9719,9 @@ fn the_settings_window_offers_the_assistant_switch() {
 }
 
 #[test]
-fn the_assistant_settings_page_edits_optional_limits_that_default_off() {
-    // J46: Limits and control lives in Settings › Assistant, is off by default, and the reply
-    // checkbox enables the default 12-reply allowance; the idle timeout row is bound here too.
+fn the_assistant_settings_page_edits_limits_with_reply_and_token_defaults_on() {
+    // J54: Limits and control keeps the J46 controls, now with a 12-reply limit and 100 000-token
+    // warning enabled by default; the checkboxes can still turn them off.
     let mut harness = Harness::new("frame-assistant-limits-page");
     harness.app.settings_open = true;
     harness.app.settings_section = SettingsSection::Assistant;
@@ -9733,8 +9733,16 @@ fn the_assistant_settings_page_edits_optional_limits_that_default_off() {
     harness.click(process_header, egui::PointerButton::Primary);
     harness.settle();
 
-    assert_eq!(harness.app.settings.assistant.turn_reply_limit, None, "reply limit is off by default");
-    assert_eq!(harness.app.settings.assistant.soft_token_limit, None, "token warning is off by default");
+    assert_eq!(
+        harness.app.settings.assistant.turn_reply_limit,
+        Some(ui::settings::DEFAULT_TURN_REPLY_LIMIT),
+        "reply limit is on at 12 by default"
+    );
+    assert_eq!(
+        harness.app.settings.assistant.soft_token_limit,
+        Some(ui::settings::DEFAULT_SOFT_TOKEN_LIMIT),
+        "token warning is on at 100 000 by default"
+    );
     assert_eq!(harness.app.settings.assistant.soft_cost_limit, None, "cost warning is off by default");
     for label in [
         Message::AssistantLimitsHeading.text(Lang::En),
@@ -9748,15 +9756,15 @@ fn the_assistant_settings_page_edits_optional_limits_that_default_off() {
     let reply_toggle = harness.text_rect(Message::AssistantLimitReplies.text(Lang::En)).center();
     harness.click(reply_toggle, egui::PointerButton::Primary);
     harness.settle();
-    assert_eq!(
-        harness.app.settings.assistant.turn_reply_limit,
-        Some(ui::settings::DEFAULT_TURN_REPLY_LIMIT),
-        "enabling the checkbox writes the default 12-reply limit"
-    );
+    assert_eq!(harness.app.settings.assistant.turn_reply_limit, None, "unchecking returns to unlimited");
     let reply_toggle = harness.text_rect(Message::AssistantLimitReplies.text(Lang::En)).center();
     harness.click(reply_toggle, egui::PointerButton::Primary);
     harness.settle();
-    assert_eq!(harness.app.settings.assistant.turn_reply_limit, None, "unchecking returns to unlimited");
+    assert_eq!(
+        harness.app.settings.assistant.turn_reply_limit,
+        Some(ui::settings::DEFAULT_TURN_REPLY_LIMIT),
+        "re-enabling writes the default 12-reply limit"
+    );
 }
 
 #[test]
@@ -13652,12 +13660,18 @@ fn an_unlimited_turn_runs_past_twelve_replies_by_default() {
     harness.app.assistant_open = true;
     harness.app.tabs.active_mut().session.set_agent_mode(engine::AgentMode::Build);
     let mut answers = Vec::new();
-    for _ in 0..14 {
-        answers.push(mcp::Reply::calling(vec![rename_step(panel, "Left")]));
+    for index in 0..6 {
+        answers.push(mcp::Reply::reading(mcp::TOOL_SCRATCHPAD, serde_json::json!({ "state": format!("pre {index}") })));
+    }
+    answers.push(mcp::Reply::calling(vec![rename_step(panel, "Left")]));
+    for index in 0..7 {
+        answers
+            .push(mcp::Reply::reading(mcp::TOOL_SCRATCHPAD, serde_json::json!({ "state": format!("post {index}") })));
     }
     answers.push(mcp::Reply::saying("done"));
     harness.app.chat_mut().backend = Some(Box::new(mcp::Scripted::new(answers)));
-    assert_eq!(harness.app.settings.assistant.turn_reply_limit, None, "a fresh workspace has no reply limit");
+    harness.app.settings.assistant.turn_reply_limit = None;
+    assert_eq!(harness.app.settings.assistant.soft_token_limit, Some(ui::settings::DEFAULT_SOFT_TOKEN_LIMIT));
 
     harness.app.send_chat("rename past twelve".to_owned(), Lang::En);
     drive_turn(&mut harness, 80);
@@ -13790,6 +13804,69 @@ fn the_live_strip_shows_usage_cost_warning_and_detail_without_inventing_absent_v
         2,
         "no answer line invented beyond Person and streaming Agent"
     );
+}
+
+#[test]
+fn the_default_token_warning_shows_at_one_hundred_thousand_without_stopping() {
+    // J54: a fresh workspace enables the 100 000-token warning by default even without touching
+    // Settings; the turn continues and Stop stays available.
+    let (mut harness, _panel) = chat_fixture("frame-chat-default-token-warning");
+    harness.app.assistant_open = true;
+    assert_eq!(
+        harness.app.settings.assistant.soft_token_limit,
+        Some(ui::settings::DEFAULT_SOFT_TOKEN_LIMIT),
+        "the default token warning is on"
+    );
+    let usage = mcp::Usage {
+        prompt_tokens: Some(100_120),
+        completion_tokens: Some(40),
+        total_tokens: Some(100_160),
+        ..Default::default()
+    };
+    let piece = mcp::Reply { text: "working".to_owned(), more: true, usage: Some(usage), ..Default::default() };
+    harness.app.chat_mut().backend = Some(Box::new(Reporting(Some(piece))));
+    harness.app.send_chat("do the long job".to_owned(), Lang::En);
+    harness.frame();
+    harness.frame();
+    assert!(harness.app.chat().is_busy(), "the warning does not stop the turn");
+    assert!(
+        harness.drew(
+            &Message::AssistantStatusWarning
+                .with(Lang::En, ["tokens".to_owned(), ui::settings::DEFAULT_SOFT_TOKEN_LIMIT.to_string()])
+        ),
+        "the default token warning appears: {:?}",
+        harness.drawn
+    );
+    assert!(harness.drew("100160"), "the turn total is visible: {:?}", harness.drawn);
+    assert!(harness.drew(Message::AssistantStop.text(Lang::En)), "Stop stays available");
+}
+
+#[test]
+fn the_default_reply_limit_pauses_a_turn_at_twelve_replies() {
+    // J54: a fresh workspace pauses a long turn at the default 12 replies and offers Continue.
+    let (mut harness, _panel) = chat_fixture("frame-chat-default-reply-limit");
+    harness.app.assistant_open = true;
+    assert_eq!(
+        harness.app.settings.assistant.turn_reply_limit,
+        Some(ui::settings::DEFAULT_TURN_REPLY_LIMIT),
+        "the default reply limit is on"
+    );
+    let answers: Vec<mcp::Reply> = (0..13)
+        .map(|index| {
+            mcp::Reply::reading(mcp::TOOL_SCRATCHPAD, serde_json::json!({ "state": format!("round {index}") }))
+        })
+        .collect();
+    harness.app.chat_mut().backend = Some(Box::new(mcp::Scripted::new(answers)));
+    harness.app.send_chat("keep working".to_owned(), Lang::En);
+    for _ in 0..40 {
+        harness.frame();
+        if harness.app.chat().is_paused_at_limit() {
+            break;
+        }
+    }
+    assert!(harness.app.chat().is_paused_at_limit(), "the default 12-reply limit pauses the turn");
+    assert_eq!(harness.app.chat().turn_calls(), ui::settings::DEFAULT_TURN_REPLY_LIMIT);
+    assert!(harness.drew(Message::AssistantContinue.text(Lang::En)), "Continue is offered");
 }
 
 #[test]
