@@ -215,6 +215,15 @@ pub const RESERVOIR_SLOTS: u32 = 2;
 /// refused by name rather than allocating an unbounded per-pixel reservoir.
 pub const MAX_RESERVOIR_BYTES: u64 = 1_536 * 1024 * 1024;
 
+/// The most memory a pinned full-render accumulation may hold, in bytes (Y74).
+///
+/// The last resumable full render keeps its band accumulators, mix channels and photon grid so a
+/// later render of the same transport inputs continues its samples instead of tracing from zero.
+/// A render whose buffers are larger than this cap still finishes and answers its picture, but the
+/// buffers are released when it answers: the next render at the same settings starts fresh from
+/// sample zero rather than holding a second plate's worth of memory in the worker.
+pub const MAX_PINNED_BYTES: u64 = 1_536 * 1024 * 1024;
+
 /// How many pixels beyond a cropped window the denoise filter reads.
 ///
 /// A crop rendered with the filter on traces this many pixels of margin around the requested

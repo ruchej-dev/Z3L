@@ -1739,6 +1739,7 @@ impl RenderPlace {
     fn render_settings(&self, request: r#final::Request) -> Result<RenderSettings, String> {
         self.base_settings(request)
             .map(|settings| if self.settings.neural { settings.with_neural_denoise() } else { settings })
+            .map(|settings| settings.with_resume(true))
             .and_then(|settings| {
                 settings.with_time_budget(self.settings.budget_seconds as f32).map_err(|error| error.to_string())
             })
@@ -5581,5 +5582,79 @@ mod tests {
         place.wait(&ctx, Some(&state));
         assert!(place.denoise_available(), "rendering again with Denoise on keeps the filtered pair");
         place.release(&state);
+    }
+
+    #[test]
+    fn a_full_render_resumes_from_a_kept_accumulation_and_a_draft_does_not() {
+        // Y74: only an explicit full render (and a live pane's explicit Render) may continue and keep
+        // the tracer's pinned accumulation; interactive drafts, progressive previews and the overlay's
+        // previews never evict it.
+        let place = RenderPlace::new();
+        let request = r#final::Request::new(16, 16, 8).expect("a small request");
+        assert!(place.render_settings(request).expect("full settings").resumes());
+        assert!(!place.draft_settings(request).expect("draft settings").resumes());
+        assert!(!place.preview_settings(WorkKind::Interactive, request).expect("interactive settings").resumes());
+        assert!(!place.preview_settings(WorkKind::Progressive, request).expect("progressive settings").resumes());
+    }
+
+    #[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
+    #[test]
+    fn changing_samples_up_continues_the_full_render_to_the_new_target() {
+        // Y74 through the place: rendering to 16 samples and pressing Render again at 32 continues
+        // the full render (the resumed picture is bit-identical to a fresh 32-sample render), and the
+        // status/metadata report the new target.
+        let Ok(state) = crate::ui_shots::render_state() else {
+            println!("this machine has no GPU adapter to resume a place's full render on");
+            return;
+        };
+        let ctx = eframe::egui::Context::default();
+        let (frame, camera) = fixture();
+        let mut place = RenderPlace::new();
+        place.settings.width = 24;
+        place.settings.height = 20;
+        place.settings.samples = 16;
+        place.settings.auto_size = false;
+        place.start(&ctx, Some(&state), frame.clone(), camera, 1).expect("the first run starts");
+        place.wait(&ctx, Some(&state));
+        match place.stage() {
+            Stage::Done(run) => assert_eq!((run.done, run.total), (16, 16)),
+            other => panic!("the first render finished as {other:?}"),
+        }
+        assert_eq!(place.kept.as_ref().expect("the first picture is kept").metadata.samples, 16);
+
+        place.settings.samples = 32;
+        place.start(&ctx, Some(&state), frame.clone(), camera, 1).expect("the resumed run starts");
+        place.wait(&ctx, Some(&state));
+        match place.stage() {
+            Stage::Done(run) => assert_eq!((run.done, run.total), (32, 32), "the progress reaches the new target"),
+            other => panic!("the resumed render finished as {other:?}"),
+        }
+        let kept = place.kept.as_ref().expect("the resumed picture is kept");
+        assert_eq!(kept.metadata.samples, 32, "the saved record reports the samples actually taken");
+        assert_eq!(kept.metadata.samples_requested, 32, "and the target that was asked for");
+        let resumed_raw = kept.pictures.raw().clone();
+        let resumed_filtered = kept.pictures.filtered().clone();
+
+        // A second place with its own worker and tracer has no pinned accumulation: its fresh
+        // 32-sample render is the reference the resumed pair must equal bit for bit.
+        let mut fresh = RenderPlace::new();
+        fresh.settings = place.settings.clone();
+        fresh.settings.samples = 32;
+        fresh.start(&ctx, Some(&state), frame, camera, 1).expect("the fresh run starts");
+        fresh.wait(&ctx, Some(&state));
+        let reference = fresh.kept.as_ref().expect("the fresh picture is kept");
+        assert_eq!(
+            reference.pictures.raw().linear(),
+            resumed_raw.linear(),
+            "the resumed raw picture equals a fresh 32-sample render"
+        );
+        assert_eq!(
+            reference.pictures.filtered().linear(),
+            resumed_filtered.linear(),
+            "and so does the filtered picture"
+        );
+        assert_eq!((reference.metadata.samples, reference.metadata.samples_requested), (32, 32));
+        place.release(&state);
+        fresh.release(&state);
     }
 }

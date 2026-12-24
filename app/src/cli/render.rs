@@ -2706,6 +2706,7 @@ mod tests {
                         aovs: &[],
                         light_ids: &r#final::LightIds::default(),
                         volume: r#final::Volume::default(),
+                        resume: false,
                     },
                 )
                 .expect("the scene renders")
@@ -3156,6 +3157,7 @@ mod tests {
                         aovs: &[],
                         light_ids: &r#final::LightIds::default(),
                         volume: r#final::Volume::default(),
+                        resume: false,
                     },
                 )
                 .expect("the scene renders")
@@ -3274,6 +3276,7 @@ mod tests {
                         aovs: &[],
                         light_ids: &r#final::LightIds::default(),
                         volume: r#final::Volume::default(),
+                        resume: false,
                     },
                 )
                 .expect("the split run renders");
@@ -3496,6 +3499,7 @@ mod tests {
                         aovs: &[],
                         light_ids: &r#final::LightIds::default(),
                         volume: r#final::Volume::default(),
+                        resume: false,
                     },
                 )
                 .expect("the scene renders");
