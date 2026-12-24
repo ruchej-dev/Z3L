@@ -352,6 +352,23 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    measured and recorded; image parity/unbiasedness is verified on benchmark scenes; existing
    and new tests are green, cargo xtask ci --changed green, committed in stream/render.
   `files: crates/final/src/gpu/shader.wgsl,crates/final/src/bsdf.rs,crates/final/src/sampler.rs,crates/final/src/denoise.rs,crates/final/src/gpu/mod.rs,docs/performance.md`
+- `[ ]` **Y80** Viewport Render Quality — Phase 4: SSAO/GTAO, soft PCF shadows and unified tone mapping
+  Why: Owner-requested viewport render quality improvement Phase 4 (AO contact shadows, soft
+   PCF shadows and unified tone mapping matching the final render) to make real-time viewport
+   output in crates/render clearer on cabinet joints and closer to the final render.
+  Shape: Implement three rendering changes in crates/render while preserving performance and
+   existing tests/screenshots: (1) add a screen-space ambient occlusion pass (GTAO or SSAO) to
+   emphasize contact shadows in cabinet interiors, shelf joints and panel seams; (2) in
+   crates/render/src/scene.wgsl upgrade key-light shadow-map sampling to rotated Poisson-disk
+   PCF for cleaner soft shadows without banding; (3) in crates/render/src/scene.wgsl apply tone
+   mapping (AgX/ACES matching crates/final/src/look.rs) before gamma output so viewport
+   highlights and material colours align with the final render. Add or adjust tests and
+   screenshots, verify visually and check/document performance in docs/performance.md.
+  Done: The SSAO/GTAO pass, rotated Poisson-disk PCF soft shadows and AgX/ACES tone mapping
+   matching the final look are implemented in crates/render; the result is verified visually
+   with screenshots and its performance is checked and recorded; existing and new tests are
+   green, cargo xtask ci --changed green, committed in stream/render.
+  `files: crates/render/src,crates/render/src/scene.wgsl,docs/performance.md`
 
 ## Done
 
