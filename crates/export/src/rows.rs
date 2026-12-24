@@ -583,6 +583,11 @@ fn mechanism_inputs(
     inputs
 }
 
+/// The maker's article of a catalogue record, empty when the record carries none.
+fn article_text(catalog: &Catalogue, item: Option<&catalog::NomenclatureItem>) -> String {
+    item.and_then(|item| catalog.text(item, catalog::ARTICLE_SLUG)).map(str::to_owned).unwrap_or_default()
+}
+
 /// One fitting row of a mechanism part: the mechanism node, the part's record, its count and price.
 fn mechanism_part_row(
     project: &Project,
@@ -604,7 +609,7 @@ fn mechanism_part_row(
         Cell::Integer(project.parent_of(id).map_or(0, |parent| parent.get() as i64)),
         Cell::Integer(project.product_of(id).map_or(0, Id::get) as i64),
         Cell::Text(class.map_or_else(String::new, class_text)),
-        Cell::Text(String::new()),
+        Cell::Text(article_text(catalog, item)),
         Cell::Integer(count),
         Cell::Text(part.item.to_string()),
         Cell::Integer(each.saturating_mul(count)),
@@ -630,7 +635,7 @@ fn fitting_row(project: &Project, catalog: &Catalogue, id: Id, class: ClassCode)
         Cell::Integer(project.parent_of(id).map_or(0, |parent| parent.get() as i64)),
         Cell::Integer(project.product_of(id).map_or(0, Id::get) as i64),
         Cell::Text(class_text(class)),
-        Cell::Text(String::new()),
+        Cell::Text(article_text(catalog, item)),
         Cell::Integer(1),
         Cell::Text(material_id),
         Cell::Integer(price),
@@ -669,7 +674,7 @@ fn fastening_row(
         Cell::Integer(project.parent_of(panel.id()).map_or(0, |parent| parent.get() as i64)),
         Cell::Integer(project.product_of(panel.id()).map_or(0, Id::get) as i64),
         Cell::Text(item.and_then(|item| item.class()).map_or_else(String::new, class_text)),
-        Cell::Text(String::new()),
+        Cell::Text(article_text(catalog, item)),
         Cell::Integer(count),
         Cell::Text(record.to_string()),
         Cell::Integer(each.saturating_mul(count)),

@@ -56,6 +56,8 @@ pub const GROUP_SLUG: &str = "group";
 pub const PRICE_SLUG: &str = "price";
 /// The reserved property slug of the maker code a matrix row answers.
 pub const ARTICLE_SLUG: &str = "article";
+/// The reserved property slug of a runner's extension travel: how far it pulls the drawer out.
+pub const EXTENSION_SLUG: &str = "extension";
 /// The property naming the long side of the sheet a board is bought in.
 pub const SHEET_LENGTH_SLUG: &str = "sheet-length";
 /// The property naming the short side of that sheet.
