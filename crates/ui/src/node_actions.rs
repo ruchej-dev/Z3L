@@ -1,43 +1,35 @@
 //! The actions of the node under the pointer, in one list every context menu draws.
 //!
-//! The tree used to build its row menu inside itself, and the viewport built nothing: the actions a
-//! piece has were two or three clicks away in a 600-line file, and a second menu would have been a
-//! second list that disagrees with the first. This module is that list. A [`Subject`] is a node, the
-//! root frame or empty space; [`entries`] answers with what that subject owns — the inventory's
-//! contextual rows that act on its kind (ADR 0117), in the registry's order, plus the session
-//! entries that write no document: the eye, the padlock, *Isolate*, *Show all*, the four transform
-//! gestures and *Add child* and the open product (ADR 0065, ADR 0098, U113).
-//!
-//! A capability entry names its id, its label, whether it can run and the sentence that says why not,
-//! so a menu cannot offer something the engine would refuse silently. The tree row and the viewport
-//! popup draw the same list through [`show`]: an entry cannot exist in one and not the other.
+//! Four menu kinds and no others (ADR 0415): a node's own menu, a multi-selection's batch menu,
+//! the empty-space view menu and a running operation's menu. The node, selection and empty-space
+//! menus share one host (`ContextMenu`), one row grammar (`menu::show`) and one owner list
+//! (`inventory.rs`, `Place::ContextMenu` with `Applies::Context`), so the tree row and the viewport
+//! popup cannot drift. Session rows that dispatch no command — *Parameters*, *Rename*, the eye, the
+//! padlock, *Isolate*, the level exits — are documented here as view state.
 //!
 //! Changes when: a node kind gains an action, a command moves in or out of the context menu, or the
 //! popup's anchors and dismissal change.
 
-use egui::{CornerRadius, Margin, Order, Rect, Stroke};
+use egui::{CornerRadius, Margin, Order, Pos2, Rect, Stroke};
 
 use model::{ClassCode, Container, FillMode, Id, Project};
 use text::Message;
 
 use crate::editor::{FILL_CLASSES, FillSpread, PanelBuild};
-use crate::inventory::{self, NodeKind, Place};
+use crate::inventory::{self, ActsOn, Applies, NodeKind, Place};
 use crate::menu::{self, Mark};
 use crate::theme;
-use crate::transform::{Orientation, TransformMode};
 use crate::view_flags::ViewFlags;
 
-/// The width of the popup, in points: the tick column, the longest command label and a gutter on
-/// the right, so a long word never reads as cropped by the frame.
-///
-/// A command menu keeps one width whatever it holds, because the node it is about changes between
-/// right clicks and a menu that resizes under the hand would move the row the person aimed at.
+/// The minimum width of the popup, in points: the tick column, a comfortable command label and a
+/// gutter on the right. A longer label in the active language widens the popup rather than being
+/// cropped, measured by [`menu::natural_width`] on every frame.
 const MENU_WIDTH: f32 = 178.0;
 
 /// What a context menu is about.
 ///
-/// The root is its own subject rather than a node: the world frame owns no edit, so it offers the
-/// view entries alone, and the tree is the only surface that can name it.
+/// The root is its own subject rather than a node: the world frame owns no edit, so it draws the
+/// empty-space view entries; the tree has no root row, so only the viewport can name it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Subject {
     /// The node under the pointer or the tree row.
@@ -48,29 +40,35 @@ pub enum Subject {
     Empty,
 }
 
+/// A right click on the scene, a tree row or the tree background, handed to the shared context
+/// menu host (U253).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MenuRequest {
+    /// What the menu is about.
+    pub subject: Subject,
+    /// Where the click landed, in screen points.
+    pub position: egui::Pos2,
+    /// The open group the pointer names, when one is open under it (U254).
+    pub open_group: Option<Id>,
+}
+
 /// Something a context menu entry runs.
 ///
 /// The command entries carry the node they act on instead of reading the selection, because the
 /// menu acts on what the pointer names: a right click does not have to select first. The document
 /// edits are dispatched as commands by the editor; the view entries are session state and leave no
-/// undo entry (ADR 0065, ADR 0098).
+/// undo entry (ADR 0065, ADR 0098, ADR 0415).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NodeAction {
-    /// Arms the container for the next creation; a view-state decision, not a second creation path.
-    AddChild {
-        parent: Id,
-    },
-    /// Rewrites the node's name from what its geometry is, through `node.name.auto` (U182).
-    NameByGeometry {
+    /// Selects the node and reveals its inspector card (view state).
+    Parameters {
+        /// The node whose card is shown.
         node: Id,
     },
-    /// Arms the insertion tool in this container, so the next click places a catalogue record (O14).
-    ///
-    /// The record itself is chosen on the tool card, which is what the armed tool draws: the menu
-    /// only says where the instance lands and that the gesture is a placement, not a creation. The
-    /// arm writes nothing — no field, no revision and no undo entry.
-    ArmInsert {
-        parent: Id,
+    /// Selects the node, reveals its inspector card and focuses the name field (view state).
+    Rename {
+        /// The node whose name is edited.
+        node: Id,
     },
     /// Arms the fitting insertion tool in this container, so the next click places a bought fitting
     /// from a catalogue record under it (U251). View state only, like the catalogue arm.
@@ -81,15 +79,12 @@ pub enum NodeAction {
     OpenProduct {
         node: Id,
     },
-    /// Opens this product and arms the niche tool, so the next pointer names the empty space inside
-    /// it (ADR 0118).
-    ///
-    /// The arm is a read: it writes no field, no revision and no undo entry.
-    ArmVoid {
-        product: Id,
-    },
     /// Leaves the open product, so no product receives new parts.
     CloseProduct,
+    /// Closes one open group level (view state, no document write).
+    CloseGroup {
+        group: Id,
+    },
     /// Rewrites a panel's build: how the part reads the section of the void it fills (U123).
     ///
     /// The class does not travel with it: a created part keeps the role it was born with.
@@ -105,13 +100,14 @@ pub enum NodeAction {
     Delete {
         node: Id,
     },
+    /// Deletes the whole multi-selection through `node.delete.many` and the shell's one confirm.
+    DeleteSelection {
+        nodes: Vec<Id>,
+    },
     Group {
         nodes: Vec<Id>,
     },
     Ungroup {
-        node: Id,
-    },
-    ConvertToGroup {
         node: Id,
     },
     /// Moves the selected nodes into this container, preserving their world placements.
@@ -131,31 +127,12 @@ pub enum NodeAction {
         node: Id,
     },
     ShowAll,
-    /// Reveals the selected node in the scene tree: clears the tree filter, opens its ancestors and
-    /// scrolls to its row (U187). View state only, no revision and no undo entry.
+    /// Reveals the selected node in the scene tree (U187). View state only.
     FindInTree,
     /// Sets one option of the fill the window has armed (U128).
-    ///
-    /// The choice is the operation's, not the document's: it lives in the editor's build, so the
-    /// entry writes no field, no revision and no undo entry.
     Fill(FillPick),
     /// Leaves the fill the window has armed (X143).
-    ///
-    /// The menu's second way out of the mode: the class, the build, the spread and the mounting
-    /// choose what the next click makes, and this row ends the tool the way Escape does, writing
-    /// nothing. The choice is view state, so no field, no revision and no undo entry.
     FinishFill,
-    /// Arms one of the window's four transform gestures.
-    ///
-    /// The mode is the window's view state and not the document's, so the entry names it and the
-    /// shell writes it: no command, no revision and no undo entry (ADR 0113, U113).
-    Mode(TransformMode),
-    /// Chooses the axes frame the two free gestures draw their handles in (U152).
-    ///
-    /// The second decision a hand makes while transforming, and the same kind of fact as the mode:
-    /// the window owns it, this tab only records the wish, and no revision and no undo entry follow
-    /// (ADR 0280).
-    Orientation(Orientation),
 }
 
 impl NodeAction {
@@ -164,7 +141,39 @@ impl NodeAction {
     /// A menu draws a destructive entry last: the row under the pointer is the one the hand is
     /// already on, so it is never the row that deletes.
     pub fn is_destructive(&self) -> bool {
-        matches!(self, NodeAction::Delete { .. })
+        matches!(self, NodeAction::Delete { .. } | NodeAction::DeleteSelection { .. })
+    }
+
+    /// The nodes a locked node should refuse this action for, or empty for a view-only row.
+    ///
+    /// One list feeds both the menu's disabled state and the editor's pre-dispatch guard, so an
+    /// edit row can never bypass the lock sentence (ADR 0065, ADR 0415).
+    pub fn edit_targets(&self) -> Vec<Id> {
+        match self {
+            NodeAction::Parameters { .. }
+            | NodeAction::OpenProduct { .. }
+            | NodeAction::CloseProduct
+            | NodeAction::CloseGroup { .. }
+            | NodeAction::SetHidden { .. }
+            | NodeAction::SetLocked { .. }
+            | NodeAction::Isolate { .. }
+            | NodeAction::ShowAll
+            | NodeAction::FindInTree
+            | NodeAction::Fill(_)
+            | NodeAction::FinishFill => Vec::new(),
+            NodeAction::Rename { node }
+            | NodeAction::Duplicate { node }
+            | NodeAction::Delete { node }
+            | NodeAction::Ungroup { node }
+            | NodeAction::PanelBuild { panel: node, .. } => vec![*node],
+            NodeAction::DeleteSelection { nodes } | NodeAction::Group { nodes } => nodes.clone(),
+            NodeAction::ArmFitting { parent } => vec![*parent],
+            NodeAction::Reparent { nodes, parent } => {
+                let mut targets = nodes.clone();
+                targets.push(*parent);
+                targets
+            }
+        }
     }
 }
 
@@ -218,184 +227,114 @@ pub struct MenuSource<'a> {
     /// would, and the node's rows stay in the tree (U128). The tree hands `None`, because its menu
     /// acts on a node whatever tool is armed.
     pub fill: Option<PanelBuild>,
-    /// The axes frame the window holds, which is what the two axes rows tick (U152).
-    pub orientation: Orientation,
+    /// The innermost open group the pointer names: the group itself or an ancestor of the pointed
+    /// node, or the open group box the pointer ray crosses in viewport empty space (U254).
+    pub open_group: Option<Id>,
+}
+
+/// One row built by the session rather than the inventory.
+fn session_entry(label: Message, action: NodeAction, section: bool) -> Entry {
+    Entry { id: None, label, action, enabled: true, reason: None, section, mark: Mark::None }
 }
 
 /// The entries `subject` owns, in the order a menu draws them.
 ///
-/// The capability entries are the inventory filtered by the node's kind, so a new command with a
-/// context-menu place appears in both surfaces without either file changing. The session entries
-/// are declared here because they dispatch no command: hiding a node is view state, not an edit.
+/// The four menu kinds are decided here: a multi-selection with the pointer on a member is the
+/// selection menu, any other node is the node menu, and empty space is the view menu. A running
+/// fill is the command menu. The capability rows are the inventory filtered by the node's kind,
+/// so a new command with a context-menu place appears in both surfaces without either file
+/// changing; the session entries are declared here because they dispatch no command.
 pub fn entries(subject: Subject, source: &MenuSource<'_>) -> Vec<Entry> {
     if let Some(build) = source.fill {
         return fill_entries(build);
     }
-    let project = source.project;
-    let kind = kind_of(project, subject);
-    let node = match subject {
-        Subject::Node(id) => Some(id),
-        Subject::Root | Subject::Empty => None,
-    };
-    let many = source.selection.len() >= 2;
-    let hidden = node.is_some_and(|id| source.flags.is_hidden(id));
-    let locked = node.is_some_and(|id| source.flags.is_locked(id));
-    let container = container_of(project, subject);
-    let mut entries = Vec::new();
-
-    // The eye and the padlock, in the order the row draws them. The root is a frame, so hiding or
-    // locking it would hide or freeze the whole scene and it offers neither.
-    if let Some(id) = node {
-        entries.push(Entry {
-            id: None,
-            label: if hidden { Message::TreeShow } else { Message::TreeHide },
-            action: NodeAction::SetHidden { node: id, hidden: !hidden },
-            enabled: true,
-            reason: None,
-            section: false,
-            mark: Mark::None,
-        });
-        entries.push(Entry {
-            id: None,
-            label: if locked { Message::TreeUnlock } else { Message::TreeLock },
-            action: NodeAction::SetLocked { node: id, locked: !locked },
-            enabled: true,
-            reason: None,
-            section: false,
-            mark: Mark::None,
-        });
-        // A panel's build is the one property its own menu rewrites, and its words name the build the
-        // board does not have, so they come from the table's `live_words` (U123). A part whose class
-        // fills nothing has no void to re-read and offers nothing.
-        if let Some(id) = node
-            && project.panel(id).is_some()
-            && let Some(label) = inventory::live_words("panel.build.set", project, id)
-            && project.class(id).and_then(|class| class.traits()).and_then(|traits| traits.fill()).is_some()
-        {
-            let mode = match label {
-                Message::FillMethodShape => model::FillMode::Shape,
-                _ => model::FillMode::Fit,
-            };
-            entries.push(Entry {
-                id: Some("panel.build.set"),
-                label,
-                action: NodeAction::PanelBuild { panel: id, mode },
-                enabled: true,
-                reason: None,
-                section: true,
-                mark: Mark::None,
-            });
-        }
-        // Isolate needs a subject; show all is how a person finds a model that disappeared, so it
-        // is the one entry empty space owns.
-        entries.push(Entry {
-            id: None,
-            label: Message::TreeIsolate,
-            action: NodeAction::Isolate { node: id },
-            enabled: true,
-            reason: Some(Message::TreeIsolateHint),
-            section: true,
-            mark: Mark::None,
-        });
-    }
-    if node.is_none() {
-        entries.push(Entry {
-            id: None,
-            label: Message::TreeShowAll,
-            action: NodeAction::ShowAll,
-            enabled: true,
-            reason: Some(Message::TreeShowAllHint),
-            section: false,
-            mark: Mark::None,
-        });
-    }
-
-    // The window's four gestures, beside the view entries because they write no document either:
-    // the mode is view state, so a node's row menu is where a maker reaches it without leaving the
-    // piece in hand (U113). Empty space and the root draw no entry of their own here: a mode acts on
-    // a selection, and the bottom bar's band is always one press away (U115, U153).
-    if node.is_some() && std::env::var("Z3L_NO_MODES").is_err() {
-        for (index, mode) in TransformMode::ALL.into_iter().enumerate() {
-            entries.push(Entry {
-                id: None,
-                label: mode.words(),
-                action: NodeAction::Mode(mode),
-                enabled: true,
-                reason: Some(mode.hint_words()),
-                section: index == 0,
-                mark: Mark::None,
-            });
-        }
-    }
-
-    // A container is where a part lands and, when it is a product, the piece the session works in.
-    if let Some(id) = node
-        && let Some(container) = container
-    {
-        entries.push(Entry {
-            id: None,
-            label: Message::TreeAddChild,
-            action: NodeAction::AddChild { parent: id },
-            enabled: true,
-            reason: Some(Message::TreeAddChildHint),
-            section: true,
-            mark: Mark::None,
-        });
-        // A catalogue record is the other thing a container receives: a part the shop makes, and a
-        // hinge it buys, land in the same place (O14, ADR 0149).
-        entries.push(Entry {
-            id: None,
-            label: Message::CmdInsertRecord,
-            action: NodeAction::ArmInsert { parent: id },
-            enabled: true,
-            reason: Some(Message::InsertRecordHint),
-            section: false,
-            mark: Mark::None,
-        });
-        if container.is_product() {
-            let active = source.active_product == Some(id);
-            entries.push(Entry {
-                id: None,
-                label: if active { Message::TreeCloseProduct } else { Message::TreeOpenProduct },
-                action: if active { NodeAction::CloseProduct } else { NodeAction::OpenProduct { node: id } },
-                enabled: true,
-                reason: None,
-                section: false,
-                mark: Mark::None,
-            });
-        }
-    }
-
-    // The capability entries, in the inventory's order so the table and the menu can be read side
-    // by side. A row this module cannot run — the one that does not fit the node's own flag, or a
-    // group the selection cannot form — is absent rather than refused, because it has no meaning
-    // here. A locked node keeps every edit visible and refused, with the sentence that says so.
-    let mut section = !entries.is_empty();
-    let mut destructive = Vec::new();
-    if let Some(id) = node {
-        for row in inventory::in_place(Place::ContextMenu) {
-            if !row.offers(kind, many) {
-                continue;
-            }
-            let Some(action) = action_of(row.id, id, container, source) else {
-                continue;
-            };
-            let refused = locked || holds_a_locked_member(row.id, source);
-            let entry = Entry {
-                id: Some(row.id),
-                label: row.label,
-                action,
-                enabled: !refused,
-                reason: refused.then_some(Message::MenuLocked),
-                section: std::mem::replace(&mut section, false),
-                mark: Mark::None,
-            };
-            if entry.action.is_destructive() {
-                destructive.push(entry);
+    let mut entries = match subject {
+        Subject::Node(node) => {
+            if source.selection.len() >= 2 && source.selection.contains(&node) {
+                selection_entries(node, source)
             } else {
-                entries.push(entry);
+                node_entries(node, source)
             }
         }
+        Subject::Root | Subject::Empty => empty_entries(source),
+    };
+    apply_lock_guard(&mut entries, source);
+    entries
+}
+
+/// The node's own menu: parameters and rename, the view state, level exits, kind edits ending in
+/// *Duplicate*, and *Delete* last.
+fn node_entries(node: Id, source: &MenuSource<'_>) -> Vec<Entry> {
+    let project = source.project;
+    let kind = kind_of(project, Subject::Node(node));
+    let container = project.container(node);
+    let hidden = source.flags.is_hidden(node);
+    let locked = source.flags.is_locked(node);
+
+    let mut entries = vec![
+        session_entry(Message::MenuParameters, NodeAction::Parameters { node }, false),
+        session_entry(Message::CmdRename, NodeAction::Rename { node }, false),
+        session_entry(
+            if hidden { Message::TreeShow } else { Message::TreeHide },
+            NodeAction::SetHidden { node, hidden: !hidden },
+            true,
+        ),
+        session_entry(
+            if locked { Message::TreeUnlock } else { Message::TreeLock },
+            NodeAction::SetLocked { node, locked: !locked },
+            false,
+        ),
+        session_entry(Message::TreeIsolate, NodeAction::Isolate { node }, false),
+    ];
+
+    // Level exits: the open group the pointer names, and the product frame the node itself is.
+    let mut section = true;
+    if let Some(group) = source.open_group {
+        entries.push(session_entry(Message::TreeCloseGroup, NodeAction::CloseGroup { group }, section));
+        section = false;
+    }
+    if container.is_some_and(Container::is_product) {
+        let active = source.active_product == Some(node);
+        let label = if active { Message::TreeCloseProduct } else { Message::TreeOpenProduct };
+        let action = if active { NodeAction::CloseProduct } else { NodeAction::OpenProduct { node } };
+        entries.push(session_entry(label, action, section));
+    }
+
+    // Kind edits come from the inventory, in frequency order; *Duplicate* is the last kind edit.
+    let mut kind_edits = Vec::new();
+    let mut duplicate = None;
+    let mut destructive = Vec::new();
+    for row in inventory::in_place(Place::ContextMenu) {
+        if matches!(row.applies, Applies::Context(ActsOn::Selection)) || !row.offers(kind, false) {
+            continue;
+        }
+        let Some(action) = action_of(row.id, node, container, source) else {
+            continue;
+        };
+        let label = if row.id == "panel.build.set" {
+            inventory::live_words(row.id, project, node).unwrap_or(row.label)
+        } else {
+            row.label
+        };
+        let entry =
+            Entry { id: Some(row.id), label, action, enabled: true, reason: None, section: false, mark: Mark::None };
+        if entry.action.is_destructive() {
+            destructive.push(entry);
+        } else if matches!(entry.action, NodeAction::Duplicate { .. }) {
+            duplicate = Some(entry);
+        } else {
+            kind_edits.push(entry);
+        }
+    }
+    let mut first = true;
+    for mut entry in kind_edits {
+        entry.section = first;
+        first = false;
+        entries.push(entry);
+    }
+    if let Some(mut entry) = duplicate {
+        entry.section = first;
+        entries.push(entry);
     }
     for mut entry in destructive {
         entry.section = true;
@@ -404,17 +343,96 @@ pub fn entries(subject: Subject, source: &MenuSource<'_>) -> Vec<Entry> {
     entries
 }
 
-/// The fill's own menu: the class, the build, the spread and, for a wall, the mounting.
+/// The batch menu of a multi-selection with the pointer on one of its members: level exits, the
+/// batch edits, and *Delete selection* last. No single-node row appears here (ADR 0415).
+fn selection_entries(pointed: Id, source: &MenuSource<'_>) -> Vec<Entry> {
+    let project = source.project;
+    let kind = kind_of(project, Subject::Node(pointed));
+    let mut entries = Vec::new();
+    if let Some(group) = source.open_group {
+        entries.push(session_entry(Message::TreeCloseGroup, NodeAction::CloseGroup { group }, false));
+    }
+    if source.active_product.is_some() {
+        entries.push(session_entry(Message::TreeCloseProduct, NodeAction::CloseProduct, entries.is_empty()));
+    }
+    let mut batch = Vec::new();
+    let mut destructive = Vec::new();
+    for row in inventory::in_place(Place::ContextMenu) {
+        if !matches!(row.applies, Applies::Context(ActsOn::Selection)) || !row.offers(kind, true) {
+            continue;
+        }
+        let Some(action) = action_of(row.id, pointed, None, source) else {
+            continue;
+        };
+        let entry = Entry {
+            id: Some(row.id),
+            label: row.label,
+            action,
+            enabled: true,
+            reason: None,
+            section: false,
+            mark: Mark::None,
+        };
+        if entry.action.is_destructive() {
+            destructive.push(entry);
+        } else {
+            batch.push(entry);
+        }
+    }
+    let mut first = entries.is_empty();
+    for mut entry in batch {
+        entry.section = first;
+        first = false;
+        entries.push(entry);
+    }
+    for mut entry in destructive {
+        entry.section = true;
+        entries.push(entry);
+    }
+    entries
+}
+
+/// Empty space's menu: the level exits, then the view entries. *Show all* stays visible and says
+/// why it is disabled while nothing is hidden.
+fn empty_entries(source: &MenuSource<'_>) -> Vec<Entry> {
+    let mut entries = Vec::new();
+    if let Some(group) = source.open_group {
+        entries.push(session_entry(Message::TreeCloseGroup, NodeAction::CloseGroup { group }, false));
+    }
+    if source.active_product.is_some() {
+        entries.push(session_entry(Message::TreeCloseProduct, NodeAction::CloseProduct, entries.is_empty()));
+    }
+    let any_hidden = !source.flags.hidden().is_empty();
+    entries.push(Entry {
+        id: None,
+        label: Message::TreeShowAll,
+        action: NodeAction::ShowAll,
+        enabled: any_hidden,
+        reason: Some(if any_hidden { Message::TreeShowAllHint } else { Message::TreeShowAllNothing }),
+        section: !entries.is_empty(),
+        mark: Mark::None,
+    });
+    entries
+}
+
+/// Disables every edit row whose target is locked, with the one lock sentence. View rows have no
+/// targets and stay live on a locked node (ADR 0065, ADR 0415).
+fn apply_lock_guard(entries: &mut [Entry], source: &MenuSource<'_>) {
+    for entry in entries {
+        if entry.action.edit_targets().iter().any(|id| source.flags.is_locked(*id)) {
+            entry.enabled = false;
+            entry.reason = Some(Message::MenuLocked);
+        }
+    }
+}
+
+/// The fill's own menu: the class, the build, the mounting and the spread, then the way out.
 ///
 /// Every row carries a mark in the tick column: an alternative draws a tick on the one in force, and
-/// the spread is a switch, so its box is drawn on its row alone. The order is the order a part is
-/// thought about — what it is, how it reads the section, whether there is more than one of it, and
-/// how it sits in the frame — and the mounting is absent where it means nothing (ADR 0240, U128).
+/// the spread is a switch, so its box is drawn on its row alone. The order follows the command
+/// skeleton — alternatives first, switches, then *Finish* last (ADR 0415).
 fn fill_entries(build: PanelBuild) -> Vec<Entry> {
     let mut entries = Vec::new();
-    // The menu reads as the tool reads: a post, a shelf, a wall. The class registry's own words
-    // ("upright") belong to the tree, where a class is a part's semantics and not the next click
-    // (U128).
     let words = [
         (ClassCode::VERTICAL_PANEL, Message::ToolPost),
         (ClassCode::HORIZONTAL_PANEL, Message::ToolShelf),
@@ -443,17 +461,6 @@ fn fill_entries(build: PanelBuild) -> Vec<Entry> {
             mark: Mark::Chosen(build.mode == mode),
         });
     }
-    entries.push(Entry {
-        id: None,
-        label: Message::FillSpreadEven,
-        action: NodeAction::Fill(FillPick::Spread(build.spread.opposite())),
-        enabled: true,
-        reason: None,
-        section: true,
-        mark: Mark::Switch(build.spread.is_even()),
-    });
-    // A board laid over the frame is a frontal board: a shelf or a post stands across the void, so
-    // the mounting is asked only where the answer means something (ADR 0240).
     if PanelBuild::can_overlay(build.class) {
         for (overlay, label) in [(false, Message::FillMountInset), (true, Message::FillMountOverlay)] {
             entries.push(Entry {
@@ -467,9 +474,15 @@ fn fill_entries(build: PanelBuild) -> Vec<Entry> {
             });
         }
     }
-    // The last row is the way out of the mode, in its own section: a maker who is done with the
-    // niche should not have to find the cell that armed it, and a right click is where the
-    // operation's own choices already live (X143).
+    entries.push(Entry {
+        id: None,
+        label: Message::FillSpreadEven,
+        action: NodeAction::Fill(FillPick::Spread(build.spread.opposite())),
+        enabled: true,
+        reason: None,
+        section: true,
+        mark: Mark::Switch(build.spread.is_even()),
+    });
     entries.push(Entry {
         id: None,
         label: Message::FillFinish,
@@ -482,65 +495,41 @@ fn fill_entries(build: PanelBuild) -> Vec<Entry> {
     entries
 }
 
-/// Whether a batch capability names a member of the selection that is locked.
-fn holds_a_locked_member(id: &str, source: &MenuSource<'_>) -> bool {
-    matches!(id, "node.group" | "node.reparent") && source.selection.iter().any(|node| source.flags.is_locked(*node))
-}
-
-/// The container `subject` names, when it is one.
-fn container_of(project: &Project, subject: Subject) -> Option<&Container> {
-    match subject {
-        Subject::Node(id) => project.container(id),
-        Subject::Root | Subject::Empty => None,
-    }
-}
-
 /// The action a capability row runs, when its node allows it at all.
 ///
-/// The two container rows are alternatives: a group flattens into its parent, a component has to
-/// become a group first, so each is offered only when the node's own flag says so. A row this
-/// module cannot run is skipped rather than drawn disabled, because the table says what a menu
-/// draws and a row that has no action here would be a missing entry, not a refused one.
+/// A row this module cannot run is skipped rather than drawn disabled, because the table says what
+/// a menu draws and a row that has no action here would be a missing entry, not a refused one.
 fn action_of(id: &str, node: Id, container: Option<&Container>, source: &MenuSource<'_>) -> Option<NodeAction> {
+    let project = source.project;
     Some(match id {
-        // The niche is a read inside the open product, so the entry only appears on a product the
-        // menu can open; every other container is skipped rather than refused (ADR 0098, 0118).
-        "probe.void" if container.is_some_and(Container::is_product) => NodeAction::ArmVoid { product: node },
-        inventory::FIND_IN_TREE
-            if source
-                .selection
-                .last()
-                .is_some_and(|id| *id != source.project.root().id() && source.project.contains_node(*id)) =>
-        {
-            NodeAction::FindInTree
+        "panel.build.set" => {
+            let filled = project.class(node).and_then(|class| class.traits()).and_then(|traits| traits.fill());
+            if project.panel(node).is_none() || filled.is_none() {
+                return None;
+            }
+            let mode = match inventory::live_words("panel.build.set", project, node)? {
+                Message::FillMethodShape => FillMode::Shape,
+                _ => FillMode::Fit,
+            };
+            NodeAction::PanelBuild { panel: node, mode }
         }
-        // A bought fitting is placed from the container's menu: the row arms the fitting insertion
-        // tool, whose card lists only fitting records and whose click writes the fitting command
-        // that refuses a non-fitting class (U251).
-        "catalogue.fitting.create" if container.is_some() => NodeAction::ArmFitting { parent: node },
-        "node.name.auto" => NodeAction::NameByGeometry { node },
         "node.duplicate" => NodeAction::Duplicate { node },
         "node.delete" => NodeAction::Delete { node },
-        "node.group" if source.selection.len() >= 2 && source.project.validate_group(source.selection).is_ok() => {
+        "node.delete.many" => NodeAction::DeleteSelection { nodes: source.selection.to_vec() },
+        "node.group" if source.selection.len() >= 2 && project.validate_group(source.selection).is_ok() => {
             NodeAction::Group { nodes: source.selection.to_vec() }
         }
         "node.ungroup" if container.is_some_and(|container| !container.is_component()) => NodeAction::Ungroup { node },
-        "node.component.convert_to_group" if container.is_some_and(Container::is_component) => {
-            NodeAction::ConvertToGroup { node }
-        }
         "node.reparent"
             if container.is_some()
                 && !source.selection.is_empty()
                 && !source.selection.contains(&node)
-                && source.project.validate_reparent(source.selection, node, None).is_ok()
-                && source
-                    .project
-                    .top_most_nodes(source.selection)
-                    .iter()
-                    .any(|id| source.project.parent_of(*id) != Some(node)) =>
+                && project.validate_reparent(source.selection, node, None).is_ok()
+                && project.top_most_nodes(source.selection).iter().any(|id| project.parent_of(*id) != Some(node)) =>
         {
             NodeAction::Reparent { nodes: source.selection.to_vec(), parent: node }
         }
+        "catalogue.fitting.create" if container.is_some() => NodeAction::ArmFitting { parent: node },
         _ => return None,
     })
 }
@@ -571,12 +560,19 @@ fn kind_of(project: &Project, subject: Subject) -> NodeKind {
 
 /// Draws `entries` into the current `Ui`, returning the action the person chose this frame.
 ///
-/// The drawing is shared by the tree row's menu and the viewport popup, so the two cannot drift in
-/// wording, order or enablement, and it is [`menu::show`]'s rather than this module's, so a menu of
-/// commands and a menu of one value's states are drawn by one list. A refused entry keeps its place,
-/// drawn in the dim ink with its reason as the hover text; the caller closes its own surface.
+/// The width is measured from the active language's labels on every frame, at least [`MENU_WIDTH`],
+/// so the longest Russian or English row is never cropped; the drawing is [`menu::show`]'s, so the
+/// 24 pt row rhythm and tick column are one grammar for every menu.
 pub fn show(ui: &mut egui::Ui, entries: &[Entry]) -> Option<NodeAction> {
-    let rows: Vec<menu::Row> = entries
+    let rows = row_list(entries);
+    let width = menu::natural_width(ui, &rows).max(MENU_WIDTH);
+    let chosen = menu::show(ui, width, &rows)?;
+    entries.get(chosen).map(|entry| entry.action.clone())
+}
+
+/// The row grammar for one entry list, shared by the drawing and the width fit test.
+fn row_list(entries: &[Entry]) -> Vec<menu::Row> {
+    entries
         .iter()
         .map(|entry| menu::Row {
             label: entry.label,
@@ -586,22 +582,21 @@ pub fn show(ui: &mut egui::Ui, entries: &[Entry]) -> Option<NodeAction> {
             section: entry.section,
             mark: entry.mark,
         })
-        .collect();
-    let chosen = menu::show(ui, MENU_WIDTH, &rows)?;
-    entries.get(chosen).map(|entry| entry.action.clone())
+        .collect()
 }
 
-/// The context menu the viewport draws at the pointer.
+/// The one context-menu host, drawn over the whole window for the tree and the viewport alike.
 ///
-/// It holds the subject and the anchor, so a frame that rebuilds the scene keeps the menu on the
-/// node it names. The rectangle is the last drawn one, which the shell hands to [`Chrome::covers`]:
-/// a press on the menu is chrome and never a pick, a border drag or a camera gesture (ADR 0080).
-/// Escape closes it, and so does a press outside it — the shell reads the rectangle and keeps that
-/// press from picking, so dismissing a menu never edits the scene underneath.
+/// It holds the subject, the anchor and the open group the pointer named, so a frame that rebuilds
+/// the scene keeps the menu on the node it names. The rectangle is the last drawn one, which the
+/// shell hands to [`Chrome::covers`]: a press on the menu is chrome and never a pick, a border drag
+/// or a camera gesture (ADR 0080, ADR 0415). Escape closes it, and so does a press outside it — the
+/// shell reads the rectangle and keeps that press from picking, so dismissing a menu never edits
+/// the scene underneath.
 ///
 /// [`Chrome::covers`]: crate::theme
 #[derive(Clone, Debug, Default)]
-pub struct ViewportMenu {
+pub struct ContextMenu {
     open: Option<Open>,
     rect: Option<Rect>,
 }
@@ -610,13 +605,14 @@ pub struct ViewportMenu {
 #[derive(Clone, Copy, Debug)]
 struct Open {
     subject: Subject,
-    position: egui::Pos2,
+    position: Pos2,
+    open_group: Option<Id>,
 }
 
-impl ViewportMenu {
-    /// Opens the menu for `subject` at `position`, in points.
-    pub fn open(&mut self, subject: Subject, position: egui::Pos2) {
-        self.open = Some(Open { subject, position });
+impl ContextMenu {
+    /// Opens the menu for `subject` at `position`, with the open group the pointer names.
+    pub fn open(&mut self, subject: Subject, position: Pos2, open_group: Option<Id>) {
+        self.open = Some(Open { subject, position, open_group });
     }
 
     /// Closes the menu; a second call does nothing.
@@ -656,10 +652,14 @@ impl ViewportMenu {
             self.close();
             return None;
         }
-        let entries = entries(open.subject, source);
+        let mut source = *source;
+        if open.open_group.is_some() {
+            source.open_group = open.open_group;
+        }
+        let entries = entries(open.subject, &source);
         let fill = theme::at_opacity(theme::floating(ui), opacity.clamp(80, 100));
         let mut chosen = None;
-        let response = egui::Area::new(egui::Id::unique("node_menu"))
+        let response = egui::Area::new(egui::Id::unique("context_menu"))
             .order(Order::Middle)
             .fixed_pos(open.position)
             .constrain_to(viewport)
@@ -670,7 +670,6 @@ impl ViewportMenu {
                     .corner_radius(CornerRadius::same(theme::RADIUS))
                     .inner_margin(Margin::symmetric(6, 4))
                     .show(ui, |ui| {
-                        ui.set_min_width(MENU_WIDTH);
                         chosen = show(ui, &entries);
                     });
             })
@@ -697,479 +696,350 @@ impl ViewportMenu {
 mod tests {
     #![allow(clippy::expect_used)]
 
-    use model::testing::{sample_product_project, sample_project};
-    use model::{CameraProjection, Placement};
+    use egui::{Event, PointerButton, RawInput, Rect, pos2};
+    use model::testing::{millimetres, sample_product_project, sample_project};
+    use model::{
+        Bore, BoreDepth, CameraProjection, DrillingSpec, Geometry, Id, ItemId, LightSpec, Placement, Project,
+        PropertyValue, SYSTEM_CLASS,
+    };
 
     use super::*;
+    use crate::Lang;
 
     fn id(value: u64) -> Id {
         Id::new(value).expect("non-zero id")
     }
 
-    /// The menu of one subject in the sample project.
+    fn source<'a>(
+        project: &'a Project,
+        flags: &'a ViewFlags,
+        selection: &'a [Id],
+        active_product: Option<Id>,
+        open_group: Option<Id>,
+    ) -> MenuSource<'a> {
+        MenuSource { project, flags, selection, active_product, fill: None, open_group }
+    }
+
     fn menu(project: &Project, flags: &ViewFlags, selection: &[Id], subject: Subject) -> Vec<Entry> {
-        let source = MenuSource {
-            project,
-            flags,
-            selection,
-            active_product: None,
-            fill: None,
-            orientation: Orientation::Global,
-        };
-        entries(subject, &source)
+        entries(subject, &source(project, flags, selection, None, None))
+    }
+
+    fn menu_with_source(
+        project: &Project,
+        flags: &ViewFlags,
+        selection: &[Id],
+        active_product: Option<Id>,
+        open_group: Option<Id>,
+        subject: Subject,
+    ) -> Vec<Entry> {
+        entries(subject, &source(project, flags, selection, active_product, open_group))
     }
 
     fn labels(entries: &[Entry]) -> Vec<Message> {
         entries.iter().map(|entry| entry.label).collect()
     }
 
-    /// Collects the text of every text shape and the rectangle it was drawn in, nested ones too.
-    fn drawn_rects(shapes: &[egui::epaint::ClippedShape]) -> Vec<(Rect, String)> {
-        use egui::epaint::Shape;
-        fn walk(shape: &Shape, out: &mut Vec<(Rect, String)>) {
-            match shape {
-                Shape::Text(text) => {
-                    out.push((Rect::from_min_size(text.pos, text.galley.size()), text.galley.text().to_owned()));
-                }
-                Shape::Vec(shapes) => {
-                    for shape in shapes {
-                        walk(shape, out);
-                    }
-                }
-                _ => {}
-            }
-        }
-        let mut out = Vec::new();
-        for clipped in shapes {
-            walk(&clipped.shape, &mut out);
-        }
-        out
+    fn with_class(mut project: Project, panel: Id, class: ClassCode) -> Project {
+        project.set_property(panel, SYSTEM_CLASS, PropertyValue::class(class)).expect("the panel takes a class");
+        project
     }
 
-    /// The popup a right click opens while the fill is armed.
-    fn fill_menu(build: PanelBuild) -> Vec<Entry> {
-        let project = sample_project();
-        let flags = ViewFlags::default();
-        let source = MenuSource {
-            project: &project,
-            flags: &flags,
-            selection: &[],
-            active_product: None,
-            fill: Some(build),
-            orientation: Orientation::Global,
-        };
-        entries(Subject::Empty, &source)
-    }
-
-    #[test]
-    fn an_armed_fill_opens_the_operations_menu_and_no_node_row() {
-        // U128: a tool in hand is what the next click is about, so the popup draws what the click
-        // makes and nothing the node owns — the eye, the padlock and the transforms stay in the tree.
-        let build = PanelBuild::default();
-        let entries = fill_menu(build);
-        assert_eq!(
-            labels(&entries),
-            vec![
-                Message::ToolPost,
-                Message::ToolShelf,
-                Message::ToolWall,
-                Message::FillMethodFit,
-                Message::FillMethodShape,
-                Message::FillSpreadEven,
-                Message::FillFinish,
-            ],
-            "a post's menu: the three classes, the two builds, the spread and the way out"
-        );
-        assert!(entries.iter().all(|entry| entry.id.is_none()), "no row of the operation names a command");
-        assert!(
-            entries.iter().all(|entry| entry.section
-                == (entry.label == Message::FillMethodFit
-                    || entry.label == Message::FillSpreadEven
-                    || entry.label == Message::FillFinish)),
-            "the classes open the menu, the build, the spread and the way out each open a section"
-        );
-        assert_eq!(
-            entries.last().map(|entry| entry.action.clone()),
-            Some(NodeAction::FinishFill),
-            "the way out is the menu's last row"
-        );
-    }
-
-    #[test]
-    fn the_menu_marks_the_choice_in_force_and_switches_the_spread() {
-        // The mark is what the row's state looks like: an alternative carries a tick on the one in
-        // force, and the spread is a switch, so its box is drawn on its own row alone.
-        let build = PanelBuild {
-            class: ClassCode::HORIZONTAL_PANEL,
-            mode: model::FillMode::Shape,
-            overlay: false,
-            spread: FillSpread::Even,
-        };
-        let entries = fill_menu(build);
-        let mark = |label: Message| {
-            entries.iter().find(|entry| entry.label == label).map(|entry| entry.mark).expect("the row is drawn")
-        };
-        assert_eq!(mark(Message::ToolShelf), Mark::Chosen(true));
-        assert_eq!(mark(Message::ToolPost), Mark::Chosen(false));
-        assert_eq!(mark(Message::FillMethodShape), Mark::Chosen(true));
-        assert_eq!(mark(Message::FillMethodFit), Mark::Chosen(false));
-        assert_eq!(mark(Message::FillSpreadEven), Mark::Switch(true));
-        let spread = entries.iter().find(|entry| entry.label == Message::FillSpreadEven).expect("the switch");
-        assert_eq!(
-            spread.action,
-            NodeAction::Fill(FillPick::Spread(FillSpread::One)),
-            "a press on a switch that is on turns it off"
-        );
-    }
-
-    #[test]
-    fn a_wall_offers_its_mounting_and_a_shelf_does_not() {
-        // ADR 0240: a board laid over the frame is a frontal board, so the mounting is asked only of
-        // the class that fills the opening's face.
-        let wall = fill_menu(PanelBuild { class: ClassCode::BACK_PANEL, ..PanelBuild::default() });
-        assert!(labels(&wall).contains(&Message::FillMountInset), "a wall chooses how it sits");
-        assert!(labels(&wall).contains(&Message::FillMountOverlay));
-        let shelf = fill_menu(PanelBuild { class: ClassCode::HORIZONTAL_PANEL, ..PanelBuild::default() });
-        assert!(!labels(&shelf).contains(&Message::FillMountInset), "a shelf stands across the void");
-    }
-
-    #[test]
-    fn a_marked_row_keeps_its_label_clear_of_the_tick_column() {
-        // The tick stands left of the label on one edge for the whole section, so a row that gains a
-        // mark never moves its own words (U128).
-        let entries = fill_menu(PanelBuild {
-            class: ClassCode::HORIZONTAL_PANEL,
-            mode: model::FillMode::Fit,
-            overlay: false,
-            spread: FillSpread::Even,
-        });
-        let ctx = egui::Context::default();
-        crate::set_language(&ctx, crate::Lang::En);
-        let output = ctx.run_ui(Default::default(), |ui| {
-            let _ = show(ui, &entries);
-        });
-        let rects = drawn_rects(&output.shapes);
-        output.drop_without_applying_deltas();
-        let marked = rects
-            .iter()
-            .find(|(_, text)| text == Message::ToolShelf.text(crate::Lang::En))
-            .map(|(rect, _)| *rect)
-            .expect("the chosen class is drawn");
-        let unmarked = rects
-            .iter()
-            .find(|(_, text)| text == Message::ToolPost.text(crate::Lang::En))
-            .map(|(rect, _)| *rect)
-            .expect("the other class is drawn");
-        assert!(
-            (marked.left() - unmarked.left()).abs() < 0.5,
-            "a mark never moves a label: {} against {}",
-            marked.left(),
-            unmarked.left()
-        );
-        assert!(
-            (unmarked.left() - (menu::ROW_INSET + menu::TICK_COLUMN + menu::LABEL_GAP)).abs() < 1.0,
-            "the label stands after the tick column: {}",
-            unmarked.left()
-        );
-    }
-
-    #[test]
-    fn a_panel_offers_the_view_entries_then_its_edits() {
-        let project = sample_project();
-        let flags = ViewFlags::default();
-        let entries = menu(&project, &flags, &[id(2)], Subject::Node(id(2)));
-        assert_eq!(
-            labels(&entries),
-            vec![
-                Message::TreeHide,
-                Message::TreeLock,
-                Message::TreeIsolate,
-                Message::Select,
-                Message::Move,
-                Message::Object,
-                Message::Rotate,
-                Message::ObjectRotate,
-                Message::CmdNameByGeometry,
-                Message::CmdDuplicate,
-                Message::FindInTree,
-                Message::CmdDelete,
-            ],
-            "a panel's menu: the eye, the padlock, the view entries and the five gestures, then its edits"
-        );
-    }
-
-    #[test]
-    fn a_container_offers_move_to_group_for_a_reparentable_selection() {
-        let project = sample_project();
-        let shelf = id(2);
-        let drawer = id(3);
-        let front = id(4);
-        let mut flags = ViewFlags::default();
-
-        // A selected sibling can move into the container under the pointer.
-        let entries = menu(&project, &flags, &[shelf], Subject::Node(drawer));
-        let row = entries
-            .iter()
-            .find(|entry| entry.id == Some("node.reparent"))
-            .expect("the container menu offers Move to group");
-        assert_eq!(row.label, Message::CmdReparent);
-        assert_eq!(row.action, NodeAction::Reparent { nodes: vec![shelf], parent: drawer });
-        assert!(row.enabled, "the unlocked reparent is enabled");
-
-        // A node already in that container has nowhere to move, and a leaf is not a target.
-        let inside = menu(&project, &flags, &[front], Subject::Node(drawer));
-        assert!(inside.iter().all(|entry| entry.id != Some("node.reparent")), "nothing to change");
-        let leaf = menu(&project, &flags, &[shelf], Subject::Node(shelf));
-        assert!(leaf.iter().all(|entry| entry.id != Some("node.reparent")), "a panel has no children");
-
-        // A locked source keeps the row visible and refused with the lock sentence.
-        flags.set_locked(shelf, true);
-        let locked = menu(&project, &flags, &[shelf], Subject::Node(drawer));
-        let row =
-            locked.iter().find(|entry| entry.id == Some("node.reparent")).expect("the row stays visible while refused");
-        assert!(!row.enabled, "a locked selection member refuses the move");
-        assert_eq!(row.reason, Some(Message::MenuLocked));
-    }
-
-    #[test]
-    fn a_node_menu_offers_no_global_view_entries() {
-        // The global axes switch and *Show all* are window view state and live on the view cluster
-        // and empty space; an object's menu carries the actions of that object.
-        let project = sample_project();
-        let flags = ViewFlags::default();
-        let source = MenuSource {
-            project: &project,
-            flags: &flags,
-            selection: &[id(2)],
-            active_product: None,
-            fill: None,
-            orientation: Orientation::Global,
-        };
-        let rows = entries(Subject::Node(id(2)), &source);
-        assert!(rows.iter().all(|entry| !matches!(entry.action, NodeAction::Orientation(_))));
-        assert!(rows.iter().all(|entry| entry.action != NodeAction::ShowAll));
-    }
-
-    #[test]
-    fn a_component_is_offered_the_conversion_instead_of_ungrouping() {
-        let project = sample_project();
-        let flags = ViewFlags::default();
-        let component = menu(&project, &flags, &[id(3)], Subject::Node(id(3)));
-        assert_eq!(
-            labels(&component),
-            vec![
-                Message::TreeHide,
-                Message::TreeLock,
-                Message::TreeIsolate,
-                Message::Select,
-                Message::Move,
-                Message::Object,
-                Message::Rotate,
-                Message::ObjectRotate,
-                Message::TreeAddChild,
-                Message::CmdInsertRecord,
-                Message::CmdNameByGeometry,
-                Message::CmdDuplicate,
-                Message::CmdConvertToGroup,
-                Message::CmdCreateFitting,
-                Message::FindInTree,
-                Message::CmdDelete,
-            ],
-            "a component is a container: it takes a child and converts, it does not ungroup"
-        );
-        assert!(
-            !component.iter().any(|entry| entry.action == NodeAction::Ungroup { node: id(3) }),
-            "an ungrouped component loses its class, so the menu never offers it"
-        );
-    }
-
-    #[test]
-    fn a_camera_and_a_light_offer_the_same_edits_as_an_object() {
-        let mut project = sample_project();
+    /// A project with every node kind a context menu must answer for.
+    fn all_kinds() -> (Project, Id, Id, Id, Id, Id, Id, Id, Id, Id) {
+        let (mut project, product) = sample_product_project();
         let root = project.root().id();
+        let shelf = id(2);
+        let component = id(3);
+        let group = project.group_nodes(&[shelf, id(3)], "Group").expect("two siblings group");
+        let object = project
+            .add_object(
+                root,
+                "Body",
+                Placement::IDENTITY,
+                Geometry::Path(model::testing::open_path(vec![
+                    [millimetres(0), millimetres(0)],
+                    [millimetres(100), millimetres(0)],
+                ])),
+            )
+            .expect("an object");
         let camera =
             project.add_camera(root, "Camera", Placement::IDENTITY, CameraProjection::DEFAULT).expect("a camera");
+        let light =
+            project.add_light(root, "Key", Placement::IDENTITY, LightSpec::sun([1.0; 3], 1.0)).expect("a light");
+        let instance = project
+            .add_instance(root, "Hinge", ItemId::new(2, 7).expect("item"), Placement::IDENTITY, None)
+            .expect("an instance");
+        let bore = Bore::new(millimetres(8), BoreDepth::Blind(millimetres(10))).expect("a bore");
+        let drilling = project
+            .add_drilling(
+                root,
+                "Drill",
+                Placement::IDENTITY,
+                DrillingSpec::new(Some(bore), None, millimetres(30), true).expect("a line"),
+            )
+            .expect("a drilling");
+        (project, product, shelf, component, group, object, camera, light, instance, drilling)
+    }
+
+    #[test]
+    fn the_node_menu_of_a_panel_is_the_fixed_skeleton() {
+        let project = sample_project();
         let flags = ViewFlags::default();
-        let entries = menu(&project, &flags, &[camera], Subject::Node(camera));
+        let entries = menu(&project, &flags, &[id(2)], Subject::Node(id(2)));
         assert_eq!(
             labels(&entries),
             vec![
+                Message::MenuParameters,
+                Message::CmdRename,
                 Message::TreeHide,
                 Message::TreeLock,
                 Message::TreeIsolate,
-                Message::Select,
-                Message::Move,
-                Message::Object,
-                Message::Rotate,
-                Message::ObjectRotate,
-                Message::CmdNameByGeometry,
                 Message::CmdDuplicate,
-                Message::FindInTree,
                 Message::CmdDelete,
             ],
-            "a scene object is a node like any other, so it keeps the same entries"
+            "a plain panel: parameters, rename, state, duplicate, delete last"
         );
-        assert!(entries.iter().all(|entry| entry.id != Some("panel.rename")));
-    }
-
-    #[test]
-    fn empty_space_and_the_root_offer_the_document_view_action_only() {
-        let project = sample_project();
-        let flags = ViewFlags::default();
-        for subject in [Subject::Empty, Subject::Root] {
-            let entries = menu(&project, &flags, &[], subject);
-            assert_eq!(labels(&entries), vec![Message::TreeShowAll], "{subject:?} owns one action");
-            assert!(entries.iter().all(|entry| entry.id.is_none()), "and it is no command");
-        }
-    }
-
-    #[test]
-    fn the_five_gestures_are_session_entries_of_a_node_menu() {
-        // U113: the mode is the window's view state and writes no document, so the menu offers it
-        // with no command behind it — an entry that names the mode, says what it does on hover and
-        // is never refused, not even on a locked node, which a mode does not edit.
-        let project = sample_project();
-        let mut flags = ViewFlags::default();
-        flags.set_locked(id(2), true);
-        let entries = menu(&project, &flags, &[id(2)], Subject::Node(id(2)));
-        let modes: Vec<Entry> =
-            entries.iter().filter(|entry| matches!(entry.action, NodeAction::Mode(_))).cloned().collect();
+        assert_eq!(entries.len(), 7);
+        assert_eq!(entries.last().map(|entry| &entry.action), Some(&NodeAction::Delete { node: id(2) }));
+        assert!(entries.last().is_some_and(|entry| entry.action.is_destructive()));
+        let sections: Vec<bool> = entries.iter().map(|entry| entry.section).collect();
+        assert_eq!(sections, vec![false, false, true, false, false, true, true]);
         assert_eq!(
-            modes.iter().map(|entry| entry.action.clone()).collect::<Vec<_>>(),
-            TransformMode::ALL.into_iter().map(NodeAction::Mode).collect::<Vec<_>>(),
-            "the menu offers the five in the band's order"
+            entries.iter().find(|entry| entry.label == Message::MenuParameters).map(|entry| &entry.action),
+            Some(&NodeAction::Parameters { node: id(2) })
         );
-        for (entry, mode) in modes.iter().zip(TransformMode::ALL) {
-            assert!(entry.id.is_none(), "a mode is view state, so it names no command");
-            assert_eq!(entry.label, mode.words(), "the menu and the band print one word");
-            assert_eq!(entry.reason, Some(mode.hint_words()), "and the hover says which gesture it is");
-            assert!(entry.enabled, "a locked node refuses an edit, never a view mode");
-        }
+        assert_eq!(
+            entries.iter().find(|entry| entry.label == Message::CmdRename).map(|entry| &entry.action),
+            Some(&NodeAction::Rename { node: id(2) })
+        );
     }
 
     #[test]
-    fn the_five_gestures_are_one_section_of_the_menu() {
-        // Five entries that read as groups would put a separator between two gestures made the same
-        // way: the mode band is one block, and the rows around it keep their own separators.
-        let project = sample_project();
+    fn a_panel_with_a_class_offers_its_build_before_duplicate() {
+        let project = with_class(sample_project(), id(2), ClassCode::HORIZONTAL_PANEL);
         let flags = ViewFlags::default();
         let entries = menu(&project, &flags, &[id(2)], Subject::Node(id(2)));
-        let sections: Vec<bool> = entries
-            .iter()
-            .filter(|entry| matches!(entry.action, NodeAction::Mode(_)))
-            .map(|entry| entry.section)
-            .collect();
-        assert_eq!(sections, vec![true, false, false, false, false], "the band opens one section, not five");
+        assert_eq!(
+            labels(&entries),
+            vec![
+                Message::MenuParameters,
+                Message::CmdRename,
+                Message::TreeHide,
+                Message::TreeLock,
+                Message::TreeIsolate,
+                Message::FillMethodShape,
+                Message::CmdDuplicate,
+                Message::CmdDelete,
+            ],
+            "carrying a class adds the build row, still ending in duplicate then delete"
+        );
+        assert_eq!(entries.len(), 8, "the richer node menu stays at eight rows");
+        let build = entries.iter().find(|entry| entry.id == Some("panel.build.set")).expect("the build row");
+        assert_eq!(build.action, NodeAction::PanelBuild { panel: id(2), mode: model::FillMode::Shape });
     }
 
     #[test]
-    fn a_locked_node_keeps_its_edits_and_says_why_they_are_refused() {
-        let project = sample_project();
-        let mut flags = ViewFlags::default();
-        flags.set_locked(id(2), true);
-        let entries = menu(&project, &flags, &[id(2)], Subject::Node(id(2)));
-        for entry in entries.iter().filter(|entry| entry.id.is_some()) {
-            assert!(!entry.enabled, "`{}` is refused on a locked node", entry.label.text(crate::Lang::En));
-            assert_eq!(entry.reason, Some(Message::MenuLocked), "and the entry says why");
+    fn every_node_kind_draws_the_same_own_actions_and_no_removed_row() {
+        let (project, product, shelf, component, group, object, camera, light, instance, drilling) = all_kinds();
+        let flags = ViewFlags::default();
+        for node in [shelf, object, camera, light, instance, drilling] {
+            let entries = menu(&project, &flags, &[node], Subject::Node(node));
+            assert_eq!(
+                labels(&entries),
+                vec![
+                    Message::MenuParameters,
+                    Message::CmdRename,
+                    Message::TreeHide,
+                    Message::TreeLock,
+                    Message::TreeIsolate,
+                    Message::CmdDuplicate,
+                    Message::CmdDelete,
+                ],
+                "node {node:?}"
+            );
         }
-        let unlock = entries.iter().find(|entry| entry.label == Message::TreeUnlock).expect("the padlock flips");
-        assert!(unlock.enabled, "unlocking is how the node becomes editable again");
-    }
-
-    #[test]
-    fn a_multi_selection_adds_grouping_and_keeps_the_destructive_entry_last() {
-        let project = sample_project();
-        let flags = ViewFlags::default();
-        let entries = menu(&project, &flags, &[id(2), id(3)], Subject::Node(id(2)));
-        let labels = labels(&entries);
-        assert!(labels.contains(&Message::CmdGroup), "two groupable nodes offer one group, got {labels:?}");
-        let last = entries.last().expect("a menu is never empty");
-        assert!(last.action.is_destructive(), "the entry under the pointer is never the one that deletes");
-    }
-
-    #[test]
-    fn every_entry_is_either_an_inventory_row_or_a_declared_session_entry() {
-        let project = sample_project();
-        let flags = ViewFlags::default();
-        for (node, subject) in [(id(2), Subject::Node(id(2))), (id(3), Subject::Node(id(3))), (id(1), Subject::Root)] {
-            for entry in menu(&project, &flags, &[node], subject) {
-                if let Some(id) = entry.id {
-                    let row = inventory::row(id).unwrap_or_else(|| panic!("`{id}` has no inventory row"));
-                    assert!(row.has(Place::ContextMenu), "`{id}` is drawn by a menu without declaring it");
-                    assert_eq!(row.label, entry.label, "`{id}` prints two different labels");
-                }
+        let component_entries = menu(&project, &flags, &[component], Subject::Node(component));
+        assert!(labels(&component_entries).contains(&Message::CmdCreateFitting), "a container may receive a fitting");
+        assert!(!labels(&component_entries).contains(&Message::CmdUngroup), "a component converts, never ungroups");
+        let group_entries = menu(&project, &flags, &[group], Subject::Node(group));
+        assert!(labels(&group_entries).contains(&Message::CmdUngroup), "a group ungroups");
+        // A closed product offers Open; the open one offers Close.
+        let closed = menu(&project, &flags, &[product], Subject::Node(product));
+        assert!(labels(&closed).contains(&Message::TreeOpenProduct));
+        let open = menu_with_source(&project, &flags, &[product], Some(product), None, Subject::Node(product));
+        assert!(labels(&open).contains(&Message::TreeCloseProduct));
+        // Removed rows stay out of every kind.
+        let mut all = vec![closed, open, group_entries, component_entries];
+        for node in [shelf, object, camera, light, instance, drilling] {
+            all.push(menu(&project, &flags, &[node], Subject::Node(node)));
+        }
+        for entries in all {
+            for entry in &entries {
+                assert!(!matches!(entry.action, NodeAction::FindInTree));
+                assert!(!matches!(entry.action, NodeAction::Fill(_)));
             }
+            assert!(!labels(&entries).contains(&Message::CmdNameByGeometry));
+            assert!(!labels(&entries).contains(&Message::CmdConvertToGroup));
+            assert!(!labels(&entries).contains(&Message::ToolVoid));
+            assert!(!labels(&entries).contains(&Message::FindInTree));
+            assert!(!labels(&entries).contains(&Message::TreeAddChild));
+            assert!(!labels(&entries).contains(&Message::CmdInsertRecord));
         }
     }
 
     #[test]
-    fn a_panel_offers_the_build_it_does_not_have() {
-        // U123: the row is named after what pressing it makes, and the words come from the table, so
-        // a rectangle board offers the niche's shape and a shaped board offers the rectangle.
-        let (mut project, _product) = sample_product_project();
-        project
-            .set_property(id(2), model::SYSTEM_CLASS, model::PropertyValue::class(model::ClassCode::HORIZONTAL_PANEL))
-            .expect("the panel takes a class");
+    fn level_exits_name_the_open_group_and_open_frame() {
+        let (project, product, shelf, ..) = all_kinds();
         let flags = ViewFlags::default();
-        let build = |project: &Project| {
-            menu(project, &flags, &[id(2)], Subject::Node(id(2)))
-                .into_iter()
-                .find(|entry| entry.id == Some("panel.build.set"))
-                .map(|entry| (entry.label, entry.action))
-        };
-        assert_eq!(
-            build(&project),
-            Some((Message::FillMethodShape, NodeAction::PanelBuild { panel: id(2), mode: model::FillMode::Shape })),
-            "a rectangle board offers the niche's shape"
+        let group = project.parent_of(shelf).expect("the shelf's group");
+        let mut flags = flags;
+        flags.set_locked(group, true);
+        // A node inside an open group: Close group is enabled even on a locked group and edits nothing.
+        let rows = entries(Subject::Node(shelf), &source(&project, &flags, &[shelf], Some(product), Some(group)));
+        let close_group = rows
+            .iter()
+            .find(|entry| entry.action == NodeAction::CloseGroup { group })
+            .expect("the open group offers its exit");
+        assert_eq!(close_group.label, Message::TreeCloseGroup);
+        assert!(close_group.enabled, "a view exit is enabled even when the group is locked");
+        assert!(close_group.reason.is_none());
+
+        let product_menu = entries(Subject::Node(product), &source(&project, &flags, &[product], Some(product), None));
+        assert!(
+            product_menu
+                .iter()
+                .any(|entry| entry.action == NodeAction::CloseProduct && entry.label == Message::TreeCloseProduct)
         );
-        // Store a ring, and the row reads the other way: a shaped board offers the rectangle.
-        let nominal = project.panel(id(2)).expect("panel").nominal_size();
-        let l = nominal.length().micrometres();
-        let w = nominal.width().micrometres();
-        let corners = [(0, 0), (l, 0), (l, w), (0, w)];
-        let point = |c: (i64, i64)| [units::Length::from_micrometres(c.0), units::Length::from_micrometres(c.1)];
-        let ring = model::Contour::new(
-            (0..corners.len())
-                .map(|index| {
-                    model::ContourSegment::line(point(corners[index]), point(corners[(index + 1) % corners.len()]))
-                        .expect("a straight edge")
-                })
-                .collect(),
-        )
-        .expect("a closed rectangle");
-        project
-            .set_panel_shape(
-                id(2),
-                nominal,
-                model::PanelOutline::Contour { contour: ring },
-                &[],
-                model::PanelTrims::ZERO,
-            )
-            .expect("the board takes a shaped outline");
+
+        let empty = entries(Subject::Empty, &source(&project, &flags, &[], Some(product), Some(group)));
         assert_eq!(
-            build(&project),
-            Some((Message::FillMethodFit, NodeAction::PanelBuild { panel: id(2), mode: model::FillMode::Fit })),
-            "a shaped board offers the rectangle"
+            labels(&empty),
+            vec![Message::TreeCloseGroup, Message::TreeCloseProduct, Message::TreeShowAll],
+            "empty space leads with level exits, then the view row"
         );
+        assert_eq!(empty.last().map(|entry| entry.section), Some(true), "the view row opens its own section");
+        assert!(!empty[2].enabled, "nothing is hidden yet");
+        assert_eq!(empty[2].reason, Some(Message::TreeShowAllNothing));
     }
 
     #[test]
-    fn every_context_menu_row_is_reachable_from_some_node() {
-        // The table and the menu agree in both directions: an id declared for a context menu that
-        // this module cannot run would be an entry that exists nowhere.
-        let (mut project, product) = sample_product_project();
-        let group = project.group_nodes(&[id(2), id(3)], "Group").expect("the sample nodes group");
-        // A panel's build row asks the class to fill a void, so the fixture's panel is classed: a
-        // row declared for the menu must be reachable from a node that can run it (U123).
-        project
-            .set_property(id(2), model::SYSTEM_CLASS, model::PropertyValue::class(model::ClassCode::HORIZONTAL_PANEL))
-            .expect("the sample panel takes a class");
+    fn show_all_is_disabled_with_a_reason_until_something_is_hidden() {
+        let project = sample_project();
+        let mut flags = ViewFlags::default();
+        let empty = entries(Subject::Empty, &source(&project, &flags, &[], None, None));
+        assert_eq!(labels(&empty), vec![Message::TreeShowAll]);
+        assert!(!empty[0].enabled);
+        assert_eq!(empty[0].reason, Some(Message::TreeShowAllNothing));
+        assert!(!empty[0].section, "a leading row draws no separator");
+        flags.set_hidden(id(2), true);
+        let hidden = entries(Subject::Empty, &source(&project, &flags, &[], None, None));
+        assert!(hidden[0].enabled, "Show all is live once a node is hidden");
+        assert_eq!(hidden[0].reason, Some(Message::TreeShowAllHint));
+        // Root is not reachable from the tree, but the empty view answers the same if something names it.
+        assert_eq!(labels(&menu(&project, &flags, &[], Subject::Root)), vec![Message::TreeShowAll]);
+    }
+
+    #[test]
+    fn the_selection_menu_offers_batch_edits_only_and_deletes_last() {
+        let project = sample_project();
         let flags = ViewFlags::default();
-        let subjects = [Subject::Node(id(2)), Subject::Node(id(3)), Subject::Node(group), Subject::Node(product)];
+        // Two siblings can group; the pointer is on one of them.
+        let selection = [id(2), id(3)];
+        let entries = menu(&project, &flags, &selection, Subject::Node(id(2)));
+        assert_eq!(labels(&entries), vec![Message::CmdGroup, Message::CmdDeleteSelection]);
+        assert_eq!(entries[0].id, Some("node.group"));
+        assert_eq!(entries[0].action, NodeAction::Group { nodes: selection.to_vec() });
+        assert_eq!(entries[1].id, Some("node.delete.many"));
+        assert_eq!(entries[1].action, NodeAction::DeleteSelection { nodes: selection.to_vec() });
+        assert!(entries[1].action.is_destructive());
+        assert!(entries.iter().all(|entry| !matches!(
+            entry.action,
+            NodeAction::Parameters { .. }
+                | NodeAction::Rename { .. }
+                | NodeAction::SetHidden { .. }
+                | NodeAction::Duplicate { .. }
+                | NodeAction::Delete { .. }
+        )));
+        // A pointer not on a member is that node's own menu, not the selection menu.
+        let other = menu(&project, &flags, &selection, Subject::Node(id(4)));
+        assert!(labels(&other).contains(&Message::MenuParameters));
+        assert!(!labels(&other).contains(&Message::CmdDeleteSelection));
+    }
+
+    #[test]
+    fn a_locked_node_refuses_every_edit_row_and_keeps_the_view_rows_live() {
+        let project = with_class(sample_project(), id(2), ClassCode::HORIZONTAL_PANEL);
+        let mut flags = ViewFlags::default();
+        flags.set_locked(id(2), true);
+        let entries = menu(&project, &flags, &[id(2)], Subject::Node(id(2)));
+        let by_label = |label: Message| entries.iter().find(|entry| entry.label == label).expect("a row");
+        assert!(by_label(Message::MenuParameters).enabled, "parameters is a view entry");
+        for label in [Message::CmdRename, Message::FillMethodShape, Message::CmdDuplicate, Message::CmdDelete] {
+            let row = by_label(label);
+            assert!(!row.enabled, "`{}` is refused on a locked node", label.text(Lang::En));
+            assert_eq!(row.reason, Some(Message::MenuLocked));
+        }
+        assert!(by_label(Message::TreeUnlock).enabled, "the padlock flips back");
+        assert!(by_label(Message::TreeHide).enabled);
+        assert!(by_label(Message::TreeIsolate).enabled);
+
+        // The same guard disables the batch edits when one member is locked.
+        flags.set_locked(id(3), true);
+        let selection = menu(&project, &flags, &[id(2), id(3)], Subject::Node(id(2)));
+        for entry in selection {
+            assert!(!entry.enabled, "`{}` refused", entry.label.text(Lang::En));
+            assert_eq!(entry.reason, Some(Message::MenuLocked));
+        }
+    }
+
+    #[test]
+    fn a_container_keeps_its_kind_edits_before_duplicate() {
+        let mut project = sample_project();
+        let root = project.root().id();
+        let group = project.group_nodes(&[id(2), id(3)], "Group").expect("a group");
+        let flags = ViewFlags::default();
+        let group_entries = menu(&project, &flags, &[group], Subject::Node(group));
+        let words = labels(&group_entries);
+        let ungroup = words.iter().position(|label| *label == Message::CmdUngroup).expect("ungroup");
+        let duplicate = words.iter().position(|label| *label == Message::CmdDuplicate).expect("duplicate");
+        assert!(ungroup < duplicate, "kind edits end with Duplicate: {words:?}");
+        assert_eq!(words.last().copied(), Some(Message::CmdDelete), "Delete is last");
+
+        // Move to group appears on the container that can receive the selection.
+        let drawer = id(3);
+        let move_entries = menu(&project, &flags, &[id(2)], Subject::Node(drawer));
+        let reparent = move_entries
+            .iter()
+            .find(|entry| entry.id == Some("node.reparent"))
+            .expect("the container offers Move to group");
+        assert_eq!(reparent.action, NodeAction::Reparent { nodes: vec![id(2)], parent: drawer });
+        // A component is not offered Ungroup; it keeps its fitting row.
+        let component = menu(&project, &flags, &[drawer], Subject::Node(drawer));
+        assert!(labels(&component).contains(&Message::CmdCreateFitting));
+        assert!(!labels(&component).contains(&Message::CmdUngroup));
+        let _ = root;
+    }
+
+    #[test]
+    fn every_context_menu_row_is_reachable_from_some_subject() {
+        let (mut project, product) = sample_product_project();
+        project = with_class(project, id(2), ClassCode::HORIZONTAL_PANEL);
+        let group = project.group_nodes(&[id(2), id(3)], "Group").expect("a group");
+        let flags = ViewFlags::default();
+        let drawer = id(3);
+        let scenes: Vec<(Subject, Vec<Id>)> = vec![
+            (Subject::Node(id(2)), vec![id(2)]),
+            (Subject::Node(id(2)), vec![id(2), drawer]),
+            (Subject::Node(drawer), vec![id(2)]),
+            (Subject::Node(group), vec![group]),
+            (Subject::Node(product), vec![product]),
+        ];
         for row in inventory::in_place(Place::ContextMenu) {
             assert!(
-                subjects.iter().any(|subject| {
-                    menu(&project, &flags, &[id(2), id(3)], *subject).iter().any(|entry| entry.id == Some(row.id))
+                scenes.iter().any(|(subject, selection)| {
+                    entries(*subject, &source(&project, &flags, selection, Some(product), Some(group)))
+                        .iter()
+                        .any(|entry| entry.id == Some(row.id))
                 }),
                 "`{}` is declared for a context menu that never draws it",
                 row.id
@@ -1178,170 +1048,311 @@ mod tests {
     }
 
     #[test]
-    fn find_in_tree_is_offered_only_with_a_selected_node_and_is_labelled_in_both_languages() {
-        let project = sample_project();
+    fn command_menus_use_the_same_rows_and_end_with_finish() {
+        let wall = PanelBuild {
+            class: ClassCode::BACK_PANEL,
+            mode: model::FillMode::Fit,
+            overlay: false,
+            spread: FillSpread::Even,
+        };
+        let entries = entries(
+            Subject::Empty,
+            &MenuSource { fill: Some(wall), ..source(&sample_project(), &ViewFlags::default(), &[], None, None) },
+        );
+        let labels = labels(&entries);
+        assert_eq!(labels.last().copied(), Some(Message::FillFinish), "Finish is the last row");
+        let spread = entries.iter().find(|entry| entry.label == Message::FillSpreadEven).expect("spread switch");
+        assert_eq!(spread.mark, Mark::Switch(true));
+        assert_eq!(spread.action, NodeAction::Fill(FillPick::Spread(FillSpread::One)));
+        let shelf = entries.iter().find(|entry| entry.label == Message::ToolShelf).expect("class row");
+        assert_eq!(shelf.mark, Mark::Chosen(false));
+        let wall_row = entries.iter().find(|entry| entry.label == Message::ToolWall).expect("class row");
+        assert_eq!(wall_row.mark, Mark::Chosen(true));
+        // Alternatives come before the switch and Finish last.
+        let spread_at = labels.iter().position(|label| *label == Message::FillSpreadEven).unwrap();
+        let overlay_at = labels.iter().position(|label| *label == Message::FillMountOverlay).unwrap();
+        assert!(overlay_at < spread_at, "mounting alternatives precede the switch: {labels:?}");
+    }
+
+    #[test]
+    fn every_menu_label_fits_the_measured_width_in_both_languages() {
+        let (project, product, shelf, ..) = all_kinds();
         let flags = ViewFlags::default();
-        let row = inventory::row(inventory::FIND_IN_TREE).expect("the inventory row");
-        assert_eq!(row.label, Message::FindInTree);
-        assert!(inventory::binding(inventory::FIND_IN_TREE).is_some(), "a key runs the row");
-        for lang in [text::Lang::En, text::Lang::Ru] {
-            assert!(!row.label.text(lang).trim().is_empty(), "{lang:?} labels the row");
+        let group = project.parent_of(shelf).expect("group");
+        let menus = vec![
+            entries(Subject::Node(shelf), &source(&project, &flags, &[shelf], Some(product), Some(group))),
+            entries(Subject::Node(product), &source(&project, &flags, &[product], Some(product), None)),
+            entries(Subject::Node(shelf), &source(&project, &flags, &[shelf, id(3)], Some(product), Some(group))),
+            entries(Subject::Empty, &source(&project, &flags, &[], Some(product), Some(group))),
+        ];
+        let mut widths = Vec::new();
+        for lang in [Lang::En, Lang::Ru] {
+            let ctx = egui::Context::default();
+            crate::theme::install(&ctx);
+            crate::set_language(&ctx, lang);
+            for entries in &menus {
+                let rows = row_list(entries);
+                let mut width = 0.0_f32;
+                let mut texts = Vec::new();
+                let output = ctx.run_ui(Default::default(), |ui| {
+                    width = menu::natural_width(ui, &rows).max(MENU_WIDTH);
+                    let _ = show(ui, entries);
+                });
+                for clipped in &output.shapes {
+                    collect_texts(&clipped.shape, &mut texts);
+                }
+                output.drop_without_applying_deltas();
+                assert!(width >= MENU_WIDTH, "the measured width keeps its minimum in {lang:?}: {width}");
+                assert!(texts.len() >= entries.len(), "every row drew its words");
+                for (rect, text) in texts {
+                    assert!(
+                        rect.right() <= width - menu::LABEL_GUTTER + 1.0,
+                        "{lang:?}: `{text}` ends at {} past the {width} pt popup",
+                        rect.right()
+                    );
+                }
+                widths.push(width);
+            }
         }
-        let offered = menu(&project, &flags, &[id(2)], Subject::Node(id(2)));
-        let entry = offered
-            .iter()
-            .find(|entry| entry.id == Some(inventory::FIND_IN_TREE))
-            .expect("a selected node offers Find in tree");
-        assert_eq!(entry.action, NodeAction::FindInTree);
-        assert!(entry.enabled);
-        let none = menu(&project, &flags, &[], Subject::Node(id(2)));
-        assert!(none.iter().all(|entry| entry.id != Some(inventory::FIND_IN_TREE)), "no selection hides the action");
+        // The longest EN/RU rows fit inside the measured width.
+        assert!(widths.iter().all(|width| *width >= MENU_WIDTH && *width <= 260.0), "bounded widths: {widths:?}");
+        // A long sentence widens the popup past the 178 pt minimum in both languages, and still fits.
+        for lang in [Lang::En, Lang::Ru] {
+            let ctx = egui::Context::default();
+            crate::theme::install(&ctx);
+            crate::set_language(&ctx, lang);
+            let long = [Entry {
+                id: None,
+                label: Message::TreeShowAllHint,
+                action: NodeAction::ShowAll,
+                enabled: true,
+                reason: None,
+                section: false,
+                mark: Mark::None,
+            }];
+            let rows = row_list(&long);
+            let mut width = 0.0_f32;
+            let mut texts = Vec::new();
+            let output = ctx.run_ui(Default::default(), |ui| {
+                width = menu::natural_width(ui, &rows).max(MENU_WIDTH);
+                let _ = show(ui, &long);
+            });
+            for clipped in &output.shapes {
+                collect_texts(&clipped.shape, &mut texts);
+            }
+            output.drop_without_applying_deltas();
+            assert!(width > MENU_WIDTH, "{lang:?}: a long label widens the popup: {width}");
+            for (rect, text) in texts {
+                assert!(rect.right() <= width - menu::LABEL_GUTTER + 1.0, "{lang:?}: `{text}` fits");
+            }
+        }
     }
 
     #[test]
-    fn a_product_offers_the_niche_and_a_panel_does_not() {
-        // The niche is a read inside the open product: the entry arms the tool, so a product offers
-        // it and every other container kind — a panel, a group — never (ADR 0098, 0118).
-        let (project, product) = sample_product_project();
+    fn the_richest_menu_fits_a_640_by_480_window_at_the_bottom_corner() {
+        let (project, product, shelf, ..) = all_kinds();
         let flags = ViewFlags::default();
-        let product_menu = menu(&project, &flags, &[product], Subject::Node(product));
-        let entry =
-            product_menu.iter().find(|entry| entry.id == Some("probe.void")).expect("a product offers its niche");
-        assert_eq!(entry.label, Message::ToolVoid);
-        assert!(entry.enabled);
-        assert_eq!(entry.action, NodeAction::ArmVoid { product });
-        let panel_menu = menu(&project, &flags, &[id(2)], Subject::Node(id(2)));
-        assert!(panel_menu.iter().all(|entry| entry.id != Some("probe.void")), "a panel owns no void to name");
+        let group = project.parent_of(shelf).expect("group");
+        let entries = entries(Subject::Node(shelf), &source(&project, &flags, &[shelf], Some(product), Some(group)));
+        assert!(entries.len() <= 9, "the menu stays bounded: {}", entries.len());
+        let viewport = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(640.0, 480.0));
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        crate::set_language(&ctx, Lang::En);
+        let mut menu = ContextMenu::default();
+        menu.open(Subject::Node(shelf), pos2(620.0, 460.0), Some(group));
+        let selection = [shelf];
+        let source = source(&project, &flags, &selection, Some(product), Some(group));
+        let input = RawInput { screen_rect: Some(viewport), ..Default::default() };
+        let output = ctx.run_ui(input, |ui| {
+            let _ = menu.show(ui, viewport, &source, 100);
+        });
+        output.drop_without_applying_deltas();
+        let rect = menu.rect().expect("the first frame drew the menu");
+        assert!(viewport.contains_rect(rect), "the menu is pulled inside 640x480: {rect:?}");
+        assert!(rect.height() <= 480.0 && rect.width() <= 640.0);
     }
 
     #[test]
-    fn a_popup_pulled_back_inside_the_scene_still_runs_the_row_under_the_press() {
-        // A node's menu is taller than the gap a right click near the bottom of the scene leaves, so
-        // the window pulls the popup back inside the view. A press on one of its own rows still has
-        // to run that row: the rectangle the frame drew decides, not a hit test that goes stale on a
-        // popup the window moved.
+    fn view_rows_leave_no_revision_no_undo_and_the_pointer_never_selects() {
+        let mut session = engine::Session::with_directory(sample_project(), testkit::sample_catalog());
+        let revision = session.project().revision();
+        let mut editor = cached_editor();
+        for action in [
+            NodeAction::Parameters { node: id(2) },
+            NodeAction::SetHidden { node: id(2), hidden: true },
+            NodeAction::SetHidden { node: id(2), hidden: false },
+            NodeAction::SetLocked { node: id(2), locked: true },
+            NodeAction::SetLocked { node: id(2), locked: false },
+            NodeAction::Isolate { node: id(2) },
+            NodeAction::ShowAll,
+            NodeAction::OpenProduct { node: id(1) },
+        ] {
+            let _ = editor.apply_node_action(&mut session, action, Lang::En);
+        }
+        assert_eq!(session.project().revision(), revision, "view rows write no revision");
+        assert!(!session.can_undo(), "and leave no undo entry");
+    }
+
+    fn cached_editor() -> crate::Editor {
+        crate::Editor::new()
+    }
+
+    #[test]
+    fn a_right_click_does_not_select_and_escape_or_outside_press_closes() {
         let project = sample_project();
         let flags = ViewFlags::default();
         let selection = [id(2)];
-        let source = MenuSource {
-            project: &project,
-            flags: &flags,
-            selection: &selection,
-            active_product: None,
-            fill: None,
-            orientation: Orientation::Global,
-        };
-        let viewport = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 320.0));
-        let mut menu = ViewportMenu::default();
-        // Twenty points stay below the pointer, and ten rows need far more than that.
-        menu.open(Subject::Node(id(2)), egui::pos2(100.0, 300.0));
+        let source = source(&project, &flags, &selection, None, None);
+        let viewport = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+        let mut menu = ContextMenu::default();
+        menu.open(Subject::Node(id(2)), pos2(100.0, 100.0), None);
         let ctx = egui::Context::default();
-        crate::set_language(&ctx, crate::Lang::En);
-
-        let frame = |menu: &mut ViewportMenu, events: Vec<egui::Event>| {
-            let input = egui::RawInput { screen_rect: Some(viewport), events, ..Default::default() };
+        crate::theme::install(&ctx);
+        crate::set_language(&ctx, Lang::En);
+        let run = |menu: &mut ContextMenu, events: Vec<Event>| {
+            let input = RawInput { screen_rect: Some(viewport), events, ..Default::default() };
             let mut chosen = None;
             let output = ctx.run_ui(input, |ui| {
-                chosen = menu.show(ui, viewport, &source, 90);
+                chosen = menu.show(ui, viewport, &source, 100);
             });
-            let rects = drawn_rects(&output.shapes);
             output.drop_without_applying_deltas();
-            (rects, chosen)
+            chosen
         };
-
-        // Two frames: the first lays the popup out, the second draws it where the window pulled it.
-        frame(&mut menu, Vec::new());
-        let (rects, chosen) = frame(&mut menu, Vec::new());
-        assert!(chosen.is_none(), "an idle frame chooses nothing");
-        let row = Message::TreeHide.text(crate::Lang::En);
-        let at = rects
-            .iter()
-            .find(|(_, text)| text == row)
-            .map(|(rect, _)| rect.center())
-            .expect("the menu drew the row it offers");
-        assert!(
-            menu.rect().is_some_and(|drawn| drawn.top() < 300.0),
-            "the menu was pulled up from where the press asked for it"
-        );
-
-        let (_, chosen) = frame(&mut menu, vec![egui::Event::PointerMoved(at)]);
-        assert!(chosen.is_none(), "moving the pointer runs nothing");
-        let button = |pressed: bool| egui::Event::PointerButton {
-            pos: at,
-            button: egui::PointerButton::Primary,
-            pressed,
+        run(&mut menu, Vec::new());
+        let rect = menu.rect().expect("the menu drew");
+        // A press outside closes it and runs nothing.
+        let outside = Event::PointerButton {
+            pos: pos2(700.0, 500.0),
+            button: PointerButton::Primary,
+            pressed: true,
             modifiers: egui::Modifiers::NONE,
         };
-        let (_, chosen) = frame(&mut menu, vec![button(true)]);
-        assert!(chosen.is_none(), "the press alone runs nothing, and it does not dismiss the menu either");
-        let (_, chosen) = frame(&mut menu, vec![button(false)]);
-        assert_eq!(
-            chosen,
-            Some(NodeAction::SetHidden { node: id(2), hidden: true }),
-            "the row under the press is the row that runs"
-        );
-        assert!(!menu.is_open(), "and the menu closes when it has run");
-    }
+        let events = vec![Event::PointerMoved(pos2(700.0, 500.0)), outside.clone()];
+        assert_eq!(run(&mut menu, events), None);
+        assert!(!menu.is_open(), "an outside press dismisses the menu");
 
-    #[test]
-    fn escape_closes_the_popup_and_an_outside_press_dismisses_it() {
-        let project = sample_project();
-        let flags = ViewFlags::default();
-        let selection = [id(2)];
-        let source = MenuSource {
-            project: &project,
-            flags: &flags,
-            selection: &selection,
-            active_product: None,
-            fill: None,
-            orientation: Orientation::Global,
-        };
-        let viewport = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
-        let mut menu = ViewportMenu::default();
-        menu.open(Subject::Node(id(2)), egui::pos2(100.0, 100.0));
-        assert!(menu.is_open());
-
-        let ctx = egui::Context::default();
-        crate::set_language(&ctx, crate::Lang::En);
-        let input = egui::RawInput { screen_rect: Some(viewport), ..Default::default() };
-        let mut output = ctx.run_ui(input, |ui| {
-            assert!(menu.show(ui, viewport, &source, 90).is_none(), "a first frame chooses nothing");
-        });
-        output.textures_delta.clear();
-        let rect = menu.rect().expect("the popup reported what it drew");
-        assert!(rect.width() > 0.0 && rect.height() > 0.0, "the popup took a rectangle");
-
-        let escape = egui::Event::Key {
+        // Escape closes it too.
+        menu.open(Subject::Node(id(2)), pos2(100.0, 100.0), None);
+        run(&mut menu, Vec::new());
+        let escape = Event::Key {
             key: egui::Key::Escape,
             physical_key: None,
             pressed: true,
             repeat: false,
             modifiers: egui::Modifiers::NONE,
         };
-        let input = egui::RawInput { screen_rect: Some(viewport), events: vec![escape], ..Default::default() };
-        let mut output = ctx.run_ui(input, |ui| {
-            assert!(menu.show(ui, viewport, &source, 90).is_none());
-        });
-        output.textures_delta.clear();
-        assert!(!menu.is_open(), "Escape leaves the menu without running anything");
+        assert_eq!(run(&mut menu, vec![escape]), None);
+        assert!(!menu.is_open(), "Escape closes the menu");
 
-        menu.open(Subject::Node(id(2)), egui::pos2(100.0, 100.0));
-        let press = egui::Event::PointerButton {
-            pos: egui::pos2(700.0, 500.0),
-            button: egui::PointerButton::Primary,
-            pressed: true,
+        // A press on the first row runs it and closes the menu.
+        menu.open(Subject::Node(id(2)), pos2(100.0, 100.0), None);
+        run(&mut menu, Vec::new());
+        let mut texts = Vec::new();
+        {
+            let input = RawInput { screen_rect: Some(viewport), ..Default::default() };
+            let output = ctx.run_ui(input, |ui| {
+                let _ = menu.show(ui, viewport, &source, 100);
+            });
+            for clipped in &output.shapes {
+                collect_texts(&clipped.shape, &mut texts);
+            }
+            output.drop_without_applying_deltas();
+        }
+        let target = texts
+            .iter()
+            .find(|(_, text)| *text == Message::MenuParameters.text(Lang::En))
+            .map(|(rect, _)| rect.center())
+            .expect("the first row was drawn");
+        let press = |pressed: bool| Event::PointerButton {
+            pos: target,
+            button: PointerButton::Primary,
+            pressed,
             modifiers: egui::Modifiers::NONE,
         };
-        let input = egui::RawInput {
-            screen_rect: Some(viewport),
-            events: vec![egui::Event::PointerMoved(egui::pos2(700.0, 500.0)), press],
-            ..Default::default()
-        };
-        let mut output = ctx.run_ui(input, |ui| {
-            assert!(menu.show(ui, viewport, &source, 90).is_none());
-        });
-        output.textures_delta.clear();
-        assert!(!menu.is_open(), "a press outside the menu dismisses it");
-        assert!(menu.rect().is_none(), "and the shell stops treating that spot as chrome");
+        run(&mut menu, vec![Event::PointerMoved(target)]);
+        run(&mut menu, vec![press(true)]);
+        let chosen = run(&mut menu, vec![press(false)]);
+        assert_eq!(chosen, Some(NodeAction::Parameters { node: id(2) }));
+        assert!(!menu.is_open(), "choosing closes the menu");
+        let _ = rect;
+    }
+
+    #[test]
+    fn parameters_and_rename_select_and_ask_for_the_inspector_as_view_state() {
+        let mut session = engine::Session::with_directory(sample_project(), testkit::sample_catalog());
+        let revision = session.project().revision();
+        let mut editor = cached_editor();
+        editor.apply_node_action(&mut session, NodeAction::Parameters { node: id(2) }, Lang::En).expect("parameters");
+        assert_eq!(editor.selected_node(), Some(id(2)));
+        assert!(editor.take_inspector_reveal(), "Parameters reveals the inspector card");
+        editor.apply_node_action(&mut session, NodeAction::Rename { node: id(2) }, Lang::En).expect("rename");
+        assert_eq!(editor.selected_node(), Some(id(2)));
+        assert!(editor.take_inspector_reveal(), "Rename reveals the inspector too");
+        assert_eq!(session.project().revision(), revision, "neither row writes a document");
+        assert!(!session.can_undo(), "and neither leaves an undo entry");
+    }
+
+    #[test]
+    fn duplicate_selects_the_copy_and_asks_for_move() {
+        let mut session = engine::Session::with_directory(sample_project(), testkit::sample_catalog());
+        let mut editor = cached_editor();
+        editor.apply_node_action(&mut session, NodeAction::Duplicate { node: id(2) }, Lang::En).expect("duplicate");
+        let copy = editor.selected_node().expect("the copy is selected");
+        assert_ne!(copy, id(2));
+        assert_eq!(editor.take_mode_request(), Some(crate::transform::TransformMode::Move));
+    }
+
+    #[test]
+    fn a_locked_panel_build_is_refused_before_dispatch_and_leaves_no_undo() {
+        let session_project = with_class(sample_project(), id(2), ClassCode::HORIZONTAL_PANEL);
+        let mut session = engine::Session::with_directory(session_project, testkit::sample_catalog());
+        let mut editor = cached_editor();
+        editor.set_locked(id(2), true);
+        let before = session.project().revision();
+        let refusal = editor
+            .apply_node_action(
+                &mut session,
+                NodeAction::PanelBuild { panel: id(2), mode: model::FillMode::Shape },
+                Lang::En,
+            )
+            .expect_err("the locked panel refuses its build edit");
+        assert!(refusal.contains("locked") || refusal.contains("заблокирован"), "{refusal}");
+        assert_eq!(session.project().revision(), before, "the refusal writes nothing");
+        assert!(!session.can_undo(), "and adds no undo entry");
+    }
+
+    #[test]
+    fn close_group_is_view_state_and_selects_the_group_from_a_child_selection() {
+        let mut project = sample_project();
+        let group = project.group_nodes(&[id(2), id(3)], "Group").expect("a group");
+        let mut session = engine::Session::with_directory(project.clone(), testkit::sample_catalog());
+        let mut editor = cached_editor();
+        let revision = session.project().revision();
+        // Opening a group is view state; close it while a child is selected.
+        editor.select_node(Some(id(2)));
+        editor.enter_group(&mut session, group);
+        assert!(editor.open_containers().contains(&group), "the group opened");
+        editor.select_node(Some(id(2)));
+        assert!(editor.close_group(session.project(), group));
+        assert!(!editor.open_containers().contains(&group), "the group closed");
+        assert_eq!(editor.selected_node(), Some(group), "a selection inside it moves to the group");
+        assert_eq!(session.project().revision(), revision, "closing touches no document");
+        assert!(!session.can_undo(), "and leaves no undo entry");
+        assert!(!editor.close_group(session.project(), group), "closing a closed group does nothing");
+    }
+
+    fn collect_texts(shape: &egui::epaint::Shape, out: &mut Vec<(Rect, String)>) {
+        match shape {
+            egui::epaint::Shape::Text(text) => {
+                out.push((Rect::from_min_size(text.pos, text.galley.size()), text.galley.text().to_owned()));
+            }
+            egui::epaint::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    collect_texts(shape, out);
+                }
+            }
+            _ => {}
+        }
     }
 }

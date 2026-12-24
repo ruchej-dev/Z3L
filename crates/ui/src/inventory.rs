@@ -47,6 +47,8 @@ pub enum Place {
     Palette,
     /// An inspector card, or the mode that card opens, dispatches it.
     Card,
+    /// A header control: the scene tree's own Find button, which echoes the key's action (U253).
+    Header,
     /// No surface draws it: it is meant for the API, the CLI and the assistant.
     Api,
 }
@@ -517,7 +519,7 @@ pub const ROWS: &[Row] = &[
     Row {
         id: "node.name.auto",
         label: Message::CmdNameByGeometry,
-        places: &[Place::ContextMenu, Place::Palette],
+        places: &[Place::Palette],
         applies: Applies::Context(ActsOn::Node),
         icon: None,
     },
@@ -857,7 +859,7 @@ pub const ROWS: &[Row] = &[
     Row {
         id: "node.delete.many",
         label: Message::CmdDeleteSelection,
-        places: &[Place::Palette],
+        places: &[Place::ContextMenu, Place::Palette],
         applies: Applies::Context(ActsOn::Selection),
         icon: None,
     },
@@ -1069,7 +1071,7 @@ pub const ROWS: &[Row] = &[
     Row {
         id: "node.component.convert_to_group",
         label: Message::CmdConvertToGroup,
-        places: &[Place::ContextMenu, Place::Palette, Place::Card],
+        places: &[Place::Palette, Place::Card],
         applies: Applies::Context(ActsOn::Container),
         icon: None,
     },
@@ -1535,7 +1537,7 @@ pub const ROWS: &[Row] = &[
     Row {
         id: "probe.void",
         label: Message::ToolVoid,
-        places: &[Place::Ribbon, Place::ContextMenu],
+        places: &[Place::Ribbon],
         applies: Applies::Context(ActsOn::Container),
         icon: Some(crate::icons::scene::VOID),
     },
@@ -1615,7 +1617,7 @@ pub const ROWS: &[Row] = &[
     Row {
         id: "view.tree.find",
         label: Message::FindInTree,
-        places: &[Place::ContextMenu],
+        places: &[Place::Header],
         applies: Applies::Context(ActsOn::Node),
         icon: None,
     },

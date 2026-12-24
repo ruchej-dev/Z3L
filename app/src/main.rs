@@ -4084,7 +4084,7 @@ impl App {
             let list = (tabs.active_id(), tabs.active().session.project().root().id(), shell.panels.tree_openings());
             match show_panel(ctx, slot, settings.appearance.panel_opacity, |ui| {
                 scroll_wide_body(ui, list, |ui| {
-                    tabs.active_mut().show_scene_tree(ui, shell.orientation, asset_packages);
+                    tabs.active_mut().show_scene_tree(ui, asset_packages);
                 });
             }) {
                 PanelEvent::Fold => shell.panels.fold_scene(),
@@ -5113,16 +5113,24 @@ impl App {
         if let Some(rect) = rects.right {
             self.panel_card(&ctx, rect);
         }
+        // One context-menu host for the tree and the viewport, drawn after both panels so it floats
+        // over them and is chrome for the pointer (U253, ADR 0415).
+        let opacity = self.settings.appearance.panel_opacity;
+        let scene = self.tabs.active().scene_rect().unwrap_or_else(|| chrome.content(viewport));
+        self.tabs.active_mut().show_context_menu(ui, scene, opacity);
         self.sync_panels();
-        // A node menu's four gestures are window state too, and the tab that drew the entry cannot
-        // write it: the editor recorded the wish and the shell applies it here, after both menus
-        // have drawn (U113).
+        // A node menu's transform mode request is window state too, and the tab that drew the entry
+        // cannot write it: the editor recorded the wish and the shell applies it here (U113).
         if let Some(mode) = self.tabs.active_mut().take_mode_request() {
             self.shell.mode = mode;
         }
-        // The node menu's axes rows are window state too, for the same reason (U152).
-        if let Some(orientation) = self.tabs.active_mut().take_orientation_request() {
-            self.shell.orientation = orientation;
+        if self.tabs.active_mut().take_inspector_reveal() {
+            self.shell.panels.inspector.visible = true;
+            self.shell.panels.inspector.expanded = true;
+            self.sync_panels();
+        }
+        if self.tabs.active_mut().take_delete_selection_request() {
+            self.delete_selection(ui::language(ui.ctx()));
         }
         self.sync_orientation();
         chrome

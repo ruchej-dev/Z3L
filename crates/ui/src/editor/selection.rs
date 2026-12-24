@@ -212,6 +212,22 @@ impl Editor {
         &self.open
     }
 
+    /// The innermost open group that is `node` or an ancestor of it (U254).
+    pub fn open_group_containing(&self, project: &Project, node: Id) -> Option<Id> {
+        let root = project.root().id();
+        let mut current = Some(node);
+        while let Some(id) = current {
+            if id != root
+                && self.open.contains(&id)
+                && project.container(id).is_some_and(|container| !container.is_product())
+            {
+                return Some(id);
+            }
+            current = project.parent_of(id);
+        }
+        None
+    }
+
     /// Selects the result of a viewport click on `hit`, honouring the modifier the click carried.
     ///
     /// The viewport returns the panel under the pointer; a closed container above it is selected
@@ -443,6 +459,37 @@ impl Editor {
         }
         self.close_product(session);
         self.selection.replace(product);
+        true
+    }
+
+    /// Closes one open group level as view state, without touching the document, undo or arms.
+    ///
+    /// The group leaves the open set; a selection on the group or inside it moves to the group so
+    /// the next click starts from the level it left (U254, ADR 0415). Returns whether the group was
+    /// open.
+    pub fn close_group(&mut self, project: &Project, group: Id) -> bool {
+        if !self.open.remove(&group) {
+            return false;
+        }
+        let inside = self.selection.ids().iter().any(|selected| {
+            if *selected == group {
+                return true;
+            }
+            let mut current = *selected;
+            for _ in 0..=Project::MAX_ASSEMBLY_DEPTH {
+                let Some(parent) = project.parent_of(current) else {
+                    return false;
+                };
+                if parent == group {
+                    return true;
+                }
+                current = parent;
+            }
+            false
+        });
+        if inside {
+            self.selection.replace(group);
+        }
         true
     }
 

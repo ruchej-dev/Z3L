@@ -3570,13 +3570,13 @@ fn the_container_row_arms_the_tool_inside_the_container_it_names() {
     let mut editor = Editor::new();
 
     editor
-        .apply_node_action(&mut session, NodeAction::ArmInsert { parent: drawer }, crate::Lang::En)
+        .apply_node_action(&mut session, NodeAction::ArmFitting { parent: drawer }, crate::Lang::En)
         .expect("the row arms nothing that writes");
     assert!(editor.insert_arm().is_some(), "the tool is in the hand");
     assert_eq!(editor.creation_parent(), Some(drawer), "the instance lands in the container it was opened on");
 
     editor
-        .apply_node_action(&mut session, NodeAction::ArmInsert { parent: panel }, crate::Lang::En)
+        .apply_node_action(&mut session, NodeAction::ArmFitting { parent: panel }, crate::Lang::En)
         .expect("the row arms nothing that writes");
     assert!(editor.insert_arm().is_some(), "a panel still arms the tool");
     assert_eq!(editor.creation_parent(), Some(drawer), "a panel owns no children, so no container was armed");
@@ -3589,7 +3589,7 @@ fn the_container_row_arms_the_tool_inside_the_container_it_names() {
     assert_eq!(editor.creation_parent(), Some(drawer), "the fitting lands in the container it was opened on");
     editor.clear_creation_parent();
     editor
-        .apply_node_action(&mut session, NodeAction::ArmInsert { parent: root }, crate::Lang::En)
+        .apply_node_action(&mut session, NodeAction::ArmFitting { parent: root }, crate::Lang::En)
         .expect("the root takes no arm either");
     assert!(editor.insert_arm().is_some(), "the tool is still in the hand");
     assert_eq!(editor.creation_parent(), None, "the root is never armed");
@@ -3910,9 +3910,9 @@ fn the_arm_holds_whether_the_record_has_a_model_and_what_a_click_does_about_it()
 }
 
 #[test]
-fn naming_a_node_by_geometry_from_its_menu_entry_writes_one_undo_entry() {
-    // U182: the node menu's `Name by geometry` entry dispatches `node.name.auto` for the node in
-    // one undo entry, naming a placeholder from the panel's own geometry.
+fn naming_a_node_by_geometry_writes_one_undo_entry() {
+    // U182: `node.name.auto` names a placeholder from the panel's own geometry in one undo entry;
+    // U253 removed the row from the context menu, so the command is reached from the palette.
     let project = sample_project();
     let mut session = Session::with_directory(project, sample_catalog());
     let panel = Id::new(2).expect("the shelf");
@@ -3922,10 +3922,12 @@ fn naming_a_node_by_geometry_from_its_menu_entry_writes_one_undo_entry() {
             &serde_json::to_value(engine::NodeRename { node: panel, name: "Part 9".to_owned() }).expect("params"),
         )
         .expect("the placeholder name");
-    let mut editor = Editor::new();
-    editor
-        .apply_node_action(&mut session, NodeAction::NameByGeometry { node: panel }, crate::Lang::En)
-        .expect("the menu entry names the node");
+    session
+        .dispatch(
+            engine::node_cmds::NODE_NAME_AUTO_ID,
+            &serde_json::to_value(engine::NodeNameAuto { nodes: vec![panel], ..Default::default() }).expect("params"),
+        )
+        .expect("the command names the node");
     assert_eq!(
         session.project().panel(panel).map(model::Panel::name),
         Some("Panel 700 × 500 × 18 mm"),
@@ -4339,7 +4341,7 @@ fn the_interior_asset_section_saves_and_inserts_without_touching_the_document() 
      -> egui::FullOutput {
         let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
         ctx.run_ui(input, |ui| {
-            editor.show_scene_tree(ui, session, crate::transform::Orientation::Global, &[]);
+            editor.show_scene_tree(ui, session, &[]);
         })
     };
     let at = |output: &egui::FullOutput, label: &str| -> Option<egui::Pos2> { node_center(output, label) };
@@ -4416,7 +4418,7 @@ fn the_interior_asset_section_promotes_an_asset_with_the_chosen_package_and_kind
      -> egui::FullOutput {
         let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
         ctx.run_ui(input, |ui| {
-            editor.show_scene_tree(ui, session, crate::transform::Orientation::Global, &["shop".to_owned()]);
+            editor.show_scene_tree(ui, session, &["shop".to_owned()]);
         })
     };
     let first = frame(&ctx, &mut editor, &mut session, Vec::new());

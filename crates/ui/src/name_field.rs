@@ -25,6 +25,8 @@ use crate::theme;
 pub(crate) struct NameField {
     draft: Option<Draft>,
     error: Option<String>,
+    /// Whether the next draw should focus the field (the context menu's *Rename*, U253).
+    focus_requested: bool,
 }
 
 /// The text in the box and the document name it was read from.
@@ -36,6 +38,11 @@ struct Draft {
 }
 
 impl NameField {
+    /// Asks the next draw to focus the name field and select its text (U253).
+    pub(crate) fn request_focus(&mut self) {
+        self.focus_requested = true;
+    }
+
     /// Draws the name of `node` and writes it through `node.rename` as it is typed.
     pub(crate) fn show(&mut self, ui: &mut Ui, session: &mut Session, node: Id) {
         let Some(current) = session.project().node(node).map(|node| node.name().to_owned()) else {
@@ -54,6 +61,10 @@ impl NameField {
         let id = ui.make_persistent_id(("node_name", node.get()));
         let mut scope = ui.data(|data| data.get_temp::<EditScope>(id));
         let response = ui.add(TextEdit::singleline(&mut draft.name).desired_width(ui.available_width()));
+        if self.focus_requested {
+            response.request_focus();
+            self.focus_requested = false;
+        }
         if response.gained_focus() {
             if scope.is_none() {
                 scope = Some(fresh);
@@ -147,6 +158,26 @@ mod tests {
         session.undo().expect("undo the typing run");
         assert_eq!(session.project().node(node).expect("node").name(), original);
         assert!(!session.can_undo(), "a typing run is one undo entry");
+    }
+
+    #[test]
+    fn a_requested_focus_takes_the_keyboard_and_types_a_new_name() {
+        // U253: the context menu's Rename selects the node and asks the field to focus itself, so
+        // the next keystroke replaces the old name in one undo run.
+        let mut session = Session::with_directory(sample_project(), sample_catalog());
+        let node = Id::new(2).expect("node id");
+        let original = session.project().node(node).expect("node").name().to_owned();
+        let context = egui::Context::default();
+        crate::set_language(&context, crate::Lang::En);
+        let mut field = NameField::default();
+        frame(&context, &mut field, &mut session, node, Vec::new());
+        field.request_focus();
+        frame(&context, &mut field, &mut session, node, Vec::new());
+        frame(&context, &mut field, &mut session, node, vec![Event::Text("Desk".to_owned())]);
+        assert_eq!(session.project().node(node).expect("node").name(), "Desk");
+        assert_ne!(original, "Desk");
+        session.undo().expect("one undo restores the name");
+        assert_eq!(session.project().node(node).expect("node").name(), original);
     }
 
     #[test]
