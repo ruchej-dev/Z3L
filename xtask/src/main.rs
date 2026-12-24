@@ -1050,12 +1050,7 @@ fn run_ci_changed(global: &Global, config: &Config, force_gpu: bool, dry_run: bo
         }
         clippy.extend(["--all-targets".to_owned(), "--".to_owned(), "-D".to_owned(), "warnings".to_owned()]);
         run_cargo(&global.root, "clippy", &clippy)?;
-        let mut test = vec!["test".to_owned()];
-        for package in &packages {
-            test.push("-p".to_owned());
-            test.push(package.clone());
-        }
-        test.extend(["--lib".to_owned(), "--tests".to_owned()]);
+        let test = changed_test_args(&packages);
         run_cargo(&global.root, "test", &test)?;
     }
     if plan.affected.contains("state-contract") {
@@ -1073,6 +1068,20 @@ fn run_ci_changed(global: &Global, config: &Config, force_gpu: bool, dry_run: bo
     run_gpu_suites(&global.root, &plan.gpu_suites, &plan.gpu_note)?;
     println!("ci: ok");
     Ok(())
+}
+
+/// The changed gate's test command for the affected packages.
+///
+/// `--tests` selects every lib, bin and integration test target and no doctest target; adding
+/// `--lib` makes Cargo reject a binary-only package such as `app` with "no library targets found".
+fn changed_test_args(packages: &[String]) -> Vec<String> {
+    let mut test = vec!["test".to_owned()];
+    for package in packages {
+        test.push("-p".to_owned());
+        test.push(package.clone());
+    }
+    test.push("--tests".to_owned());
+    test
 }
 
 fn run_ci_full_with_plan(global: &Global, config: &Config, plan: &GatePlan) -> Result<(), String> {
@@ -1358,6 +1367,14 @@ mod tests {
     #[test]
     fn fmt_is_checked_not_rewritten() {
         assert!(CI_STEPS[0].1.contains(&"--check"));
+    }
+
+    #[test]
+    fn the_changed_gate_runs_library_and_binary_tests_without_requiring_a_library() {
+        let app = vec!["app".to_owned()];
+        assert_eq!(changed_test_args(&app), ["test", "-p", "app", "--tests"]);
+        assert!(!changed_test_args(&app).contains(&"--lib".to_owned()));
+        assert!(!changed_test_args(&app).contains(&"--doc".to_owned()));
     }
 
     #[test]
