@@ -473,6 +473,29 @@ fn the_interface_renders_offscreen_to_one_png_per_cell() {
 }
 
 /// Clicks the first drawn text equal to `label` in an offscreen app frame (Y60 UI shots).
+/// Clicks the top-most drawn text equal to `label`, for a header that repeats on two cards.
+fn click_text_top(
+    app: &mut App,
+    ctx: &egui::Context,
+    render_state: &egui_wgpu::RenderState,
+    screen: egui::Rect,
+    label: &str,
+) {
+    let output = app_frame(app, ctx, render_state, screen, Vec::new());
+    let rects = crate::test_support::drawn_text_rects(&output.shapes);
+    let at = rects
+        .into_iter()
+        .filter(|(_, text)| text == label)
+        .min_by(|a, b| a.0.center().y.total_cmp(&b.0.center().y))
+        .map(|(rect, _)| rect.center())
+        .unwrap_or_else(|| panic!("the offscreen frame drew no `{label}`"));
+    output.drop_without_applying_deltas();
+    for events in [vec![egui::Event::PointerMoved(at)], vec![pointer(at, true)], vec![pointer(at, false)]] {
+        app_frame(app, ctx, render_state, screen, events).drop_without_applying_deltas();
+    }
+    ctx.request_repaint();
+}
+
 fn click_text(
     app: &mut App,
     ctx: &egui::Context,
@@ -569,12 +592,18 @@ fn the_render_setup_adjust_out_of_date_and_hdri_picker_are_painted() {
             {
                 let (render, _, _, _) = app.tabs.active_mut().render_place.page_parts();
                 render.volume_enabled = true;
-                render.volume_density = 0.05;
+                render.volume_density = ui::render_page::DEFAULT_VOLUME_DENSITY;
                 render.volume_color = [1.0, 1.0, 1.0];
-                render.volume_brightness = 100.0;
-                render.volume_anisotropy = 0.0;
+                render.volume_brightness = ui::render_page::DEFAULT_VOLUME_BRIGHTNESS_PERCENT;
+                render.volume_anisotropy = ui::render_page::DEFAULT_VOLUME_ANISOTROPY_PERCENT;
+                render.volume_noise_scale = ui::render_page::DEFAULT_VOLUME_NOISE_SCALE;
+                render.volume_band_depth = ui::render_page::DEFAULT_VOLUME_BAND_DEPTH_PERCENT;
+                render.volume_falloff = ui::render_page::DEFAULT_VOLUME_FALLOFF;
             }
             write(&mut app, &format!("render-volume-{theme}-{lang_name}.png"), &directory, screen);
+            click_text_top(&mut app, &ctx, &render_state, screen, ui::Message::RenderCardAdvanced.text(lang));
+            write(&mut app, &format!("render-volume-advanced-{theme}-{lang_name}.png"), &directory, screen);
+            click_text_top(&mut app, &ctx, &render_state, screen, ui::Message::RenderCardAdvanced.text(lang));
             // An HDRI environment gives the picker its selected swatch and preview rows.
             let environment = model::Environment::builtin(model::BuiltinHdri::WarmSunrise, units::Degrees::ZERO, 1.0)
                 .expect("a builtin environment");

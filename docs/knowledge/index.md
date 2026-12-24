@@ -857,6 +857,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `adr:0409` | adr | 0409. Zero is an ordinary value, and clearing a field releases its fixation | `docs/decisions/0409-zero-is-an-ordinary-value-and-clearing-releases-fixation.md` |
 | `adr:0410` | adr | 0410. Interference findings use the contact/shape port and command results carry warnings | `docs/decisions/0410-interference-findings-use-the-contact-port-and-command-results-carry-warnings.md` |
 | `adr:0411` | adr | 0411. Furniture Blueprint validation and verification are programmatic and read-only | `docs/decisions/0411-furniture-blueprint-validation-is-programmatic-and-read-only.md` |
+| `adr:0412` | adr | 0412. Dust light shafts replace the global fog veil | `docs/decisions/0412-dust-light-shafts-replace-the-global-fog-veil.md` |
 | `domain:basis-file` | domain | The Basis-Mebelshchik files: container, documents and the objects they carry | `docs/domain/basis-file.md` |
 | `domain:basis-file#contours-and-trajectories` | domain | Contours and trajectories | `docs/domain/basis-file.md` |
 | `domain:basis-file#materials-the-catalogue-and-the-library-set` | domain | Materials, the catalogue and the library set | `docs/domain/basis-file.md` |

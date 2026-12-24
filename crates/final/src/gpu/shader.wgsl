@@ -77,8 +77,11 @@ const NO_LIGHT: u32 = 4294967295u;
 // the point lights and the rectangular faces multiply their physical radiance by this one number:
 // 1000 W at one metre is about half a key light of intensity one, in the viewport and here alike.
 const LIGHT_EXPOSURE: f32 = 0.006;
-// The volume's fixed step count and longest integration distance, `volume.rs` (Y72).
+// The volume's fixed step count, noise octaves, penumbra spread and longest integration distance,
+// `volume.rs` (Y72, Y76).
 const VOLUME_STEPS: u32 = 4u;
+const VOLUME_OCTAVES: u32 = 3u;
+const VOLUME_PENUMBRA: f32 = 0.04;
 const MAX_VOLUME_DISTANCE: f32 = 100000.0;
 
 struct Face {
@@ -301,6 +304,8 @@ struct Uniform {
     volume: vec4<f32>,
     // Volume colour (Y72): xyz linear RGB scattering albedo, w unused.
     volume_color: vec4<f32>,
+    // Volume shape (Y76): x noise scale in metres, y band depth, z falloff in metres, w unused.
+    volume_shape: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> camera: Uniform;
@@ -1864,10 +1869,11 @@ fn note_visibility(value: vec3<f32>) -> vec3<f32> {
     return value;
 }
 
-// The volume model (Y72): Henyey-Greenstein phase, analytic step transmittance and one step's
-// single-scattered radiance. `crates/final/src/volume.rs` is the CPU reading of the same formulas.
-// Extinction is per millimetre here and distances are millimetres; the volume block converts the
-// uniform's 1/m density once to 1/mm at its boundary (Y75).
+// The volume model (Y76): Henyey-Greenstein phase, deterministic world-space dust fBm, smooth
+// spatial envelope, analytic step radiance and a soft shadow cone. `crates/final/src/volume.rs`
+// is the CPU reading of the same formulas. Extinction is per millimetre here and distances are
+// millimetres; the volume block converts the uniform's 1/m density once to 1/mm at its boundary
+// (Y75). There is no camera transmittance: air outside a shaft leaves the surface picture alone.
 fn volume_phase(cosine: f32, anisotropy: f32) -> f32 {
     let cos = clamp(select(0.0, cosine, cosine == cosine), -1.0, 1.0);
     let g = clamp(select(0.0, anisotropy, anisotropy == anisotropy), -0.9, 0.9);
@@ -1878,27 +1884,40 @@ fn volume_phase(cosine: f32, anisotropy: f32) -> f32 {
     return (1.0 - g * g) / (4.0 * PI * denominator * sqrt(denominator));
 }
 
-fn volume_transmittance(extinction: f32, distance: f32) -> f32 {
-    if (!(extinction > 0.0) || !(distance > 0.0)) {
-        return 1.0;
+fn volume_noise(point: vec3<f32>, scale_mm: f32) -> f32 {
+    let safe_scale = max(scale_mm, 1.0);
+    let q = vec3<f32>(point.x / safe_scale, point.y / safe_scale, point.z / safe_scale * 1.7);
+    var sum = 0.0;
+    var amplitude = 0.5;
+    var frequency = 1.0;
+    var norm = 0.0;
+    for (var octave = 0u; octave < VOLUME_OCTAVES; octave = octave + 1u) {
+        let shift = f32(octave) * 17.0;
+        let p = vec3<f32>(q.x * frequency + shift, q.y * frequency + shift, q.z * frequency + shift);
+        sum = sum + amplitude * value_noise(p);
+        norm = norm + amplitude;
+        amplitude = amplitude * 0.5;
+        frequency = frequency * 2.0;
     }
-    return exp(-extinction * distance);
+    return clamp(sum / max(norm, 1.0e-6), 0.0, 1.0);
 }
 
-fn volume_step_weight(extinction: f32, start: f32, end: f32) -> f32 {
-    let span = max(end - start, 0.0);
-    if (!(span > 0.0)) {
+fn volume_density_factor(noise_value: f32, band_depth: f32) -> f32 {
+    let n = clamp(select(0.0, noise_value, noise_value == noise_value), 0.0, 1.0);
+    let depth = clamp(select(0.0, band_depth, band_depth == band_depth), 0.0, 1.0);
+    let t = clamp((n - 0.25) / 0.5, 0.0, 1.0);
+    let shaped = t * t * (3.0 - 2.0 * t);
+    return (1.0 - depth) + depth * 2.0 * shaped;
+}
+
+fn volume_envelope(distance_mm: f32, height_mm: f32, falloff: f32) -> f32 {
+    if (!(falloff > 0.0) || !(falloff == falloff)) {
         return 0.0;
     }
-    if (!(extinction > 0.0) || !(start >= 0.0)) {
-        return span;
-    }
-    let decay = exp(-extinction * start);
-    let optical = extinction * span;
-    if (optical < 1.0e-3) {
-        return decay * span * (1.0 - 0.5 * optical + optical * optical / 6.0);
-    }
-    return decay * (1.0 - exp(-optical)) / extinction;
+    let scale_mm = max(falloff, 0.5) * 1000.0;
+    let distance = max(select(0.0, distance_mm, distance_mm == distance_mm), 0.0);
+    let height = max(select(0.0, height_mm, height_mm == height_mm), 0.0);
+    return clamp(exp(-distance / scale_mm) * exp(-height / (0.5 * scale_mm)), 0.0, 1.0);
 }
 
 fn volume_inscatter(
@@ -1915,6 +1934,28 @@ fn volume_inscatter(
     }
     return max(scale * color * light, vec3<f32>(0.0));
 }
+
+// A small deterministic cone of shadow directions averaged over four taps, so a shaft border is a
+// smooth penumbra rather than a binary cut. `visibility` keeps the glass Fresnel/absorption and the
+// opaque blocking for every tap.
+fn volume_soft_visibility(point: vec3<f32>, direction: vec3<f32>, distance: f32) -> vec3<f32> {
+    let frame = frame_of(direction);
+    var sum = vec3<f32>(0.0);
+    let offsets = array<vec2<f32>, 4>(
+        vec2<f32>(1.0, 0.0),
+        vec2<f32>(-1.0, 0.0),
+        vec2<f32>(0.0, 1.0),
+        vec2<f32>(0.0, -1.0),
+    );
+    for (var tap = 0u; tap < 4u; tap = tap + 1u) {
+        let offset = offsets[tap];
+        let spread = frame.tangent * offset.x + frame.bitangent * offset.y;
+        let tap_direction = safe_normalize(direction + spread * VOLUME_PENUMBRA);
+        sum = sum + visibility(point, tap_direction, distance, false, vec3<f32>(0.0));
+    }
+    return sum * 0.25;
+}
+
 
 fn visibility(
     origin: vec3<f32>,
@@ -5098,8 +5139,10 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         let brightness = clamp(camera.volume.z, 0.0, 4.0);
         let anisotropy = clamp(camera.volume.w, -0.9, 0.9);
         let color = clamp(camera.volume_color.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+        let noise_scale_mm = clamp(camera.volume_shape.x, 0.05, 5.0) * 1000.0;
+        let band_depth = clamp(camera.volume_shape.y, 0.0, 1.0);
+        let falloff = clamp(camera.volume_shape.z, 0.5, 50.0);
         let distance = min(max(primary_distance, 0.0), MAX_VOLUME_DISTANCE);
-        let through = volume_transmittance(extinction, distance);
         var scattered = vec3<f32>(0.0);
         if (distance > 0.0) {
             let span = distance / f32(VOLUME_STEPS);
@@ -5107,21 +5150,23 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             for (var step = 0u; step < VOLUME_STEPS; step = step + 1u) {
                 let jitter = rand01(hash(volume_seed ^ hash(step * 0x9e3779b9u + 0x6a09e667u)));
                 let start = f32(step) * span;
-                let end = start + span;
-                let point = primary_origin + primary_direction * (start + jitter * span);
-                let weight = volume_step_weight(extinction, start, end);
-                if (!(weight > 0.0)) {
+                let ray_distance = start + jitter * span;
+                let point = primary_origin + primary_direction * ray_distance;
+                let bands = volume_density_factor(volume_noise(point, noise_scale_mm), band_depth);
+                let envelope = volume_envelope(ray_distance, point.z, falloff);
+                let local_extinction = extinction * bands * envelope;
+                if (!(local_extinction > 0.0)) {
                     continue;
                 }
                 if (camera.key.w > 0.5) {
                     let to_sun = safe_normalize(camera.key_direction.xyz);
                     if (dot(to_sun, to_sun) > 0.5) {
-                        let through_light = visibility(point, to_sun, FAR_AWAY, false, vec3<f32>(0.0));
+                        let through_light = volume_soft_visibility(point, to_sun, FAR_AWAY);
                         let phase_value = volume_phase(dot(primary_direction, to_sun), anisotropy);
                         scattered = scattered
                             + volume_inscatter(
-                                weight,
-                                extinction,
+                                span,
+                                local_extinction,
                                 color,
                                 brightness,
                                 phase_value,
@@ -5132,12 +5177,12 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 if (camera.sky_zenith.w > 0.5) {
                     let to_sun = safe_normalize(camera.sky_sun.xyz);
                     if (dot(to_sun, to_sun) > 0.5) {
-                        let through_light = visibility(point, to_sun, FAR_AWAY, false, vec3<f32>(0.0));
+                        let through_light = volume_soft_visibility(point, to_sun, FAR_AWAY);
                         let phase_value = volume_phase(dot(primary_direction, to_sun), anisotropy);
                         scattered = scattered
                             + volume_inscatter(
-                                weight,
-                                extinction,
+                                span,
+                                local_extinction,
                                 color,
                                 brightness,
                                 phase_value,
@@ -5156,7 +5201,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                             let light_distance = sqrt(distance_squared);
                             let direction = to_light / light_distance;
                             let reach = max(light_distance - 0.01, T_MIN);
-                            let through_light = visibility(point, direction, reach, false, vec3<f32>(0.0));
+                            let through_light = volume_soft_visibility(point, direction, reach);
                             let phase_value = volume_phase(dot(primary_direction, direction), anisotropy);
                             let irradiance =
                                 LIGHT_EXPOSURE * camera.point_colour[picked].a * 1.0e6
@@ -5164,18 +5209,15 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                             let ies = point_ies_weight(picked, -direction);
                             let light = camera.point_colour[picked].rgb * irradiance * ies * through_light / share;
                             scattered = scattered
-                                + volume_inscatter(weight, extinction, color, brightness, phase_value, light);
+                                + volume_inscatter(span, local_extinction, color, brightness, phase_value, light);
                         }
                     }
                 }
             }
         }
-        radiance = radiance * through + scattered;
-        direct_sum = direct_sum * through + scattered;
-        indirect_sum = indirect_sum * through;
-        for (var channel = 0u; channel < mix_count; channel = channel + 1u) {
-            mix_sums[channel] = mix_sums[channel] * through;
-        }
+        // No camera transmittance: the dust only adds the light it scatters inside a shaft.
+        radiance = radiance + scattered;
+        direct_sum = direct_sum + scattered;
         if (mix_count > 0u) {
             mix_sums[0] = mix_sums[0] + scattered;
         }

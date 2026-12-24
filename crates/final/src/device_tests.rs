@@ -6250,6 +6250,284 @@ fn the_aov_channels_read_back_within_rounding_and_zero_levels_is_the_raw_samples
     }
 }
 
+/// A matte white wall at `y` perpendicular to the volume camera's axis, receiving ambient light.
+fn volume_white_wall(y: f32) -> Drawable {
+    let mesh = mesh(
+        vec![[-5000.0, y, -5000.0], [5000.0, y, -5000.0], [5000.0, y, 5000.0], [-5000.0, y, 5000.0]],
+        vec![0, 1, 2, 0, 2, 3],
+    );
+    Drawable::new(id(40), mesh, DMat4::IDENTITY, [0.8, 0.8, 0.8, 1.0])
+}
+
+/// A half-plane ceiling blocker at `z`: it blocks the sun for `x < 0` only, so the shaft has one
+/// straight border along the camera's middle column.
+fn volume_half_blocker(z: f32) -> Drawable {
+    Drawable::new(id(42), plate(-5000.0, -5000.0, 0.0, 5000.0, z), DMat4::IDENTITY, [0.0, 0.0, 0.0, 1.0])
+}
+
+/// A quad in the `x = const` plane with its normal towards `+X`, from `y0..y1` and `z0..z1`.
+fn volume_x_plate(x: f32, y0: f32, z0: f32, y1: f32, z1: f32) -> Arc<MeshData> {
+    mesh(vec![[x, y0, z0], [x, y1, z0], [x, y1, z1], [x, y0, z1]], vec![0, 1, 2, 0, 2, 3])
+}
+
+/// A quad in the `y = const` plane with its normal towards `-Y`, from `x0..x1` and `z0..z1`.
+fn volume_y_plate(y: f32, x0: f32, z0: f32, x1: f32, z1: f32) -> Arc<MeshData> {
+    mesh(vec![[x0, y, z0], [x1, y, z0], [x1, y, z1], [x0, y, z1]], vec![0, 1, 2, 0, 2, 3])
+}
+
+/// A small sunlit room with three tall slit windows in the back wall: warm matte floor, side walls,
+/// ceiling and three separate shafts cast across the room toward the camera (Y76 evidence).
+fn volume_room_scene() -> (SceneFrame, Camera) {
+    let mut frame = dark();
+    let wall = [0.72, 0.70, 0.66, 1.0];
+    let floor = [0.58, 0.52, 0.44, 1.0];
+    frame.push(Drawable::new(id(1), plate(-2400.0, -1800.0, 2400.0, 3600.0, 0.0), DMat4::IDENTITY, floor));
+    // The back wall with three 300 mm slits centred at x = -600, 0 and 600, z 700..2400.
+    let y = 3600.0;
+    frame.push(Drawable::new(id(2), volume_y_plate(y, -2400.0, 0.0, -750.0, 2800.0), DMat4::IDENTITY, wall));
+    frame.push(Drawable::new(id(3), volume_y_plate(y, -450.0, 0.0, -150.0, 2800.0), DMat4::IDENTITY, wall));
+    frame.push(Drawable::new(id(4), volume_y_plate(y, 150.0, 0.0, 450.0, 2800.0), DMat4::IDENTITY, wall));
+    frame.push(Drawable::new(id(5), volume_y_plate(y, 750.0, 0.0, 2400.0, 2800.0), DMat4::IDENTITY, wall));
+    frame.push(Drawable::new(id(9), volume_y_plate(y, -750.0, 0.0, 750.0, 700.0), DMat4::IDENTITY, wall));
+    frame.push(Drawable::new(id(10), volume_y_plate(y, -750.0, 2400.0, 750.0, 2800.0), DMat4::IDENTITY, wall));
+    // Side walls and a dark ceiling close the room.
+    frame.push(Drawable::new(id(6), volume_x_plate(-2400.0, -1800.0, 0.0, 3600.0, 2800.0), DMat4::IDENTITY, wall));
+    frame.push(Drawable::new(id(7), volume_x_plate(2400.0, -1800.0, 0.0, 3600.0, 2800.0), DMat4::IDENTITY, wall));
+    frame.push(Drawable::new(
+        id(8),
+        plate(-2400.0, -1800.0, 2400.0, 3600.0, 2800.0),
+        DMat4::IDENTITY,
+        [0.18, 0.18, 0.18, 1.0],
+    ));
+    frame.lighting.key_direction = DVec3::new(0.32, 0.78, 0.38).try_normalize().unwrap_or(DVec3::Z);
+    frame.lighting.key_color = [5.5, 5.2, 4.7];
+    frame.lighting.environment = [0.015; 3];
+    frame.lighting.points.clear();
+    let camera = look_at(DVec3::new(1500.0, -1600.0, 1200.0), DVec3::new(-400.0, 2300.0, 950.0), DVec3::Z);
+    (frame, camera)
+}
+
+/// Writes one linear accumulation as a PNG at `target/volume-…png` for visual review.
+fn save_volume_evidence(accumulation: &crate::Accumulation, name: &str) -> std::path::PathBuf {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(name);
+    let image = crate::image::Image::from_linear(accumulation.width(), accumulation.height(), accumulation.denoised())
+        .expect("the denoised picture fits an image");
+    crate::image::save(&image, 1.0, &path).expect("the evidence PNG is written");
+    path
+}
+
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
+#[test]
+fn volume_leaves_unlit_background_unchanged_and_never_veils_the_room() {
+    let Some((device, queue, _guard)) = gpu_device() else {
+        println!("this machine has no GPU adapter to compare an unlit background with");
+        return;
+    };
+    let mut frame = dark();
+    frame.push(volume_white_wall(4000.0));
+    frame.push(volume_half_blocker(3000.0));
+    frame.lighting.key_direction = DVec3::Z;
+    frame.lighting.key_color = [2.0, 2.0, 2.0];
+    frame.lighting.environment = [0.25; 3];
+    let camera = volume_camera();
+    let width = 32u32;
+    let height = 32u32;
+    let request = Request::new(width, height, 4).expect("a small render");
+    let off = linear_of(&trace_linear_volume(&device, &queue, &frame, camera, request, crate::Volume::default()));
+    let volume = crate::Volume::new(true, 0.35, [1.0; 3], 2.5, 0.3)
+        .expect("a strong dust volume")
+        .with_shape(0.8, 0.85, 6.0)
+        .expect("a banded shape");
+    let on = linear_of(&trace_linear_volume(&device, &queue, &frame, camera, request, volume));
+    // The left quarter lies entirely behind the blocker: no direct sun reaches the dust there, so
+    // the surface picture is the volume-off picture, with no veil darkening it.
+    let mut shadow_difference = 0.0f32;
+    let mut off_shadow = 0.0f32;
+    for row in 0..height {
+        for column in 0..width / 4 {
+            let index = (row * width + column) as usize;
+            shadow_difference = shadow_difference.max((on[index][0] - off[index][0]).abs());
+            off_shadow += off[index][0];
+        }
+    }
+    assert!(off_shadow > 1.0, "the room behind the blocker is lit by the environment: {off_shadow}");
+    assert!(
+        shadow_difference < 1.0e-5,
+        "unlit air leaves the surface picture unchanged (no veil): max difference {shadow_difference}"
+    );
+    // The right quarter sits inside the shaft and must gain scattered light.
+    let mut lit_gain = 0.0f32;
+    let mut lit_count = 0u32;
+    for row in 0..height {
+        for column in width * 3 / 4..width {
+            let index = (row * width + column) as usize;
+            lit_gain += on[index][0] - off[index][0];
+            lit_count += 1;
+        }
+    }
+    let mean_gain = lit_gain / lit_count.max(1) as f32;
+    assert!(mean_gain > 0.01, "the lit quarter gains a visible shaft: mean gain {mean_gain}");
+}
+
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
+#[test]
+fn volume_shaft_has_banded_spatial_density_variation() {
+    let Some((device, queue, _guard)) = gpu_device() else {
+        println!("this machine has no GPU adapter to measure volume banding");
+        return;
+    };
+    let (frame, camera) = volume_sun_scene(None, false);
+    let request = Request::new(40, 40, 8).expect("a small render");
+    let base = crate::Volume::new(true, 0.12, [1.0; 3], 1.5, 0.2).expect("a dust volume");
+    let uniform_volume = base.with_shape(0.8, 0.0, 6.0).expect("uniform density");
+    let banded_volume = base.with_shape(0.8, 1.0, 6.0).expect("full depth bands");
+    let uniform = linear_of(&trace_linear_volume(&device, &queue, &frame, camera, request, uniform_volume));
+    let banded = linear_of(&trace_linear_volume(&device, &queue, &frame, camera, request, banded_volume));
+    let horizontal_variation = |picture: &[[f32; 3]]| -> f32 {
+        let mut total = 0.0f32;
+        let mut rows = 0u32;
+        for row in 0..40usize {
+            let values: Vec<f32> = (0..40).map(|column| picture[row * 40 + column][0]).collect();
+            let mean = values.iter().sum::<f32>() / values.len() as f32;
+            if mean <= 1.0e-4 {
+                continue;
+            }
+            let variance = values.iter().map(|value| (value - mean).powi(2)).sum::<f32>() / values.len() as f32;
+            total += variance.sqrt() / mean;
+            rows += 1;
+        }
+        total / rows.max(1) as f32
+    };
+    let uniform_cv = horizontal_variation(&uniform);
+    let banded_cv = horizontal_variation(&banded);
+    println!("volume horizontal variation: uniform {uniform_cv:.4}, banded {banded_cv:.4}");
+    assert!(banded_cv > 0.08, "the banded shaft varies across the picture: CV {banded_cv:.4}");
+    assert!(
+        banded_cv > uniform_cv * 2.0 + 0.03,
+        "band depth drives the density variation: uniform {uniform_cv:.4}, banded {banded_cv:.4}"
+    );
+}
+
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
+#[test]
+fn volume_shadow_border_is_a_smooth_penumbra_gradient() {
+    let Some((device, queue, _guard)) = gpu_device() else {
+        println!("this machine has no GPU adapter to measure the shaft edge");
+        return;
+    };
+    let mut frame = dark();
+    frame.push(volume_wall(4000.0));
+    frame.push(volume_half_blocker(3000.0));
+    frame.lighting.key_direction = DVec3::Z;
+    frame.lighting.key_color = [2.0, 2.0, 2.0];
+    frame.lighting.environment = [0.0; 3];
+    let camera = volume_camera();
+    let size = 64u32;
+    let request = Request::new(size, size, 12).expect("a small render");
+    let volume = crate::Volume::new(true, 0.2, [1.0; 3], 1.5, 0.0)
+        .expect("a dust volume")
+        .with_shape(0.8, 0.0, 6.0)
+        .expect("uniform density with a soft edge");
+    let linear = linear_of(&trace_linear_volume(&device, &queue, &frame, camera, request, volume));
+    let row = size as usize / 2;
+    let profile: Vec<f32> = (0..size as usize).map(|column| linear[row * size as usize + column][0]).collect();
+    let maximum = profile.iter().copied().fold(0.0f32, f32::max);
+    assert!(maximum > 0.01, "the shaft reaches the row: max {maximum}");
+    let intermediate = profile.iter().filter(|value| **value > 0.15 * maximum && **value < 0.85 * maximum).count();
+    let largest_step = profile.windows(2).map(|pair| (pair[1] - pair[0]).abs()).fold(0.0f32, f32::max);
+    println!(
+        "volume border profile: max {maximum:.4}, intermediate columns {intermediate}, largest step {largest_step:.4}"
+    );
+    assert!(intermediate >= 3, "the border is a gradient, not a binary cut: {intermediate} intermediate columns");
+    assert!(
+        largest_step < 0.5 * maximum,
+        "no single column jumps across the whole border: largest step {largest_step:.4} of {maximum:.4}"
+    );
+}
+
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
+#[test]
+fn volume_density_falls_with_distance_from_the_camera() {
+    let Some((device, queue, _guard)) = gpu_device() else {
+        println!("this machine has no GPU adapter to measure distance falloff");
+        return;
+    };
+    let mut frame = dark();
+    frame.push(volume_wall(1500.0));
+    frame.lighting.points.push(scene::PointLight {
+        position: DVec3::new(0.0, 900.0, 1000.0),
+        color: [1.0, 1.0, 1.0],
+        power: 4000.0,
+        proxy: false,
+    });
+    let camera_at = |eye_y: f64| {
+        Camera::default()
+            .looked_from(DVec3::new(0.0, eye_y, 1000.0), DVec3::X, DVec3::Z, DVec3::Y)
+            .with_projection(scene::Projection::Orthographic { height: 1000.0 })
+    };
+    let request = Request::new(16, 16, 32).expect("a small render");
+    let volume = crate::Volume::new(true, 0.25, [1.0; 3], 2.0, 0.0)
+        .expect("a dust volume")
+        .with_shape(0.8, 0.0, 3.0)
+        .expect("a 3 m falloff with uniform density");
+    let near = linear_of(&trace_linear_volume(&device, &queue, &frame, camera_at(0.0), request, volume));
+    let far = linear_of(&trace_linear_volume(&device, &queue, &frame, camera_at(-3000.0), request, volume));
+    let at = |picture: &[[f32; 3]]| picture[8 * 16 + 8][0];
+    let (near_value, far_value) = (at(&near), at(&far));
+    println!("volume distance falloff: near {near_value:.5}, far {far_value:.5}");
+    assert!(near_value > 0.01, "the near lamp lights the dust: {near_value}");
+    assert!(
+        far_value < near_value * 0.75,
+        "dust density falls with distance from the camera: near {near_value:.5}, far {far_value:.5}"
+    );
+}
+
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`; writes target/volume-shafts-*.png"]
+#[test]
+fn volume_sunlit_room_shows_banded_shafts_and_an_undarkened_room() {
+    let Some((device, queue, _guard)) = gpu_device() else {
+        println!("this machine has no GPU adapter to render the sunlit room");
+        return;
+    };
+    let (frame, camera) = volume_room_scene();
+    let request = Request::new(480, 270, 24).expect("a room render");
+    let off = trace_linear_volume(&device, &queue, &frame, camera, request, crate::Volume::default());
+    let default_volume = crate::Volume::new(
+        true,
+        crate::volume::DEFAULT_DENSITY,
+        [1.0; 3],
+        crate::volume::DEFAULT_BRIGHTNESS,
+        crate::volume::DEFAULT_ANISOTROPY,
+    )
+    .expect("the default dust volume")
+    .with_shape(crate::volume::DEFAULT_NOISE_SCALE, crate::volume::DEFAULT_BAND_DEPTH, crate::volume::DEFAULT_FALLOFF)
+    .expect("the default dust shape");
+    let on = trace_linear_volume(&device, &queue, &frame, camera, request, default_volume);
+    let off_path = save_volume_evidence(&off, "volume-shafts-off.png");
+    let on_path = save_volume_evidence(&on, "volume-shafts-on.png");
+    let off_linear = linear_of(&off);
+    let on_linear = linear_of(&on);
+    let mean = |picture: &[[f32; 3]]| -> f64 {
+        picture.iter().map(|pixel| f64::from(pixel[0] + pixel[1] + pixel[2]) / 3.0).sum::<f64>()
+            / picture.len().max(1) as f64
+    };
+    let off_mean = mean(&off_linear);
+    let on_mean = mean(&on_linear);
+    let gained = on_linear
+        .iter()
+        .zip(&off_linear)
+        .filter(|(on, off)| on[0] + on[1] + on[2] > off[0] + off[1] + off[2] + 0.02)
+        .count();
+    println!(
+        "volume room evidence: mean off {off_mean:.4}, on {on_mean:.4}, brightened pixels {gained}; wrote {} and {}",
+        off_path.display(),
+        on_path.display()
+    );
+    assert!(off_mean > 0.01, "the room is visible without the volume: mean {off_mean:.4}");
+    assert!(on_mean >= off_mean * 0.98, "the volume does not darken the room as a veil: {on_mean} vs {off_mean}");
+    assert!(gained > 40, "the shafts brighten a visible share of the room: {gained} pixels");
+}
+
 #[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`; prints the Y72 volume overhead"]
 #[test]
 fn volume_cost_probe_reports_overhead_against_volume_off() {
@@ -6269,7 +6547,10 @@ fn volume_cost_probe_reports_overhead_against_volume_off() {
     let mut tracer = Tracer::new(&device).expect("the integrator compiles");
     tracer.prepare(&device, &frame, 91).expect("the frame uploads");
     let off = crate::Volume::default();
-    let on = crate::Volume::new(true, 0.05, [1.0; 3], 1.0, 0.0).expect("the default haze volume");
+    let on = crate::Volume::new(true, 0.08, [1.0; 3], 1.6, 0.5)
+        .expect("the default dust volume")
+        .with_shape(1.8, 0.85, 6.0)
+        .expect("the default dust shape");
     for (label, request, target) in [
         ("preview", Request::new(320, 180, 4).expect("a preview"), crate::PROGRESSIVE_BATCH_TARGET),
         ("final", Request::new(960, 540, 4).expect("a final"), crate::FINAL_BATCH_TARGET),

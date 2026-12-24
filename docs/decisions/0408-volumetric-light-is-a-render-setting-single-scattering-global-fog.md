@@ -1,6 +1,6 @@
 # 0408. Volumetric light is a render setting: single-scattering global fog
 
-- Status: Accepted
+- Status: Superseded by [0412](0412-dust-light-shafts-replace-the-global-fog-veil.md)
 - Date: 2026-12-23
 
 ## Context

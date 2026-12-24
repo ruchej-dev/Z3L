@@ -1713,6 +1713,13 @@ impl RenderPlace {
             self.settings.volume_brightness / 100.0,
             self.settings.volume_anisotropy / 100.0,
         )
+        .and_then(|volume| {
+            volume.with_shape(
+                self.settings.volume_noise_scale,
+                self.settings.volume_band_depth / 100.0,
+                self.settings.volume_falloff,
+            )
+        })
         .map_err(|error| error.to_string())?;
         RenderSettings::new(request, self.settings.exposure)
             .and_then(|settings| settings.with_environment(self.settings.studio / 100.0))
@@ -3197,12 +3204,18 @@ mod tests {
         place.settings.volume_color = [0.8, 0.9, 1.0];
         place.settings.volume_brightness = 150.0;
         place.settings.volume_anisotropy = 30.0;
+        place.settings.volume_noise_scale = 1.25;
+        place.settings.volume_band_depth = 60.0;
+        place.settings.volume_falloff = 9.0;
         let full = place.render_settings(request).expect("a setting");
         assert!(full.volume().enabled());
         assert_eq!(full.volume().density(), 0.25);
         assert_eq!(full.volume().color(), [0.8, 0.9, 1.0]);
         assert_eq!(full.volume().brightness(), 1.5);
         assert_eq!(full.volume().anisotropy(), 0.3);
+        assert_eq!(full.volume().noise_scale(), 1.25);
+        assert_eq!(full.volume().band_depth(), 0.6);
+        assert_eq!(full.volume().falloff(), 9.0);
         assert!(place.draft_settings(request).expect("a draft setting").volume().enabled());
         assert!(place.preview_settings(WorkKind::Interactive, request).expect("a preview setting").volume().enabled());
         assert!(place.preview_settings(WorkKind::Progressive, request).expect("a preview setting").volume().enabled());
