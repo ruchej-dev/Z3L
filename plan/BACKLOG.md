@@ -177,28 +177,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    end numbers with no refusal counted; an unrepresentable bend is still refused naming its
    object; cargo xtask ci is green.
   `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
-- `[ ]` **Y78** Final Render Speedup & Quality — Phase 2: True ReSTIR DI and stochastic NEE on secondary bounces
-  Why: Owner-requested final render speedup and quality Phase 2 (true ReSTIR DI and stochastic
-   NEE on secondary bounces) to cut shadow-ray cost and spatial-reuse variance in
-   crates/final/src/gpu/shader.wgsl without bias.
-  Shape: Refactor reservoirs and direct lighting in crates/final/src/gpu/shader.wgsl: (1) turn
-   reservoir_light/reservoir_target into proper ReSTIR DI — evaluate the target function p_hat
-   for candidates and spatial neighbors without tracing visibility() shadow rays, resample one
-   winner with weight W, and trace only one visibility() ray for the final selected sample; (2)
-   add geometry-aware neighbor rejection in spatial reuse (normal dot-product threshold,
-   relative depth threshold and material compatibility) plus the area-light solid-angle
-   Jacobian so cabinet corners and shadow edges do not leak invalid light candidates; (3) in
-   direct_light() for secondary bounces (bounce >= 1), stochastically select one NEE light
-   class (key, point, area, emitter, environment) weighted by estimated contribution/power
-   instead of tracing up to 5 shadow rays per bounce. Keep unbiased behaviour, add or adjust
-   tests and benchmark scenes, and document measured timings and variance.
-  Done: True ReSTIR DI (target evaluation without shadow rays, one final visibility ray per
-   selected sample, geometry-aware spatial reuse with the area-light Jacobian) and stochastic
-   single-class NEE on secondary bounces are implemented in crates/final; benchmark render
-   timings with reservoirs enabled and unbiased convergence/reduced variance are measured and
-   shown on multi-light interior scenes and recorded in docs/performance.md; existing and new
-   tests are green, cargo xtask ci --changed green, committed in stream/render.
-  `files: crates/final/src/gpu/shader.wgsl,crates/final/src,docs/performance.md`
 - `[ ]` **Y79** Final Render Quality & GPU Pipeline — Phase 3: Bounded VNDF, 16–32D Sobol, GPU À-Trous and async tile batching
   Why: Owner-requested final render quality and GPU pipeline Phase 3: reduce Monte Carlo
    variance and remove CPU-GPU synchronization/readback bottlenecks in crates/final without
@@ -567,6 +545,29 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: app/src/cli,app/src/cli.rs,app/src/file_menu.rs,app/src/main.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,crates/ui/src/inventory.rs,crates/text/src/messages.rs`
 
 ## Done
+
+- `[x]` **Y78** Final Render Speedup & Quality — Phase 2: True ReSTIR DI and stochastic NEE on secondary bounces
+  Why: Owner-requested final render speedup and quality Phase 2 (true ReSTIR DI and stochastic
+   NEE on secondary bounces) to cut shadow-ray cost and spatial-reuse variance in
+   crates/final/src/gpu/shader.wgsl without bias.
+  Shape: Refactor reservoirs and direct lighting in crates/final/src/gpu/shader.wgsl: (1) turn
+   reservoir_light/reservoir_target into proper ReSTIR DI — evaluate the target function p_hat
+   for candidates and spatial neighbors without tracing visibility() shadow rays, resample one
+   winner with weight W, and trace only one visibility() ray for the final selected sample; (2)
+   add geometry-aware neighbor rejection in spatial reuse (normal dot-product threshold,
+   relative depth threshold and material compatibility) plus the area-light solid-angle
+   Jacobian so cabinet corners and shadow edges do not leak invalid light candidates; (3) in
+   direct_light() for secondary bounces (bounce >= 1), stochastically select one NEE light
+   class (key, point, area, emitter, environment) weighted by estimated contribution/power
+   instead of tracing up to 5 shadow rays per bounce. Keep unbiased behaviour, add or adjust
+   tests and benchmark scenes, and document measured timings and variance.
+  Done: True ReSTIR DI (target evaluation without shadow rays, one final visibility ray per
+   selected sample, geometry-aware spatial reuse with the area-light Jacobian) and stochastic
+   single-class NEE on secondary bounces are implemented in crates/final; benchmark render
+   timings with reservoirs enabled and unbiased convergence/reduced variance are measured and
+   shown on multi-light interior scenes and recorded in docs/performance.md; existing and new
+   tests are green, cargo xtask ci --changed green, committed in stream/render.
+  `files: crates/final/src/gpu/shader.wgsl,crates/final/src,docs/performance.md` — `e8befe2`
 
 - `[x]` **U254** Close frame and Close group: view-level exits in the context menus with Editor::close_group and MenuSource.open_group
   Why: Owner brief 2026-12-24: a context menu needs level exits Закрыть каркас and Закрыть
