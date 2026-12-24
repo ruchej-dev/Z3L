@@ -1,6 +1,6 @@
 //! The render's volumetric dust (Y76, superseding Y72's homogeneous fog): light shafts in air that
-//! is otherwise invisible, single scattering only, sampled by a fixed small number of stratified
-//! steps along the camera ray.
+//! is otherwise invisible, single scattering only, sampled by one jittered, stratified step along
+//! the camera ray per sample with pdf compensation (Y77).
 //!
 //! There is no veil. The camera ray is not attenuated by the medium and nothing is added outside a
 //! direct-light shaft: a surface outside the light leaves the picture the same as with the volume
@@ -64,8 +64,9 @@ pub const MIN_FALLOFF: f32 = 0.5;
 pub const MAX_FALLOFF: f32 = 50.0;
 /// The default distance/height falloff, in metres.
 pub const DEFAULT_FALLOFF: f32 = 6.0;
-/// The fixed number of stratified samples along one camera ray.
-pub const VOLUME_STEPS: u32 = 4;
+/// The number of volumetric integration steps along one camera ray per sample: one jittered,
+/// stratified step with pdf compensation (Y77).
+pub const VOLUME_STEPS: u32 = 1;
 /// The number of fBm octaves in the dust noise.
 pub const VOLUME_OCTAVES: u32 = 3;
 /// The half-angle of the deterministic shadow spread, in tangent units (about 2.3°).

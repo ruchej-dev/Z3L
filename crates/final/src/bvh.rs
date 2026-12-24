@@ -1,9 +1,9 @@
 //! A binned-SAH BVH2 over the frame's faces, and the traversal that reads it.
 //!
 //! The build is Wald's, *On Fast Construction of SAH-based Bounding Volume Hierarchies* (2007): each
-//! node bins its faces by centroid into sixteen slabs on the axis with the widest centroid
-//! spread, costs every split by surface area and keeps the cheapest, which is one pass over the range
-//! and no sorting. A node that holds few enough faces, or whose split costs more than testing them,
+//! node bins its faces by centroid into sixteen slabs on every axis with a non-zero centroid spread,
+//! costs every split by surface area across all three axes and keeps the cheapest, which is one
+//! pass over the range and no sorting (Y77). A node that holds few enough faces, or whose split costs more than testing them,
 //! becomes a leaf. The tree is a binary layout depth-first, so a node's right child is its left
 //! child plus one and a leaf is a contiguous run of the reordered triangle array.
 //!
@@ -833,6 +833,31 @@ mod tests {
             tree.node_count() * 8 < tree.face_count() * 12,
             "the tree holds more nodes than a coarse split needs: {}",
             tree.node_count()
+        );
+    }
+
+    #[test]
+    fn a_split_compares_all_three_axes_not_only_the_widest_centroid_spread() {
+        // Two rows a hundred millimetres apart along Y, each spread across X from -900 to 900: the
+        // X spread is far wider, but splitting on Y gives every child a thin box while any X split
+        // cuts both rows and keeps the full Y extent, so a binned SAH must choose Y.
+        let mut faces = Vec::new();
+        for row in [0.0, 100.0] {
+            for column in [-900.0, -600.0, -300.0, 0.0, 300.0, 600.0, 900.0] {
+                let c = DVec3::new(column, row, 0.0);
+                faces.push(face(Triangle::new(
+                    c + DVec3::new(-1.0, -0.5, -0.1),
+                    c + DVec3::new(1.0, -0.5, -0.1),
+                    c + DVec3::new(0.0, 1.0, 0.2),
+                )));
+            }
+        }
+        let tree = Bvh::build(faces);
+        assert!(!tree.nodes[0].is_leaf(), "the root splits the two rows");
+        assert_eq!(
+            tree.nodes[0].axis, 1,
+            "the Y split is cheaper than the wider X centroid spread, got axis {}",
+            tree.nodes[0].axis
         );
     }
 

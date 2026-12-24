@@ -470,6 +470,10 @@ pub(crate) struct Uniform {
     /// Volume shape (Y76): `x` noise scale in metres, `y` band depth `0..=1`, `z` falloff in
     /// metres, `w` unused.
     pub(crate) volume_shape: [f32; 4],
+    /// Scene flags (Y77): `x` one when any face may be a transmissive pane, so shadow rays keep the
+    /// pane interface loop; zero lets the any-hit traversal treat every face as opaque and skip
+    /// material and normal evaluation. `y`, `z`, `w` unused.
+    pub(crate) scene_flags: [u32; 4],
 }
 
 /// The light-mix channel of every scene light the frame carries (Y27).
@@ -1118,6 +1122,9 @@ pub(crate) struct Quality {
     pub(crate) tile: [u32; 4],
     /// The global fog/haze volume (Y72); off by default.
     pub(crate) volume: crate::Volume,
+    /// Whether any face of the frame may be a transmissive pane (Y77); false lets shadow rays use
+    /// the opaque any-hit traversal.
+    pub(crate) has_transmissive: bool,
 }
 
 impl Default for Quality {
@@ -1139,6 +1146,7 @@ impl Default for Quality {
             instance_count: 0,
             tile: [0; 4],
             volume: crate::Volume::default(),
+            has_transmissive: false,
         }
     }
 }
@@ -1752,6 +1760,7 @@ pub(crate) fn uniform_quality(
         volume: volume_words.0,
         volume_color: volume_words.1,
         volume_shape: volume_words.2,
+        scene_flags: [u32::from(quality.has_transmissive), 0, 0, 0],
     })
 }
 
@@ -2147,6 +2156,18 @@ mod tests {
             "a lit point after a dead light and a proxy is packed into slot one, with no gap"
         );
         assert_eq!(uniform.point_colour[2], [0.0; 4], "the dead lamp and the proxy are not uploaded");
+    }
+
+    #[test]
+    fn the_uniform_marks_whether_the_scene_has_a_transmissive_pane() {
+        let camera = Camera::new(DVec3::ZERO, 1000.0).expect("a camera");
+        let lighting = scene::Lighting::default();
+        let opaque =
+            uniform_quality(camera, &lighting, request(), (2, 1), (0, 10), 0, Quality::default()).expect("a uniform");
+        assert_eq!(opaque.scene_flags, [0, 0, 0, 0], "no transmissive face lets shadow rays use any-hit");
+        let glassy = Quality { has_transmissive: true, ..Quality::default() };
+        let pane = uniform_quality(camera, &lighting, request(), (2, 1), (0, 10), 0, glassy).expect("a uniform");
+        assert_eq!(pane.scene_flags, [1, 0, 0, 0], "a transmissive pane keeps the pane-aware shadow loop");
     }
 
     #[test]

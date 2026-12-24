@@ -461,6 +461,8 @@ struct MaterialCache {
     _tables: wgpu::Buffer,
     decor_base: [u32; 4],
     emissive_flux: [f64; 3],
+    /// Whether any uploaded face may be transmissive (Y77), read by the shadow any-hit path.
+    has_transmissive: bool,
 }
 
 /// The light half of the scene cache: the environment map, IES tables and portal tables.
@@ -969,6 +971,7 @@ impl Tracer {
     ) -> Result<(MaterialCache, u64), FinalError> {
         let emitters = layout::emitters(tree)?;
         let faces = layout::faces(tree, &emitters.slots)?;
+        let has_transmissive = faces.iter().any(|face| face.finish[3] > 0.0);
         let instances = layout::instances(tree, &emitters);
         let instanced = tree.is_instanced();
         let face_buffer = storage_buffer(device, "Z3L final render faces", &faces);
@@ -1018,6 +1021,7 @@ impl Tracer {
                 _tables: tables_buffer,
                 decor_base,
                 emissive_flux: emitters.flux,
+                has_transmissive,
             },
             bytes.max(1),
         ))
@@ -1850,6 +1854,7 @@ impl Tracer {
             instance_count: scene.material.instance_count,
             tile: [0; 4],
             volume: watch.volume,
+            has_transmissive: scene.material.has_transmissive,
         };
         if plan.photons
             && photons.cells[3] == 1

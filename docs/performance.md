@@ -1257,3 +1257,66 @@ Tests: `crates/final/src/gpu/mod.rs` unit tests cover the fingerprint fields, th
 `the_entry_point_resumes_after_a_post_only_settings_change_and_reports_the_new_target`;
 `app/src/render_place.rs` checks the resume switch is on only for full renders and covers
 `changing_samples_up_continues_the_full_render_to_the_new_target`.
+
+### 1.22 Final render speedup Phase 1 (Y77)
+
+The first unbiased speedup phase touches only `crates/final` and keeps the RGB default picture on
+the reference fixtures byte-for-byte at the working sample count. Three changes are in the tracer:
+
+- **Any-hit shadow traversal.** `shader.wgsl` gains `intersects_face` and `trace_any_hit` (both
+  ordinary and two-level instanced trees, with the same cached path-entry stack) for shadow rays.
+  The host marks a frame in the new `Uniform.scene_flags` word (`x`: one when any face has
+  `finish.w > 0`), derived from the material cache; a frame with no transmissive pane material
+  makes `visibility` an opaque any-hit test that returns blocked/unblocked without building a hit
+  face, normal or material. A frame with a pane keeps the existing ordered `trace` loop so
+  Fresnel/Beer–Lambert and multi-interface semantics are unchanged. No new storage binding is used.
+- **Cached traversal entry distance.** `trace`, `trace_template` and `trace_instanced` store each
+  pushed child's entry distance alongside its node index in a `StackItem` stack entry and compare
+  that stored value with the current best on pop, instead of calling `bounds_entry` a second time
+  for every node.
+- **Three-axis binned SAH.** The tree already evaluated all three centroid axes at 16 bins per axis;
+  the stale module comment claiming only the widest-spread axis is corrected, and a regression test
+  pins a case where the cheapest split is on a non-widest axis (two rows spread widely along X but
+  optimally split along Y).
+- **One-step volumetric sampling.** The volume loop now takes one jittered, stratified position
+  along the camera ray per sample (`sample_1d(4, sample, pixel_seed)`) with pdf compensation
+  (uniform position on the segment has density `1/distance`, so the in-scatter weight is
+  `distance` instead of the old four-segment `distance / 4`). `VOLUME_STEPS` is 1 in both the
+  shader and `volume.rs`, cutting volumetric visibility rays by 4x with the same expected integral.
+
+Measured on the RTX 5060 Ti, dev profile, 2026-12-24:
+
+| Reference bench fixture (32x24, 64 spp) | Before RMSE / PSNR | After RMSE / PSNR | Limit |
+|---|---|---|---|
+| interior-daylight-glass | 0.295178 / 33.36 dB | 0.295178 / 33.36 dB | 0.45 |
+| glossy-metal-lacquer | 0.070889 / 31.55 dB | 0.070889 / 31.55 dB | 0.12 |
+| caustic-through-pane | 0.007124 / 37.44 dB | 0.007124 / 37.44 dB | 0.03 |
+| wood-and-parquet | 0.001441 / 38.41 dB | 0.001441 / 38.41 dB | 0.01 |
+
+The pane fixtures (`interior-daylight-glass`, `caustic-through-pane`) exercise the pane-aware path;
+the opaque fixtures exercise the any-hit fast path, and both match the stored references exactly.
+
+Timing probe (`app::cli::render::tests::the_adaptive_batch_scheduler_measures_p50_p95_p99_and_throughput_for_4_8_16_32_ms`,
+studio-still-life at 1568x863, 6 spp, 24 bounces, 256 ms final target; wall/throughput):
+
+| Measure | Before | After |
+|---|---|---|
+| Wall (6 samples) | 0.42 s | **0.40–0.41 s** |
+| Per-sample wall | ~70.0 ms | **~66.7–68.3 ms** |
+| Throughput | 19.27 Msample-px/s | **19.81–20.21 Msample-px/s** |
+
+Volume cost probe (`final::device_tests::volume_cost_probe_reports_overhead_against_volume_off`,
+interior-daylight-glass + sun + one point lamp, 4 spp, best of five; compared with the Y76 baseline
+on the same fixture/probe):
+
+| Shape | Before off / on | Before overhead | After off / on | After overhead |
+|---|---|---|---|---|
+| Preview 320x180, 4 spp | 150.3 / 156.8 ms | +4.3 % | 151.8 / 156.4 ms | **+3.0 %** |
+| Final 960x540, 4 spp | 478.3 / 525.0 ms | +9.8 % | 479.2 / 511.5 ms | **+6.7 %** |
+
+Volume behaviour tests stay green: off/zero byte identity, unlit air unchanged (no veil), opaque
+blocking, tinted glass attenuation, point-lamp glow, anisotropy, spatial banding (uniform CV 0.0147
+vs banded 0.1714 after; 0.0116 vs 0.1514 before), smooth penumbra border (10 intermediate columns),
+distance falloff and the sunlit-room evidence (mean off 0.0274 -> on 0.0465). CPU tests cover the
+new `scene_flags` uniform mapping and the three-axis SAH split regression; opt-in GPU tests compile
+and run the new shader paths through the reference bench and volume suite.
