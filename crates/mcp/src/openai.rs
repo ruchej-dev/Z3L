@@ -38,10 +38,15 @@ use text::Lang;
 use crate::blueprint::{BlueprintCheckRequest, BlueprintVerifyRequest};
 use crate::chat::{BATCH_TOOL, BackendError, CHECKLIST_TOOL, ChatBackend, Conversation, Reply, ToolCall, Usage};
 use crate::tools::{
-    CalculateRequest, CommandListRequest, FindingsRequest, InspectRequest, OpenRequest, PreviewRequest, StepRequest,
-    TOOL_ACTION, TOOL_BLUEPRINT_CHECK, TOOL_BLUEPRINT_VERIFY, TOOL_CALCULATE, TOOL_FINDINGS, TOOL_INSPECT, TOOL_LIST,
-    TOOL_MATERIALS, TOOL_OPEN, TOOL_PREVIEW, TOOL_QUERY, TOOL_SCRATCHPAD, UiRequest,
+    CalculateRequest, CommandListRequest, FindingsRequest, InspectRequest, KnowledgeRequest, OpenRequest,
+    PreviewRequest, StepRequest, TOOL_ACTION, TOOL_BLUEPRINT_CHECK, TOOL_BLUEPRINT_VERIFY, TOOL_CALCULATE,
+    TOOL_FINDINGS, TOOL_INSPECT, TOOL_KNOWLEDGE, TOOL_LIST, TOOL_MATERIALS, TOOL_OPEN, TOOL_PREVIEW, TOOL_QUERY,
+    TOOL_SCRATCHPAD, UiRequest,
 };
+
+/// The byte budget of the base system prompt (J55): the guide, the command catalogue, the
+/// instructions and the five furniture skills, without the on-demand render/material skills.
+pub const BASE_PROMPT_BUDGET_BYTES: usize = 64 * 1024;
 
 /// The environment variable a key is read from first.
 pub const KEY_ENV: &str = "Z3L_AGENT_KEY";
@@ -834,6 +839,26 @@ fn tools() -> Value {
                 "parameters": schema::<BlueprintVerifyRequest>(),
             }
         },
+        {
+            "type": "function",
+            "function": {
+                "name": TOOL_KNOWLEDGE,
+                "description": "Read the Furniture Knowledge Base by stable topic id: compact \
+                                construction rules for drawing semantics, product frames, panels, \
+                                niches, carcass, shelves, fronts, drawers, mezzanines, plinth, rails, \
+                                back panels, materials, hardware, joints, workshop gaps, real \
+                                capabilities and verification gates. With no `topic` the answer is the \
+                                bounded index of topic ids and summaries plus the on-demand \
+                                render/material skills (`skill.material-authoring`, \
+                                `skill.material-library`, `skill.visual-render-check`, \
+                                `skill.scene-clean-materialize`). With `topic` the answer is one \
+                                bounded card with rules, class codes, command ids, guide keys, profile \
+                                fields and source citations; an unknown topic is refused readably \
+                                with the known ids. Read-only in Plan and Build: writes nothing, \
+                                moves no revision and leaves no undo entry.",
+                "parameters": schema::<KnowledgeRequest>(),
+            }
+        },
     ])
 }
 
@@ -880,7 +905,10 @@ fn system_message() -> String {
          `{TOOL_FINDINGS}` answers the mistakes the rules can prove. Call both after a batch and before you say what it did. \
          Validate the Furniture Blueprint with `{TOOL_BLUEPRINT_CHECK}` before any CAD action, and compare it with the \
          actual document with `{TOOL_BLUEPRINT_VERIFY}` after the batch; neither writes the document, moves a revision or \
-         creates an undo entry. A \
+         creates an undo entry. For construction rules, gaps, materials, hardware, joints, capability limits and \
+         verification gates call `{TOOL_KNOWLEDGE}` with a topic id (no topic lists the index); render and material \
+         procedures are on-demand topics `skill.material-authoring`, `skill.material-library`, \
+         `skill.visual-render-check` and `skill.scene-clean-materialize`. A \
          refusal is an answer you can act on: its sentence names the field or the unit, so fix that and \
          call again in the same turn instead of asking the person.\n\n\
          The scene brief below is live and authoritative: it names the root container, the open product \
@@ -1565,7 +1593,8 @@ mod tests {
                 TOOL_PREVIEW,
                 TOOL_SCRATCHPAD,
                 TOOL_BLUEPRINT_CHECK,
-                TOOL_BLUEPRINT_VERIFY
+                TOOL_BLUEPRINT_VERIFY,
+                TOOL_KNOWLEDGE
             ],
             "one write, one checklist, the reads, materials, view operations, preview and scratchpad"
         );
@@ -2188,12 +2217,14 @@ mod tests {
         assert!(system.contains("Never ask the person for an id"), "and an id is never demanded");
         assert!(system.contains("\"translation\""), "the placement shape is stated");
         assert!(system.contains("never one body per face"), "one box is one body");
-        assert!(system.contains("scene-clean-materialize"), "the cleanup skill reaches the model");
         assert!(system.contains("image-brief"), "the image brief skill reaches the model");
         assert!(system.contains("A brief, not a build"), "the image brief contract reaches the model");
-        assert!(system.contains("visual-render-check"), "the visual check skill reaches the model");
-        assert!(system.contains("node.delete.many"), "the cleanup recipe guidance reaches the model");
-        assert!(system.contains("coplanar"), "the noise diagnosis reaches the model");
+        assert!(system.contains("skill.scene-clean-materialize"), "the on-demand cleanup skill is named");
+        assert!(system.contains("skill.visual-render-check"), "the on-demand visual check is named");
+        assert!(!system.contains("--- skill: scene-clean-materialize ---"), "the cleanup skill is not embedded");
+        let section = crate::skills::system_section();
+        assert!(!section.contains("node.delete.many"), "its recipe guidance does not bloat every request");
+        assert!(!section.contains("coplanar"), "nor does the noise diagnosis");
     }
 
     #[test]
@@ -2236,23 +2267,56 @@ mod tests {
             "INFERRED",
             "UNKNOWN",
             "Pre-build gate",
-            "12 checks pass",
+            "verification.pre-build",
             "visual_check",
-            "Never call `command_batch`",
+            "never call `command_batch`",
             "command_batch",
             "query",
             "inspect",
             "fitting_not_modelled",
             "READY|PARTIAL|BLOCKED",
-            "findings do not prove",
+            "zero findings",
+            "do not prove",
         ] {
             assert!(message.contains(phrase), "the furniture skills teach {phrase:?}: {message}");
         }
         assert!(
-            crate::skills::system_section().len() <= 72 * 1024,
-            "the embedded skills keep the 72 KiB section budget: {}",
+            crate::skills::system_section().len() <= 24 * 1024,
+            "the embedded skills keep the 24 KiB section budget: {}",
             crate::skills::system_section().len()
         );
+    }
+
+    #[test]
+    fn the_base_prompt_stays_within_budget_and_embeds_only_furniture_skills() {
+        let message = system_message();
+        assert!(
+            message.len() <= BASE_PROMPT_BUDGET_BYTES,
+            "the base system prompt is {} bytes, over the {} byte budget",
+            message.len(),
+            BASE_PROMPT_BUDGET_BYTES
+        );
+        for name in
+            ["image-brief", "furniture-blueprint", "furniture-components", "furniture-validation", "cad-execution"]
+        {
+            assert!(message.contains(&format!("--- skill: {name} ---")), "{name} is embedded");
+        }
+        for name in ["scene-clean-materialize", "visual-render-check", "material-authoring", "material-library"] {
+            assert!(
+                !message.contains(&format!("--- skill: {name} ---")),
+                "{name} is on demand, not embedded in every request"
+            );
+        }
+        for number in ["2964", "2932", "2864", "1120"] {
+            assert!(!message.contains(number), "the real test-sketch number {number} is gone from the prompt");
+        }
+        assert!(message.contains(TOOL_KNOWLEDGE), "the prompt names the knowledge lookup");
+        let offered = tools();
+        let names: Vec<&str> = offered
+            .as_array()
+            .map(|tools| tools.iter().filter_map(|tool| tool["function"]["name"].as_str()).collect())
+            .unwrap_or_default();
+        assert!(names.contains(&TOOL_KNOWLEDGE), "the wire exposes the knowledge tool: {names:?}");
     }
 
     #[test]

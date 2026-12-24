@@ -83,6 +83,7 @@ fn answer(session: &mut Session, call: &Call) -> Answer {
         Call::Calculate(request) => mcp::calculate_answer(request),
         Call::BlueprintCheck(request) => Answer::ok(mcp::blueprint::check_answer(&request.blueprint)),
         Call::BlueprintVerify(request) => Answer::ok(mcp::blueprint::verify_answer(session, request)),
+        Call::Knowledge(request) => mcp::knowledge_answer(request),
     }
 }
 
@@ -132,10 +133,11 @@ async fn a_token_reaches_the_commands_and_a_request_without_one_never_does() {
     assert!(names.contains(&mcp::TOOL_SESSIONS), "and it reads saved assistant chats: {names:?}");
     assert!(names.contains(&mcp::TOOL_BLUEPRINT_CHECK), "and it validates a Blueprint read-only: {names:?}");
     assert!(names.contains(&mcp::TOOL_BLUEPRINT_VERIFY), "and it verifies a Blueprint read-only: {names:?}");
+    assert!(names.contains(&mcp::TOOL_KNOWLEDGE), "and it reads the Furniture Knowledge Base: {names:?}");
     assert_eq!(
         names.len(),
-        15,
-        "the coarse tools, the two view tools, calculate, sessions, blueprint checks and the window report"
+        16,
+        "the coarse tools, the two view tools, calculate, sessions, blueprint checks, knowledge and the window report"
     );
 
     // `command_list` is answered by the host, at the moment a frame would answer it.

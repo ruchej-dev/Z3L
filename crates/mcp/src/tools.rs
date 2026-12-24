@@ -61,6 +61,8 @@ pub const TOOL_CALCULATE: &str = "calculate";
 pub const TOOL_BLUEPRINT_CHECK: &str = "blueprint_check";
 /// The read-only Blueprint-versus-scene verifier (J53).
 pub const TOOL_BLUEPRINT_VERIFY: &str = "blueprint_verify";
+/// The read-only Furniture Knowledge Base lookup (J55).
+pub const TOOL_KNOWLEDGE: &str = "knowledge";
 
 /// The sentence `ui_open` answers with in a process that has no window to open a surface in.
 pub const NO_WINDOW_OPEN: &str = "this process serves a document without a window: `ui_open` asks the window a person is looking \
@@ -241,6 +243,18 @@ pub struct CommandListRequest {
     /// An id this build does not dispatch is refused with the ids that exist.
     #[serde(default)]
     pub command: Option<String>,
+}
+
+/// The arguments of `knowledge`: one stable topic id, or nothing for the bounded index (J55).
+///
+/// The lookup is read-only in Plan and Build: it takes no document, moves no revision and leaves no
+/// undo entry. An unknown topic is refused readably with the known ids.
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeRequest {
+    /// The stable topic id to read; omit it to list every topic and on-demand skill.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topic: Option<String>,
 }
 
 /// The arguments of the chat turn's `scratchpad`: the one-line state kept in the wire history.
@@ -762,6 +776,20 @@ pub fn headless_definitions() -> Vec<Tool> {
              moves no revision and leaves no undo entry.",
             object_schema::<BlueprintVerifyRequest>(),
         ),
+        Tool::new(
+            TOOL_KNOWLEDGE,
+            "Read the Furniture Knowledge Base by stable topic id: compact construction rules for \
+             drawing semantics, product frames, panels, niches, carcass, shelves, fronts, drawers, \
+             mezzanines, plinth, rails, back panels, materials, hardware, joints, workshop gaps, \
+             real capabilities and verification gates. With no `topic` the answer is the bounded \
+             index of topic ids, categories and summaries plus the on-demand render/material skills \
+             (`skill.material-authoring`, `skill.material-library`, `skill.visual-render-check`, \
+             `skill.scene-clean-materialize`). With `topic` the answer is one bounded card with \
+             rules, class codes, command ids, guide keys, profile fields and source citations; an \
+             unknown topic is refused readably with the known ids. Read-only in Plan and Build: it \
+             takes no document, writes nothing, moves no revision and leaves no undo entry.",
+            object_schema::<KnowledgeRequest>(),
+        ),
     ]
 }
 
@@ -1170,6 +1198,7 @@ mod tests {
                 TOOL_SESSIONS,
                 TOOL_BLUEPRINT_CHECK,
                 TOOL_BLUEPRINT_VERIFY,
+                TOOL_KNOWLEDGE,
             ]
         );
         let offered = attached_definitions();
@@ -1191,6 +1220,7 @@ mod tests {
                 TOOL_SESSIONS,
                 TOOL_BLUEPRINT_CHECK,
                 TOOL_BLUEPRINT_VERIFY,
+                TOOL_KNOWLEDGE,
                 TOOL_INSPECT,
             ],
             "an attached channel adds the window's own report to the same tools"

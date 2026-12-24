@@ -26,6 +26,7 @@ mod catalogue;
 mod commands;
 mod guide;
 mod inspect;
+mod knowledge;
 mod material;
 mod query;
 mod recipe;
@@ -94,6 +95,7 @@ usage: z3l                 open the editor
                     [--only <node>] [--hide <node>]... [--crop x,y,w,h | --region <node>]
        z3l viewport <scene.z3l> --out <path> [--size <w>x<h>]
        z3l guide           print the domain guide a caller reads before it builds
+       z3l knowledge [<topic>]  print the Furniture Knowledge Base index or one topic card
        z3l commands [--json] [--examples]
        z3l command <id> [--example]
        z3l run <scene.z3l> --commands <recipe.jsonl> [--out <scene>] [--product <node>] [--dry-run]
@@ -290,6 +292,11 @@ panel, the semantic classes with the words a person types for them, the units, t
 the one aiming convention of cameras and lights along local -Z.
 A caller reads it before it composes anything; the same value travels in the tool server's
 `command_list` answer.
+
+knowledge prints the Furniture Knowledge Base: with no topic the bounded index of construction
+and verification topics plus the on-demand render/material skills, with a topic id one compact
+card of rules, class codes, command ids, guide keys, workshop-profile fields and source citations.
+It is read-only and answers the same value as the assistant's `knowledge` tool.
 
 commands lists what this build can dispatch: one id, its label and what it creates.
   --json             print one JSON array instead of one line per command; each row carries the
@@ -529,6 +536,11 @@ pub enum Command {
     Viewport(ViewportArgs),
     /// Print the domain guide a caller reads before it builds and exit.
     Guide,
+    /// Print the Furniture Knowledge Base index or one topic card and exit (J55).
+    Knowledge {
+        /// The stable topic id; absent prints the bounded index.
+        topic: Option<String>,
+    },
     /// List the commands this build can dispatch and exit.
     Commands {
         /// Print one JSON array instead of one line per command.
@@ -1110,6 +1122,8 @@ pub enum CliError {
     Asset(String),
     /// Saved assistant sessions could not be read or exported (J47).
     Assistant(String),
+    /// The Furniture Knowledge Base refused a topic or could not be printed (J55).
+    Knowledge(String),
 }
 
 impl std::fmt::Display for CliError {
@@ -1130,6 +1144,7 @@ impl std::fmt::Display for CliError {
             Self::Material(message) => formatter.write_str(message),
             Self::Asset(message) => formatter.write_str(message),
             Self::Assistant(message) => formatter.write_str(message),
+            Self::Knowledge(message) => formatter.write_str(message),
         }
     }
 }
@@ -1147,6 +1162,7 @@ pub fn parse(args: &[String]) -> Result<Command, CliError> {
         Some("-V" | "--version" | "version") => Ok(Command::Version),
         Some("export") => export_args(&args[1..]),
         Some("guide") => guide_args(&args[1..]),
+        Some("knowledge") => knowledge_args(&args[1..]),
         Some("commands") => commands_args(&args[1..]),
         Some("command") => command_args(&args[1..]),
         Some("run") => run_args(&args[1..]),
@@ -2913,6 +2929,20 @@ fn guide_args(args: &[String]) -> Result<Command, CliError> {
     }
 }
 
+/// Reads the words after `knowledge`: nothing or one stable topic id.
+fn knowledge_args(args: &[String]) -> Result<Command, CliError> {
+    match args.first().map(String::as_str) {
+        None => Ok(Command::Knowledge { topic: None }),
+        Some("-h" | "--help") => Ok(Command::Help(USAGE)),
+        Some(topic) if args.len() == 1 && !topic.starts_with('-') => {
+            Ok(Command::Knowledge { topic: Some(topic.to_owned()) })
+        }
+        Some(other) => Err(CliError::Usage(format!(
+            "`{other}` is not an option of `knowledge`; pass one topic id or nothing, and run `z3l --help`"
+        ))),
+    }
+}
+
 /// Reads the words after `commands`: nothing, `--json` or `--examples`.
 fn commands_args(args: &[String]) -> Result<Command, CliError> {
     let mut json = false;
@@ -3444,6 +3474,10 @@ pub fn run(command: &Command) -> Option<i32> {
             Err(error) => fail(&error, EXIT_FAILED),
         }),
         Command::Guide => Some(print_stdout(&(guide::report() + "\n"))),
+        Command::Knowledge { topic } => Some(match knowledge::report(topic.as_deref()) {
+            Ok(report) => print_stdout(&(report + "\n")),
+            Err(sentence) => fail(&CliError::Knowledge(sentence), EXIT_FAILED),
+        }),
         Command::Commands { json, examples } => Some(print_stdout(&(commands::report(*json, *examples) + "\n"))),
         Command::One { id, example } => Some(match commands::one(id, *example) {
             Ok(report) => print_stdout(&(report + "\n")),
