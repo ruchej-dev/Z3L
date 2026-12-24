@@ -8146,6 +8146,105 @@ fn the_level_exit_context_menu_is_painted_offscreen_in_both_themes_and_languages
     }
 }
 
+/// Draws a context-menu row under the pointer in both themes and both languages (X179), so the
+/// hover fill can be judged on the pixels of the popup in every look.
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/context-menu-hover-{dark,light}-{en,ru}.png"]
+fn the_context_menu_row_hover_is_painted_offscreen_in_both_themes_and_languages() {
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    let mm = testkit::millimetres;
+    for variant in VARIANTS {
+        let theme = if variant == ThemeChoice::Dark { "dark" } else { "light" };
+        for (language, lang_name) in [(ui::settings::Language::English, "en"), (ui::settings::Language::Russian, "ru")]
+        {
+            let root = model::Container::new(
+                model::Id::new(1).expect("an id"),
+                "Root",
+                model::Placement::IDENTITY,
+                Vec::new(),
+            );
+            let mut project = model::Project::new(root).expect("an empty project");
+            let size = model::PanelNominalSize::new(mm(400), mm(300)).expect("a panel size");
+            let panel = project
+                .add_panel(project.root().id(), "Front", size, None, mm(18), model::Placement::IDENTITY)
+                .expect("a panel at the root");
+            let ctx = egui::Context::default();
+            ctx.all_styles_mut(|style| style.animation_time = 0.0);
+            let workspace = testkit::scratch_dir("ui-shots").join(format!("menu-hover-{theme}-{lang_name}.json"));
+            let session = engine::Session::with_directory(project, testkit::sample_catalog());
+            let mut settings = Settings::default();
+            settings.appearance.theme = variant;
+            settings.appearance.language = language;
+            let mut app =
+                App::test_app(&ctx, Some(render_state.clone()), workspace, settings, session).expect("the app builds");
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+            let _ = settle(&mut app, &ctx, &render_state, screen);
+            app.tabs.active_mut().frame_all();
+            let _ = settle(&mut app, &ctx, &render_state, screen);
+            let at = {
+                let document = app.tabs.active();
+                let (low, high) = document.session.project().world_box(panel).expect("the panel has a box");
+                let centre = (low + high) * 0.5;
+                let rect = document.scene_rect().expect("a settled frame gives the scene a rectangle");
+                let at = crate::gizmo_math::screen_point(document.camera(), rect, centre).expect("on screen");
+                assert!(rect.contains(at), "the press lands on the scene: {at:?} in {rect:?}");
+                at
+            };
+            let button = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            for events in [vec![egui::Event::PointerMoved(at)], vec![button(true)], vec![button(false)]] {
+                app_frame(&mut app, &ctx, &render_state, screen, events).drop_without_applying_deltas();
+            }
+            let _ = settle(&mut app, &ctx, &render_state, screen);
+            let menu = app.tabs.active().menu_rect().expect("the right click opened the node menu");
+            let row = egui::pos2(menu.center().x, menu.top() + 5.0 + ui::menu::ROW_HEIGHT * 0.5);
+            app_frame(&mut app, &ctx, &render_state, screen, vec![egui::Event::PointerMoved(row)])
+                .drop_without_applying_deltas();
+            let jobs = settle(&mut app, &ctx, &render_state, screen);
+            let ppp = ctx.pixels_per_point();
+            let size = [(WINDOW.x * ppp).round().max(1.0) as u32, (WINDOW.y * ppp).round().max(1.0) as u32];
+            let rgba = paint(&render_state, &jobs, size, ppp).expect("the hovered menu paints");
+            let picture = Picture { width: size[0], height: size[1], rgba };
+            let path = directory.join(format!("context-menu-hover-{theme}-{lang_name}.png"));
+            testkit::write_png(&path, picture.width, picture.height, &picture.rgba).expect("the picture is written");
+            assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+            let sample = |x: f32, y: f32| -> [u8; 3] {
+                let px = ((x * ppp).round() as u32).min(picture.width.saturating_sub(1)) as usize;
+                let py = ((y * ppp).round() as u32).min(picture.height.saturating_sub(1)) as usize;
+                let index = (py * picture.width as usize + px) * 4;
+                let pixel = &picture.rgba[index..index + 3];
+                [pixel[0], pixel[1], pixel[2]]
+            };
+            let difference = (6..=14)
+                .map(|offset| {
+                    let x = menu.right() - offset as f32;
+                    let hovered = sample(x, row.y);
+                    let quiet = sample(x, row.y + ui::menu::ROW_HEIGHT);
+                    (0..3).map(|c| (i32::from(hovered[c]) - i32::from(quiet[c])).abs()).max().unwrap_or(0)
+                })
+                .max()
+                .unwrap_or(0);
+            assert!(
+                difference >= 40,
+                "{theme} {lang_name}: the hovered row and the quiet row below differ by only {difference} across the row's right edge"
+            );
+            println!("the hovered context-menu shot is in {}", path.display());
+            app.tabs.active_mut().release_target();
+        }
+    }
+}
+
 /// Draws the scene tree mid-drag in both themes (X178): a carried row shows the thick accent
 /// insertion line at a sibling's edge, or the accent outline around a container that would receive
 /// it, while the status bar names the destination. The grab cursor is asserted headlessly by the

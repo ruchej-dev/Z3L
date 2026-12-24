@@ -195,6 +195,8 @@ struct Harness {
     drawn: Vec<String>,
     /// Where the last frame drew each text, so a test can press a row by the name on it.
     drawn_rects: Vec<(egui::Rect, String)>,
+    /// The filled rectangles the last frame painted, so a test can see a hover fill under a row.
+    drawn_fills: Vec<(egui::Rect, egui::Color32)>,
     /// The cursor the last frame asked the window for: the one place a cursor is decided (X37).
     cursor: egui::CursorIcon,
     /// The named controls of the last frame with the rectangle each one took and the role it says it
@@ -251,6 +253,7 @@ impl Harness {
             path,
             drawn: Vec::new(),
             drawn_rects: Vec::new(),
+            drawn_fills: Vec::new(),
             cursor: egui::CursorIcon::Default,
             faces: Vec::new(),
             last_scene: None,
@@ -280,6 +283,7 @@ impl Harness {
             });
         self.drawn = crate::test_support::drawn_text(&output.shapes);
         self.drawn_rects = crate::test_support::drawn_text_rects(&output.shapes);
+        self.drawn_fills = crate::test_support::drawn_fills(&output.shapes);
         self.cursor = output.platform_output.cursor_icon;
         self.faces = accessible_faces(&output);
         self.focus = accessible_focus(&output);
@@ -20797,4 +20801,179 @@ fn the_fast_render_badge_and_strip_work_from_the_keyboard() {
     harness.press(egui::Key::Escape, egui::Modifiers::NONE);
     assert!(!harness.app.tabs.active().render_overlay.is_active(), "Escape clears the kept overlay");
     assert_eq!(harness.revision(), revision, "keyboard paths write no document revision");
+}
+
+/// Applies a theme variant and language to a headless window and settles one frame.
+fn apply_look(harness: &mut Harness, theme: ui::settings::ThemeChoice, language: ui::settings::Language) {
+    let before = harness.app.settings.clone();
+    harness.app.settings.appearance.theme = theme;
+    harness.app.settings.appearance.language = language;
+    let ctx = harness.context();
+    harness.app.apply_settings(&before, &ctx);
+    harness.settle();
+}
+
+/// The colour [`ui::theme::menu_hover`] resolves to for the default preset in one variant.
+fn menu_hover_ink(theme: ui::settings::ThemeChoice) -> egui::Color32 {
+    let dark = theme == ui::settings::ThemeChoice::Dark;
+    let palette = ui::theme::ThemePreset::GraphiteCopper.palette(dark);
+    if dark { ui::theme::mix(palette.floating, palette.text, 13) } else { palette.surface }
+}
+
+/// Whether two `egui` colours print the same ink after the fade of an opening popup is undone.
+fn same_ink(left: egui::Color32, right: egui::Color32) -> bool {
+    let (left, right) = (left.to_srgba_unmultiplied(), right.to_srgba_unmultiplied());
+    (0..3).all(|channel| (i32::from(left[channel]) - i32::from(right[channel])).abs() <= 2)
+}
+
+/// Moves the pointer over one menu row and asserts the hover fill that the shared row grammar draws.
+///
+/// `menu` is the popup's rectangle from the frame that opened it; `at_pointer` is the row's label in
+/// the active language; `expected` is the menu-hover token of the active look. A refused row must
+/// leave the popup without any row highlight, and every call checks that hovering neither changes
+/// the selection nor writes a document revision.
+fn assert_menu_row_hover(
+    harness: &mut Harness,
+    menu: egui::Rect,
+    label: Message,
+    lang: Lang,
+    expected: egui::Color32,
+    expect_hover: bool,
+) {
+    let rect = harness
+        .drawn_rects
+        .iter()
+        .find(|(rect, text)| menu.contains_rect(*rect) && *text == label.text(lang))
+        .map(|(rect, _)| *rect)
+        .unwrap_or_else(|| panic!("the menu drew no row `{}`: {:?}", label.text(lang), harness.drawn));
+    let at = rect.center();
+    let selection = harness.selected();
+    let revision = harness.revision();
+    harness.hover(at);
+    assert_eq!(harness.selected(), selection, "hovering `{}` changes no selection", label.text(lang));
+    assert_eq!(harness.revision(), revision, "hovering `{}` writes no revision", label.text(lang));
+    let visible = harness.app.tabs.active().menu_rect().or_else(|| harness.app.tabs.active().draft_menu_rect());
+    assert_eq!(visible, Some(menu), "hovering `{}` keeps the menu where it opened", label.text(lang));
+    let matched: Vec<(egui::Rect, egui::Color32)> = harness
+        .drawn_fills
+        .iter()
+        .filter(|(fill, ink)| {
+            menu.contains_rect(*fill) && fill.height() == ui::menu::ROW_HEIGHT && same_ink(*ink, expected)
+        })
+        .copied()
+        .collect();
+    if expect_hover {
+        assert_eq!(
+            matched.len(),
+            1,
+            "`{}` in {lang:?} must be the one highlighted row of the menu: {matched:?} fills {:?}",
+            label.text(lang),
+            harness.drawn_fills
+        );
+        assert!(
+            matched[0].0.contains(at) && matched[0].0.width() >= menu.width() - 15.0,
+            "the highlight covers the full row of `{}`: {:?} against {menu:?}",
+            label.text(lang),
+            matched[0].0
+        );
+    } else {
+        assert!(matched.is_empty(), "a refused row `{}` keeps no highlight: {matched:?}", label.text(lang));
+    }
+}
+
+#[test]
+fn context_menu_rows_highlight_under_the_pointer_in_both_themes_and_languages() {
+    // X179: node, selection and empty-space menus open through the one `ContextMenu` host. Moving
+    // the pointer onto an enabled row paints the popup's own hover token over the whole row, in
+    // both variants and both languages, changing neither selection nor revision; Escape closes it.
+    for theme in [ui::settings::ThemeChoice::Dark, ui::settings::ThemeChoice::Light] {
+        for (language, lang) in
+            [(ui::settings::Language::English, Lang::En), (ui::settings::Language::Russian, Lang::Ru)]
+        {
+            let name = format!("frame-menu-hover-{theme:?}-{lang:?}");
+            let mut harness = Harness::new(&name);
+            harness.settle();
+            apply_look(&mut harness, theme, language);
+            let expected = menu_hover_ink(theme);
+
+            // The node menu of a tree row.
+            let chrome = harness.settle();
+            let revision = harness.revision();
+            let selection = harness.selected();
+            harness.click(harness.tree_row(&chrome, "Loose shelf"), egui::PointerButton::Secondary);
+            let menu = harness.app.tabs.active().menu_rect().expect("a tree row opens the node menu");
+            assert_menu_row_hover(&mut harness, menu, Message::MenuParameters, lang, expected, true);
+            harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+            assert!(harness.app.tabs.active().menu_rect().is_none(), "Escape closes the node menu");
+            assert_eq!(harness.selected(), selection, "the node menu writes no selection");
+            assert_eq!(harness.revision(), revision, "the node menu writes no revision");
+
+            // The selection menu of two selected tree rows.
+            let chrome = harness.settle();
+            harness.click(harness.tree_row(&chrome, "Back panel"), egui::PointerButton::Primary);
+            harness.click_with(harness.tree_row(&chrome, "Loose shelf"), egui::Modifiers::SHIFT);
+            let selected = harness.selected();
+            assert_eq!(selected.len(), 2, "two rows are selected");
+            let chrome = harness.settle();
+            harness.click(harness.tree_row(&chrome, "Loose shelf"), egui::PointerButton::Secondary);
+            let menu = harness.app.tabs.active().menu_rect().expect("a selected row opens the selection menu");
+            assert_menu_row_hover(&mut harness, menu, Message::CmdDeleteSelection, lang, expected, true);
+            harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+            assert_eq!(harness.selected(), selected, "the selection menu keeps its selection");
+
+            // The empty-space menu, with Show all enabled by hiding one of the selected nodes.
+            let hidden = selected[0];
+            harness.app.tabs.active_mut().editor.set_hidden(hidden, true);
+            let chrome = harness.settle();
+            let tree = chrome.panels.left.expect("the scene tree is up");
+            let background = egui::pos2(tree.left() + 12.0, tree.bottom() - 60.0);
+            let revision = harness.revision();
+            let selection = harness.selected();
+            harness.click(background, egui::PointerButton::Secondary);
+            let menu = harness.app.tabs.active().menu_rect().expect("tree background opens the empty-space menu");
+            assert_menu_row_hover(&mut harness, menu, Message::TreeShowAll, lang, expected, true);
+            assert_eq!(harness.selected(), selection, "the empty-space menu writes no selection");
+            assert_eq!(harness.revision(), revision, "the empty-space menu writes no revision");
+        }
+    }
+}
+
+#[test]
+fn command_in_flight_menu_rows_highlight_under_the_pointer_in_both_themes_and_languages() {
+    // X179: the fill operation's menu and the running polyline's draft menu share the row grammar.
+    // An enabled row highlights under the pointer; the disabled current segment stays quiet while
+    // it keeps its reason, and neither menu edits the document or moves the polyline.
+    for theme in [ui::settings::ThemeChoice::Dark, ui::settings::ThemeChoice::Light] {
+        for (language, lang) in
+            [(ui::settings::Language::English, Lang::En), (ui::settings::Language::Russian, Lang::Ru)]
+        {
+            let expected = menu_hover_ink(theme);
+            let (mut fill, pointer, _higher) = evenly_harness(&format!("frame-fill-hover-{theme:?}-{lang:?}"));
+            apply_look(&mut fill, theme, language);
+            fill.hover(pointer);
+            fill.settle();
+            let revision = fill.revision();
+            fill.click(pointer, egui::PointerButton::Secondary);
+            let menu = fill.app.tabs.active().menu_rect().expect("a right click opens the fill operation's menu");
+            assert_menu_row_hover(&mut fill, menu, Message::FillFinish, lang, expected, true);
+            assert_eq!(fill.revision(), revision, "the fill menu hovers over no edit");
+            fill.press(egui::Key::Escape, egui::Modifiers::NONE);
+
+            let mut draft = Harness::new(&format!("frame-draft-hover-{theme:?}-{lang:?}"));
+            draft.settle();
+            apply_look(&mut draft, theme, language);
+            draft.app.tabs.active_mut().editor.start_drawing(ui::DrawTool::Polyline);
+            draft.settle();
+            let scene = draft.scene();
+            draft.click(scene.center() - egui::vec2(120.0, 0.0), egui::PointerButton::Primary);
+            draft.click(scene.center() + egui::vec2(120.0, 0.0), egui::PointerButton::Primary);
+            let points = draft_points(&draft).len();
+            draft.click(scene.center() + egui::vec2(0.0, 120.0), egui::PointerButton::Secondary);
+            let menu = draft.app.tabs.active().draft_menu_rect().expect("the right button opens the draft menu");
+            assert_menu_row_hover(&mut draft, menu, Message::DraftSegmentArc, lang, expected, true);
+            assert_menu_row_hover(&mut draft, menu, Message::DraftSegmentLine, lang, expected, false);
+            assert_eq!(draft_points(&draft).len(), points, "hovering the draft menu places no point");
+            assert!(draft.app.tabs.active().draft_menu_rect().is_some(), "the draft menu stays open");
+        }
+    }
 }

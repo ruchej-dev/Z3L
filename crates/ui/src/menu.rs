@@ -143,7 +143,10 @@ pub fn show(ui: &mut Ui, width: f32, rows: &[Row]) -> Option<usize> {
         let (rect, response) = ui.allocate_exact_size(Vec2::new(width, ROW_HEIGHT), sense);
         if ui.is_rect_visible(rect) {
             if row.enabled && ui.rect_contains_pointer(rect) {
-                ui.painter().rect_filled(rect, CornerRadius::same(HOVER_RADIUS), theme::control_hover(ui));
+                let radius = CornerRadius::same(HOVER_RADIUS);
+                let painter = ui.painter();
+                painter.rect_filled(rect, radius, theme::menu_hover(ui));
+                painter.rect_stroke(rect, radius, Stroke::new(1.0, theme::accent(ui)), StrokeKind::Inside);
             }
             paint_row(ui, rect, row, lang);
         }
@@ -340,5 +343,96 @@ mod tests {
         }
         assert!(widths.iter().all(|width| *width > 0.0), "a list is wider than its columns: {widths:?}");
         assert!(widths[0] != widths[1], "the two languages measure their own labels: {widths:?}");
+    }
+    /// The filled rectangles a frame painted, nested inside groups too.
+    fn painted_fills(shapes: &[egui::epaint::ClippedShape]) -> Vec<(Rect, Color32)> {
+        fn walk(shape: &egui::Shape, out: &mut Vec<(Rect, Color32)>) {
+            match shape {
+                egui::Shape::Rect(rect) => out.push((rect.rect, rect.fill)),
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        walk(shape, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for clipped in shapes {
+            if clipped.clip_rect.is_positive() {
+                walk(&clipped.shape, &mut out);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn the_row_under_the_pointer_takes_the_menu_hover_in_every_theme_and_language() {
+        // X179: a pointer over an enabled row paints the menu hover fill over that whole row, in
+        // every preset and both variants; a refused row keeps the quiet surface and its reason.
+        let mut refused = Row::new(Message::ToolPost);
+        refused.enabled = false;
+        refused.reason = Some(Message::ToolPost);
+        let rows = [Row::new(Message::ToolShelf), refused, Row::new(Message::FillSpreadEven)];
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(400.0, 300.0));
+        for preset in crate::theme::ThemePreset::ALL {
+            for dark in [true, false] {
+                for lang in crate::Lang::ALL {
+                    let ctx = egui::Context::default();
+                    let preference = if dark { egui::ThemePreference::Dark } else { egui::ThemePreference::Light };
+                    crate::theme::install_with(&ctx, preference, preset, None);
+                    crate::set_language(&ctx, lang);
+                    let mut expected = Color32::TRANSPARENT;
+                    ctx.run_ui(Default::default(), |ui| expected = theme::menu_hover(ui))
+                        .drop_without_applying_deltas();
+                    let expected = expected.to_srgba_unmultiplied();
+                    let no_pointer =
+                        ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+                            let _ = show(ui, 178.0, &rows);
+                        });
+                    let texts = drawn(&no_pointer.shapes);
+                    no_pointer.drop_without_applying_deltas();
+                    let row_of = |message: Message| {
+                        texts
+                            .iter()
+                            .find(|(_, text)| *text == message.text(lang))
+                            .map(|(rect, _)| *rect)
+                            .expect("the row is drawn")
+                    };
+                    for message in [Message::ToolShelf, Message::ToolPost, Message::FillSpreadEven] {
+                        let target = row_of(message).center();
+                        let output = ctx.run_ui(
+                            egui::RawInput {
+                                screen_rect: Some(screen),
+                                events: vec![egui::Event::PointerMoved(target)],
+                                ..Default::default()
+                            },
+                            |ui| {
+                                let _ = show(ui, 178.0, &rows);
+                            },
+                        );
+                        let fills = painted_fills(&output.shapes);
+                        output.drop_without_applying_deltas();
+                        let hover = fills.iter().find(|(rect, fill)| {
+                            rect.contains(target)
+                                && rect.width() == 178.0
+                                && rect.height() == ROW_HEIGHT
+                                && fill.to_srgba_unmultiplied()[..3] == expected[..3]
+                        });
+                        if message == Message::ToolPost {
+                            assert!(
+                                hover.is_none(),
+                                "{preset:?} {dark} {lang:?}: a refused row shows a press hover: {fills:?}"
+                            );
+                        } else {
+                            assert!(
+                                hover.is_some(),
+                                "{preset:?} {dark} {lang:?}: the row under the pointer at {target:?} has no menu hover: {fills:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 }
