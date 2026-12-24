@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- Newly built panels without a render material now draw one consistent neutral grey placeholder instead of an id-derived orange or white tone, while the scene's configured finish and real render materials keep their colours (X182, ADR 0416).
+
 - The final render now samples opaque reflections with bounded VNDF (zero below-horizon rejects on rough grazing surfaces), keeps 32-dimensional Sobol stratification, runs the firefly guard, distance gradient and edge-avoiding a-trous passes in GPU compute before the learned denoiser while keeping the CPU filter as diagnostic fallback, and batches up to 64 final-mode tile dispatches per submit while skipping converged 8x8 blocks after MIN_SAMPLES (323 submits to 10 on the 512x384 probe; reference bench green, glossy 47.18 dB) (Y79).
 
 - Escape now resets any active tool or transform mode (Move, Object, Rotate, ObjectRotate, a duplicate carry and other armed tools) back to Select when no open menu, popup, dialog, focused field, live gesture or pinned distance owns the key; a live drag keeps its first Escape and view-state changes leave no document revision or undo (X181).

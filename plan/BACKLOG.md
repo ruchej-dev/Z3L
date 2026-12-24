@@ -49,20 +49,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 ## Now
 
 ## Bugs
-- `[ ]` **X182** Newly built panels no longer get random orange or white colours; default material/placeholder appearance is consistent
-  Why: Owner report 2026-12-24: newly built panels are coloured randomly orange or white, so
-   panel appearance is inconsistent and looks like a selection or placeholder fault.
-  Shape: Investigate and fix panel creation/render colour: inspect placeholder_color hash,
-   default material and role colours, creation defaults and selected/hover highlight paths;
-   make new panels take the consistent configured/default material or neutral placeholder with
-   no random orange/white variation, while keeping real material colours, selection ink and
-   design styles intact. Add a regression test and a screenshot/pixel check of a freshly built
-   panel in both themes.
-  Done: A regression test proves freshly built panels with the same configuration draw the same
-   expected colour, no random orange/white placeholder variation remains, and existing
-   material/selection/render tests stay green; both-theme screenshot/pixel check shows the
-   consistent panel; cargo xtask ci --changed green; committed in stream/core.
-  `files: app/src/scene_build.rs,crates/engine/src/panel_cmds/panel.rs,crates/ui/src/theme.rs,crates/model/src/panel/mod.rs,app/src/frame_tests.rs,app/src/ui_shots.rs`
 
 ## Next
 - `[ ]` **J12** the profile becomes skill cards, and a card becomes a recorded prototype
@@ -461,6 +447,21 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: app/src/cli,app/src/cli.rs,app/src/file_menu.rs,app/src/main.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,crates/ui/src/inventory.rs,crates/text/src/messages.rs`
 
 ## Done
+
+- `[x]` **X182** Newly built panels no longer get random orange or white colours; default material/placeholder appearance is consistent
+  Why: Owner report 2026-12-24: newly built panels are coloured randomly orange or white, so
+   panel appearance is inconsistent and looks like a selection or placeholder fault.
+  Shape: Investigate and fix panel creation/render colour: inspect placeholder_color hash,
+   default material and role colours, creation defaults and selected/hover highlight paths;
+   make new panels take the consistent configured/default material or neutral placeholder with
+   no random orange/white variation, while keeping real material colours, selection ink and
+   design styles intact. Add a regression test and a screenshot/pixel check of a freshly built
+   panel in both themes.
+  Done: A regression test proves freshly built panels with the same configuration draw the same
+   expected colour, no random orange/white placeholder variation remains, and existing
+   material/selection/render tests stay green; both-theme screenshot/pixel check shows the
+   consistent panel; cargo xtask ci --changed green; committed in stream/core.
+  `files: app/src/scene_build.rs,crates/engine/src/panel_cmds/panel.rs,crates/ui/src/theme.rs,crates/model/src/panel/mod.rs,app/src/frame_tests.rs,app/src/ui_shots.rs` — `ff2dfbe`
 
 - `[x]` **Y79** Final Render Quality & GPU Pipeline — Phase 3: Bounded VNDF, 16–32D Sobol, GPU À-Trous and async tile batching
   Why: Owner-requested final render quality and GPU pipeline Phase 3: reduce Monte Carlo
