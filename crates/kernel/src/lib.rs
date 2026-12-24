@@ -24,11 +24,15 @@ use geom::{DVec2, DVec3, Frame, MeshData, triangulate_face};
 pub use geom::sweep::{SweepEnd, SweepEnds};
 use thiserror::Error;
 
+pub mod nurbs;
 pub mod polygon;
 pub mod surface;
+pub mod sweep_surface;
 
+pub use nurbs::{MAX_NURBS_DEGREE, MAX_NURBS_DIVISIONS, MAX_NURBS_GRID, NurbsSurface};
 pub use polygon::{FillRule, extrusion_surfaces, normalize_profile};
 pub use surface::{ExtrusionSurfaces, PlanarSurface, RuledSurface};
+pub use sweep_surface::{BishopFrame, SweepSurfaces};
 
 /// A geometry error that a caller can report to the user.
 #[derive(Clone, Debug, Error, PartialEq)]
@@ -564,6 +568,20 @@ pub trait SolidKernel {
     /// The shell is [`loft_mesh`]: the adapter builds its solid from that closed shell, so the
     /// body a boolean cuts is the shape the viewport draws.
     fn loft(&mut self, loft: &Loft) -> Result<BodyId>;
+
+    /// Propagates rotation-minimising (Bishop) frames along a trajectory with the
+    /// double-reflection rule.
+    ///
+    /// An open path needs at least two points; a closed path joins its last point back to its
+    /// first and distributes the loop's residual twist evenly so the seam has no twist jump.
+    fn bishop_frames(&self, path: &[DVec3], closed: bool) -> Result<Vec<BishopFrame>>;
+
+    /// Builds the tensor-product NURBS side surfaces of a swept profile.
+    ///
+    /// One surface is returned per normalized boundary ring, parameterised along the closed ring
+    /// and along the sweep's sampled frames. A closed trajectory repeats its first frame at the
+    /// end, so the surface's two v boundaries meet seamlessly.
+    fn sweep_surfaces(&self, profile: &Profile, sweep: &Sweep) -> Result<SweepSurfaces>;
 
     /// Builds a body from a closed triangle mesh.
     ///

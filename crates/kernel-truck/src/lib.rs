@@ -27,6 +27,8 @@ use truck_modeling::builder;
 
 mod coplanar;
 mod predicates;
+mod rmf;
+mod sweep_nurbs;
 mod tolerance;
 
 /// Maximum coordinate we accept from a caller, in millimetres (ten kilometres).
@@ -154,6 +156,14 @@ impl SolidKernel for TruckKernel {
         let solid = guard("loft", || solid_from_mesh(&body))?;
         guard("check solid", || ensure_closed(&solid))?;
         self.store(solid)
+    }
+
+    fn bishop_frames(&self, path: &[DVec3], closed: bool) -> Result<Vec<kernel::BishopFrame>> {
+        rmf::bishop_frames(path, closed)
+    }
+
+    fn sweep_surfaces(&self, profile: &Profile, sweep: &Sweep) -> Result<kernel::SweepSurfaces> {
+        sweep_nurbs::sweep_surfaces(profile, sweep)
     }
 
     fn tessellate(&self, body: BodyId, options: &TessOptions) -> Result<MeshData> {

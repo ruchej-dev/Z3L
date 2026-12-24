@@ -252,6 +252,42 @@ mod tests {
     }
 
     #[test]
+    fn a_document_sweep_exposes_tensor_product_nurbs_sides_through_the_port() {
+        let body = sweep_body(straight(), Degrees::ZERO, SweepEnds::NONE);
+        let sweep = body.sweep_feature().expect("the sweep feature");
+        let profile = sweep_profile(&body).expect("the section profile");
+        let frames = kernel_sweep(sweep).expect("the kernel sweep frames");
+        let kernel = TruckKernel::new();
+        let surfaces = kernel.sweep_surfaces(&profile, &frames).expect("the sweep side surfaces");
+        assert!(!surfaces.is_closed_path());
+        let side = surfaces.sides().first().expect("one side surface");
+        let (u0, u1) = side.domain_u();
+        let (v0, v1) = side.domain_v();
+        let start = side.point(u0, (v0 + v1) * 0.5);
+        let end = side.point(u1, (v0 + v1) * 0.5);
+        assert!((start - end).length() < 1.0e-9, "the closed profile seam meets: {start:?} vs {end:?}");
+        for index in 0..=4 {
+            let v = v0 + (v1 - v0) * index as f64 / 4.0;
+            let normal = side.normal((u0 + u1) * 0.125, v);
+            assert!(normal.is_finite() && (normal.length() - 1.0).abs() < 1.0e-9, "normal {normal:?}");
+        }
+        let mesh = side.tessellate(4, 2).expect("the tessellated side surface");
+        assert_eq!(mesh.vertex_count(), 5 * 3);
+        assert_eq!(mesh.triangle_count(), 4 * 2 * 2);
+
+        // Bishop frames are available through the same port for a curved trajectory.
+        let curved = vec![
+            geom::DVec3::ZERO,
+            geom::DVec3::new(10.0, 0.0, 30.0),
+            geom::DVec3::new(0.0, 10.0, 60.0),
+            geom::DVec3::new(-10.0, 0.0, 90.0),
+        ];
+        let bishop = kernel.bishop_frames(&curved, false).expect("Bishop frames");
+        assert_eq!(bishop.len(), curved.len());
+        assert!(bishop.windows(2).all(|pair| pair[0].x.dot(pair[1].x) > 0.0), "no frame flip");
+    }
+
+    #[test]
     fn a_section_that_cannot_be_swept_is_a_named_refusal() {
         let open =
             Path::polyline(vec![[Length::ZERO, Length::ZERO], [millimetres(10), Length::ZERO]], false).expect("open");
