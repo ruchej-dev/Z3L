@@ -2269,7 +2269,7 @@ fn a_reparent_action_dispatches_the_command_and_a_locked_source_refuses_it() {
         editor
             .apply_node_action(
                 &mut session,
-                NodeAction::Reparent { nodes: vec![shelf], parent: drawer },
+                NodeAction::Reparent { nodes: vec![shelf], parent: drawer, index: None },
                 crate::Lang::En,
             )
             .is_err(),
@@ -2279,7 +2279,11 @@ fn a_reparent_action_dispatches_the_command_and_a_locked_source_refuses_it() {
 
     editor.set_locked(shelf, false);
     editor
-        .apply_node_action(&mut session, NodeAction::Reparent { nodes: vec![shelf], parent: drawer }, crate::Lang::En)
+        .apply_node_action(
+            &mut session,
+            NodeAction::Reparent { nodes: vec![shelf], parent: drawer, index: None },
+            crate::Lang::En,
+        )
         .expect("the tree action dispatches node.reparent");
     assert_eq!(session.project().parent_of(shelf), Some(drawer));
     let after = session.project().world_placement(shelf).expect("shelf world after");

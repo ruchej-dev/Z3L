@@ -156,6 +156,8 @@ pub struct Editor {
     /// The node the tree must reveal on its next draw: its ancestors open and its row scrolls into
     /// view (U187). View state only, cleared once the tree has drawn it.
     tree_reveal: Option<Id>,
+    /// The status-bar sentence of a live scene-tree drag target (X178), view state only.
+    tree_drag_hint: Option<String>,
     name_field: NameField,
     card: PanelCard,
     container_card: ContainerCard,
@@ -197,6 +199,11 @@ impl Editor {
     /// The scene tree's search and filters, as the tree edits them.
     pub fn tree_filter_mut(&mut self) -> &mut crate::scene_tree::Filter {
         &mut self.tree_filter
+    }
+
+    /// The live scene-tree drag target sentence, for the status bar (X178).
+    pub fn tree_drag_hint(&self) -> Option<&str> {
+        self.tree_drag_hint.as_deref()
     }
 
     /// Whether the selected body's contact planes are highlighted in the viewport (U216).

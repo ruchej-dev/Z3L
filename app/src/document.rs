@@ -898,6 +898,8 @@ pub(crate) struct Document {
     uploaded_preview: Option<PreviewKey>,
     /// The failure this tab last reported, drawn by the status bar of the window.
     pub(crate) last_error: Option<String>,
+    /// The scene tree's live drag-target sentence, read by the status bar and cleared next frame (X178).
+    pub(crate) tree_drag_hint: Option<String>,
     /// The nodes the last rebuild could not build, with the sentence each one reports.
     ///
     /// A boolean whose tool leaves no solid is a diagnostic on that body, not a dead frame: the
@@ -1258,6 +1260,7 @@ impl Document {
             level_bounds,
             brackets: Vec::new(),
             last_error,
+            tree_drag_hint: None,
             scene_failures,
             scene_error,
             display,
@@ -2565,6 +2568,7 @@ impl Document {
         if let Some(menu) = self.editor.show_scene_tree(ui, &mut self.session, packages) {
             self.context_menu.open(menu.subject, menu.position, menu.open_group);
         }
+        self.tree_drag_hint = self.editor.tree_drag_hint().map(str::to_owned);
         if let Err(error) = self.refresh() {
             self.last_error = Some(error);
         }

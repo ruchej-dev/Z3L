@@ -111,9 +111,13 @@ pub enum NodeAction {
         node: Id,
     },
     /// Moves the selected nodes into this container, preserving their world placements.
+    ///
+    /// `index` names the position among the target's children after the moved nodes leave;
+    /// `None` appends.
     Reparent {
         nodes: Vec<Id>,
         parent: Id,
+        index: Option<usize>,
     },
     SetHidden {
         node: Id,
@@ -168,7 +172,7 @@ impl NodeAction {
             | NodeAction::PanelBuild { panel: node, .. } => vec![*node],
             NodeAction::DeleteSelection { nodes } | NodeAction::Group { nodes } => nodes.clone(),
             NodeAction::ArmFitting { parent } => vec![*parent],
-            NodeAction::Reparent { nodes, parent } => {
+            NodeAction::Reparent { nodes, parent, .. } => {
                 let mut targets = nodes.clone();
                 targets.push(*parent);
                 targets
@@ -527,7 +531,7 @@ fn action_of(id: &str, node: Id, container: Option<&Container>, source: &MenuSou
                 && project.validate_reparent(source.selection, node, None).is_ok()
                 && project.top_most_nodes(source.selection).iter().any(|id| project.parent_of(*id) != Some(node)) =>
         {
-            NodeAction::Reparent { nodes: source.selection.to_vec(), parent: node }
+            NodeAction::Reparent { nodes: source.selection.to_vec(), parent: node, index: None }
         }
         "catalogue.fitting.create" if container.is_some() => NodeAction::ArmFitting { parent: node },
         _ => return None,
@@ -1074,7 +1078,7 @@ mod tests {
             .iter()
             .find(|entry| entry.id == Some("node.reparent"))
             .expect("the container offers Move to group");
-        assert_eq!(reparent.action, NodeAction::Reparent { nodes: vec![id(2)], parent: drawer });
+        assert_eq!(reparent.action, NodeAction::Reparent { nodes: vec![id(2)], parent: drawer, index: None });
         // A component is not offered Ungroup; it keeps its fitting row.
         let component = menu(&project, &flags, &[drawer], Subject::Node(drawer));
         assert!(labels(&component).contains(&Message::CmdCreateFitting));

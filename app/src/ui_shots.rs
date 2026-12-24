@@ -8145,3 +8145,84 @@ fn the_level_exit_context_menu_is_painted_offscreen_in_both_themes_and_languages
         }
     }
 }
+
+/// Draws the scene tree mid-drag in both themes (X178): a carried row shows the thick accent
+/// insertion line at a sibling's edge, or the accent outline around a container that would receive
+/// it, while the status bar names the destination. The grab cursor is asserted headlessly by the
+/// frame test because an offscreen picture has no OS pointer.
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/tree-drag-{insertion,container}-{dark,light}.png"]
+fn the_scene_tree_drag_insertion_line_and_container_outline_are_painted_in_both_themes() {
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    const ROW_HEIGHT: f32 = 24.0;
+    for variant in VARIANTS {
+        let name = if variant == ThemeChoice::Dark { "dark" } else { "light" };
+        for (kind, from_name, to_name, fraction, hint) in [
+            ("insertion", "Front", "Shelf", 0.9, "Move after Shelf"),
+            ("container", "Shelf", "Drawer", 0.5, "Move into Drawer"),
+        ] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            ctx.all_styles_mut(|style| style.animation_time = 0.0);
+            let workspace = testkit::scratch_dir("ui-shots").join(format!("tree-drag-{kind}-{name}.json"));
+            let session = engine::Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
+            let mut settings = Settings::default();
+            settings.appearance.theme = variant;
+            settings.panels.scene = PanelState { visible: true, expanded: true };
+            settings.panels.inspector = PanelState { visible: true, expanded: true };
+            let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, settings, session)
+                .expect("the application builds");
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+            let _ = settle(&mut app, &ctx, &render_state, screen);
+            let probe = app_frame(&mut app, &ctx, &render_state, screen, Vec::new());
+            let rects = crate::test_support::drawn_text_rects(&probe.shapes);
+            probe.drop_without_applying_deltas();
+            let row = |prefix: &str| {
+                rects
+                    .iter()
+                    .find(|(rect, text)| text.starts_with(prefix) && rect.right() < screen.center().x)
+                    .map(|(rect, _)| *rect)
+                    .unwrap_or_else(|| panic!("{kind}: the tree draws no row starting {prefix:?}"))
+            };
+            let from = egui::pos2(row(from_name).left() + 4.0, row(from_name).center().y);
+            let to = egui::pos2(row(to_name).left() + 4.0, row(to_name).center().y + (fraction - 0.5) * ROW_HEIGHT);
+            let button = |pressed: bool, pos: egui::Pos2| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            for events in
+                [vec![egui::Event::PointerMoved(from)], vec![button(true, from)], vec![egui::Event::PointerMoved(to)]]
+            {
+                app_frame(&mut app, &ctx, &render_state, screen, events).drop_without_applying_deltas();
+            }
+            let jobs = settle(&mut app, &ctx, &render_state, screen);
+            assert!(app.tabs.active().last_error.is_none(), "{kind}: carrying the row raised no error");
+            assert_eq!(
+                app.tabs.active().tree_drag_hint.as_deref(),
+                Some(hint),
+                "{kind}: the status bar names the target while the row is carried"
+            );
+            let pixels_per_point = ctx.pixels_per_point();
+            let size = [
+                (WINDOW.x * pixels_per_point).round().max(1.0) as u32,
+                (WINDOW.y * pixels_per_point).round().max(1.0) as u32,
+            ];
+            let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the drag frame paints");
+            let path = directory.join(format!("tree-drag-{kind}-{name}.png"));
+            testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+            let picture = Picture { width: size[0], height: size[1], rgba };
+            assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+            app.tabs.active_mut().release_target();
+            println!("the scene-tree drag {kind} is in {}", path.display());
+        }
+    }
+}
