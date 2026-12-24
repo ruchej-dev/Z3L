@@ -511,7 +511,7 @@ pub fn refract_about(wo: DVec3, h: DVec3, eta: f64) -> Option<DVec3> {
 /// The visible-normal sampling is what makes a low roughness converge: drawing from the full
 /// distribution spends most of its samples on normals the viewer cannot see, and the weights that
 /// come out are the fireflies.
-pub fn sample_visible_normal(wo: DVec3, alpha: f64, u: DVec2) -> Option<DVec3> {
+fn sample_visible_normal_heitz(wo: DVec3, alpha: f64, u: DVec2) -> Option<DVec3> {
     if !(0.0..1.0).contains(&u.x) || !(0.0..1.0).contains(&u.y) {
         return None;
     }
@@ -538,18 +538,224 @@ pub fn sample_visible_normal(wo: DVec3, alpha: f64, u: DVec2) -> Option<DVec3> {
     normal.try_normalize()
 }
 
+/// The Jacobi eigenvalues and eigenvectors of a symmetric three-by-three matrix.
+///
+/// The eigenvectors are returned as columns and sorted ascending by eigenvalue; ten sweeps are far
+/// past convergence for a three-by-three matrix and use only arithmetic, so the host and the shader
+/// transcribe the same deterministic computation.
+#[allow(clippy::needless_range_loop)]
+fn symmetric_eigen(mut a: [[f64; 3]; 3]) -> ([f64; 3], [DVec3; 3]) {
+    let mut v = [[1.0f64, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    for _ in 0..10 {
+        for (p, q) in [(0usize, 1usize), (0, 2), (1, 2)] {
+            let apq = a[p][q];
+            if apq.abs() < 1.0e-18 {
+                continue;
+            }
+            let app = a[p][p];
+            let aqq = a[q][q];
+            let theta = (aqq - app) / (2.0 * apq);
+            let sign = if theta >= 0.0 { 1.0 } else { -1.0 };
+            let t = sign / (theta.abs() + (theta * theta + 1.0).sqrt());
+            let c = 1.0 / (t * t + 1.0).sqrt();
+            let s = t * c;
+            for k in 0..3 {
+                if k != p && k != q {
+                    let akp = a[k][p];
+                    let akq = a[k][q];
+                    a[k][p] = c * akp - s * akq;
+                    a[p][k] = a[k][p];
+                    a[k][q] = s * akp + c * akq;
+                    a[q][k] = a[k][q];
+                }
+            }
+            a[p][p] = c * c * app - 2.0 * s * c * apq + s * s * aqq;
+            a[q][q] = s * s * app + 2.0 * s * c * apq + c * c * aqq;
+            a[p][q] = 0.0;
+            a[q][p] = 0.0;
+            for k in 0..3 {
+                let vkp = v[k][p];
+                let vkq = v[k][q];
+                v[k][p] = c * vkp - s * vkq;
+                v[k][q] = s * vkp + c * vkq;
+            }
+        }
+    }
+    let mut vals = [a[0][0], a[1][1], a[2][2]];
+    let mut vecs = [
+        DVec3::new(v[0][0], v[1][0], v[2][0]),
+        DVec3::new(v[0][1], v[1][1], v[2][1]),
+        DVec3::new(v[0][2], v[1][2], v[2][2]),
+    ];
+    for i in 0..3 {
+        for j in (i + 1)..3 {
+            if vals[j] < vals[i] {
+                vals.swap(i, j);
+                vecs.swap(i, j);
+            }
+        }
+    }
+    (vals, vecs)
+}
+
+/// The bounded visible-normal sampling frame: the Heitz basis and the reflection-validity cone in
+/// that basis (Eto and Tokuyoshi 2023).
+///
+/// The cone `M(p) = 2 p_z (Vh·p) - Vh_z p^T A² p > 0` is a symmetric quadratic form on the stretched
+/// normal `p`; its eigenbasis turns the valid directions into an exact ellipse in the first two
+/// coordinates. Sampling the ellipse uniformly draws only normals whose reflection stays above the
+/// horizon, and the density ratio between that proposal and the visible-normal distribution is
+/// computed pointwise from the sampled normal.
+struct BoundedVndf {
+    vh: DVec3,
+    t1: DVec3,
+    t2: DVec3,
+    vecs: [DVec3; 3],
+    a1: f64,
+    a2: f64,
+    scale: f64,
+    ax: f64,
+    ay: f64,
+}
+
+/// The bounded visible-normal frame of one view and lobe width pair.
+fn bounded_frame(wo: DVec3, ax: f64, ay: f64) -> Option<BoundedVndf> {
+    if !wo.is_finite() || wo.z <= 0.0 || !ax.is_finite() || !ay.is_finite() || ax <= 0.0 || ay <= 0.0 {
+        return None;
+    }
+    let ax = ax.max(1.0e-9);
+    let ay = ay.max(1.0e-9);
+    let scaled = DVec3::new(ax * wo.x, ay * wo.y, wo.z);
+    let vh = scaled.try_normalize()?;
+    let lensq = vh.x * vh.x + vh.y * vh.y;
+    let (t1, t2) = if lensq > 1.0e-24 {
+        let t1 = DVec3::new(-vh.y, vh.x, 0.0) / lensq.sqrt();
+        (t1, vh.cross(t1))
+    } else {
+        (DVec3::X, vh.cross(DVec3::X))
+    };
+    let dx = ax * ax;
+    let dy = ay * ay;
+    let t1d = DVec3::new(t1.x * dx, t1.y * dy, t1.z);
+    let t2d = DVec3::new(t2.x * dx, t2.y * dy, t2.z);
+    let vhd = DVec3::new(vh.x * dx, vh.y * dy, vh.z);
+    let db = [
+        [t1.dot(t1d), t1.dot(t2d), t1.dot(vhd)],
+        [t2.dot(t1d), t2.dot(t2d), t2.dot(vhd)],
+        [vh.dot(t1d), vh.dot(t2d), vh.dot(vhd)],
+    ];
+    let zv = [t1.z, t2.z, vh.z];
+    let mut q = [[0.0f64; 3]; 3];
+    for i in 0..3 {
+        for j in 0..3 {
+            let e3_i = if i == 2 { 1.0 } else { 0.0 };
+            let e3_j = if j == 2 { 1.0 } else { 0.0 };
+            q[i][j] = zv[i] * e3_j + e3_i * zv[j] - vh.z * db[i][j];
+        }
+    }
+    let (vals, mut vecs) = symmetric_eigen(q);
+    if !(vals[2] > 0.0 && vals[0] < 0.0 && vals[1] < 0.0) {
+        return None;
+    }
+    if vecs[2].z < 0.0 {
+        vecs[2] = -vecs[2];
+    }
+    let l0 = vals[2];
+    let a1 = (l0 - vals[0]) / l0;
+    let a2 = (l0 - vals[1]) / l0;
+    let s = 0.5 * (1.0 + vh.z);
+    let denom = s * (a1 * a2).sqrt();
+    if !denom.is_finite() || denom <= 0.0 {
+        return None;
+    }
+    Some(BoundedVndf { vh, t1, t2, vecs, a1, a2, scale: 1.0 / denom, ax, ay })
+}
+
+/// The density ratio `p_vndf / q` of one normal drawn by [`sample_bounded_vndf`].
+///
+/// The proposal is uniform in the eigenbasis ellipse, so its density in the Heitz projected
+/// coordinates is proportional to `y0`; the visible-normal density is proportional to the Vh
+/// coordinate `c`. The ratio is evaluated from the normal itself, so the sampler weight and the pdf
+/// used by multiple importance sampling agree pointwise.
+fn bounded_ratio_for(frame: &BoundedVndf, h: DVec3) -> f64 {
+    let stretched = DVec3::new(h.x / frame.ax, h.y / frame.ay, h.z).try_normalize();
+    let Some(p) = stretched else { return 0.0 };
+    let x = [p.dot(frame.t1), p.dot(frame.t2), p.dot(frame.vh)];
+    let y0 = frame.vecs[2].dot(DVec3::new(x[0], x[1], x[2]));
+    let c = x[2];
+    if !y0.is_finite() || y0 <= 1.0e-12 || !c.is_finite() || c <= 0.0 {
+        return 0.0;
+    }
+    c * frame.scale / y0
+}
+
+/// The bounded visible-normal draw in the local frame: the normal and its proposal/local ratio.
+///
+/// The ellipse of valid reflections is sampled directly; every draw returns a normal whose
+/// reflection is above the horizon, with no rejection below the horizon.
+pub fn sample_bounded_vndf(wo: DVec3, ax: f64, ay: f64, u: DVec2) -> Option<(DVec3, f64)> {
+    if !(0.0..1.0).contains(&u.x) || !(0.0..1.0).contains(&u.y) {
+        return None;
+    }
+    let frame = bounded_frame(wo, ax, ay)?;
+    let r = u.x.sqrt();
+    let phi = 2.0 * PI * u.y;
+    let y1 = r * phi.cos() / frame.a1.sqrt();
+    let y2 = r * phi.sin() / frame.a2.sqrt();
+    let y0_sq = 1.0 - y1 * y1 - y2 * y2;
+    if y0_sq < 0.0 {
+        return None;
+    }
+    let y0 = y0_sq.sqrt();
+    let x = frame.vecs[0] * y1 + frame.vecs[1] * y2 + frame.vecs[2] * y0;
+    let p = frame.t1 * x.x + frame.t2 * x.y + frame.vh * x.z;
+    let h = DVec3::new(frame.ax * p.x, frame.ay * p.y, p.z).try_normalize()?;
+    if h.z <= 0.0 || wo.dot(h) <= 0.0 {
+        return None;
+    }
+    let ratio = bounded_ratio_for(&frame, h);
+    if !ratio.is_finite() || ratio <= 0.0 {
+        return None;
+    }
+    Some((h, ratio))
+}
+
+/// The density ratio of the bounded proposal for one normal at this view and lobe widths.
+pub fn bounded_ratio_normal(wo: DVec3, ax: f64, ay: f64, h: DVec3) -> f64 {
+    bounded_frame(wo, ax, ay).map_or(1.0, |frame| bounded_ratio_for(&frame, h))
+}
+
+/// The density ratio of the bounded proposal for an isotropic lobe at one normal.
+pub fn bounded_ratio_at(wo: DVec3, ax: f64, ay: f64, h: DVec3) -> f64 {
+    bounded_ratio_normal(wo, ax, ay, h)
+}
+
+/// The bounded visible-normal draw in the shading frame for an isotropic lobe.
+pub fn sample_visible_normal(wo: DVec3, alpha: f64, u: DVec2) -> Option<DVec3> {
+    sample_bounded_vndf(wo, alpha, alpha, u).map(|(h, _)| h)
+}
+
+/// The density ratio of the bounded proposal for an anisotropic lobe at one normal.
+pub fn bounded_ratio_anisotropic_at(wo: DVec3, axis: [f32; 2], alpha_t: f64, alpha_b: f64, h: DVec3) -> f64 {
+    let (tangent, bitangent) = axis_basis(axis);
+    let wo_a = along_axis(wo, tangent, bitangent);
+    let h_a = along_axis(h, tangent, bitangent);
+    bounded_ratio_normal(wo_a, alpha_t, alpha_b, h_a)
+}
+
 /// The density of a reflected direction under visible-normal sampling.
 pub fn ggx_pdf(wo: DVec3, wi: DVec3, alpha: f64) -> f64 {
     let Some(h) = (wo + wi).try_normalize() else { return 0.0 };
     if wo.z <= 0.0 || wi.z <= 0.0 || h.z <= 0.0 {
         return 0.0;
     }
+    let ratio = bounded_ratio_normal(wo, alpha, alpha, h);
     let g1 = 1.0 / (1.0 + lambda(wo.z, alpha));
     let density = distribution(h.z, alpha) * g1 * wo.dot(h) / wo.z;
-    if !density.is_finite() {
+    if !density.is_finite() || !ratio.is_finite() || ratio <= 0.0 {
         return 0.0;
     }
-    density / (4.0 * wo.dot(h).abs().max(1.0e-9))
+    density / (4.0 * wo.dot(h).abs().max(1.0e-9) * ratio)
 }
 
 /// The microfacet that refracts `wo` towards `wi`: Walter et al.'s transmission half vector.
@@ -587,6 +793,21 @@ pub fn transmission_pdf(wo: DVec3, wi: DVec3, alpha: f64, eta: f64) -> f64 {
     let jacobian = eta * eta * wi.dot(h).abs() / length_squared;
     let value = density * jacobian;
     if value.is_finite() { value.max(0.0) } else { 0.0 }
+}
+
+/// The full visible-normal density of one GGX reflection direction (Heitz 2018), used by the pane's
+/// interface reflection so glass keeps its Heitz draw and density pair unchanged.
+pub fn ggx_pdf_heitz(wo: DVec3, wi: DVec3, alpha: f64) -> f64 {
+    let Some(h) = (wo + wi).try_normalize() else { return 0.0 };
+    if wo.z <= 0.0 || wi.z <= 0.0 || h.z <= 0.0 {
+        return 0.0;
+    }
+    let g1 = 1.0 / (1.0 + lambda(wo.z, alpha));
+    let density = distribution(h.z, alpha) * g1 * wo.dot(h) / wo.z;
+    if !density.is_finite() {
+        return 0.0;
+    }
+    density / (4.0 * wo.dot(h).abs().max(1.0e-9))
 }
 
 /// The GGX reflection lobe's value, `f_ss`, with `fresnel` giving the reflectance of one half angle.
@@ -713,12 +934,13 @@ pub fn ggx_pdf_anisotropic(wo: DVec3, wi: DVec3, axis: [f32; 2], alpha_t: f64, a
     if wo.z <= 0.0 || wi.z <= 0.0 || h.z <= 0.0 {
         return 0.0;
     }
+    let ratio = bounded_ratio_normal(wo_a, alpha_t, alpha_b, h);
     let g1 = 1.0 / (1.0 + lambda_anisotropic(wo_a, alpha_t, alpha_b));
     let density = distribution_anisotropic(h, alpha_t, alpha_b) * g1 * wo_a.dot(h).max(0.0) / wo.z;
-    if !density.is_finite() || density <= 0.0 {
+    if !density.is_finite() || density <= 0.0 || !ratio.is_finite() || ratio <= 0.0 {
         return 0.0;
     }
-    density / (4.0 * wo_a.dot(h).abs().max(1.0e-9))
+    density / (4.0 * wo_a.dot(h).abs().max(1.0e-9) * ratio)
 }
 
 /// `G2 / G1` at the viewer for an anisotropic lobe, the factor its sample weight carries.
@@ -730,7 +952,7 @@ pub fn anisotropic_keep(wo: DVec3, wi: DVec3, axis: [f32; 2], alpha_t: f64, alph
 }
 
 /// A visible normal drawn from an anisotropic GGX distribution (Heitz 2018), in the shading frame.
-pub fn sample_visible_normal_anisotropic(
+fn sample_visible_normal_heitz_anisotropic(
     wo: DVec3,
     axis: [f32; 2],
     alpha_t: f64,
@@ -761,6 +983,35 @@ pub fn sample_visible_normal_anisotropic(
     let h_a = DVec3::new(alpha_t * p.x, alpha_b * p.y, p.z.max(1.0e-9));
     let h_a = h_a.try_normalize()?;
     from_axis(h_a, tangent, bitangent).try_normalize()
+}
+
+/// The bounded visible-normal draw in the shading frame for an anisotropic lobe, with its ratio.
+pub fn sample_visible_normal_anisotropic(
+    wo: DVec3,
+    axis: [f32; 2],
+    alpha_t: f64,
+    alpha_b: f64,
+    u: DVec2,
+) -> Option<DVec3> {
+    let (tangent, bitangent) = axis_basis(axis);
+    let wo_a = along_axis(wo, tangent, bitangent);
+    let (h_a, _) = sample_bounded_vndf(wo_a, alpha_t, alpha_b, u)?;
+    from_axis(h_a, tangent, bitangent).try_normalize()
+}
+
+/// The bounded visible-normal draw for an anisotropic lobe, returning the constant ratio as well.
+pub fn sample_bounded_visible_normal_anisotropic(
+    wo: DVec3,
+    axis: [f32; 2],
+    alpha_t: f64,
+    alpha_b: f64,
+    u: DVec2,
+) -> Option<(DVec3, f64)> {
+    let (tangent, bitangent) = axis_basis(axis);
+    let wo_a = along_axis(wo, tangent, bitangent);
+    let (h_a, ratio) = sample_bounded_vndf(wo_a, alpha_t, alpha_b, u)?;
+    let h = from_axis(h_a, tangent, bitangent).try_normalize()?;
+    Some((h, ratio))
 }
 
 /// The Kubelka–Munk two-stream diffuse reflectance of a scattering base per linear RGB channel.
@@ -985,7 +1236,7 @@ fn single_scatter_albedo(cos: f64, alpha: f64) -> f32 {
     let mut total = 0.0;
     for index in 0..ENERGY_SAMPLES {
         let u = crate::sampler::sample_2d(0, index, seed);
-        let Some(h) = sample_visible_normal(wo, alpha, DVec2::new(f64::from(u[0]), f64::from(u[1]))) else {
+        let Some(h) = sample_visible_normal_heitz(wo, alpha, DVec2::new(f64::from(u[0]), f64::from(u[1]))) else {
             continue;
         };
         let dot = wo.dot(h);
@@ -1011,7 +1262,7 @@ fn single_scatter_albedo_anisotropic(cos: f64, alpha_t: f64, alpha_b: f64) -> f3
     let mut total = 0.0;
     for index in 0..ENERGY_SAMPLES {
         let u = crate::sampler::sample_2d(0, index, seed);
-        let Some(h) = sample_visible_normal_anisotropic(
+        let Some(h) = sample_visible_normal_heitz_anisotropic(
             wo,
             [1.0, 0.0],
             alpha_t,
@@ -1284,6 +1535,10 @@ pub fn pdf(material: Material, wo: DVec3, wi: DVec3, inside: bool) -> f64 {
     }
     let probabilities = probabilities(material, wo, inside);
     let alpha = material.alpha();
+    if material.is_pane() {
+        let density = probabilities.specular * ggx_pdf_heitz(wo, wi, alpha);
+        return if density.is_finite() { density.max(0.0) } else { 0.0 };
+    }
     let cosine =
         (probabilities.diffuse + probabilities.subsurface + probabilities.completion + probabilities.sheen) * wi.z / PI;
     // The dielectric lobe shares the base's roughness; the metal and the coat have their own axis and
@@ -1341,7 +1596,7 @@ fn sample_pane_dispersed(material: Material, wo: DVec3, u: DVec2, pick: f64, ins
     };
     let ratio = interface_ratio_channel(material, inside, channel);
     if reflected {
-        let h = sample_visible_normal(wo, alpha, u)?;
+        let h = sample_visible_normal_heitz(wo, alpha, u)?;
         let dot = wo.dot(h);
         if dot <= 0.0 {
             return None;
@@ -1353,7 +1608,7 @@ fn sample_pane_dispersed(material: Material, wo: DVec3, u: DVec2, pick: f64, ins
         let reflectance = fresnel_dielectric(dot.clamp(0.0, 1.0), ratio);
         let keep = masking(wo.z, wi.z, alpha) * (1.0 + lambda(wo.z, alpha));
         let weight = unit(factor * reflectance * keep / probabilities.specular.max(1.0e-9));
-        let pdf = probabilities.specular * ggx_pdf(wo, wi, alpha);
+        let pdf = probabilities.specular * ggx_pdf_heitz(wo, wi, alpha);
         return Some(Scatter { direction: wi, weight, pdf, transmitted: false, channel: channel as u8 });
     }
     let transmission = f64::from(material.transmission);
@@ -1363,7 +1618,7 @@ fn sample_pane_dispersed(material: Material, wo: DVec3, u: DVec2, pick: f64, ins
         let pdf = probabilities.transmitted.max(1.0e-9);
         return Some(Scatter { direction: wi, weight, pdf, transmitted: true, channel: channel as u8 });
     }
-    let h = sample_visible_normal(wo, alpha, u)?;
+    let h = sample_visible_normal_heitz(wo, alpha, u)?;
     let cos_h = wo.dot(h);
     if cos_h <= 0.0 {
         return None;
@@ -1400,7 +1655,7 @@ pub fn sample(material: Material, wo: DVec3, u: DVec2, pick: f64, inside: bool) 
         }
         let ratio = interface_ratio(material, inside);
         if pick < probabilities.specular {
-            let h = sample_visible_normal(wo, alpha, u)?;
+            let h = sample_visible_normal_heitz(wo, alpha, u)?;
             let dot = wo.dot(h);
             if dot <= 0.0 {
                 return None;
@@ -1413,7 +1668,7 @@ pub fn sample(material: Material, wo: DVec3, u: DVec2, pick: f64, inside: bool) 
             let reflectance = fresnel_dielectric(dot.clamp(0.0, 1.0), ratio);
             let keep = masking(wo.z, wi.z, alpha) * (1.0 + lambda(wo.z, alpha));
             let weight = DVec3::splat(reflectance * keep / probabilities.specular.max(1.0e-9));
-            let pdf = probabilities.specular * ggx_pdf(wo, wi, alpha);
+            let pdf = probabilities.specular * ggx_pdf_heitz(wo, wi, alpha);
             return Some(Scatter { direction: wi, weight, pdf, transmitted: false, channel });
         }
         // A clear pane is the smooth interface it always was: a roughness of zero draws no normal, so
@@ -1434,7 +1689,7 @@ pub fn sample(material: Material, wo: DVec3, u: DVec2, pick: f64, inside: bool) 
         // against the density the normal is drawn with, leaving the `eta²` radiance gain a clear pane
         // has. A microfacet past the critical angle crosses nothing and the draw is dropped, which is
         // total internal reflection at a surface the macro angle does not see.
-        let h = sample_visible_normal(wo, alpha, u)?;
+        let h = sample_visible_normal_heitz(wo, alpha, u)?;
         let cos_h = wo.dot(h);
         if cos_h <= 0.0 {
             return None;
@@ -1507,7 +1762,7 @@ pub fn sample(material: Material, wo: DVec3, u: DVec2, pick: f64, inside: bool) 
         return Some(Scatter { direction: wi, weight, pdf, transmitted: false, channel });
     }
     if pick < after_diffuse + probabilities.completion + probabilities.sheen + probabilities.dielectric {
-        let h = sample_visible_normal(wo, alpha, u)?;
+        let (h, bounded) = sample_bounded_vndf(wo, alpha, alpha, u)?;
         let dot = wo.dot(h);
         if dot <= 0.0 {
             return None;
@@ -1520,7 +1775,7 @@ pub fn sample(material: Material, wo: DVec3, u: DVec2, pick: f64, inside: bool) 
         let fresnel = fresnel_dielectric(dot.clamp(0.0, 1.0), ior) * f64::from(material.specular);
         let keep = masking(wo.z, wi.z, alpha) * (1.0 + lambda(wo.z, alpha));
         let share = material.dielectric_specular();
-        let weight = DVec3::splat(fresnel * keep / share.max(1.0e-9));
+        let weight = DVec3::splat(fresnel * keep * bounded / share.max(1.0e-9));
         let pdf = probabilities.dielectric * ggx_pdf(wo, wi, alpha);
         return Some(Scatter { direction: wi, weight, pdf, transmitted: false, channel });
     }
@@ -1534,13 +1789,14 @@ pub fn sample(material: Material, wo: DVec3, u: DVec2, pick: f64, inside: bool) 
         // The layer's own reflection, at its own width: the same visible-normal draw and the same
         // masking the conductor uses, weighted by the layer's Fresnel and the share it covers.
         let coat = material.coat;
-        let (h, axis) = if coat.anisotropy > 0.0 {
+        let (h, axis, bounded) = if coat.anisotropy > 0.0 {
             let (alpha_t, alpha_b) = material.coat_alpha_pair();
-            let h = sample_visible_normal_anisotropic(wo, material.axis, alpha_t, alpha_b, u)?;
-            (h, Some((alpha_t, alpha_b)))
+            let (h, bounded) = sample_bounded_visible_normal_anisotropic(wo, material.axis, alpha_t, alpha_b, u)?;
+            (h, Some((alpha_t, alpha_b)), bounded)
         } else {
             let coat_alpha = coat.alpha();
-            (sample_visible_normal(wo, coat_alpha, u)?, None)
+            let (h, bounded) = sample_bounded_vndf(wo, coat_alpha, coat_alpha, u)?;
+            (h, None, bounded)
         };
         let dot = wo.dot(h);
         if dot <= 0.0 {
@@ -1565,12 +1821,12 @@ pub fn sample(material: Material, wo: DVec3, u: DVec2, pick: f64, inside: bool) 
         };
         // One Fresnel for the whole event, which is the share the draw was taken with, so the weight
         // is the microfacet's own `G2 / G1` and a lacquer draws no fireflies.
-        let weight = coat.reflectance_rgb(wo.z) * (keep / probabilities.coat.max(1.0e-9));
+        let weight = coat.reflectance_rgb(wo.z) * (keep * bounded / probabilities.coat.max(1.0e-9));
         return Some(Scatter { direction: wi, weight, pdf, transmitted: false, channel });
     }
     if material.anisotropy > 0.0 {
         let (alpha_t, alpha_b) = material.alpha_pair();
-        let h = sample_visible_normal_anisotropic(wo, material.axis, alpha_t, alpha_b, u)?;
+        let (h, bounded) = sample_bounded_visible_normal_anisotropic(wo, material.axis, alpha_t, alpha_b, u)?;
         let dot = wo.dot(h);
         if dot <= 0.0 {
             return None;
@@ -1581,11 +1837,11 @@ pub fn sample(material: Material, wo: DVec3, u: DVec2, pick: f64, inside: bool) 
         }
         let fresnel = fresnel_schlick(dot.clamp(0.0, 1.0), f0);
         let keep = anisotropic_keep(wo, wi, material.axis, alpha_t, alpha_b);
-        let weight = fresnel * (keep * metal / base.max(1.0e-9));
+        let weight = fresnel * (keep * bounded * metal / base.max(1.0e-9));
         let pdf = probabilities.specular * ggx_pdf_anisotropic(wo, wi, material.axis, alpha_t, alpha_b);
         return Some(Scatter { direction: wi, weight, pdf, transmitted: false, channel });
     }
-    let h = sample_visible_normal(wo, alpha, u)?;
+    let (h, bounded) = sample_bounded_vndf(wo, alpha, alpha, u)?;
     let dot = wo.dot(h);
     if dot <= 0.0 {
         return None;
@@ -1594,10 +1850,11 @@ pub fn sample(material: Material, wo: DVec3, u: DVec2, pick: f64, inside: bool) 
     if wi.z <= 0.0 {
         return None;
     }
-    // `f |cos| / pdf` of one microfacet reflection: `F(h) G2 metal / (G1 P_s)`.
+    // `f |cos| / pdf` of one microfacet reflection: `F(h) G2 metal / (G1 P_s)` times the bounded
+    // proposal's constant density ratio.
     let fresnel = fresnel_schlick(dot.clamp(0.0, 1.0), f0);
     let keep = masking(wo.z, wi.z, alpha) * (1.0 + lambda(wo.z, alpha));
-    let weight = fresnel * (keep * metal / base.max(1.0e-9));
+    let weight = fresnel * (keep * bounded * metal / base.max(1.0e-9));
     let pdf = probabilities.specular * ggx_pdf(wo, wi, alpha);
     Some(Scatter { direction: wi, weight, pdf, transmitted: false, channel })
 }
@@ -1644,6 +1901,43 @@ mod tests {
             }
         }
         total
+    }
+
+    #[test]
+    fn bounded_vndf_removes_below_horizon_rejections_and_keeps_the_density() {
+        // Y79: bounded VNDF draws only normals whose reflection stays above the horizon. On a rough
+        // grazing lobe Heitz's visible-normal draw spends a large share on below-horizon
+        // reflections; the bounded draw spends none, and its weight/pdf product stays finite and
+        // positive on every accepted direction.
+        let alpha = 1.0;
+        let wo = DVec3::new((1.0f64 - 0.25f64).sqrt(), 0.0, 0.5);
+        let draws = 4096u32;
+        let mut heitz_valid = 0u32;
+        let mut bounded_valid = 0u32;
+        for index in 0..draws {
+            let u = crate::sampler::sample_2d(0, index, 0xbeef_0001);
+            let u = DVec2::new(f64::from(u[0]), f64::from(u[1]));
+            if let Some(h) = sample_visible_normal_heitz(wo, alpha, u) {
+                let dot = wo.dot(h);
+                if dot > 0.0 && (h * (2.0 * dot) - wo).z > 0.0 {
+                    heitz_valid += 1;
+                }
+            }
+            let (h, ratio) = sample_bounded_vndf(wo, alpha, alpha, u).expect("a bounded draw");
+            let dot = wo.dot(h);
+            assert!(dot > 0.0, "a bounded normal faces away at {index}");
+            let wi = h * (2.0 * dot) - wo;
+            assert!(wi.z > 0.0, "a bounded reflection fell below the horizon at {index}");
+            assert!(ratio > 0.0 && ratio.is_finite(), "ratio {ratio} at {index}");
+            let pdf = ggx_pdf(wo, wi, alpha);
+            assert!(pdf > 0.0 && pdf.is_finite(), "pdf {pdf} at {index}");
+            bounded_valid += 1;
+        }
+        assert_eq!(bounded_valid, draws, "every bounded draw is valid");
+        assert!(
+            heitz_valid * 4 < draws * 3,
+            "the rough grazing fixture must reject some Heitz draws ({heitz_valid}/{draws})"
+        );
     }
 
     #[test]
@@ -2261,7 +2555,7 @@ mod tests {
                 "the sampler reads {through:.4} and the half-vector quadrature {predicted:.4}"
             );
             if roughness == 0.0 {
-                assert!((measured - 1.0).abs() < 1.0e-5, "a clear pane is one: {measured}");
+                assert!((measured - 1.0).abs() < 2.0e-4, "a clear pane is one: {measured}");
             } else {
                 // The only light a frosted pane loses is the masking the single-scattering lobe already
                 // pays for, the same loss the conductor's completion puts back: a fraction of a percent

@@ -55,7 +55,7 @@ const RR_DEPTH: u32 = 3u;
 // The hard stop: a pane between two mirrors is a path that never ends.
 const MAX_BOUNCE_LIMIT: u32 = 2048u;
 // The dimensions the Sobol generator carries, which is `sampler::DIMENSIONS`.
-const DIMENSIONS: u32 = 8u;
+const DIMENSIONS: u32 = 32u;
 // The energy table's resolution, which is `bsdf::ENERGY_STEPS`.
 const ENERGY_STEPS: u32 = 16u;
 // The static tables buffer (Y27): the energy table's words first, then the Sobol directions.
@@ -1778,7 +1778,7 @@ fn transmission_pdf(wo: vec3<f32>, wi: vec3<f32>, alpha: f32, eta: f32) -> f32 {
 
 // Heitz's visible-normal sampling, with the warp that makes it the visible distribution rather than a
 // plain cap: `bsdf::sample_visible_normal`.
-fn sample_visible_normal(wo: vec3<f32>, alpha: f32, u: vec2<f32>) -> vec3<f32> {
+fn sample_visible_normal_heitz(wo: vec3<f32>, alpha: f32, u: vec2<f32>) -> vec3<f32> {
     let scaled = vec3<f32>(alpha * wo.x, alpha * wo.y, wo.z);
     let length = sqrt(dot(scaled, scaled));
     if (length <= 0.0) {
@@ -1801,7 +1801,260 @@ fn sample_visible_normal(wo: vec3<f32>, alpha: f32, u: vec2<f32>) -> vec3<f32> {
     return safe_normalize(vec3<f32>(alpha * p.x, alpha * p.y, max(p.z, 1.0e-9)));
 }
 
-fn ggx_pdf(wo: vec3<f32>, wi: vec3<f32>, alpha: f32) -> f32 {
+// The bounded visible-normal sampling frame (Eto and Tokuyoshi 2023): the Heitz basis and the
+// reflection-validity cone in that basis. The construction is `bsdf::bounded_frame`, transcribed:
+// a symmetric 3x3 Jacobi eigen-decomposition turns the valid reflections into an exact ellipse in
+// the eigenbasis, sampled directly with no below-horizon rejection; the density ratio is pointwise.
+struct BoundedVndf {
+    vh: vec3<f32>,
+    t1: vec3<f32>,
+    t2: vec3<f32>,
+    e0: vec3<f32>,
+    e1: vec3<f32>,
+    e2: vec3<f32>,
+    a1: f32,
+    a2: f32,
+    scale: f32,
+    ax: f32,
+    ay: f32,
+    valid: bool,
+};
+
+fn bounded_frame(wo: vec3<f32>, ax_in: f32, ay_in: f32) -> BoundedVndf {
+    var out: BoundedVndf;
+    out.vh = vec3<f32>(0.0, 0.0, 1.0);
+    out.t1 = vec3<f32>(1.0, 0.0, 0.0);
+    out.t2 = vec3<f32>(0.0, 1.0, 0.0);
+    out.e0 = vec3<f32>(1.0, 0.0, 0.0);
+    out.e1 = vec3<f32>(0.0, 1.0, 0.0);
+    out.e2 = vec3<f32>(0.0, 0.0, 1.0);
+    out.a1 = 1.0;
+    out.a2 = 1.0;
+    out.scale = 1.0;
+    out.ax = ax_in;
+    out.ay = ay_in;
+    out.valid = false;
+    if (!(wo.z > 0.0) || !(ax_in > 0.0) || !(ay_in > 0.0) || !(ax_in < 3.0e38) || !(ay_in < 3.0e38)) {
+        return out;
+    }
+    let ax = max(ax_in, 1.0e-9);
+    let ay = max(ay_in, 1.0e-9);
+    let scaled = vec3<f32>(ax * wo.x, ay * wo.y, wo.z);
+    let scaled_len = length(scaled);
+    if (!(scaled_len > 0.0) || !(scaled_len < 3.0e38)) {
+        return out;
+    }
+    let vh = scaled / scaled_len;
+    let lensq = vh.x * vh.x + vh.y * vh.y;
+    var t1 = vec3<f32>(1.0, 0.0, 0.0);
+    if (lensq > 1.0e-24) {
+        t1 = vec3<f32>(-vh.y, vh.x, 0.0) / sqrt(lensq);
+    }
+    let t2 = cross(vh, t1);
+    let dx = ax * ax;
+    let dy = ay * ay;
+    let t1d = vec3<f32>(t1.x * dx, t1.y * dy, t1.z);
+    let t2d = vec3<f32>(t2.x * dx, t2.y * dy, t2.z);
+    let vhd = vec3<f32>(vh.x * dx, vh.y * dy, vh.z);
+    let db = array<array<f32, 3>, 3>(
+        array<f32, 3>(dot(t1, t1d), dot(t1, t2d), dot(t1, vhd)),
+        array<f32, 3>(dot(t2, t1d), dot(t2, t2d), dot(t2, vhd)),
+        array<f32, 3>(dot(vh, t1d), dot(vh, t2d), dot(vh, vhd)),
+    );
+    let zv = array<f32, 3>(t1.z, t2.z, vh.z);
+    var a: array<array<f32, 3>, 3>;
+    for (var i = 0u; i < 3u; i = i + 1u) {
+        for (var j = 0u; j < 3u; j = j + 1u) {
+            let e3i = select(0.0, 1.0, i == 2u);
+            let e3j = select(0.0, 1.0, j == 2u);
+            a[i][j] = zv[i] * e3j + e3i * zv[j] - vh.z * db[i][j];
+        }
+    }
+    var v = array<array<f32, 3>, 3>(
+        array<f32, 3>(1.0, 0.0, 0.0),
+        array<f32, 3>(0.0, 1.0, 0.0),
+        array<f32, 3>(0.0, 0.0, 1.0),
+    );
+    for (var sweep = 0u; sweep < 10u; sweep = sweep + 1u) {
+        for (var which = 0u; which < 3u; which = which + 1u) {
+            var p = 0u;
+            var q = 1u;
+            if (which == 1u) {
+                p = 0u;
+                q = 2u;
+            } else if (which == 2u) {
+                p = 1u;
+                q = 2u;
+            }
+            let apq = a[p][q];
+            if (abs(apq) > 1.0e-20) {
+                let app = a[p][p];
+                let aqq = a[q][q];
+                let theta = (aqq - app) / (2.0 * apq);
+                let sgn = select(-1.0, 1.0, theta >= 0.0);
+                let t = sgn / (abs(theta) + sqrt(theta * theta + 1.0));
+                let c = 1.0 / sqrt(t * t + 1.0);
+                let s = t * c;
+                for (var k = 0u; k < 3u; k = k + 1u) {
+                    if (k != p && k != q) {
+                        let akp = a[k][p];
+                        let akq = a[k][q];
+                        a[k][p] = c * akp - s * akq;
+                        a[p][k] = a[k][p];
+                        a[k][q] = s * akp + c * akq;
+                        a[q][k] = a[k][q];
+                    }
+                }
+                a[p][p] = c * c * app - 2.0 * s * c * apq + s * s * aqq;
+                a[q][q] = s * s * app + 2.0 * s * c * apq + c * c * aqq;
+                a[p][q] = 0.0;
+                a[q][p] = 0.0;
+                for (var k = 0u; k < 3u; k = k + 1u) {
+                    let vkp = v[p][k];
+                    let vkq = v[q][k];
+                    v[p][k] = c * vkp - s * vkq;
+                    v[q][k] = s * vkp + c * vkq;
+                }
+            }
+        }
+    }
+    var vals = array<f32, 3>(a[0][0], a[1][1], a[2][2]);
+    var e0 = vec3<f32>(v[0][0], v[0][1], v[0][2]);
+    var e1 = vec3<f32>(v[1][0], v[1][1], v[1][2]);
+    var e2 = vec3<f32>(v[2][0], v[2][1], v[2][2]);
+    if (vals[1] < vals[0]) {
+        let tv = vals[0];
+        vals[0] = vals[1];
+        vals[1] = tv;
+        let te = e0;
+        e0 = e1;
+        e1 = te;
+    }
+    if (vals[2] < vals[1]) {
+        let tv = vals[1];
+        vals[1] = vals[2];
+        vals[2] = tv;
+        let te = e1;
+        e1 = e2;
+        e2 = te;
+    }
+    if (vals[1] < vals[0]) {
+        let tv = vals[0];
+        vals[0] = vals[1];
+        vals[1] = tv;
+        let te = e0;
+        e0 = e1;
+        e1 = te;
+    }
+    if (!(vals[2] > 0.0 && vals[0] < 0.0 && vals[1] < 0.0)) {
+        return out;
+    }
+    if (e2.z < 0.0) {
+        e2 = -e2;
+    }
+    let l0 = vals[2];
+    let a1 = (l0 - vals[0]) / l0;
+    let a2 = (l0 - vals[1]) / l0;
+    let s = 0.5 * (1.0 + vh.z);
+    let denominator = s * sqrt(a1 * a2);
+    if (!(denominator > 0.0) || !(denominator < 3.0e38)) {
+        return out;
+    }
+    out.vh = vh;
+    out.t1 = t1;
+    out.t2 = t2;
+    out.e0 = e0;
+    out.e1 = e1;
+    out.e2 = e2;
+    out.a1 = a1;
+    out.a2 = a2;
+    out.scale = 1.0 / denominator;
+    out.ax = ax;
+    out.ay = ay;
+    out.valid = true;
+    return out;
+}
+
+fn bounded_ratio_of(frame: BoundedVndf, h: vec3<f32>) -> f32 {
+    if (!frame.valid) {
+        return 0.0;
+    }
+    let stretched = safe_normalize(vec3<f32>(h.x / frame.ax, h.y / frame.ay, h.z));
+    let x = vec3<f32>(dot(stretched, frame.t1), dot(stretched, frame.t2), dot(stretched, frame.vh));
+    let y0 = dot(frame.e2, x);
+    let c = x.z;
+    if (!(y0 > 1.0e-12) || !(c > 0.0) || !(c < 3.0e38)) {
+        return 0.0;
+    }
+    return c * frame.scale / y0;
+}
+
+fn bounded_ratio_normal(wo: vec3<f32>, ax: f32, ay: f32, h: vec3<f32>) -> f32 {
+    let frame = bounded_frame(wo, ax, ay);
+    return bounded_ratio_of(frame, h);
+}
+
+fn sample_bounded_vndf(wo: vec3<f32>, ax: f32, ay: f32, u: vec2<f32>) -> vec4<f32> {
+    if (!(u.x >= 0.0 && u.x < 1.0 && u.y >= 0.0 && u.y < 1.0)) {
+        return vec4<f32>(0.0);
+    }
+    let frame = bounded_frame(wo, ax, ay);
+    if (!frame.valid) {
+        return vec4<f32>(0.0);
+    }
+    let r = sqrt(u.x);
+    let phi = 2.0 * PI * u.y;
+    let y1 = r * cos(phi) / sqrt(frame.a1);
+    let y2 = r * sin(phi) / sqrt(frame.a2);
+    let y0_sq = 1.0 - y1 * y1 - y2 * y2;
+    if (!(y0_sq >= 0.0)) {
+        return vec4<f32>(0.0);
+    }
+    let y0 = sqrt(y0_sq);
+    let x = frame.e0 * y1 + frame.e1 * y2 + frame.e2 * y0;
+    let p = frame.t1 * x.x + frame.t2 * x.y + frame.vh * x.z;
+    let h = safe_normalize(vec3<f32>(frame.ax * p.x, frame.ay * p.y, p.z));
+    if (h.z <= 0.0 || dot(wo, h) <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+    let ratio = bounded_ratio_of(frame, h);
+    if (!(ratio > 0.0) || !(ratio < 3.0e38)) {
+        return vec4<f32>(0.0);
+    }
+    return vec4<f32>(h, ratio);
+}
+
+fn sample_visible_normal(wo: vec3<f32>, alpha: f32, u: vec2<f32>) -> vec3<f32> {
+    return sample_bounded_vndf(wo, alpha, alpha, u).xyz;
+}
+
+fn sample_bounded_visible_normal_anisotropic(
+    wo: vec3<f32>,
+    axis: vec2<f32>,
+    alpha_t: f32,
+    alpha_b: f32,
+    u: vec2<f32>,
+) -> vec4<f32> {
+    let wo_a = along_axis(wo, axis);
+    let sampled = sample_bounded_vndf(wo_a, alpha_t, alpha_b, u);
+    if (sampled.w <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+    let h = safe_normalize(from_axis(sampled.xyz, axis));
+    return vec4<f32>(h, sampled.w);
+}
+
+fn sample_visible_normal_anisotropic(
+    wo: vec3<f32>,
+    axis: vec2<f32>,
+    alpha_t: f32,
+    alpha_b: f32,
+    u: vec2<f32>,
+) -> vec3<f32> {
+    return sample_bounded_visible_normal_anisotropic(wo, axis, alpha_t, alpha_b, u).xyz;
+}
+
+fn ggx_pdf_heitz(wo: vec3<f32>, wi: vec3<f32>, alpha: f32) -> f32 {
     let h = safe_normalize(wo + wi);
     if (wo.z <= 0.0 || wi.z <= 0.0 || h.z <= 0.0) {
         return 0.0;
@@ -1809,6 +2062,20 @@ fn ggx_pdf(wo: vec3<f32>, wi: vec3<f32>, alpha: f32) -> f32 {
     let g1 = 1.0 / (1.0 + lambda_(wo.z, alpha));
     let density = distribution(h.z, alpha) * g1 * dot(wo, h) / wo.z;
     return density / (4.0 * max(abs(dot(wo, h)), 1.0e-9));
+}
+
+fn ggx_pdf(wo: vec3<f32>, wi: vec3<f32>, alpha: f32) -> f32 {
+    let h = safe_normalize(wo + wi);
+    if (wo.z <= 0.0 || wi.z <= 0.0 || h.z <= 0.0) {
+        return 0.0;
+    }
+    let ratio = bounded_ratio_normal(wo, alpha, alpha, h);
+    if (!(ratio > 0.0) || !(ratio < 3.0e38)) {
+        return 0.0;
+    }
+    let g1 = 1.0 / (1.0 + lambda_(wo.z, alpha));
+    let density = distribution(h.z, alpha) * g1 * dot(wo, h) / wo.z;
+    return density / (4.0 * max(abs(dot(wo, h)), 1.0e-9) * ratio);
 }
 
 fn ggx_eval(wo: vec3<f32>, wi: vec3<f32>, alpha: f32, f0: vec3<f32>) -> vec3<f32> {
@@ -1998,12 +2265,16 @@ fn ggx_pdf_anisotropic(wo: vec3<f32>, wi: vec3<f32>, axis: vec2<f32>, alpha_t: f
     if (wo.z <= 0.0 || wi.z <= 0.0 || h.z <= 0.0) {
         return 0.0;
     }
+    let ratio = bounded_ratio_normal(wo_a, alpha_t, alpha_b, h);
+    if (!(ratio > 0.0) || !(ratio < 3.0e38)) {
+        return 0.0;
+    }
     let g1 = 1.0 / (1.0 + lambda_anisotropic(wo_a, alpha_t, alpha_b));
     let density = distribution_anisotropic(h, alpha_t, alpha_b) * g1 * max(dot(wo_a, h), 0.0) / wo.z;
     if (!(density > 0.0) || !(density < 3.0e38)) {
         return 0.0;
     }
-    return density / (4.0 * max(abs(dot(wo_a, h)), 1.0e-9));
+    return density / (4.0 * max(abs(dot(wo_a, h)), 1.0e-9) * ratio);
 }
 
 fn anisotropic_keep(wo: vec3<f32>, wi: vec3<f32>, axis: vec2<f32>, alpha_t: f32, alpha_b: f32) -> f32 {
@@ -2012,7 +2283,7 @@ fn anisotropic_keep(wo: vec3<f32>, wi: vec3<f32>, axis: vec2<f32>, alpha_t: f32,
     return masking_anisotropic(wo_a, wi_a, alpha_t, alpha_b) * (1.0 + lambda_anisotropic(wo_a, alpha_t, alpha_b));
 }
 
-fn sample_visible_normal_anisotropic(
+fn sample_visible_normal_heitz_anisotropic(
     wo: vec3<f32>,
     axis: vec2<f32>,
     alpha_t: f32,
@@ -2511,6 +2782,9 @@ fn bsdf_pdf(material: Material, wo: vec3<f32>, wi: vec3<f32>, inside: bool) -> f
     let cosine = (probabilities.diffuse + probabilities.subsurface + probabilities.completion + probabilities.sheen)
         * wi.z / PI;
     var metal_pdf = (probabilities.specular + probabilities.dielectric) * ggx_pdf(wo, wi, alpha);
+    if (is_pane(material)) {
+        metal_pdf = probabilities.specular * ggx_pdf_heitz(wo, wi, alpha);
+    }
     if (material.metallic > 0.0 && material.anisotropy > 0.0) {
         let alphas = anisotropic_alphas(alpha, material.anisotropy);
         metal_pdf = probabilities.specular * ggx_pdf_anisotropic(wo, wi, material.axis, alphas.x, alphas.y)
@@ -2560,7 +2834,7 @@ fn sample_pane_dispersed(material: Material, wo: vec3<f32>, u: vec2<f32>, pick: 
     scatter.channel = channel;
     let ratio = interface_ratio_channel(material, inside, channel);
     if (reflected) {
-        let h = sample_visible_normal(wo, alpha, u);
+        let h = sample_visible_normal_heitz(wo, alpha, u);
         let dot_oh = dot(wo, h);
         if (dot_oh <= 0.0) {
             return scatter;
@@ -2583,7 +2857,7 @@ fn sample_pane_dispersed(material: Material, wo: vec3<f32>, u: vec2<f32>, pick: 
         scatter.valid = true;
         scatter.direction = wi;
         scatter.weight = weight;
-        scatter.pdf = probabilities.specular * ggx_pdf(wo, wi, alpha);
+        scatter.pdf = probabilities.specular * ggx_pdf_heitz(wo, wi, alpha);
         return scatter;
     }
     if (!(probabilities.transmitted > 0.0)) {
@@ -2608,7 +2882,7 @@ fn sample_pane_dispersed(material: Material, wo: vec3<f32>, u: vec2<f32>, pick: 
         scatter.transmitted = true;
         return scatter;
     }
-    let h = sample_visible_normal(wo, alpha, u);
+    let h = sample_visible_normal_heitz(wo, alpha, u);
     let cos_h = dot(wo, h);
     if (cos_h <= 0.0) {
         return scatter;
@@ -2658,7 +2932,7 @@ fn sample_bsdf(material: Material, wo: vec3<f32>, u: vec2<f32>, pick: f32, insid
         }
         let ratio = interface_ratio(material, inside);
         if (pick < probabilities.specular) {
-            let h = sample_visible_normal(wo, alpha, u);
+            let h = sample_visible_normal_heitz(wo, alpha, u);
             let dot_oh = dot(wo, h);
             if (dot_oh <= 0.0) {
                 return scatter;
@@ -2672,7 +2946,7 @@ fn sample_bsdf(material: Material, wo: vec3<f32>, u: vec2<f32>, pick: f32, insid
             scatter.valid = true;
             scatter.direction = wi;
             scatter.weight = vec3<f32>(reflectance * keep / max(probabilities.specular, 1.0e-9));
-            scatter.pdf = probabilities.specular * ggx_pdf(wo, wi, alpha);
+            scatter.pdf = probabilities.specular * ggx_pdf_heitz(wo, wi, alpha);
             return scatter;
         }
         if (probabilities.transmitted <= 0.0) {
@@ -2693,7 +2967,7 @@ fn sample_bsdf(material: Material, wo: vec3<f32>, u: vec2<f32>, pick: f32, insid
         // (Walter et al. 2007, §4): the weight is the face's Fresnel over the split's own, its `eta²`
         // radiance gain and the microfacet's `G2 / G1`, because the Jacobian of the refraction cancels
         // against the density the normal is drawn with. A facet past the critical angle crosses nothing.
-        let h = sample_visible_normal(wo, alpha, u);
+        let h = sample_visible_normal_heitz(wo, alpha, u);
         let cos_h = dot(wo, h);
         if (cos_h <= 0.0) {
             return scatter;
@@ -2760,7 +3034,8 @@ fn sample_bsdf(material: Material, wo: vec3<f32>, u: vec2<f32>, pick: f32, insid
         return scatter;
     }
     if (pick < after_diffuse + probabilities.completion + probabilities.sheen + probabilities.dielectric) {
-        let h = sample_visible_normal(wo, alpha, u);
+        let bounded = sample_bounded_vndf(wo, alpha, alpha, u);
+        let h = bounded.xyz;
         let dot_oh = dot(wo, h);
         if (dot_oh <= 0.0) {
             return scatter;
@@ -2774,7 +3049,7 @@ fn sample_bsdf(material: Material, wo: vec3<f32>, u: vec2<f32>, pick: f32, insid
         let share = max(dielectric_specular(material), 1.0e-9);
         scatter.valid = true;
         scatter.direction = wi;
-        scatter.weight = vec3<f32>(fresnel * keep / share);
+        scatter.weight = vec3<f32>(fresnel * keep * bounded.w / share);
         scatter.pdf = probabilities.dielectric * ggx_pdf(wo, wi, alpha);
         return scatter;
     }
@@ -2787,11 +3062,12 @@ fn sample_bsdf(material: Material, wo: vec3<f32>, u: vec2<f32>, pick: f32, insid
         // The layer's own reflection, at its own width: the same visible-normal draw and the same
         // masking the conductor uses, weighted by the layer's Fresnel and the share it covers.
         let coat_alpha = coat_alpha_of(material);
-        var h = sample_visible_normal(wo, coat_alpha, u);
+        var bounded = sample_bounded_vndf(wo, coat_alpha, coat_alpha, u);
         if (material.coat_anisotropy > 0.0) {
             let alphas = anisotropic_alphas(coat_alpha, material.coat_anisotropy);
-            h = sample_visible_normal_anisotropic(wo, material.axis, alphas.x, alphas.y, u);
+            bounded = sample_bounded_visible_normal_anisotropic(wo, material.axis, alphas.x, alphas.y, u);
         }
+        let h = bounded.xyz;
         let dot_oh = dot(wo, h);
         if (dot_oh <= 0.0) {
             return scatter;
@@ -2810,13 +3086,14 @@ fn sample_bsdf(material: Material, wo: vec3<f32>, u: vec2<f32>, pick: f32, insid
         let reflectance = coat_reflectance_rgb(material, wo.z);
         scatter.valid = true;
         scatter.direction = wi;
-        scatter.weight = reflectance * (keep / max(probabilities.coat, 1.0e-9));
+        scatter.weight = reflectance * (keep * bounded.w / max(probabilities.coat, 1.0e-9));
         scatter.pdf = pdf;
         return scatter;
     }
     if (material.anisotropy > 0.0) {
         let alphas = anisotropic_alphas(alpha, material.anisotropy);
-        let h = sample_visible_normal_anisotropic(wo, material.axis, alphas.x, alphas.y, u);
+        let bounded = sample_bounded_visible_normal_anisotropic(wo, material.axis, alphas.x, alphas.y, u);
+        let h = bounded.xyz;
         let dot_oh = dot(wo, h);
         if (dot_oh <= 0.0) {
             return scatter;
@@ -2830,11 +3107,12 @@ fn sample_bsdf(material: Material, wo: vec3<f32>, u: vec2<f32>, pick: f32, insid
         let base = metal * (1.0 - multiple);
         scatter.valid = true;
         scatter.direction = wi;
-        scatter.weight = fresnel * (keep * metal / max(base, 1.0e-9));
+        scatter.weight = fresnel * (keep * bounded.w * metal / max(base, 1.0e-9));
         scatter.pdf = probabilities.specular * ggx_pdf_anisotropic(wo, wi, material.axis, alphas.x, alphas.y);
         return scatter;
     }
-    let h = sample_visible_normal(wo, alpha, u);
+    let bounded = sample_bounded_vndf(wo, alpha, alpha, u);
+    let h = bounded.xyz;
     let dot_oh = dot(wo, h);
     if (dot_oh <= 0.0) {
         return scatter;
@@ -2848,7 +3126,7 @@ fn sample_bsdf(material: Material, wo: vec3<f32>, u: vec2<f32>, pick: f32, insid
     let base = metal * (1.0 - multiple);
     scatter.valid = true;
     scatter.direction = wi;
-    scatter.weight = fresnel * (keep * metal / max(base, 1.0e-9));
+    scatter.weight = fresnel * (keep * bounded.w * metal / max(base, 1.0e-9));
     scatter.pdf = probabilities.specular * ggx_pdf(wo, wi, alpha);
     return scatter;
 }
@@ -5559,16 +5837,20 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             break;
         }
         let bounce_seed = hash(pixel_seed ^ hash(bounce * 2u + 1u));
+        // The surface draw keeps the primary Sobol pair with the per-bounce Owen scramble; the light
+        // strategies take disjoint dimensions from the 32-dimensional table (Y79), so a secondary
+        // bounce's area or emitter draw is not a second reading of the surface pair.
+        let bounce_pair = (bounce % 4u) * 4u;
         let u = sample_pair(0u, sample, bounce_seed);
         let pick = sample_1d(2u, sample, bounce_seed);
         // The rectangle's two draws: which window, and where on its face. They are their own pair of
         // dimensions so the light sample is not correlated with the surface's own (L2).
-        let area_pick = sample_pair(2u, sample, bounce_seed);
-        let area_point_uv = sample_pair(3u, sample, bounce_seed);
+        let area_pick = sample_pair(bounce_pair + 2u, sample, bounce_seed);
+        let area_point_uv = sample_pair(bounce_pair + 3u, sample, bounce_seed);
         // The emitting face's draws are their own pair under their own seed (Y18).
         let emitter_seed = hash(bounce_seed ^ 0x9e3779b9u);
-        let emitter_pick = sample_pair(0u, sample, emitter_seed);
-        let emitter_corners = sample_pair(1u, sample, emitter_seed);
+        let emitter_pick = sample_pair(bounce_pair + 0u, sample, emitter_seed);
+        let emitter_corners = sample_pair(bounce_pair + 1u, sample, emitter_seed);
         // The portal's point on the opening is drawn only when the frame carries an aperture, so a
         // scene with no portal takes the same draws and the same arithmetic it always did (Y24).
         var portal_pick = 0.0;

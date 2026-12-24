@@ -31,7 +31,7 @@ use std::sync::OnceLock;
 /// reused with a different seed per bounce and per lobe: the first pair — the one the eye notices,
 /// because it jitters the pixel and the lens — keeps the sequence's stratification, and every deeper
 /// pair is a scramble of the same sequence, which decorrelates it from the first.
-pub const DIMENSIONS: usize = 8;
+pub const DIMENSIONS: usize = 32;
 
 /// How many dimensions one [`sample_2d`] call consumes.
 pub const PAIR: usize = 2;
@@ -43,17 +43,42 @@ pub const PAIR: usize = 2;
 /// Dimension zero is the van der Corput sequence, which is Sobol's first dimension. The rows are the
 /// first eight of the standard table, and the generator below reads any row the same way, so a ninth
 /// is a row and not a new function.
-const TABLE: [(u32, u32, [u32; 5]); DIMENSIONS] = [
-    (0, 0, [0, 0, 0, 0, 0]),
-    (1, 0, [1, 0, 0, 0, 0]),
-    (2, 1, [1, 3, 0, 0, 0]),
-    (3, 1, [1, 3, 1, 0, 0]),
-    // The pairs a rectangular light spends: one draw picks which window, the next lands on its face
-    // (L2).
-    (3, 2, [1, 1, 1, 0, 0]),
-    (4, 1, [1, 1, 3, 3, 0]),
-    (4, 4, [1, 3, 5, 13, 0]),
-    (5, 2, [1, 1, 5, 5, 7]),
+const TABLE: [(u32, u32, [u32; 8]); DIMENSIONS] = [
+    // The first eight rows are the original published table; the next twenty-four are Joe and
+    // Kuo's continuation, so the first sixteen dimensions serve the primary and secondary draws
+    // without reusing a pair.
+    (0, 0, [0, 0, 0, 0, 0, 0, 0, 0]),
+    (1, 0, [1, 0, 0, 0, 0, 0, 0, 0]),
+    (2, 1, [1, 3, 0, 0, 0, 0, 0, 0]),
+    (3, 1, [1, 3, 1, 0, 0, 0, 0, 0]),
+    (3, 2, [1, 1, 1, 0, 0, 0, 0, 0]),
+    (4, 1, [1, 1, 3, 3, 0, 0, 0, 0]),
+    (4, 4, [1, 3, 5, 13, 0, 0, 0, 0]),
+    (5, 2, [1, 1, 5, 5, 7, 0, 0, 0]),
+    (5, 4, [1, 1, 5, 5, 5, 0, 0, 0]),
+    (5, 7, [1, 1, 7, 11, 19, 0, 0, 0]),
+    (5, 11, [1, 1, 5, 1, 1, 0, 0, 0]),
+    (5, 13, [1, 1, 1, 3, 11, 0, 0, 0]),
+    (5, 14, [1, 3, 5, 5, 31, 0, 0, 0]),
+    (6, 1, [1, 3, 3, 9, 7, 49, 0, 0]),
+    (6, 13, [1, 1, 1, 15, 21, 21, 0, 0]),
+    (6, 16, [1, 3, 1, 13, 27, 49, 0, 0]),
+    (6, 19, [1, 1, 1, 15, 7, 5, 0, 0]),
+    (6, 22, [1, 3, 1, 15, 13, 25, 0, 0]),
+    (6, 25, [1, 1, 5, 5, 19, 61, 0, 0]),
+    (7, 1, [1, 3, 7, 11, 23, 15, 103, 0]),
+    (7, 4, [1, 3, 7, 13, 13, 15, 69, 0]),
+    (7, 7, [1, 1, 3, 13, 7, 35, 63, 0]),
+    (7, 8, [1, 3, 5, 9, 1, 25, 53, 0]),
+    (7, 14, [1, 3, 1, 13, 9, 35, 107, 0]),
+    (7, 19, [1, 3, 1, 5, 27, 61, 31, 0]),
+    (7, 21, [1, 1, 5, 11, 19, 41, 61, 0]),
+    (7, 28, [1, 3, 5, 3, 3, 13, 69, 0]),
+    (7, 31, [1, 1, 7, 13, 1, 19, 1, 0]),
+    (7, 32, [1, 3, 7, 5, 13, 19, 59, 0]),
+    (7, 37, [1, 1, 3, 9, 25, 29, 41, 0]),
+    (7, 41, [1, 3, 5, 13, 23, 1, 55, 0]),
+    (7, 42, [1, 3, 7, 3, 13, 59, 17, 0]),
 ];
 
 /// The direction numbers of every dimension, each a `u32` per bit of an index.
@@ -80,7 +105,7 @@ pub fn direction_numbers() -> &'static [[u32; 32]; DIMENSIONS] {
 /// The recurrence is Bratley and Fox's (1988) reading of Sobol's construction: the first `s` words
 /// come from the table, and every later word is the words the polynomial links together, shifted by
 /// the polynomial's degree.
-fn build(s: u32, a: u32, m: [u32; 5]) -> [u32; 32] {
+fn build(s: u32, a: u32, m: [u32; 8]) -> [u32; 32] {
     let mut v = [0u32; 32];
     if s == 0 {
         // The first dimension is the van der Corput sequence: bit `k` of the index becomes bit
@@ -384,6 +409,31 @@ mod tests {
             assert_ne!(near, far, "pair 0 and pair 1 are the same point at {index}");
         }
         assert_eq!(identical, 0, "a pair's two axes are two sequences");
+    }
+
+    #[test]
+    fn the_table_carries_at_least_sixteen_dimensions_and_each_stratifies() {
+        // Y79: the table now carries 32 dimensions, so the deeper bounces and light strategies can
+        // draw from disjoint pairs. Every individual dimension is still a 1D net: the first 64
+        // points hit each of eight equal bins exactly eight times under the pixel scramble.
+        const {
+            assert!(DIMENSIONS >= 16, "the table must carry at least 16 dimensions");
+        }
+        assert_eq!(direction_numbers().len(), DIMENSIONS);
+        for dimension in 0..DIMENSIONS {
+            let mut bins = [0u32; 8];
+            for index in 0..64u32 {
+                let value = sample_1d(dimension, index, 0x9e37_79b9);
+                let bin = ((value * 8.0) as usize).min(7);
+                bins[bin] += 1;
+            }
+            assert_eq!(bins, [8; 8], "dimension {dimension} is not stratified: {bins:?}");
+        }
+        for pair in 0..(DIMENSIONS / PAIR) {
+            let a = sample_2d(pair, 7, 0x1234_5678);
+            let b = sample_2d((pair + 1) % (DIMENSIONS / PAIR), 7, 0x1234_5678);
+            assert_ne!(a, b, "pairs {pair} and its neighbour repeat at sample 7");
+        }
     }
 
     #[test]

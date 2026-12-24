@@ -3784,6 +3784,91 @@ fn a_tiled_sample_matches_a_single_tile_without_seams_or_drift() {
 
 #[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
+fn a_final_batch_keeps_the_picture_and_submits_fewer_times() {
+    // Y79: final mode packs up to BATCH_TILES tile dispatches into one command buffer and one wait,
+    // keeping each tile's uniform in its own aligned slice. The same 32 x 32 tile grid must produce
+    // the identical raw and denoised picture as the per-tile loop while reporting fewer batches.
+    let Some((device, queue, _guard)) = gpu_device() else {
+        println!("this machine has no GPU adapter to compare batched final tiles on");
+        return;
+    };
+    let (frame, camera) = fixture();
+    let request = Request::new(64, 48, 4).expect("a small final request");
+    let render = |target: std::time::Duration| {
+        let mut tracer = Tracer::new(&device).expect("the integrator compiles");
+        tracer.prepare(&device, &frame, 661).expect("the frame uploads");
+        let progress = Progress::new(request.samples());
+        let snapshots = Snapshots::new();
+        let mut watch = Watch::new(&progress, &snapshots);
+        watch.batch_target = target;
+        watch.batch_tile = Some(32);
+        let accumulation =
+            tracer.render(&device, &queue, camera, &frame.lighting, request, watch).expect("the fixture renders");
+        let report = tracer.last_batch_report();
+        (accumulation, report)
+    };
+    let (per_tile, per_tile_report) = render(std::time::Duration::from_millis(16));
+    let (batched, batched_report) = render(crate::FINAL_BATCH_TARGET);
+    assert!(
+        per_tile_report.batches() > batched_report.batches(),
+        "per-tile {} batches vs batched {}",
+        per_tile_report.batches(),
+        batched_report.batches()
+    );
+    assert_eq!(batched_report.batches(), u64::from(request.samples()), "one batched submit per sample");
+    assert_eq!(
+        per_tile.raw_image().expect("raw sums").linear(),
+        batched.raw_image().expect("raw sums").linear(),
+        "the batched raw accumulation is identical"
+    );
+    assert_eq!(per_tile.denoised(), batched.denoised(), "the batched GPU filter is identical");
+}
+
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
+#[test]
+fn a_converged_tile_is_compacted_out_after_min_samples() {
+    // Y79: a constant environment gives every pixel an exact answer, so after MIN_SAMPLES the
+    // compaction pass marks every 8x8 block converged and final mode skips the tiles from then on.
+    // With retirement off the same request keeps submitting every sample.
+    let Some((device, queue, _guard)) = gpu_device() else {
+        println!("this machine has no GPU adapter to compact converged tiles on");
+        return;
+    };
+    let mut frame = SceneFrame::default();
+    frame.lighting.key_color = [0.0; 3];
+    frame.lighting.environment = [0.5, 0.6, 0.7];
+    let camera = pinned_camera();
+    let request = Request::new(64, 64, 40).expect("a 40-sample request past MIN_SAMPLES");
+    let render = |retire: bool| {
+        let mut tracer = Tracer::new(&device).expect("the integrator compiles");
+        tracer.prepare(&device, &frame, 662).expect("the frame uploads");
+        let progress = Progress::new(request.samples());
+        let snapshots = Snapshots::new();
+        let mut watch = Watch::new(&progress, &snapshots);
+        watch.batch_target = crate::FINAL_BATCH_TARGET;
+        watch.batch_tile = Some(32);
+        watch.retire = retire;
+        let accumulation =
+            tracer.render(&device, &queue, camera, &frame.lighting, request, watch).expect("the frame renders");
+        let report = tracer.last_batch_report();
+        (accumulation, report)
+    };
+    let (converged, compacted_report) = render(true);
+    let (unretired, full_report) = render(false);
+    assert_eq!(
+        compacted_report.batches(),
+        u64::from(crate::denoise::MIN_SAMPLES),
+        "converged tiles stop at MIN_SAMPLES"
+    );
+    assert_eq!(full_report.batches(), u64::from(request.samples()), "retirement off submits every sample");
+    assert_eq!(converged.sample_count(0, 0), Some(crate::denoise::MIN_SAMPLES), "converged pixels keep MIN_SAMPLES");
+    assert_eq!(unretired.sample_count(0, 0), Some(request.samples()), "unretired pixels keep all samples");
+    let pixel = converged.raw_image().expect("raw sums").linear()[0];
+    assert!((pixel[0] - 0.5).abs() < 1.0e-4 && (pixel[1] - 0.6).abs() < 1.0e-4, "{pixel:?}");
+}
+
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
+#[test]
 fn a_cancel_between_batches_stops_promptly_and_never_publishes_a_partial_sample() {
     // Y65: cancellation is checked after every bounded batch, not at a sample boundary. The run
     // reports the refusal with the whole samples it finished, and a snapshot always names a whole
