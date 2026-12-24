@@ -3826,6 +3826,81 @@ fn a_final_batch_keeps_the_picture_and_submits_fewer_times() {
 
 #[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
 #[test]
+fn a_multi_band_render_denoises_the_bottom_band_without_black_or_shifted_rows() {
+    // Y81: a 1000 x 520 image is two bands with the default 500 000-pixel strip cap: 500 rows plus
+    // a 20-row bottom band, and the filter pad (8 rows) sits across the seam. The GPU combine pass
+    // must write every padded row of the band slice at its own padded coordinate, so the caller's
+    // crop of the band's rows lines up with the image and the bottom stripe is not black or shifted.
+    let Some((device, queue, _guard)) = gpu_device() else {
+        println!("this machine has no GPU adapter to denoise a multi-band image with");
+        return;
+    };
+    let (mut frame, camera) = fixture();
+    // Give missing rays a non-zero environment so every row of the bottom band has signal, and the
+    // dark background cannot hide a row of zeros.
+    frame.lighting.environment = [0.1, 0.1, 0.1];
+    let request = Request::new(1000, 520, 32).expect("a two-band multi-sample request");
+    let render = |budget: Option<std::time::Duration>| {
+        let mut tracer = Tracer::new(&device).expect("the integrator compiles");
+        tracer.prepare(&device, &frame, 671).expect("the frame uploads");
+        let progress = Progress::new(request.samples());
+        let snapshots = Snapshots::new();
+        let mut watch = Watch::new(&progress, &snapshots);
+        watch.bounces = 1;
+        watch.retire = false;
+        watch.budget = budget;
+        tracer.render(&device, &queue, camera, &frame.lighting, request, watch).expect("the frame renders")
+    };
+    let gpu = render(None);
+    let cpu = render(Some(std::time::Duration::from_secs(3600)));
+    assert_eq!(gpu.samples_taken(), request.samples());
+    assert_eq!(cpu.samples_taken(), request.samples());
+    assert_eq!(
+        gpu.raw_image().expect("raw sums").linear(),
+        cpu.raw_image().expect("raw reference sums").linear(),
+        "the raw samples are deterministic before either filter runs"
+    );
+    let (rmse, power) = compare(gpu.denoised(), cpu.denoised());
+    let max_difference = gpu
+        .denoised()
+        .iter()
+        .zip(cpu.denoised())
+        .flat_map(|(gpu, cpu)| (0..3).map(move |channel| (gpu[channel] - cpu[channel]).abs()))
+        .fold(0.0f32, f32::max);
+    println!("multi-band GPU vs CPU denoise: rmse {rmse:.6} power {power:.6} max {max_difference:.6}");
+    assert!(
+        rmse < 1.0e-4 && max_difference < 1.0e-3,
+        "the GPU filter matches the CPU reference on every padded row: rmse {rmse:.6}, max {max_difference:.6}"
+    );
+
+    // The bottom band is rows 500..=519 (the seam is at the 500-row band cap). Every pixel must be
+    // finite and the block must keep the same signal as the CPU reference, never the zero tail the
+    // old unpadded output index left there.
+    let width = usize::try_from(request.width()).expect("a test width");
+    let seam = 500usize;
+    for y in seam..usize::try_from(request.height()).expect("a test height") {
+        let start = y * width;
+        let row = &gpu.denoised()[start..start + width];
+        let reference = &cpu.denoised()[start..start + width];
+        let mean = |row: &[[f32; 3]]| -> f32 {
+            row.iter().map(|pixel| (pixel[0] + pixel[1] + pixel[2]) / 3.0).sum::<f32>() / row.len() as f32
+        };
+        assert!(
+            row.iter().all(|pixel| pixel.iter().all(|channel| channel.is_finite() && *channel >= 0.0)),
+            "row {y} of the bottom band is finite"
+        );
+        assert!(mean(row) > 0.05, "row {y} of the bottom band is not black: {:.6}", mean(row));
+        assert!(
+            (mean(row) - mean(reference)).abs() < 1.0e-4,
+            "row {y} of the bottom band matches the CPU reference: {:.6} vs {:.6}",
+            mean(row),
+            mean(reference)
+        );
+    }
+}
+
+#[ignore = "needs a GPU adapter; opt-in via `cargo xtask test-gpu`"]
+#[test]
 fn a_converged_tile_is_compacted_out_after_min_samples() {
     // Y79: a constant environment gives every pixel an exact answer, so after MIN_SAMPLES the
     // compaction pass marks every 8x8 block converged and final mode skips the tiles from then on.
