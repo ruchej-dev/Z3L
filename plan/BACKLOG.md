@@ -178,45 +178,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    wording EN/RU shown; fmt/clippy/tests and cargo xtask ci --changed green; committed in
    stream/core.
   `files: crates/ui/src/node_actions.rs,crates/ui/src/scene_tree.rs,crates/ui/src/menu.rs,crates/ui/src/editor/creation.rs,crates/text/src/messages.rs,app/src/document.rs,app/src/open_frame.rs`
-- `[ ]` **J59** Assistant turn silently ends as done when a reply hits the 4096-token bound inside hidden reasoning: continue or pause readably, never report done with revision 0
-  Why: Incident 2026-12-24 (app build with J54, session chat-001a2a6a8288a-7f3b3-1
-   «сконструируй тумбу», turn 3 «делай» in Build mode): after command_list (mode build,
-   open_product null, revision 0) and query materials (EGGER 16), the second reply streamed 14
-   837 chars of hidden reasoning cut mid-sentence («Maybe choose »), ended with
-   finish_reason=length and only the note «Ответ модели оборван на лимите выходных токенов
-   (finish_reason=length); он неполный.», then turn_end outcome=done (meta.json last_outcome:
-   done, completion 4446 tokens). Zero build tool calls were made, document stayed revision 0,
-   so the maker saw the assistant stop after one line with the item unbuilt and the turn
-   recorded as done. Cause: J54 (a207003, merged 0f2e303) added MAX_REPLY_TOKENS=4096 in
-   crates/mcp/src/openai.rs:504 sent as max_tokens per reply (plus reasoning_effort low for
-   deepseek); the provider counts hidden reasoning inside max_tokens, so the whole budget is
-   spent thinking. In crates/mcp/src/chat.rs:1103 receive() only pushes the truncation note
-   and, since tool_calls is empty, sets self.done = true - no continuation and no pause; the
-   12-reply pause limit was not involved (2 calls).
-  Shape: In crates/mcp/src/openai.rs, chat.rs and sessions.rs: (1) never end a turn as silently
-   done on finish_reason=length - either auto-continue the reply within the existing J54 turn
-   caps (4 command_batch, 32 tool calls, 16 idle rounds, 12 replies, repeat-read/repeat-batch
-   guards intact) or pause at a named/visible limit with the existing paused_at_limit /
-   turn_reply_limit Continue mechanism, and record a non-done outcome (e.g. truncated/paused)
-   in the sidecar turn record and meta; a truncation mid-reasoning must leave a readable
-   UI/transcript state with a Continue action, never look like a completed choice. (2) Keep one
-   reply's hidden reasoning from consuming the answer budget: exclude reasoning from the reply
-   bound where the provider supports it, or raise/make the reply token bound configurable per
-   provider/model, without losing J54's protection against minutes of silent reasoning and
-   without removing max_tokens. No new CAD commands, document fields or dependencies. Update
-   ADR 0413 and J54 docs/support text where the bound changes; add tests with a stub
-   SSE/chat-completions endpoint returning finish_reason=length after hidden reasoning (no tool
-   calls), followed by a tool-calling continuation, proving the turn either continues to a tool
-   call or pauses readably, never reports done, and never claims a complete build at revision
-   0; cover both EN/RU text and the meta/transcript outcome.
-  Done: Stub-endpoint tests reproduce the 14 837-char reasoning cut at finish_reason=length and
-   prove the turn does not end as done: it either continues within the caps to a tool call or
-   pauses with a visible Continue and non-done outcome in transcript/meta; the reply bound no
-   longer lets hidden reasoning consume the whole answer budget (or is raised/configurable with
-   measured reasoning), per-turn caps and guards from J54 still pass; existing chat/mcp/app
-   tests green; ADR 0413 updated; fmt/clippy/tests and cargo xtask ci --changed green;
-   committed in stream/agent.
-  `files: crates/mcp/src/openai.rs,crates/mcp/src/chat.rs,crates/mcp/src/sessions.rs,crates/mcp/src/tools.rs,app/src/chat.rs,docs/decisions/0413-assistant-preview-images-turn-caps-and-bounded-context.md`
 - `[ ]` **O53** Catalogue UX and Feature Audit: unified master-detail workspace, supplier price matrices, property tuples and model drag-and-drop
   Why: Owner request: the catalogue application (z3l catalogue) is cumbersome and hard to
    navigate. Pain points: (1) split master-detail navigation requires constant context
@@ -441,6 +402,46 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/mesh/src,crates/engine/src,crates/param/src,Cargo.toml`
 
 ## Done
+
+- `[x]` **J59** Assistant turn silently ends as done when a reply hits the 4096-token bound inside hidden reasoning: continue or pause readably, never report done with revision 0
+  Why: Incident 2026-12-24 (app build with J54, session chat-001a2a6a8288a-7f3b3-1
+   «сконструируй тумбу», turn 3 «делай» in Build mode): after command_list (mode build,
+   open_product null, revision 0) and query materials (EGGER 16), the second reply streamed 14
+   837 chars of hidden reasoning cut mid-sentence («Maybe choose »), ended with
+   finish_reason=length and only the note «Ответ модели оборван на лимите выходных токенов
+   (finish_reason=length); он неполный.», then turn_end outcome=done (meta.json last_outcome:
+   done, completion 4446 tokens). Zero build tool calls were made, document stayed revision 0,
+   so the maker saw the assistant stop after one line with the item unbuilt and the turn
+   recorded as done. Cause: J54 (a207003, merged 0f2e303) added MAX_REPLY_TOKENS=4096 in
+   crates/mcp/src/openai.rs:504 sent as max_tokens per reply (plus reasoning_effort low for
+   deepseek); the provider counts hidden reasoning inside max_tokens, so the whole budget is
+   spent thinking. In crates/mcp/src/chat.rs:1103 receive() only pushes the truncation note
+   and, since tool_calls is empty, sets self.done = true - no continuation and no pause; the
+   12-reply pause limit was not involved (2 calls).
+  Shape: In crates/mcp/src/openai.rs, chat.rs and sessions.rs: (1) never end a turn as silently
+   done on finish_reason=length - either auto-continue the reply within the existing J54 turn
+   caps (4 command_batch, 32 tool calls, 16 idle rounds, 12 replies, repeat-read/repeat-batch
+   guards intact) or pause at a named/visible limit with the existing paused_at_limit /
+   turn_reply_limit Continue mechanism, and record a non-done outcome (e.g. truncated/paused)
+   in the sidecar turn record and meta; a truncation mid-reasoning must leave a readable
+   UI/transcript state with a Continue action, never look like a completed choice. (2) Keep one
+   reply's hidden reasoning from consuming the answer budget: exclude reasoning from the reply
+   bound where the provider supports it, or raise/make the reply token bound configurable per
+   provider/model, without losing J54's protection against minutes of silent reasoning and
+   without removing max_tokens. No new CAD commands, document fields or dependencies. Update
+   ADR 0413 and J54 docs/support text where the bound changes; add tests with a stub
+   SSE/chat-completions endpoint returning finish_reason=length after hidden reasoning (no tool
+   calls), followed by a tool-calling continuation, proving the turn either continues to a tool
+   call or pauses readably, never reports done, and never claims a complete build at revision
+   0; cover both EN/RU text and the meta/transcript outcome.
+  Done: Stub-endpoint tests reproduce the 14 837-char reasoning cut at finish_reason=length and
+   prove the turn does not end as done: it either continues within the caps to a tool call or
+   pauses with a visible Continue and non-done outcome in transcript/meta; the reply bound no
+   longer lets hidden reasoning consume the whole answer budget (or is raised/configurable with
+   measured reasoning), per-turn caps and guards from J54 still pass; existing chat/mcp/app
+   tests green; ADR 0413 updated; fmt/clippy/tests and cargo xtask ci --changed green;
+   committed in stream/agent.
+  `files: crates/mcp/src/openai.rs,crates/mcp/src/chat.rs,crates/mcp/src/sessions.rs,crates/mcp/src/tools.rs,app/src/chat.rs,docs/decisions/0413-assistant-preview-images-turn-caps-and-bounded-context.md` — `13455ae`
 
 - `[x]` **U252** A panel can be created with an explicit thickness (3 mm HDF back) without losing its catalogue material link
   Why: Incident 2026-12-24 (in-app wardrobe build): the build needed a 3 mm HDF back and boards
