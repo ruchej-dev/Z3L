@@ -256,6 +256,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `map:contact-port` | map | Contact port | `plan/map.md` |
 | `map:contact-surfaces-and-interior-classes` | map | Contact surfaces and interior classes | `plan/map.md` |
 | `map:container-card` | map | Container card | `plan/map.md` |
+| `map:context-menus` | map | Context menus | `plan/map.md` |
 | `map:contour-booleans` | map | Contour booleans | `plan/map.md` |
 | `map:contour-edit-commands` | map | Contour edit commands | `plan/map.md` |
 | `map:contour-edit-math` | map | Contour edit math | `plan/map.md` |
@@ -342,7 +343,6 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `map:model-project` | map | Model project | `plan/map.md` |
 | `map:niche-probe` | map | Niche probe | `plan/map.md` |
 | `map:niche-the-empty-space-under-the-pointer` | map | Niche (the empty space under the pointer) | `plan/map.md` |
-| `map:node-context-menu` | map | Node context menu | `plan/map.md` |
 | `map:nomenclature-catalogue` | map | Nomenclature catalogue | `plan/map.md` |
 | `map:object-card-reading-order` | map | Object card reading order | `plan/map.md` |
 | `map:object-commands` | map | Object commands | `plan/map.md` |

@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- Right-click menus in the viewport and scene tree now share one small menu per kind: a node offers Parameters, Rename, hide/lock/isolate, level exits, its own edits and Duplicate before Delete; a multi-selection offers Group and Delete selection with the same confirmation as Delete; empty space offers level exits and Show all; transform modes and creation commands left the menu, locked edits disable with a reason, and labels fit EN/RU (U253, ADR 0415).
+
 - The catalogue window is now easier to work in: a resizable detail card beside the list, kind and class quick-filter chips with counts, decor swatches in rows, supplier quotes and stock compared side by side in a matrix with preferred source first, property templates that fill empty fields or save the record's values as a new set (asking before overwriting), and `.z3l` part models attached by drag-and-drop on the Model block or record list with a readable fallback (O53).
 
 - The final render is faster without changing the reference pictures: opaque scenes test shadow rays with any-hit traversal, traversal stacks reuse cached box entry distances, and volumetric dust shafts integrate one jittered, pdf-compensated sample per sample instead of four (Y77).

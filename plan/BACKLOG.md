@@ -103,58 +103,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    end numbers with no refusal counted; an unrepresentable bend is still refused naming its
    object; cargo xtask ci is green.
   `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
-- `[ ]` **U253** Context menus: four-kind rule ADR (R1-R8), node/selection/empty-space cleanup, and audit fixes (lock guard, Show all, width/rows, one popup host)
-  Why: Owner brief 2026-12-24 after the clean-room study of K3 context menus
-   (MebelMenuFullPKM.xml/MebelMenuMy.xml behaviour only, wiki «Организация работы в К3-Мебель»;
-   no wording/assets/format copied): right-click must be a small per-kind per-state menu (2-7
-   rows, Параметры default, move/copy/delete and level exits), not the drifted lists we have
-   today (5 transform modes, add child, insert from catalogue, name by geometry, convert,
-   niche, find in tree). Rules are needed so new commands land in the right place, and audit
-   defects in the current menus must be fixed: panel.build.set lock bypass; Show all enabled
-   no-op; label column 132pt overflows the longest EN/RU labels; row count/keyboard navigation;
-   tree and viewport use separate popup hosts.
-  Shape: Write an ADR for rules R1-R8: four menu kinds only (Node, Selection, Empty-space,
-   Command-in-flight), one owner list each shared by tree and viewport; admission test R2 (acts
-   on the pointed object/selection, expected on this kind, saves >=2 interactions, meaningful
-   or absent via Applies::Context(ActsOn)); fixed skeleton R3 (node: Параметры/Переименовать |
-   state | level exits | kind edits in frequency order ending Дублировать | Удалить last;
-   empty: level exits | view; selection: level exits | batch edits | Удалить last; command:
-   alternatives with tick | switches | Готово last); one source of truth R4 in inventory.rs
-   Place::ContextMenu + Applies::Context(ActsOn), session-only NodeAction rows documented;
-   applicability R5 (absent or visible-disabled with EN/RU reason, single lock guard for every
-   edit, view rows no revision/undo, same word everywhere); geometry R6 (24pt rows, min width
-   178pt from longest active-language label, no scrolling, <=8 rows, pointer-anchored,
-   Chrome::covers, Escape/outside press close without picking, right click does not select,
-   right drag pans); R7 tests as the gate; R8 no place in a context menu without a sentence
-   naming the kind. Update .pi/skills/ui-design/references/surfaces*.md and cargo xtask kb
-   --write and plan/map.md. Implement the node menu skeleton (Параметры selects+reveals
-   inspector card; Переименовать selects+reveals+focuses name field, disabled MenuLocked when
-   locked; state Скрыть/Показать, Заблокировать/Снять, Изолировать; kind edits e.g. panel build
-   toggle lock-guarded; Дублировать selects copy and sets mode_request=Move; Удалить last), the
-   selection menu (>=2 selected and pointer on a member: level exits, Сгруппировать, Удалить
-   выделение via node.delete.many with Place::ContextMenu and the same Confirm as the Delete
-   key, one undo; no single-node rows) and the empty-space menu for viewport and tree
-   background (Закрыть группу viewport only, Закрыть каркас when any open frame, separator,
-   Показать всё disabled with a reason when nothing is hidden); unify command menus (fill
-   operation, polyline draft) on menu::show 24pt rows; remove transform modes
-   (NodeAction::Mode/Orientation + MenuSource.orientation), Add child, Insert from catalogue,
-   Name by geometry (F3), Convert to group, Niche, Find in tree (F2) from context menus, keep
-   their commands on other surfaces and update inventory Place columns (find-in-tree stays
-   Ctrl+F + tree header button). Fix audit defects: PanelBuild and every edit entry pass
-   apply_node_action's single lock guard; Show all no-op; menu width natural_width min 178 per
-   language with fit test; max rows fit 640x480; one popup host for tree and viewport (shared
-   Area, Escape+outside-press close, Chrome::covers), keyboard row navigation to plan/debt.
-   Note: tree has no root row, Subject::Root is unreachable - keep or drop but do not document
-   as reachable. Exact-set tests per NodeKind x state, inventory reachability via ui-rules,
-   label fit EN/RU, no revision/undo from view rows, selection delete via Confirm.
-  Done: ADR + surfaces/kb updated; exact menu-set tests cover every NodeKind x state (panel,
-   panel with class, group, component, product open/closed, object, camera, light, instance,
-   drilling, inside open frame/group, locked, multi-selection, empty with/without frame/group);
-   longest EN/RU labels fit the measured width; lock bypass regression fails before the fix;
-   Show all disabled with reason when nothing hidden; one popup host shared; inventory/places
-   consistent and ui-rules green; fmt/clippy/tests and cargo xtask ci --changed green;
-   committed in stream/core (CHANGELOG/map finalized by primary).
-  `files: crates/ui/src/node_actions.rs,crates/ui/src/inventory.rs,crates/ui/src/menu.rs,crates/ui/src/draw_menu.rs,crates/ui/src/scene_tree.rs,crates/text/src/messages.rs,app/src/side_panels.rs,app/src/document.rs,.pi/skills/ui-design/references/surfaces.md,.pi/skills/ui-design/references/surfaces-cards.md,docs/decisions,plan/map.md`
 - `[ ]` **U254** Close frame and Close group: view-level exits in the context menus with Editor::close_group and MenuSource.open_group
   Why: Owner brief 2026-12-24: a context menu needs level exits Закрыть каркас and Закрыть
    группу (Close frame / Close group) as in the K3 behaviour study; today the wording is
@@ -494,6 +442,59 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/param/src/lib.rs,crates/param/src/machining.rs,crates/model/src/project/panel_cmds.rs,crates/ui/src/panel_card.rs,crates/ui/src/machining/cutout.rs,crates/text/src/messages.rs`
 
 ## Done
+
+- `[x]` **U253** Context menus: four-kind rule ADR (R1-R8), node/selection/empty-space cleanup, and audit fixes (lock guard, Show all, width/rows, one popup host)
+  Why: Owner brief 2026-12-24 after the clean-room study of K3 context menus
+   (MebelMenuFullPKM.xml/MebelMenuMy.xml behaviour only, wiki «Организация работы в К3-Мебель»;
+   no wording/assets/format copied): right-click must be a small per-kind per-state menu (2-7
+   rows, Параметры default, move/copy/delete and level exits), not the drifted lists we have
+   today (5 transform modes, add child, insert from catalogue, name by geometry, convert,
+   niche, find in tree). Rules are needed so new commands land in the right place, and audit
+   defects in the current menus must be fixed: panel.build.set lock bypass; Show all enabled
+   no-op; label column 132pt overflows the longest EN/RU labels; row count/keyboard navigation;
+   tree and viewport use separate popup hosts.
+  Shape: Write an ADR for rules R1-R8: four menu kinds only (Node, Selection, Empty-space,
+   Command-in-flight), one owner list each shared by tree and viewport; admission test R2 (acts
+   on the pointed object/selection, expected on this kind, saves >=2 interactions, meaningful
+   or absent via Applies::Context(ActsOn)); fixed skeleton R3 (node: Параметры/Переименовать |
+   state | level exits | kind edits in frequency order ending Дублировать | Удалить last;
+   empty: level exits | view; selection: level exits | batch edits | Удалить last; command:
+   alternatives with tick | switches | Готово last); one source of truth R4 in inventory.rs
+   Place::ContextMenu + Applies::Context(ActsOn), session-only NodeAction rows documented;
+   applicability R5 (absent or visible-disabled with EN/RU reason, single lock guard for every
+   edit, view rows no revision/undo, same word everywhere); geometry R6 (24pt rows, min width
+   178pt from longest active-language label, no scrolling, <=8 rows, pointer-anchored,
+   Chrome::covers, Escape/outside press close without picking, right click does not select,
+   right drag pans); R7 tests as the gate; R8 no place in a context menu without a sentence
+   naming the kind. Update .pi/skills/ui-design/references/surfaces*.md and cargo xtask kb
+   --write and plan/map.md. Implement the node menu skeleton (Параметры selects+reveals
+   inspector card; Переименовать selects+reveals+focuses name field, disabled MenuLocked when
+   locked; state Скрыть/Показать, Заблокировать/Снять, Изолировать; kind edits e.g. panel build
+   toggle lock-guarded; Дублировать selects copy and sets mode_request=Move; Удалить last), the
+   selection menu (>=2 selected and pointer on a member: level exits, Сгруппировать, Удалить
+   выделение via node.delete.many with Place::ContextMenu and the same Confirm as the Delete
+   key, one undo; no single-node rows) and the empty-space menu for viewport and tree
+   background (Закрыть группу viewport only, Закрыть каркас when any open frame, separator,
+   Показать всё disabled with a reason when nothing is hidden); unify command menus (fill
+   operation, polyline draft) on menu::show 24pt rows; remove transform modes
+   (NodeAction::Mode/Orientation + MenuSource.orientation), Add child, Insert from catalogue,
+   Name by geometry (F3), Convert to group, Niche, Find in tree (F2) from context menus, keep
+   their commands on other surfaces and update inventory Place columns (find-in-tree stays
+   Ctrl+F + tree header button). Fix audit defects: PanelBuild and every edit entry pass
+   apply_node_action's single lock guard; Show all no-op; menu width natural_width min 178 per
+   language with fit test; max rows fit 640x480; one popup host for tree and viewport (shared
+   Area, Escape+outside-press close, Chrome::covers), keyboard row navigation to plan/debt.
+   Note: tree has no root row, Subject::Root is unreachable - keep or drop but do not document
+   as reachable. Exact-set tests per NodeKind x state, inventory reachability via ui-rules,
+   label fit EN/RU, no revision/undo from view rows, selection delete via Confirm.
+  Done: ADR + surfaces/kb updated; exact menu-set tests cover every NodeKind x state (panel,
+   panel with class, group, component, product open/closed, object, camera, light, instance,
+   drilling, inside open frame/group, locked, multi-selection, empty with/without frame/group);
+   longest EN/RU labels fit the measured width; lock bypass regression fails before the fix;
+   Show all disabled with reason when nothing hidden; one popup host shared; inventory/places
+   consistent and ui-rules green; fmt/clippy/tests and cargo xtask ci --changed green;
+   committed in stream/core (CHANGELOG/map finalized by primary).
+  `files: crates/ui/src/node_actions.rs,crates/ui/src/inventory.rs,crates/ui/src/menu.rs,crates/ui/src/draw_menu.rs,crates/ui/src/scene_tree.rs,crates/text/src/messages.rs,app/src/side_panels.rs,app/src/document.rs,.pi/skills/ui-design/references/surfaces.md,.pi/skills/ui-design/references/surfaces-cards.md,docs/decisions,plan/map.md` — `6ea3db2`
 
 - `[x]` **O53** Catalogue UX and Feature Audit: unified master-detail workspace, supplier price matrices, property tuples and model drag-and-drop
   Why: Owner request: the catalogue application (z3l catalogue) is cumbersome and hard to
