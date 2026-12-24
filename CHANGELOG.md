@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- Solid booleans now resolve coplanar faces, shared planes, near-coplanar offsets and sub-millimetre features reliably: kernel-truck uses adaptive coordinate/feature tolerances, exact Shewchuk-style orientation/incircle predicates for winding and overlap, and a below-precision outward nudge only when coplanar overlapping faces are detected, keeping ordinary boolean volumes unchanged with no measured performance regression (W3).
+
 - Newly built panels without a render material now draw one consistent neutral grey placeholder instead of an id-derived orange or white tone, while the scene's configured finish and real render materials keep their colours (X182, ADR 0416).
 
 - The final render now samples opaque reflections with bounded VNDF (zero below-horizon rejects on rough grazing surfaces), keeps 32-dimensional Sobol stratification, runs the firefly guard, distance gradient and edge-avoiding a-trous passes in GPU compute before the learned denoiser while keeping the CPU filter as diagnostic fallback, and batches up to 64 final-mode tile dispatches per submit while skipping converged 8x8 blocks after MIN_SAMPLES (323 submits to 10 on the 512x384 probe; reference bench green, glossy 47.18 dB) (Y79).

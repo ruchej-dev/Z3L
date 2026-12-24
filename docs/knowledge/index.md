@@ -406,6 +406,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `map:render-time-budget-and-split-light` | map | Render time budget and split light | `plan/map.md` |
 | `map:reservoir-light-samples` | map | Reservoir light samples | `plan/map.md` |
 | `map:ribbon` | map | Ribbon | `plan/map.md` |
+| `map:robust-kernel-booleans` | map | Robust kernel booleans | `plan/map.md` |
 | `map:room-shell` | map | Room shell | `plan/map.md` |
 | `map:rubber-band-selection` | map | Rubber-band selection | `plan/map.md` |
 | `map:sampling-retirement-and-no-retire` | map | Sampling retirement and --no-retire | `plan/map.md` |

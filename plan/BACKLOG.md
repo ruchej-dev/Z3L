@@ -120,25 +120,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    with screenshots and its performance is checked and recorded; existing and new tests are
    green, cargo xtask ci --changed green, committed in stream/render.
   `files: crates/render/src,crates/render/src/scene.wgsl,docs/performance.md`
-- `[ ]` **W3** Robust kernel booleans: adaptive tolerances and Shewchuk exact predicates in kernel-truck for coplanar faces and small features
-  Why: Kernel-truck boolean operations (union, difference and intersection of solids, coplanar
-   faces and small features) currently rely on fixed tolerances and floating-point orientation
-   tests and can fail or produce corrupted results on coplanar faces, shared planes and tiny
-   features; owner-requested robustness fix with adaptive tolerances and Shewchuk robust
-   predicates in kernel-truck.
-  Shape: Implement an adaptive/relative tolerance policy for boolean, triangulation and
-   intersection tests scaled to scene coordinate magnitudes and feature size, and Shewchuk
-   exact/adaptive orientation and incircle-style predicates as needed (pure Rust, following
-   AGENTS §4.4 non-panic and §4.9 domain rules, no new native dependencies); integrate them
-   into the kernel-truck boolean pipeline so coplanar faces, shared planes and small features
-   resolve reliably; add regression tests for coplanar faces, shared planes, thin/small
-   features and near-degenerate inputs; keep the kernel port API and layering unchanged;
-   measure and verify no performance regression.
-  Done: Adaptive tolerance policy and robust predicate implementation live in
-   crates/kernel-truck; coplanar-face, shared-plane and small-feature boolean regression tests
-   fail before and pass after; existing kernel-truck and kernel tests stay green; performance
-   is measured with no regression; cargo xtask ci --changed green; committed in stream/core.
-  `files: crates/kernel-truck/src,crates/kernel/src,crates/param/src`
 - `[ ]` **F4** Robust 2D polygon normalization (self-intersection resolution, winding correction) and analytical ruled surface generation for extrusion in the kernel
   Why: 2D contours fed to kernel extrusion may self-intersect or have inconsistent winding, and
    extrusion should generate analytical ruled surfaces rather than relying on fragile
@@ -447,6 +428,26 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: app/src/cli,app/src/cli.rs,app/src/file_menu.rs,app/src/main.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,crates/ui/src/inventory.rs,crates/text/src/messages.rs`
 
 ## Done
+
+- `[x]` **W3** Robust kernel booleans: adaptive tolerances and Shewchuk exact predicates in kernel-truck for coplanar faces and small features
+  Why: Kernel-truck boolean operations (union, difference and intersection of solids, coplanar
+   faces and small features) currently rely on fixed tolerances and floating-point orientation
+   tests and can fail or produce corrupted results on coplanar faces, shared planes and tiny
+   features; owner-requested robustness fix with adaptive tolerances and Shewchuk robust
+   predicates in kernel-truck.
+  Shape: Implement an adaptive/relative tolerance policy for boolean, triangulation and
+   intersection tests scaled to scene coordinate magnitudes and feature size, and Shewchuk
+   exact/adaptive orientation and incircle-style predicates as needed (pure Rust, following
+   AGENTS §4.4 non-panic and §4.9 domain rules, no new native dependencies); integrate them
+   into the kernel-truck boolean pipeline so coplanar faces, shared planes and small features
+   resolve reliably; add regression tests for coplanar faces, shared planes, thin/small
+   features and near-degenerate inputs; keep the kernel port API and layering unchanged;
+   measure and verify no performance regression.
+  Done: Adaptive tolerance policy and robust predicate implementation live in
+   crates/kernel-truck; coplanar-face, shared-plane and small-feature boolean regression tests
+   fail before and pass after; existing kernel-truck and kernel tests stay green; performance
+   is measured with no regression; cargo xtask ci --changed green; committed in stream/core.
+  `files: crates/kernel-truck/src,crates/kernel/src,crates/param/src` — `fbe0c74`
 
 - `[x]` **X182** Newly built panels no longer get random orange or white colours; default material/placeholder appearance is consistent
   Why: Owner report 2026-12-24: newly built panels are coloured randomly orange or white, so
