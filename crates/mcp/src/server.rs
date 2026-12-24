@@ -29,7 +29,10 @@ use text::{Lang, Message};
 use units::expression::{self, ExpressionError};
 
 use crate::SceneSink;
-use crate::blueprint::{BlueprintCheckRequest, BlueprintVerifyRequest, check_answer_with_sheet, verify_answer};
+use crate::blueprint::{
+    BlueprintCheckRequest, BlueprintVerifyRequest, check_answer_for_session, parse_check_arguments,
+    parse_verify_arguments, schema_refusal, verify_answer,
+};
 use crate::preview::{MAX_BYTES, PreviewSize, Previewer, base64};
 use crate::report::{self, Write};
 use crate::sessions::{ExportFormat, SessionStore, signals};
@@ -333,12 +336,18 @@ impl CommandServer {
                 Ok(calculate_answer(&request))
             }
             TOOL_BLUEPRINT_CHECK => {
-                let request = parse::<BlueprintCheckRequest>(TOOL_BLUEPRINT_CHECK, arguments).map_err(tool_error)?;
-                Ok(self.blueprint_check(&request))
+                let value = arguments.map(Value::Object).unwrap_or_else(|| json!({}));
+                match parse_check_arguments(&value) {
+                    Ok(request) => Ok(self.blueprint_check(&request)),
+                    Err(issue) => Ok(Answer::fail(schema_refusal(&issue))),
+                }
             }
             TOOL_BLUEPRINT_VERIFY => {
-                let request = parse::<BlueprintVerifyRequest>(TOOL_BLUEPRINT_VERIFY, arguments).map_err(tool_error)?;
-                Ok(self.blueprint_verify(&request))
+                let value = arguments.map(Value::Object).unwrap_or_else(|| json!({}));
+                match parse_verify_arguments(&value) {
+                    Ok(request) => Ok(self.blueprint_verify(&request)),
+                    Err(issue) => Ok(Answer::fail(schema_refusal(&issue))),
+                }
             }
             TOOL_KNOWLEDGE => {
                 let request = parse::<KnowledgeRequest>(TOOL_KNOWLEDGE, arguments).map_err(tool_error)?;
@@ -381,7 +390,7 @@ impl CommandServer {
     /// workshop sheet, writing nothing (J53, J56).
     pub fn blueprint_check(&self, request: &BlueprintCheckRequest) -> Answer {
         match self.session.lock() {
-            Ok(session) => Answer::ok(check_answer_with_sheet(&request.blueprint, session.profile().sheet)),
+            Ok(session) => Answer::ok(check_answer_for_session(&session, &request.blueprint)),
             Err(_) => Answer::refused(BUSY),
         }
     }

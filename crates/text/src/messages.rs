@@ -3835,6 +3835,10 @@ messages! {
         "Stopped: this turn made no document change for {} rounds. Report the decision state and ask the person before continuing.",
         "Остановлено: ход не менял документ {} раундов. Сообщите состояние решения и спросите человека, прежде чем продолжить."
     ],
+    AssistantVerifyRequiredLine = [
+        "Not accepted: a build batch in this turn has no passing `blueprint_verify` on the current scene. Call `blueprint_verify` with the Blueprint and wait for `verdict: PASS` before declaring the build done.",
+        "Не принято: после построения в этом ходе нет успешного `blueprint_verify` для текущей сцены. Вызовите `blueprint_verify` с Blueprint и дождитесь `verdict: PASS`, прежде чем объявлять постройку завершённой."
+    ],
     ShortcutProjection = ["Perspective / orthographic", "Перспектива / ортогональ"],
     ShortcutGrid = ["Toggle the drawing grid", "Переключить сетку рисования"],
     ShortcutCancel = ["Cancel the current tool", "Отменить текущий инструмент"],

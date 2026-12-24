@@ -81,4 +81,13 @@ Synthetic example (illustrative only; replace every number with confirmed facts)
 ## Pre-build gate
 
 Pass only if every check in topic `verification.pre-build` passes; validate the JSON with
-`blueprint_check` before building. Else stop and present gaps and questions.
+`blueprint_check` before building, including sheet and cut-list feasibility against the material's
+catalogue sheet (an oversized part and a cut list that exceeds stock fail with `SHEET_FIT` naming
+the part and the sheet). Else stop and present gaps and questions.
+
+## After building
+
+Run `blueprint_verify` against the Blueprint and the current scene after the build batch and before
+claiming the build done. A missing, extra or misplaced part or a sheet-fit issue fails even with an
+empty `inspect`; only a passing `blueprint_verify` (`verdict: PASS`) permits `READY`. Never declare
+a build done without it.

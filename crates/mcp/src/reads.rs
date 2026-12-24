@@ -17,7 +17,9 @@
 use engine::{BatchOptions, BatchReport, BatchStep, EditScope, Session};
 use materials::{MaterialRequest, Workshop};
 
-use crate::blueprint::{BlueprintCheckRequest, BlueprintVerifyRequest, check_answer_with_sheet, verify_answer};
+use crate::blueprint::{
+    check_answer_for_session, parse_check_arguments, parse_verify_arguments, schema_refusal, verify_answer,
+};
 use crate::chat::{BATCH_TOOL, CHECKLIST_TOOL, ToolCall, Tools};
 use crate::server::{asking, calculate_answer, findings, listing, material_request};
 use crate::tools::{
@@ -266,13 +268,13 @@ fn answer_unbounded(session: &Session, call: &ToolCall) -> Answer {
             Ok(request) => calculate_answer(&request),
             Err(error) => Answer::refused(format!("`{}` cannot read its arguments: {error}", call.name)),
         },
-        TOOL_BLUEPRINT_CHECK => match serde_json::from_value::<BlueprintCheckRequest>(call.arguments.clone()) {
-            Ok(request) => Answer::ok(check_answer_with_sheet(&request.blueprint, session.profile().sheet)),
-            Err(error) => Answer::refused(format!("`{}` cannot read its arguments: {error}", call.name)),
+        TOOL_BLUEPRINT_CHECK => match parse_check_arguments(&call.arguments) {
+            Ok(request) => Answer::ok(check_answer_for_session(session, &request.blueprint)),
+            Err(issue) => Answer::fail(schema_refusal(&issue)),
         },
-        TOOL_BLUEPRINT_VERIFY => match serde_json::from_value::<BlueprintVerifyRequest>(call.arguments.clone()) {
+        TOOL_BLUEPRINT_VERIFY => match parse_verify_arguments(&call.arguments) {
             Ok(request) => Answer::ok(verify_answer(session, &request)),
-            Err(error) => Answer::refused(format!("`{}` cannot read its arguments: {error}", call.name)),
+            Err(issue) => Answer::fail(schema_refusal(&issue)),
         },
         TOOL_KNOWLEDGE => match serde_json::from_value::<KnowledgeRequest>(call.arguments.clone()) {
             Ok(request) => crate::knowledge::answer(&request),
@@ -598,6 +600,20 @@ mod tests {
         }]);
         let bad_issue = answer(&session, &ToolCall::new("c4", TOOL_BLUEPRINT_CHECK, json!({ "blueprint": bad })));
         assert!(bad_issue.failed(), "an unknown Blueprint field is refused by the schema");
+        let bad_text = bad_issue.body()["error"].as_str().unwrap_or_default();
+        assert!(bad_text.contains("unexpected") && bad_text.contains("parts[0]"), "{bad_text}");
+        let mut parts_meta = blueprint.clone();
+        parts_meta["parts_meta"] = json!([]);
+        let meta = answer(&session, &ToolCall::new("c4b", TOOL_BLUEPRINT_CHECK, json!({ "blueprint": parts_meta })));
+        assert!(meta.failed(), "unknown parts_meta is refused");
+        let meta_text = meta.body()["error"].as_str().unwrap_or_default();
+        assert!(meta_text.contains("parts_meta") && meta_text.contains("unknown field"), "{meta_text}");
+        let mut no_status = blueprint.clone();
+        no_status["parts"] = json!([{ "id": "p1", "role": "shelf", "class": "10.11" }]);
+        let status = answer(&session, &ToolCall::new("c4c", TOOL_BLUEPRINT_VERIFY, json!({ "blueprint": no_status })));
+        assert!(status.failed(), "missing status is refused");
+        let status_text = status.body()["error"].as_str().unwrap_or_default();
+        assert!(status_text.contains("status") && status_text.contains("parts[0].status"), "{status_text}");
         // The session's workshop sheet is what the gate reads: a part over that sheet is refused
         // with SHEET_FIT before any CAD command (J56).
         let mut oversized = blueprint.clone();

@@ -2480,7 +2480,10 @@ impl App {
             mcp::Call::Ui(request) => self.apply_ui_action(request.clone()),
             mcp::Call::Sessions(request) => mcp::session_request(&self.session_store, request),
             mcp::Call::Calculate(request) => mcp::calculate_answer(request),
-            mcp::Call::BlueprintCheck(request) => mcp::Answer::ok(mcp::blueprint::check_answer(&request.blueprint)),
+            mcp::Call::BlueprintCheck(request) => mcp::Answer::ok(mcp::blueprint::check_answer_for_session(
+                &self.tabs.active().session,
+                &request.blueprint,
+            )),
             mcp::Call::BlueprintVerify(request) => {
                 mcp::Answer::ok(mcp::blueprint::verify_answer(&self.tabs.active().session, request))
             }

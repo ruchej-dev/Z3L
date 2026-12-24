@@ -34,7 +34,7 @@ use thiserror::Error;
 
 use crate::attachment::{AttachmentError, ImageAttachment, MAX_ATTACHMENTS};
 use crate::sessions::{Captured, StoredSpeaker, now_millis};
-use crate::tools::{Answer, TOOL_BATCH};
+use crate::tools::{Answer, TOOL_BATCH, TOOL_BLUEPRINT_VERIFY};
 
 /// The tool a model calls to make one batch of changes.
 ///
@@ -901,6 +901,10 @@ pub struct Turn {
     reads_seen: Vec<String>,
     /// Consecutive rounds with no dispatched batch (J54).
     idle_rounds: u32,
+    /// Whether a build batch changed the document in this turn (J57).
+    build_changed: bool,
+    /// Whether `blueprint_verify` passed after the last document change (J57).
+    verified: bool,
 }
 
 impl Default for Turn {
@@ -930,6 +934,8 @@ impl Turn {
             tool_calls: 0,
             reads_seen: Vec::new(),
             idle_rounds: 0,
+            build_changed: false,
+            verified: false,
         }
     }
 
@@ -1085,6 +1091,21 @@ impl Turn {
     /// piece of an answer still arriving appends what it says and leaves the request in flight,
     /// which is how a process that streams its work is watched instead of waited for (ADR 0230).
     fn receive(&mut self, reply: Reply, conversation: &mut Conversation, lang: Lang, tools: &mut dyn Tools) {
+        if !reply.more
+            && reply.tool_calls.is_empty()
+            && self.build_changed
+            && !self.verified
+            && claims_completion(&reply.text)
+        {
+            conversation.push(Speaker::Note, Message::AssistantVerifyRequiredLine.text(lang));
+            self.idle_rounds = self.idle_rounds.saturating_add(1);
+            if self.idle_rounds >= MAX_IDLE_ROUNDS {
+                let sentence = Message::AssistantIdleLoopLine.with(lang, [MAX_IDLE_ROUNDS.to_string()]);
+                conversation.push(Speaker::Note, sentence);
+                self.done = true;
+            }
+            return;
+        }
         conversation.push_answer(&reply);
         conversation.extend(reply.lines.clone());
         if let Some(usage) = reply.usage {
@@ -1170,6 +1191,14 @@ impl Turn {
                     conversation.push_line(Speaker::Tool, tool_line(call));
                     conversation.push_line(Speaker::Note, sentence.clone());
                     conversation.push_tool_result(call, &json!({ "note": sentence }));
+                    if report.landed() && report.content_changed() {
+                        if is_build_batch(&reply.calls) {
+                            self.build_changed = true;
+                        }
+                        if self.build_changed {
+                            self.verified = false;
+                        }
+                    }
                     if !matches!(report.effect(), BatchEffect::RolledBack) {
                         self.landed = Some(reply.calls.clone());
                     }
@@ -1186,6 +1215,9 @@ impl Turn {
                     }
                     self.reads_seen.push(signature);
                     let answer = tools.read(call);
+                    if call.name == TOOL_BLUEPRINT_VERIFY {
+                        self.verified = passing_verify(&answer);
+                    }
                     self.current = Some(call.name.clone());
                     conversation.push_line(Speaker::Tool, tool_line(call));
                     conversation.push_tool_answer(call, &answer);
@@ -1201,6 +1233,65 @@ impl Turn {
             }
         }
     }
+}
+
+/// Whether a batch contains a furniture build or geometry edit rather than a pure label change
+/// (J57). A build batch arms the `blueprint_verify` completion gate.
+fn is_build_batch(steps: &[BatchStep]) -> bool {
+    steps.iter().any(|step| {
+        let command = step.command();
+        if command == "node.rename" {
+            return false;
+        }
+        [
+            "panel.",
+            "product.",
+            "object.",
+            "profile.",
+            "plinth.",
+            "array.",
+            "boolean.",
+            "catalogue.insert",
+            "node.delete",
+            "node.duplicate",
+            "node.reparent",
+            "node.placement",
+            "node.pivot",
+            "node.group",
+            "node.ungroup",
+        ]
+        .iter()
+        .any(|prefix| command.starts_with(prefix))
+    })
+}
+
+/// Whether a `blueprint_verify` answer passed on the scene it read (J57).
+fn passing_verify(answer: &Answer) -> bool {
+    !answer.failed()
+        && answer.body().get("verdict").and_then(Value::as_str) == Some("PASS")
+        && answer.body().get("ok").and_then(Value::as_bool) == Some(true)
+        && answer.body().get("issues").and_then(Value::as_array).is_some_and(Vec::is_empty)
+}
+
+/// Whether the model's closing words claim the build is finished (J57).
+fn claims_completion(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    [
+        "ready",
+        "done",
+        "complete",
+        "completed",
+        "built",
+        "finished",
+        "success",
+        "готов",
+        "собрано",
+        "построено",
+        "завершен",
+        "завершён",
+    ]
+    .iter()
+    .any(|word| lower.contains(word))
 }
 
 /// The stored spelling of a drawn speaker (J47).
@@ -2287,6 +2378,157 @@ pub(crate) mod tests {
             conversation.lines().last().is_some_and(|line| line.text.contains("no more answers")),
             "{:?}",
             conversation.lines().last()
+        );
+    }
+
+    fn panel_create_step(product: Id, name: &str) -> BatchStep {
+        BatchStep::new(
+            "panel.create",
+            json!({
+                "parent": product.get(),
+                "name": name,
+                "nominal_size": {"length": 700_000, "width": 500_000},
+                "material": "1-1",
+                "placement": {"translation": [0, 0, 0], "rotation": [0, 0, 0, 1]},
+            }),
+        )
+    }
+
+    #[test]
+    fn a_build_turn_cannot_claim_completion_without_a_passing_blueprint_verify() {
+        let (mut session, _panel) = session();
+        let product = session.project().products().into_iter().next().expect("the fixture product");
+        let scope = session.edit_scope();
+        let mut backend = Scripted::new(vec![
+            Reply::calling(vec![panel_create_step(product, "New shelf")]),
+            Reply::saying("READY: wardrobe built and done"),
+        ]);
+        let mut conversation = Conversation::new();
+        conversation.push(Speaker::Person, "build the wardrobe");
+        let mut turn = Turn::new();
+
+        drive(&mut turn, &mut backend, &mut conversation, &mut session, scope, 12);
+
+        assert!(turn.is_done(), "the script ended after the unverified claim");
+        assert!(
+            conversation
+                .lines()
+                .iter()
+                .any(|line| line.speaker == Speaker::Note && line.text.contains("blueprint_verify")),
+            "the turn requires a passing blueprint_verify: {:?}",
+            conversation.lines()
+        );
+        assert!(
+            !conversation
+                .lines()
+                .iter()
+                .any(|line| line.speaker == Speaker::Agent && line.text.to_uppercase().contains("READY")),
+            "the unverified READY claim is not accepted: {:?}",
+            conversation.lines()
+        );
+    }
+
+    struct PassingVerify<'a> {
+        inner: crate::reads::MessageDoor<'a>,
+    }
+
+    impl Tools for PassingVerify<'_> {
+        fn dispatch(&mut self, steps: &[BatchStep]) -> BatchReport {
+            self.inner.dispatch(steps)
+        }
+
+        fn read(&mut self, call: &ToolCall) -> Answer {
+            if call.name == crate::tools::TOOL_BLUEPRINT_VERIFY {
+                return Answer::ok(json!({
+                    "ok": true,
+                    "verdict": "PASS",
+                    "issues": [],
+                    "rows": [],
+                    "revision": 1,
+                    "revision_moved": false,
+                    "wrote": false,
+                }));
+            }
+            self.inner.read(call)
+        }
+    }
+
+    fn drive_with_passing_verify(
+        turn: &mut Turn,
+        backend: &mut dyn ChatBackend,
+        conversation: &mut Conversation,
+        session: &mut Session,
+        scope: EditScope,
+        frames: usize,
+    ) {
+        let mut door = PassingVerify { inner: crate::reads::MessageDoor::new(session, scope) };
+        for _ in 0..frames {
+            turn.advance(backend, conversation, Lang::En, &mut door);
+            if turn.is_done() {
+                break;
+            }
+        }
+        if turn.is_done() {
+            session.end_edit();
+        }
+    }
+
+    #[test]
+    fn a_passing_blueprint_verify_allows_completion_and_a_new_build_invalidates_it() {
+        let (mut session, _panel) = session();
+        let product = session.project().products().into_iter().next().expect("the fixture product");
+        let scope = session.edit_scope();
+        let mut backend = Scripted::new(vec![
+            Reply::calling(vec![panel_create_step(product, "Shelf A")]),
+            Reply::saying("READY before verify"),
+            Reply::reading(crate::tools::TOOL_BLUEPRINT_VERIFY, json!({ "blueprint": {} })),
+            Reply::saying("READY verified"),
+        ]);
+        let mut conversation = Conversation::new();
+        conversation.push(Speaker::Person, "build one shelf");
+        let mut turn = Turn::new();
+
+        drive_with_passing_verify(&mut turn, &mut backend, &mut conversation, &mut session, scope, 16);
+
+        assert!(turn.is_done(), "the verified completion ends the turn");
+        assert_eq!(
+            conversation.lines().last().map(|line| line.text.as_str()),
+            Some("READY verified"),
+            "a passing verify on the current scene releases the answer: {:?}",
+            conversation.lines()
+        );
+        assert!(
+            !conversation.lines().iter().any(|line| line.text == "READY before verify"),
+            "the pre-verify claim was withheld: {:?}",
+            conversation.lines()
+        );
+
+        // A second build after the passing verify makes that verify stale.
+        let mut session = session;
+        let scope = session.edit_scope();
+        let mut backend = Scripted::new(vec![
+            Reply::calling(vec![panel_create_step(product, "Shelf B")]),
+            Reply::reading(crate::tools::TOOL_BLUEPRINT_VERIFY, json!({ "blueprint": {} })),
+            Reply::calling(vec![panel_create_step(product, "Shelf C")]),
+            Reply::saying("READY after stale verify"),
+        ]);
+        let mut conversation = Conversation::new();
+        conversation.push(Speaker::Person, "build more shelves");
+        let mut turn = Turn::new();
+        drive_with_passing_verify(&mut turn, &mut backend, &mut conversation, &mut session, scope, 20);
+
+        assert!(
+            !conversation.lines().iter().any(|line| line.text == "READY after stale verify"),
+            "a build after verify invalidates the old PASS: {:?}",
+            conversation.lines()
+        );
+        assert!(
+            conversation
+                .lines()
+                .iter()
+                .any(|line| line.speaker == Speaker::Note && line.text.contains("blueprint_verify")),
+            "the stale-verify completion is refused with the gate sentence: {:?}",
+            conversation.lines()
         );
     }
 }
