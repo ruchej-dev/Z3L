@@ -18,7 +18,7 @@ struct GpuPixel {
 }
 
 struct Uniform {
-    size: vec4<u32>,      // x width, y padded height, z band rows, w pad rows
+    size: vec4<u32>,      // x width, y padded height, z band rows, w pad rows (z/w host metadata)
     params: vec4<f32>,    // x signal sigma, y variance gain, z step, w unused
     selects: vec4<u32>,   // x mode/source, y dest/final direct, z indirect final, w flags (bit0 demodulated)
 }
@@ -401,13 +401,15 @@ fn blend_weight_gpu(count: u32, mean: vec3<f32>, variance: vec3<f32>) -> f32 {
 
 @compute @workgroup_size(8, 8, 1)
 fn combine(@builtin(global_invocation_id) id: vec3<u32>) {
-    let band_rows = params.size.z;
-    let pad = params.size.w;
-    if (id.x >= params.size.x || id.y >= band_rows) {
+    // The pass must cover the whole padded slice, not only the band's own rows: the caller reads
+    // the band's picture from the padded frame at its pad offset, and the learned pass's prior
+    // needs the padding rows as well (Y81). Writing at the padded coordinate `index_of(id.x,id.y)`
+    // keeps every row aligned with the padded frame; a local `id.y` output index shifted the band
+    // by the pad and left the tail zero.
+    if (id.x >= params.size.x || id.y >= params.size.y) {
         return;
     }
-    let row = id.y + pad;
-    let p = index_of(id.x, row);
+    let p = index_of(id.x, id.y);
     if (p >= arrayLength(&pixels)) {
         return;
     }
@@ -432,5 +434,5 @@ fn combine(@builtin(global_invocation_id) id: vec3<u32>) {
     let indirect_blend = blend_weight_gpu(count, demod_raw, demod_var);
     let indirect_picture = (demod_raw + (finite_rgb(indirect_filtered) - demod_raw) * indirect_blend) * reflectance;
     let picture = direct_picture + indirect_picture;
-    output[id.y * params.size.x + id.x] = vec4<f32>(picture, 0.0);
+    output[p] = vec4<f32>(picture, 0.0);
 }
