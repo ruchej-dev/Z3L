@@ -88,7 +88,16 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   Why: Owner's external expert analysis: visual reverse comparison and loop control must be
    supported by the program, not only prompts; DeepSeek Flash looped calculations and declared
    success without checking the result. J51 TZ-5/TZ-6 specify existing render_preview on the
-   chat wire and turn/batch cycle limits.
+   chat wire and turn/batch cycle limits. Incident evidence 2026-12-24 (in-app wardrobe build,
+   deepseek-v4.1-flash, 3 turns 42.5 min, 55 tool calls with ~2.3 s total tool time): 16.3M
+   prompt tokens with one 844 KB materials query reused for ~40 requests; command_list no-arg
+   called 16 times (193 KB) duplicating guide ids; turn_reply_limit/soft limits null and no
+   reasoning/max-token bound on the provider request, so hidden reasoning is 2/3-3/4 of
+   completion (single replies 289-341 s); 36/39 tool-calling replies carry no assistant text so
+   nothing persists between rounds (turn 2 spent 21 min re-deriving); 6 blueprint_check calls
+   (2 schema parse failures), 10 calculate, 20 tool rounds, blueprint_verify never called;
+   settings limits not enforced; sidecar transcript 38.4 MB with 2797 stream records from
+   cumulative snapshots per SSE chunk and restore drops image_url attachments.
   Shape: Implement TZ-5 and TZ-6 from docs/research/Z3L_DeepSeek_Flash_Skills_Upgrade_v1.md:
    expose existing TOOL_PREVIEW/render_preview (PreviewRequest 64..1600 px, PNG <=4 MiB,
    NO_DEVICE behavior preserved) in the chat wire/tools and reads/answer routing so a generated
@@ -97,20 +106,45 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    10 chat tools. Add programmatic per-turn loop limits in crates/mcp/src/chat.rs (proposed max
    4 command_batch calls and 32 tool calls per turn, constants beside REPEAT_SENTENCE; readable
    refusal naming the limit and advising to stop/ask; repeated-batch refusal unchanged;
-   counters are turn state, never document state). No new CAD commands, schema/document fields
-   or dependencies.
+   counters are turn state, never document state). Incident 2026-12-24 extends the task with
+   context hygiene and generation bounds: (a) every chat-door read result passes a byte budget
+   (no single tool result over ~64 KiB enters the wire) and query materials gains filter/paging
+   (text/class/sheet/thickness) with a readable narrow-the-query refusal/truncation; (b)
+   command_list with no arguments stops duplicating guide/ids already in the system prompt (or
+   gains a cheap mode read); (c) per-reply generation bound: send the provider's supported
+   reasoning/max-token parameter when it exists and handle finish_reason=length visibly; enable
+   a default turn_reply_limit (e.g. 12 through the existing pause/Continue mechanism) and a
+   visible token warning; guard repeated identical reads and long no-change loops; (d) persist
+   decision state across tool rounds: require a one-line state in assistant text with each call
+   and/or a compact scratchpad tool replayed in wire history so re-derivation from scratch
+   stops; (e) stop cumulative stream snapshots in the sidecar (store final/delta only so
+   transcript size is O(answer), not O(chunks*answer)) and keep image_url attachments in
+   wire_messages on restore. No new CAD commands, schema/document fields or dependencies.
   Done: Stub-endpoint test proves after render_preview the next model request contains an image
    content part, no temp file/secret in logs, and render_preview is listed in chat tools;
    missing-device/NO_DEVICE path still refuses readably; chat tests prove 4 batches pass and
    5th refuses without changing the document/revision/undo, repeated identical batch still
-   refuses, normal 1-2 batch turn works; existing tool tests pass; cargo xtask ci --changed
-   green; docs/map/ADR updated as needed; committed in stream/agent.
-  `files: crates/mcp/src/openai.rs,crates/mcp/src/reads.rs,crates/mcp/src/chat.rs,crates/mcp/src/tools.rs,crates/mcp/src/lib.rs`
+   refuses, normal 1-2 batch turn works; incident tests: a full materials query is
+   refused/truncated under the ~64 KiB budget and filtered/paged reads return the requested
+   subset; no-arg command_list does not duplicate guide; finish_reason=length is reported and
+   never silently truncated; a scripted turn with repeated identical reads hits the guard; a
+   scripted multi-round turn keeps its one-line state/scratchpad in later wire messages; a
+   20-round scripted turn is stopped by the turn caps without document writes; transcript
+   size/record count is O(answers) not O(chunks) and restored history keeps image_url; defaults
+   enable the reply limit and show the token warning; existing tool tests pass; cargo xtask ci
+   --changed green; docs/map/ADR updated as needed; committed in stream/agent.
+  `files: crates/mcp/src/openai.rs,crates/mcp/src/reads.rs,crates/mcp/src/chat.rs,crates/mcp/src/tools.rs,crates/mcp/src/sessions.rs,crates/mcp/src/lib.rs,app/src/chat.rs,crates/ui/src/settings.rs`
 - `[ ]` **J55** Furniture Knowledge Base: compact on-demand construction knowledge for the assistant without prompt bloat
   Why: Owner's external expert analysis: DeepSeek Flash needs a Furniture Knowledge Base of
    construction rules (carcass, drawers, mezzanines, fronts, gaps, materials, hardware, joins)
    separate from Skills so instructions do not bloat the system prompt; Z3L already carries
-   scattered domain facts in engine::guide(), docs/domain, catalogue and skills.
+   scattered domain facts in engine::guide(), docs/domain, catalogue and skills. Incident
+   evidence 2026-12-24 (in-app wardrobe build): the system prompt embeds 9 skills (~72 KB,
+   including 4 unrelated render/material skills) in every request;
+   .pi/skills/furniture-blueprint/SKILL.md and image-brief/SKILL.md examples use the exact
+   numbers of the owner's test sketch (2964/2932/1120/560/2864/100) so the model anchored on
+   the example 2964 envelope / 100 UNKNOWN reading in turn 1; command_list repeats rules
+   already in the prompt.
   Shape: Inventory what Z3L already knows for furniture construction (engine::guide(),
    docs/domain/*, catalogue records, class registry, placement/contact/recipes state) and
    design a compact, machine-readable Furniture Knowledge Base with stable topic ids and
@@ -121,23 +155,33 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    consulted on demand without embedding all knowledge in the system prompt; tie rules to
    existing class codes/commands/profile settings and cite real sources. Keep Skills short:
    reference topic ids instead of duplicating rules; add tests for schema, lookup, unknown
-   topic refusal, budget, and references; update docs/domain, plan/map and kb index. No new CAD
-   commands, document fields or dependencies; no duplication of existing guide facts without a
-   single source.
+   topic refusal, budget, and references; update docs/domain, plan/map and kb index. Incident
+   2026-12-24 also folds in prompt hygiene: move the 4 non-furniture render/material skills out
+   of the always-embedded system prompt (load on demand or by topic), dedupe repeated rules
+   between skills and guide, replace the real test-sketch numbers in the furniture-blueprint
+   and image-brief examples with synthetic values, and add a base prompt byte budget test. No
+   new CAD commands, document fields or dependencies; no duplication of existing guide facts
+   without a single source.
   Done: Knowledge base has stable topics and concise entries with source citations covering the
    five expert directions (drawing/construction semantics, furniture geometry rules,
    joins/gaps/materials/hardware, Z3L capabilities/recipes status, verification rules);
    read-only lookup tool/reference answers by topic and refuses unknown topics readably in
-   Plan/Build without document writes; system prompt growth stays within budget; skills
-   reference topic ids without duplicated prose; tests cover topics, lookups, refusals, source
-   paths and budgets; cargo xtask ci --changed green; committed in stream/agent.
+   Plan/Build without document writes; system prompt growth stays within budget and the base
+   prompt embeds only furniture-relevant skills (no always-on render/material skills), no real
+   test-sketch numbers remain in skill examples; skills reference topic ids without duplicated
+   prose; tests cover topics, lookups, refusals, source paths and budgets; cargo xtask ci
+   --changed green; committed in stream/agent.
   `files: crates/engine/src/guide.rs,crates/mcp/src/tools.rs,crates/mcp/src/skills.rs,docs/domain,plan/map.md`
 - `[ ]` **J56** Furniture Benchmark: fixtures, expected results and regression harness for the assistant learning loop
   Why: Owner's external expert analysis: a persistent Furniture Benchmark of test tasks with
    reference results is needed for the learning loop (new task -> agent build -> human/program
    check -> error analysis -> rule/algorithm update -> regression test) without relying on
    rebuilding one wardrobe; J51 defines F1-F10 fixtures and measurable criteria but no
-   executable benchmark exists.
+   executable benchmark exists. Incident evidence 2026-12-24: the in-app wardrobe build
+   (text-only brief: opening 2964x2932, cabinet 2864x600x2476, split bottom 1120/592/1120, 4
+   drawers, 2 rails) took 42.5 min and 55 tool calls, passed blueprint_check, then diverged
+   when the 2864x600 bottom did not fit the 2800x2070 sheet and was found only via sheet_fit
+   after building.
   Shape: Create a deterministic, headless Furniture Benchmark suite per J51 section 11: fixture
    drawings/descriptions or structured blueprint inputs plus reference expected outputs for
    grid background, empty side space, drawers, mezzanine with own bottom, mismatched dimension
@@ -146,7 +190,9 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    a headless runner/harness (Rust test and/or CLI helper wired to existing mcp/engine
    validation tools and z3l commands) that evaluates blueprint/scene against expected
    parts/classes/count/coordinates/completeness, forbidden extra parts, readiness verdict and
-   measured tool/time metrics where deterministic; include an optional documented canary
+   measured tool/time metrics where deterministic; include this 2026-12-24 wardrobe scenario as
+   a deterministic text-only fixture with scripted replies asserting the round/reply caps, the
+   sheet-fit failure before build and no rework loop; include an optional documented canary
    protocol for a real model run with metrics thresholds and audit evidence, never required in
    ordinary cargo test/CI; capture each discovered failure as a regression fixture and define
    the loop/update rule (skill rule vs program check vs example).
@@ -154,10 +200,11 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    criteria (parts recall/precision, required drawer/mezzanine components, zero
    grid/free-space/invented parts, chain closure/UNKNOWN behavior, coordinate tolerance, no
    false READY when FAIL/UNKNOWN, tool/batch limits, hard time budget); known-good reference
-   scenes/blueprints PASS and seeded defects FAIL with named fixture; benchmark fixtures
-   include expected JSON and are not tied to one wardrobe; optional canary protocol documents
-   metrics/thresholds without network in CI; tests green and cargo xtask ci --changed green;
-   committed in stream/agent.
+   scenes/blueprints PASS and seeded defects FAIL with named fixture; the 2026-12-24 wardrobe
+   scenario runs as a regression fixture with scripted replies and asserts the caps, sheet-fit
+   refusal before build and no rework; benchmark fixtures include expected JSON and are not
+   tied to one wardrobe; optional canary protocol documents metrics/thresholds without network
+   in CI; tests green and cargo xtask ci --changed green; committed in stream/agent.
   `files: app/tests/recipes,docs/research,crates/mcp/src,crates/engine/src/inspect.rs,crates/testkit/src`
 
 ## Bugs
@@ -186,6 +233,33 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    selected; both-theme shots of camera view with the marker; fmt/clippy/tests and cargo xtask
    ci --changed green; committed in stream/core.
   `files: app/src/document.rs,app/src/focus_gizmo.rs,app/src/frame_tests.rs,app/src/ui_shots.rs`
+- `[ ]` **X174** Inspector accuracy: adjacent coplanar split shelves are one run, drawer fronts check their own bay, and inspect stops duplicating warnings
+  Why: Observation (incident 2026-12-24, wardrobe build): the engine inspector gives false
+   positives and duplicates. (1) shelf_fit flags a bottom split as 1120/592/1120 in one
+   2832/2836 opening as three loose panels although the parts are adjacent coplanar horizontals
+   at one z forming one shelf/run. (2) door_gap compares 552 mm drawer fronts against the 2860
+   mm product opening instead of their own drawer bay. (3) inspect returns the same warnings in
+   both findings and warnings (~30 KB JSON), spending assistant context twice. Expectation: a
+   split bottom spanning one opening is one shelf/run without warnings; drawer fronts are
+   checked against their drawer bay opening (or the product-envelope rule exempts drawer fronts
+   10.26/10.27); each warning appears once. Suspected cause: shelf_fit checks each panel in
+   isolation instead of merging adjacent coplanar horizontals at one z; door_gap pairs fronts
+   with the product envelope opening; inspect serializes findings and warnings from the same
+   list.
+  Shape: In crates/engine/src/inspect.rs: make shelf_fit merge adjacent coplanar horizontals at
+   one z spanning one opening into a single shelf/run and emit no warning for the split bottom;
+   make door_gap compare drawer fronts to the drawer bay opening (or exempt classes 10.26/10.27
+   from the product-envelope rule as the class rules define); make inspect emit each warning
+   once in one array (keep any consumer compatibility, update callers/blueprint_verify). Keep
+   true defects flagged: a real gap/loose panel/overlap still warns. Golden tests with the
+   2026-12-24 wardrobe numbers: opening 2964x2932, bottom 1120/592/1120 produces no shelf_fit
+   warning; four 552 mm drawer fronts in a 2860 opening produce no door_gap warning; the JSON
+   carries no duplicated warnings; existing inspect tests green.
+  Done: Regression tests with the incident numbers pass after the fix (fail before), true
+   loose/gap cases still warn, findings/warnings are not duplicated, and existing
+   inspect/blueprint tests stay green; cargo xtask ci --changed green; committed in
+   stream/core.
+  `files: crates/engine/src/inspect.rs,crates/engine/src/guide.rs,crates/mcp/src/blueprint.rs`
 
 ## Next
 - `[ ]` **J12** the profile becomes skill cards, and a card becomes a recorded prototype
@@ -305,6 +379,111 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    card; existing camera card tests stay green; fmt/clippy/tests and cargo xtask ci --changed
    green; committed in stream/core.
   `files: crates/ui/src/camera_card.rs,crates/text/src/messages.rs,app/src/document.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
+- `[ ]` **J57** Blueprint feasibility gate: refuse parts and cut lists that do not fit the catalogue sheet before building, and require a passing blueprint_verify before claiming done
+  Why: Incident 2026-12-24 (in-app wardrobe build): blueprint_check passed the brief, then the
+   build diverged because the 2864x600 bottom did not fit the 2800x2070 sheet and nobody
+   checked before building; blueprint_verify was never called (0 calls in turn 3). Schema
+   failures (unknown field parts_meta, missing field status) were only reported as parse errors
+   during the build loop. The program must catch stock/sheet infeasibility before a single
+   panel is created and must not let the assistant declare a build done without a passing
+   verification.
+  Shape: Extend blueprint_check/blueprint_verify with sheet-fit and cut-list feasibility
+   against the catalogue sheet size and the materials the blueprint names: every part larger
+   than the sheet in any orientation, or a cut list that cannot be nested/stocked on available
+   sheets (e.g. 2864x600 vs 2800x2070), fails before build with the named parts and sheet;
+   reuse the engine's existing sheet_fit logic so there is one source, not a copy. Make schema
+   failures for unknown/missing status/parts_meta fields readable and named. Add the agent-loop
+   rule and test that a build command_batch is not declared done without a passing
+   blueprint_verify on the current projected scene (pair with J54's turn caps; no duplicate
+   loop limits). Update blueprint skill text to run verify after build and before claiming
+   done. Golden tests use the 2026-12-24 numbers: 2864x600 on 2800x2070 fails with named parts;
+   split 1120/592/1120 passes when it fits.
+  Done: Tests prove blueprint_check/blueprint_verify refuse the 2864x600 bottom on a 2800x2070
+   sheet with named parts before any document change, accept the split parts that fit, and
+   report schema failures by field name; a scripted turn cannot claim completion without a
+   passing verification; existing blueprint tests stay green; fmt/clippy/tests and cargo xtask
+   ci --changed green; committed in stream/agent.
+  `files: crates/mcp/src/blueprint.rs,crates/mcp/src/tools.rs,crates/mcp/src/chat.rs,crates/engine/src/inspect.rs,crates/mcp/src/skills.rs,docs/research`
+- `[ ]` **J58** Bounded crop and zoom tool for assistant image attachments so sketch details can be inspected
+  Why: Incident 2026-12-24: the chat image attachment in the wardrobe build was 765x715 with no
+   way to look closer, while the image-brief skill requires inspecting crops (dimensions,
+   labels, hardware); the model could only read the whole picture. A bounded crop/zoom tool on
+   attachments is needed for reliable sketch reading.
+  Shape: Add a read-only image crop/zoom tool to the chat/MCP tool surface: given a chat image
+   attachment, a rectangle (pixel or normalized) and an optional zoom, return an enlarged
+   bounded PNG region as an image content part through the existing attachment path. Hard caps:
+   output at most ~1024 px a side and <= 1 MiB (reuse the existing preview/attachment limit),
+   refuse out-of-bounds, degenerate, missing or unsupported attachments readably, no temp
+   files, logs or secrets; count calls against the J54 per-turn tool cap; works with image_url
+   attachments restored in history after J54. No document writes, commands or document fields.
+   Tests with a generated image: crop returns the requested enlarged region as an image part,
+   caps clamp/refuse, bad inputs refuse without network/logging the image bytes.
+  Done: Stub-endpoint and unit tests prove a crop/zoom request returns an image content part
+   bounded by the pixel/byte cap with the expected region and no temp files/secrets, invalid
+   rectangles and unknown attachments refuse readably, and image attachments restored from a
+   session still crop; cargo xtask ci --changed green; committed in stream/agent.
+  `files: crates/mcp/src/attachment.rs,crates/mcp/src/tools.rs,crates/mcp/src/chat.rs,crates/mcp/src/reads.rs,crates/mcp/src/openai.rs,app/src/chat.rs,plan/map.md`
+- `[ ]` **U251** Fittings can be created and placed by command and UI: runner, hinge and handle from catalogue records
+  Why: Incident 2026-12-24 (in-app wardrobe build): the blueprint needed runners (50.03),
+   hinges and handles, but there was no command to create any fitting, so the assistant could
+   neither place the two rails/drawer runners nor hinges/handles and had to describe them in
+   text only; catalogue hardware records (O52) exist as data but no creation path reaches them.
+   AGENTS §1.3 also requires a creation control in the interface, not only a command.
+  Shape: Add a first-class fitting creation path: an engine command (fitting/hardware create)
+   that places a bought fittings instance from a catalogue record (runner 50.03, cup hinge
+   50.02, handle 50.04 and their class rules) under a parent with name, class, placement and
+   record link, in one undo entry; validate against the record and its class
+   (mounting/placement rules that exist: runner underside, hinge/handle face; refuse
+   records/classes that are not fittings readably). Expose it in the UI with its creation
+   control per AGENTS §1.3 (palette/inventory row and card/menu action, icon if a ribbon cell)
+   and inventory row; interface audit before/after. Keep the record drives the geometry: no
+   sizes or counts written in code. Tests: creating each fitting kind succeeds in one undo
+   entry with its class, record and placement; unknown/missing record and wrong class refuse
+   with names; undo removes it; the UI control creates one via the command.
+  Done: Command and UI creation control create runner/hinge/handle instances from catalogue
+   records in one undo entry, refusals are readable, the interface audit and both-theme shots
+   show the control, tests green and cargo xtask ci --changed green; committed in stream/core.
+  `files: crates/engine/src/object_cmds.rs,crates/engine/src/panel_cmds/panel.rs,crates/model/src/lib.rs,crates/ui/src/inventory.rs,crates/text/src/messages.rs,app/src/document.rs,crates/catalog/src/mechanism.rs`
+- `[ ]` **U252** A panel can be created with an explicit thickness (3 mm HDF back) without losing its catalogue material link
+  Why: Incident 2026-12-24 (in-app wardrobe build): the build needed a 3 mm HDF back and boards
+   whose thickness differs from the catalogue record, but panel.create takes thickness only
+   from the material record, while panel.thickness.set clears the catalogue material link by
+   design (D8: a panel carries either a record's thickness or its own, never both); the default
+   catalogue only held a 4 mm HDF row, so a 3 mm HDF back could not be created linked to its
+   material.
+  Shape: Make creating a board with an explicit thickness possible while keeping its catalogue
+   material reference: choose and implement the smallest model-consistent path as an explicit
+   decision (ADR if D8 or PanelCreate changes): either panel.create gains an optional thickness
+   that keeps the material link/price and the panel carries both the record reference and its
+   own thickness, or (if the one-or-the-other rule stays) the thickness is selected through a
+   catalogue record and the create/UI path chooses the 3 mm HDF record (O52);
+   panel.thickness.set's clearing stays documented if unchanged. Update the panel card and
+   EN/RU messages to name what happens to the material link; no silent loss. Tests: creating a
+   3 mm HDF back from a record or explicit thickness yields thickness 3 mm with the material
+   link and export price intact, panel.thickness.set's documented behaviour is unchanged or
+   updated by the ADR, invalid/thin thickness refused readably, both-theme UI shots if the card
+   changes.
+  Done: A 3 mm HDF back board can be created with the material linked in one command (and via
+   the catalog record O52), its thickness, material link and order price survive export,
+   existing D8/thickness tests are updated or preserved per ADR, tests and shots green,
+   fmt/clippy and cargo xtask ci --changed green; committed in stream/core.
+  `files: crates/engine/src/panel_cmds/panel.rs,crates/model/src/lib.rs,crates/model/src/project/instance_cmds.rs,crates/ui/src/panel_card.rs,crates/text/src/messages.rs,app/src/document.rs,crates/catalog/src/starter.rs`
+- `[ ]` **O52** Starter catalogue carries the 3 mm HDF back sheet and records for a runner, a cup hinge and a handle
+  Why: Incident 2026-12-24 (in-app wardrobe build): the default catalogue carries only a 4 mm
+   HDF back-sheet record and a dowel fastener; there is no 3 mm HDF board record (a 3 mm plain
+   board exists only as an unlinked built-in) and no records for the fittings the build needed
+   (runner 50.03, cup hinge 50.02, handle 50.04), so the maker/assistant could not pick them.
+  Shape: Add data records to the starter catalogue in crates/catalog/src/starter.rs: a 3 mm HDF
+   back sheet beside the 4 mm row (same kind/decor/sheet rules, stocked price), and one record
+   each for a ball-bearing runner (50.03.02, length/extension/art. number the class carries), a
+   cup hinge (50.02, overlay form, art. number) and a handle (50.04, art. number); validate
+   them through the existing rule tables and the class registry, no constants in code, keep the
+   built-in plain boards unchanged. Update docs/domain and the order-package tests with the new
+   rows; tests pin the 3 mm HDF and fitting records and their traits/prices.
+  Done: Default catalogue loads with the HDF 3 mm record and the three fitting records passing
+   the catalogue validation and order export; other existing starter tests stay green; cargo
+   xtask ci --changed green; committed in stream/catalog.
+  `files: crates/catalog/src/starter.rs,crates/catalog/src/mechanism.rs,crates/catalog/src/catalogue.rs,docs/domain/classes.md`
 
 ## Done
 
