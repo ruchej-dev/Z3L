@@ -10812,10 +10812,33 @@ fn the_depth_of_field_preview_switch_is_view_state_and_keeps_camera_overlays() {
     }
     let before_revision = harness.revision();
     let before_undo = harness.app.tabs.active().session.can_undo();
+    // U250: an open aperture with the preview off explains the final render and offers one click.
+    assert!(
+        harness.drawn.iter().any(|line| line.contains("final render uses this lens")),
+        "the open-aperture hint is shown with the preview off: {:?}",
+        harness.drawn
+    );
+    let enable = harness
+        .face(Message::DepthOfFieldEnablePreview.text(Lang::En))
+        .expect("the hint offers the one-click preview button");
+    harness.click(enable, egui::PointerButton::Primary);
+    assert!(harness.app.tabs.active().layout.active_dof_preview(), "the hint button turns the leaf's preview on");
+    assert_eq!(harness.revision(), before_revision, "the hint button writes no document revision");
+    assert_eq!(harness.app.tabs.active().session.can_undo(), before_undo, "and leaves no undo entry");
+    assert!(
+        !harness.drawn.iter().any(|line| line.contains("final render uses this lens")),
+        "the hint disappears once the preview is on: {:?}",
+        harness.drawn
+    );
     let label = Message::DepthOfFieldPreview.text(Lang::En);
     let at = harness.face(label).expect("the viewport camera card draws the Depth-of-field preview row");
     harness.click(at, egui::PointerButton::Primary);
-    assert!(harness.app.tabs.active().layout.active_dof_preview(), "the switch turns the leaf's preview on");
+    assert!(!harness.app.tabs.active().layout.active_dof_preview(), "the checkbox turns the preview off");
+    assert_eq!(harness.revision(), before_revision, "the preview switch writes no document revision");
+    assert_eq!(harness.app.tabs.active().session.can_undo(), before_undo, "and leaves no undo entry");
+    let at = harness.face(label).expect("the preview row stays after turning it off");
+    harness.click(at, egui::PointerButton::Primary);
+    assert!(harness.app.tabs.active().layout.active_dof_preview(), "the checkbox turns the leaf's preview on");
     assert_eq!(harness.revision(), before_revision, "the preview switch writes no document revision");
     assert_eq!(harness.app.tabs.active().session.can_undo(), before_undo, "and leaves no undo entry");
 

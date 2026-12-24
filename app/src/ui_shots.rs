@@ -1160,7 +1160,7 @@ fn the_camera_card_is_painted_offscreen_in_both_themes() {
             &ctx,
             &render_state,
             screen,
-            vec![egui::Event::PointerMoved(egui::pos2(1_100.0, 500.0)), wheel],
+            vec![egui::Event::PointerMoved(egui::pos2(1_100.0, 500.0)), wheel.clone()],
         );
         for _ in 0..12 {
             let _ = frame_output(&mut app, &ctx, &render_state, screen, Vec::new());
@@ -1218,6 +1218,64 @@ fn the_camera_card_is_painted_offscreen_in_both_themes() {
         assert!(!live_picture.is_flat(), "{} draws less than one colour", live_path.display());
         println!("the live camera card is in {}", live_path.display());
         let _ = frame_output(&mut app, &ctx, &render_state, screen, vec![press(false)]);
+        // U250: look through the camera so the preview row is active, then scroll to it.
+        let active = app.tabs.active_mut().layout.active();
+        app.tabs
+            .active_mut()
+            .layout
+            .leaf_mut(active)
+            .expect("the active leaf exists")
+            .set_camera_mode(crate::view_layout::CameraMode::Authored(camera));
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+        // U250: scroll to the depth-of-field row and paint the open-aperture hint and button.
+        let _ = frame_output(
+            &mut app,
+            &ctx,
+            &render_state,
+            screen,
+            vec![egui::Event::PointerMoved(egui::pos2(1_100.0, 500.0)), wheel.clone()],
+        );
+        for _ in 0..12 {
+            let _ = frame_output(&mut app, &ctx, &render_state, screen, Vec::new());
+        }
+        let jobs = settle(&mut app, &ctx, &render_state, screen);
+        let output = frame_output(&mut app, &ctx, &render_state, screen, Vec::new());
+        let words = crate::test_support::drawn_text(&output.shapes);
+        assert!(
+            words.iter().any(|text| text.contains(ui::Message::DepthOfFieldRenderHint.text(text::Lang::En))),
+            "the open-aperture camera card explains the final render and viewport preview: {words:?}"
+        );
+        assert!(
+            words.iter().any(|text| text == ui::Message::DepthOfFieldEnablePreview.text(text::Lang::En)),
+            "the open-aperture camera card offers the one-click preview button: {words:?}"
+        );
+        let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the DoF hint card paints");
+        let dof_path = directory.join(format!("camera-card-dof-{name}.png"));
+        testkit::write_png(&dof_path, size[0], size[1], &rgba).expect("the DoF hint picture is written");
+        let dof_picture = Picture { width: size[0], height: size[1], rgba };
+        assert!(!dof_picture.is_flat(), "{} draws less than one colour", dof_path.display());
+        println!("the DoF hint camera card is in {}", dof_path.display());
+        // U250: a pinhole lens explains itself in place in both themes.
+        let pinhole = serde_json::to_value(engine::CameraLensSet { camera, lens: model::CameraLens::PINHOLE })
+            .expect("pinhole params");
+        app.tabs
+            .active_mut()
+            .session
+            .dispatch(engine::scene_cmds::CAMERA_LENS_SET_ID, &pinhole)
+            .expect("the pinhole lens is set");
+        let jobs = settle(&mut app, &ctx, &render_state, screen);
+        let output = frame_output(&mut app, &ctx, &render_state, screen, Vec::new());
+        let words = crate::test_support::drawn_text(&output.shapes);
+        assert!(
+            words.iter().any(|text| text.contains(ui::Message::DepthOfFieldPinhole.text(text::Lang::En))),
+            "the pinhole camera card explains f/0 with the preview off: {words:?}"
+        );
+        let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the pinhole camera card paints");
+        let pinhole_path = directory.join(format!("camera-card-pinhole-{name}.png"));
+        testkit::write_png(&pinhole_path, size[0], size[1], &rgba).expect("the pinhole picture is written");
+        let pinhole_picture = Picture { width: size[0], height: size[1], rgba };
+        assert!(!pinhole_picture.is_flat(), "{} draws less than one colour", pinhole_path.display());
+        println!("the pinhole camera card is in {}", pinhole_path.display());
         app.tabs.active_mut().release_target();
     }
 }

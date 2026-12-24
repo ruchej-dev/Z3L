@@ -230,7 +230,11 @@ on-release (U239). The viewport camera card's Lens section carries a per-leaf `D
 view switch (U240): off by default, active only while that leaf looks through an authored perspective
 camera with a non-pinhole lens, blurring the viewport image on the renderer's optional depth-of-field
 pass from the same document lens numbers while the U213 frame and the focus overlays stay sharp; the
-final render, the scene file and a split neighbour are untouched. The viewport omits an authored camera's own figure
+final render, the scene file and a split neighbour are untouched. The card explains the lens in place
+(U250): a pinhole (f-stop 0) says it blurs nothing whether the preview is off or on, an open aperture
+with the preview off says the final render uses the lens now while the viewport previews the blur only
+with Depth-of-field preview and offers a one-click `Turn on preview` button that sets the same
+per-leaf view state with no revision or undo, and an open aperture with the preview on shows no hint. The viewport omits an authored camera's own figure
 only when that view actually looks through it, by id, never by a coincident eye; changing the
 look-through camera rebuilds the frame so the figure appears or hides at once, a selected camera
 joins the same selection halo as other selected objects, and a free render orbit follows the

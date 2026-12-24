@@ -519,10 +519,19 @@ impl CameraCard {
                             .small()
                             .color(theme::text_dim(ui)),
                     );
-                } else if preview && draft.aperture_mm <= 0.0 {
+                } else if draft.aperture_mm <= 0.0 {
                     ui.label(
                         egui::RichText::new(Message::DepthOfFieldPinhole.text(lang)).small().color(theme::text_dim(ui)),
                     );
+                } else if !preview {
+                    ui.label(
+                        egui::RichText::new(Message::DepthOfFieldRenderHint.text(lang))
+                            .small()
+                            .color(theme::text_dim(ui)),
+                    );
+                    if ui.button(Message::DepthOfFieldEnablePreview.text(lang)).clicked() {
+                        dof_request = Some(true);
+                    }
                 }
             }
         });
@@ -1595,6 +1604,150 @@ mod tests {
             "an orthographic camera names why depth of field is unavailable"
         );
         output.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn the_depth_of_field_hints_explain_pinhole_and_preview_in_both_languages() {
+        use egui::{Event, Modifiers, PointerButton, RawInput, Rect, pos2, vec2};
+        fn frame(
+            ctx: &egui::Context,
+            session: &mut Session,
+            card: &mut CameraCard,
+            camera: Id,
+            screen: Rect,
+            view: ViewCameraState,
+            events: Vec<Event>,
+        ) -> (egui::FullOutput, CameraCardOutcome) {
+            let mut outcome = CameraCardOutcome::default();
+            let output = ctx.run_ui(RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                ui.set_width(300.0);
+                outcome = card.show(ui, session, camera, view);
+            });
+            (output, outcome)
+        }
+        fn label_center(output: &egui::FullOutput, label: &str) -> Option<egui::Pos2> {
+            let update = output.platform_output.accesskit_update.as_ref()?;
+            update.nodes.iter().find_map(|(_, node)| {
+                if !node.label()?.contains(label) {
+                    return None;
+                }
+                let bounds = node.bounds()?;
+                Some(egui::pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32))
+            })
+        }
+        fn texts(output: &egui::FullOutput) -> Vec<String> {
+            fn walk(shape: &egui::Shape, out: &mut Vec<String>) {
+                match shape {
+                    egui::Shape::Text(text) => out.push(text.galley.text().to_owned()),
+                    egui::Shape::Vec(shapes) => {
+                        for shape in shapes {
+                            walk(shape, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let mut out = Vec::new();
+            for clipped in &output.shapes {
+                walk(&clipped.shape, &mut out);
+            }
+            out
+        }
+        for lang in [crate::Lang::En, crate::Lang::Ru] {
+            let (mut session, camera) = camera_session();
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            ctx.all_styles_mut(|style| style.animation_time = 0.0);
+            crate::theme::install(&ctx);
+            crate::set_language(&ctx, lang);
+            let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(340.0, 1900.0));
+            let mut card = CameraCard::default();
+            let opened = crate::section::opening::card(&ctx, screen, |ui| {
+                ui.set_width(300.0);
+                let _ = card.show(ui, &mut session, camera, ViewCameraState::default());
+            });
+            opened.drop_without_applying_deltas();
+            let view = ViewCameraState {
+                camera: Some(camera),
+                pinned: false,
+                focus_pick: None,
+                dof_preview: false,
+                dof_preview_available: true,
+            };
+
+            // A pinhole explains itself whether the preview switch is off or on.
+            let (output, _) = frame(&ctx, &mut session, &mut card, camera, screen, view, Vec::new());
+            let drawn = texts(&output);
+            assert!(
+                drawn.iter().any(|text| text.contains(Message::DepthOfFieldPinhole.text(lang))),
+                "the pinhole hint is shown with the preview off in {lang:?}: {drawn:?}"
+            );
+            assert!(
+                !drawn.iter().any(|text| text.contains(Message::DepthOfFieldRenderHint.text(lang))),
+                "a pinhole does not show the open-aperture hint in {lang:?}"
+            );
+            assert!(
+                !drawn.iter().any(|text| text.contains(Message::DepthOfFieldEnablePreview.text(lang))),
+                "a pinhole offers no preview button in {lang:?}"
+            );
+            output.drop_without_applying_deltas();
+            let pinhole_on = ViewCameraState { dof_preview: true, ..view };
+            let (output, _) = frame(&ctx, &mut session, &mut card, camera, screen, pinhole_on, Vec::new());
+            let drawn = texts(&output);
+            assert!(
+                drawn.iter().any(|text| text.contains(Message::DepthOfFieldPinhole.text(lang))),
+                "the pinhole hint is shown with the preview on in {lang:?}: {drawn:?}"
+            );
+            assert!(!drawn.iter().any(|text| text.contains(Message::DepthOfFieldRenderHint.text(lang))));
+            output.drop_without_applying_deltas();
+
+            // An open aperture with the preview off explains the final render and offers one click.
+            let lens = CameraLens::with_sensor_height(
+                testkit::millimetres(45),
+                testkit::millimetres(1_200),
+                testkit::millimetres(24),
+            )
+            .expect("a lens");
+            apply_lens(&mut session, camera, lens, None).expect("the lens is set");
+            let before = session.project().revision();
+            let undo_before = session.can_undo();
+            let (output, _) = frame(&ctx, &mut session, &mut card, camera, screen, view, Vec::new());
+            let drawn = texts(&output);
+            assert!(
+                drawn.iter().any(|text| text.contains(Message::DepthOfFieldRenderHint.text(lang))),
+                "the open-aperture hint is shown with the preview off in {lang:?}: {drawn:?}"
+            );
+            assert!(!drawn.iter().any(|text| text.contains(Message::DepthOfFieldPinhole.text(lang))));
+            let at = label_center(&output, Message::DepthOfFieldEnablePreview.text(lang))
+                .expect("the hint offers the one-click preview button");
+            output.drop_without_applying_deltas();
+            let press = |pressed| Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            let mut requested = None;
+            for events in [vec![Event::PointerMoved(at)], vec![press(true)], vec![press(false)]] {
+                let (output, asked) = frame(&ctx, &mut session, &mut card, camera, screen, view, events);
+                if asked.dof_preview.is_some() {
+                    requested = asked.dof_preview;
+                }
+                output.drop_without_applying_deltas();
+            }
+            assert_eq!(requested, Some(true), "the one-click control asks for the preview on in {lang:?}");
+            assert_eq!(session.project().revision(), before, "the hint button writes no document in {lang:?}");
+            assert_eq!(session.can_undo(), undo_before, "and leaves no undo entry in {lang:?}");
+
+            // With the preview on and an open aperture no hint or button remains.
+            let open_on = ViewCameraState { dof_preview: true, ..view };
+            let (output, _) = frame(&ctx, &mut session, &mut card, camera, screen, open_on, Vec::new());
+            let drawn = texts(&output);
+            assert!(!drawn.iter().any(|text| text.contains(Message::DepthOfFieldRenderHint.text(lang))));
+            assert!(!drawn.iter().any(|text| text.contains(Message::DepthOfFieldEnablePreview.text(lang))));
+            assert!(!drawn.iter().any(|text| text.contains(Message::DepthOfFieldPinhole.text(lang))));
+            output.drop_without_applying_deltas();
+        }
     }
 
     #[test]
