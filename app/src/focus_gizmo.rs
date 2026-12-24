@@ -1,22 +1,21 @@
 //! The camera focus overlay and target gizmos (U227, U232, U235, U236, U237, U238).
 //!
 //! Focus is a camera lens property, so it is read from the document and written through
-//! `camera.lens.set` like every other lens field. The marker belongs to the selected camera node
-//! (U242): a view draws it only when that camera is selected, and paints or hits nothing otherwise.
-//! A view looking through an authored camera draws the focus target for that camera when it is
-//! selected: a reticle and the aim-target cube at the point the lens focuses on and the distance
-//! printed beside it. A free/ordinary view draws the same aim-target cube and a visible eye ray for
-//! the selected camera, projected into the view's own camera. Dragging the cube makes its target
-//! follow the cursor 1:1 in the free view; in the look-through view the pointer travel is damped so a
-//! close surface does not whip the camera. The camera aims from its eye through that point through
-//! `camera.aim.set`, and the focus distance follows the target along the new aim ray through
-//! `camera.lens.set`, all in the same one edit scope and one undo entry per drag.
+//! `camera.lens.set` like every other lens field. A view looking through an authored camera always
+//! draws the focus target for that camera (X173): a reticle and the aim-target cube at the point the
+//! lens focuses on and the distance printed beside it. A free/ordinary view draws the same aim-target
+//! cube and a visible eye ray only for the selected camera (U242), projected into the view's own
+//! camera. Dragging the cube makes its target follow the cursor 1:1 in the free view; in the
+//! look-through view the pointer travel is damped so a close surface does not whip the camera. The
+//! camera aims from its eye through that point through `camera.aim.set`, and the focus distance
+//! follows the target along the new aim ray through `camera.lens.set`, all in the same one edit
+//! scope and one undo entry per drag.
 //!
-//! In the camera view, a separate aim-target ring is shown around the centre handle when that
-//! camera is selected. It is dragged across the camera frame and focuses on the solid surface under
-//! the pointer without rotating the camera, through the same `camera.lens.set` scope; after release
-//! the ring stays at the chosen screen point as view state until the camera or view changes. The
-//! card's *Focus under cursor* button and the camera view's `F` key focus the surface under the
+//! In the camera view, a separate aim-target ring is shown around the centre handle for the
+//! looked-through camera. It is dragged across the camera frame and focuses on the solid surface
+//! under the pointer without rotating the camera, through the same `camera.lens.set` scope; after
+//! release the ring stays at the chosen screen point as view state until the camera or view changes.
+//! The card's *Focus under cursor* button and the camera view's `F` key focus the surface under the
 //! pointer through the same pick. Auto-focus and the viewport pick resolve a surface hit with the
 //! shared frame ray cast and clamp the derived depth to the camera lens range before the shell
 //! dispatches the lens command.
@@ -240,11 +239,11 @@ impl FocusGizmo {
 
     /// Reads the pointer over the focus handles of the view's target camera.
     ///
-    /// Both a free view and a look-through view offer the aim cube, but only while that camera is
-    /// selected (U242); the target ring is offered only while the look-through camera is selected.
-    /// Without a selected camera nothing is hovered, pressed or dragged, and a live drag releases.
+    /// A look-through view always offers the aim cube and target ring for the camera it looks
+    /// through (X173); a free view offers the aim cube only while that camera is selected (U242).
+    /// Without a visible marker nothing is hovered, pressed or dragged, and a live drag releases.
     pub(crate) fn update(&mut self, input: FocusInput<'_>) -> FocusUpdate {
-        let FocusInput { ui, response, viewport, camera, project, target, pointer_over_widget, frame, camera_selected } =
+        let FocusInput { ui, response, viewport, camera, project, target, pointer_over_widget, frame, marker_visible } =
             input;
         self.consumed_click = false;
         self.hover = false;
@@ -257,7 +256,7 @@ impl FocusGizmo {
         if target_key.is_none_or(|(_, look_through)| !look_through) {
             self.picked = None;
         }
-        if target_key.is_none() || !camera_selected {
+        if target_key.is_none() || !marker_visible {
             self.picked = None;
             if self.drag.take().is_some() {
                 self.consumed_click = true;
@@ -373,7 +372,7 @@ impl FocusGizmo {
         } else {
             overlay.target_screen
         };
-        if view_target.look_through && camera_selected && pointer.distance(ring_anchor) <= TARGET_HIT_RADIUS {
+        if view_target.look_through && marker_visible && pointer.distance(ring_anchor) <= TARGET_HIT_RADIUS {
             self.target_hover = true;
             if !ui.input(|input| input.pointer.primary_pressed()) {
                 return FocusUpdate::Idle;
@@ -407,8 +406,9 @@ pub(crate) struct FocusInput<'a> {
     pub(crate) pointer_over_widget: bool,
     /// The drawn scene, for the surface catch and the aim-target pick.
     pub(crate) frame: &'a SceneFrame,
-    /// Whether the target camera is the selected node; without selection no marker is shown or hit.
-    pub(crate) camera_selected: bool,
+    /// Whether the target camera's marker is shown and hit: a look-through camera always, a free
+    /// view camera only while it is selected (X173, U242).
+    pub(crate) marker_visible: bool,
 }
 
 /// The authored camera a target names, using the view camera in its own look-through view.
@@ -439,8 +439,8 @@ pub(crate) fn overlay(
 /// Paints the focus marker, the optional aim-target ring and its readable distance.
 ///
 /// `target_pointer` is where the aim-target ring sits (live drag or picked point); `None` draws it
-/// around the focus centre. `selected_camera` gates the whole marker: it paints nothing unless that
-/// camera is the selected node (U242).
+/// around the focus centre. `marker_visible` gates the whole marker: it paints nothing unless the
+/// target camera's marker is shown (look-through always, free view while selected; X173, U242).
 #[allow(clippy::too_many_arguments, reason = "one overlay's view, paints and pointer state")]
 pub(crate) fn paint(
     ui: &Ui,
@@ -449,12 +449,12 @@ pub(crate) fn paint(
     camera: Camera,
     viewport: Rect,
     hovered: bool,
-    selected_camera: bool,
+    marker_visible: bool,
     target_hovered: bool,
     target_pointer: Option<Pos2>,
 ) -> Option<FocusOverlay> {
     let target = target?;
-    if !selected_camera {
+    if !marker_visible {
         return None;
     }
     let overlay = overlay(project, Some(target), camera, viewport)?;
@@ -712,15 +712,15 @@ mod tests {
             words
         };
         assert!(draw(None).is_empty(), "no target paints no label");
-        // Without selection the whole marker, including its label, is absent (U242).
-        let mut unselected = false;
+        // A hidden marker paints neither the marker nor its label.
+        let mut hidden_marker = false;
         let mut output = ctx.run_ui(RawInput { screen_rect: Some(viewport()), ..Default::default() }, |ui| {
-            unselected =
+            hidden_marker =
                 paint(ui, &project, Some(look_through), camera, viewport(), false, false, false, None).is_some();
         });
         let hidden = crate::test_support::drawn_text(&output.shapes);
         output.textures_delta.clear();
-        assert!(!unselected && hidden.is_empty(), "an unselected camera paints neither marker nor label: {hidden:?}");
+        assert!(!hidden_marker && hidden.is_empty(), "a hidden marker paints neither marker nor label: {hidden:?}");
         let words = draw(Some(look_through));
         assert!(
             words.iter().any(|word| word == &Message::FocusDistance.with(text::Lang::En, ["2000 mm"])),
@@ -930,7 +930,7 @@ mod tests {
                     target: Some(FocusTarget { camera: camera_id, look_through: true }),
                     pointer_over_widget: false,
                     frame: &frame,
-                    camera_selected: true,
+                    marker_visible: true,
                 });
             });
             output.textures_delta.clear();
@@ -1022,7 +1022,7 @@ mod tests {
                     target: Some(FocusTarget { camera: camera_id, look_through: false }),
                     pointer_over_widget: false,
                     frame: &frame,
-                    camera_selected: true,
+                    marker_visible: true,
                 });
             });
             output.textures_delta.clear();
@@ -1097,7 +1097,7 @@ mod tests {
     }
 
     #[test]
-    fn the_aim_target_ring_exists_only_for_a_selected_camera_and_focuses_under_the_pointer() {
+    fn the_aim_target_ring_is_hidden_with_the_marker_and_focuses_under_the_pointer() {
         use engine::scene_cmds::CAMERA_LENS_SET_ID;
 
         let (project, camera_id, camera, frame) = focus_scene();
@@ -1108,7 +1108,7 @@ mod tests {
         let centre = view.center();
         let ring = centre + Vec2::new(0.0, TARGET_RING_RADIUS);
         let mut gizmo = FocusGizmo::default();
-        let frame_of = |events: Vec<egui::Event>, selected: bool, gizmo: &mut FocusGizmo| {
+        let frame_of = |events: Vec<egui::Event>, visible: bool, gizmo: &mut FocusGizmo| {
             let mut update = FocusUpdate::Idle;
             let mut output = ctx.run_ui(RawInput { screen_rect: Some(view), events, ..Default::default() }, |ui| {
                 let (_, response) = ui.allocate_exact_size(view.size(), egui::Sense::click_and_drag());
@@ -1121,7 +1121,7 @@ mod tests {
                     target: Some(FocusTarget { camera: camera_id, look_through: true }),
                     pointer_over_widget: false,
                     frame: &frame,
-                    camera_selected: selected,
+                    marker_visible: visible,
                 });
             });
             output.textures_delta.clear();
@@ -1134,11 +1134,11 @@ mod tests {
             modifiers: egui::Modifiers::NONE,
         };
         assert_eq!(frame_of(Vec::new(), true, &mut gizmo), FocusUpdate::Idle);
-        // The ring is offered only for the selected camera.
+        // The ring is offered only while the marker is visible.
         assert_eq!(
             frame_of(vec![egui::Event::PointerMoved(ring), press(ring, true)], false, &mut gizmo),
             FocusUpdate::Idle,
-            "an unselected camera shows no target ring and takes no press on it"
+            "a hidden marker shows no target ring and takes no press on it"
         );
         assert!(!gizmo.target_hovered());
         let started = frame_of(vec![egui::Event::PointerMoved(ring), press(ring, true)], true, &mut gizmo);
@@ -1212,7 +1212,7 @@ mod tests {
         assert!(picked.distance(shown.target_screen) > TARGET_HIT_RADIUS);
         let mut gizmo = FocusGizmo::default();
         let frame_of =
-            |events: Vec<egui::Event>, target: Option<FocusTarget>, selected: bool, gizmo: &mut FocusGizmo| {
+            |events: Vec<egui::Event>, target: Option<FocusTarget>, visible: bool, gizmo: &mut FocusGizmo| {
                 let mut update = FocusUpdate::Idle;
                 let mut output = ctx.run_ui(RawInput { screen_rect: Some(view), events, ..Default::default() }, |ui| {
                     let (_, response) = ui.allocate_exact_size(view.size(), egui::Sense::click_and_drag());
@@ -1225,7 +1225,7 @@ mod tests {
                         target,
                         pointer_over_widget: false,
                         frame: &frame,
-                        camera_selected: selected,
+                        marker_visible: visible,
                     });
                 });
                 output.textures_delta.clear();
@@ -1341,7 +1341,7 @@ mod tests {
                         target: Some(FocusTarget { camera: camera_id, look_through }),
                         pointer_over_widget: false,
                         frame: &frame,
-                        camera_selected: true,
+                        marker_visible: true,
                     });
                 });
                 output.textures_delta.clear();

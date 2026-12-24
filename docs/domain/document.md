@@ -202,27 +202,27 @@ Choosing or leaving a view camera writes no field and moves no revision; the sce
 `active_camera`, never a per-view camera ([ADR 0313](../decisions/0313-every-view-keeps-its-own-camera.md)).
 The viewport's cutaway rule reads the active leaf's effective eye, while the final render and
 headless renders cut from the document active camera ([ADR 0049](../decisions/0049-the-viewport-toggles-its-own-projection.md)).
-While a view looks through an authored camera and that camera is selected, the viewport draws its
-aim target on its aim axis — the reticle and the cube — with the readable distance and no guide above
-it. A free/ordinary view draws the same aim-target cube, a visible eye ray and live focus label only
-for a selected visible camera; the look-through view keeps its single overlay. Without a selected
-camera, with another node selected, with a hidden camera or with only the document active camera,
-neither view paints the marker or takes a click or drag on it; the U213 dashed render frame stays
-on the look-through view (U242). Dragging the
+While a view looks through an authored camera, the viewport draws its aim target on its aim axis —
+the reticle and the cube — with the readable distance and no guide above it, regardless of which
+node is selected (X173). A free/ordinary view draws the same aim-target cube, a visible eye ray and
+live focus label only for a selected visible camera; the look-through view keeps its single overlay.
+Without a selected camera in a free view, with another node selected there, with a hidden camera or
+with only the document active camera, the free view paints no marker and takes no click or drag on
+it; the U213 dashed render frame stays on the look-through view (U242, X173). Dragging the
 cube keeps its target under the cursor 1:1 in the free view; in the look-through view the pointer
 travel is damped so a close surface turns gently. The view cursor ray meets the solid under the
 pointer, else the screen-parallel plane through the current target, and turns the camera about its
 eye through `camera.aim.set`, while the focus distance follows the target along the new aim ray
 through `camera.lens.set`, one edit scope and one undo entry per drag; an extreme or behind-view
-target is ignored, Escape rolls the drag back, and the view and selection stay. When that camera is
-selected a separate aim-target ring appears around the centre and focuses on the solid under the
-pointer without rotating the camera; after release the ring stays at the chosen screen point as
-view state until the camera or view changes or a reset runs. *Auto-focus* writes the nearest solid
+target is ignored, Escape rolls the drag back, and the view and selection stay. In the look-through
+view a separate aim-target ring appears around the centre and focuses on the solid under the pointer
+without rotating the camera; after release the ring stays at the chosen screen point as view state
+until the camera or view changes or a reset runs. *Auto-focus* writes the nearest solid
 hit along the aim ray, *Pick focus* writes the depth of the solid under the next viewport click, and
 *Focus under cursor* (also the `F` key in the camera view, which keeps Frame all elsewhere) writes
 the depth of the solid under the pointer already over the view. All write the same stored
 `CameraLens::focus` through `camera.lens.set` in one edit scope, so no focus target is stored
-(U227, U232, U235, U236, U237, U238, U242). Dragging the card's Focal length, F-stop, Sensor height or
+(U227, U232, U235, U236, U237, U238, U242, X173). Dragging the card's Focal length, F-stop, Sensor height or
 Focus field commits live through `camera.projection.set` or `camera.lens.set` inside one edit scope
 per gesture, so the viewport follows the drag (Escape restores the pre-gesture value with no undo
 entry; release leaves one undo entry), while the orthographic height, pixel frame and aim stay

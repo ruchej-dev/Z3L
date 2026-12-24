@@ -3149,24 +3149,26 @@ impl Document {
         crate::scene_build::camera_at(self.session.project(), id, *placement).unwrap_or(base)
     }
 
-    /// The camera whose aim marker a view offers (U236, U242).
+    /// The camera whose aim marker a view offers (U236, U242, X173).
     ///
-    /// The marker belongs to the selected camera node only. A view looking through an authored
-    /// camera offers that camera's U235 overlay only while that camera is selected (U242); a free
-    /// view offers the first selected visible camera. Without a selected camera, another node
-    /// selected, a hidden camera or the active render camera with no selection, there is no marker.
+    /// A view looking through a visible authored camera always offers that camera's U235 overlay
+    /// (X173); a free view offers the first selected visible camera (U242). Without a selected
+    /// camera in a free view, a hidden camera or the active render camera with no selection, there
+    /// is no marker.
     fn focus_target(&self, look_through: Option<Id>) -> Option<focus_gizmo::FocusTarget> {
         let project = self.session.project();
         let visible = |id: Id| project.camera(id).is_some() && !self.editor.flags().hides(project, id);
-        let selected = self.editor.selected_nodes();
         if let Some(id) = look_through.filter(|id| visible(*id)) {
-            if !selected.contains(&id) {
-                return None;
-            }
             return Some(focus_gizmo::FocusTarget { camera: id, look_through: true });
         }
-        let camera = selected.iter().copied().find(|id| visible(*id))?;
+        let camera = self.editor.selected_nodes().iter().copied().find(|id| visible(*id))?;
         Some(focus_gizmo::FocusTarget { camera, look_through: false })
+    }
+
+    /// Whether the focus marker of `target` is shown and editable: a look-through camera always,
+    /// a free-view camera only while it is selected (X173, U242).
+    fn focus_marker_visible(&self, target: Option<focus_gizmo::FocusTarget>) -> bool {
+        target.is_some_and(|target| target.look_through || self.editor.selected_nodes().contains(&target.camera))
     }
 
     /// Whether navigation may move `leaf`: a pinned view ignores it (U184).
@@ -3256,10 +3258,7 @@ impl Document {
             return Ok(false);
         };
         let hit = self.pick_focus_in_view(camera, rect, pointer, lang)?;
-        if hit
-            && self.layout.active_camera_mode().camera() == Some(camera)
-            && self.editor.selected_nodes().contains(&camera)
-        {
+        if hit && self.layout.active_camera_mode().camera() == Some(camera) {
             self.focus_gizmo.set_pick(camera, pointer);
         }
         Ok(hit)
@@ -7099,7 +7098,7 @@ impl Document {
         let focus_editable =
             interactive && !focus_picking && !material_picking && !tool_owns_pointer && mesh_object.is_none();
         let focus_target = self.focus_target(look_through_camera);
-        let camera_selected = focus_target.is_some_and(|target| self.editor.selected_nodes().contains(&target.camera));
+        let marker_visible = self.focus_marker_visible(focus_target);
         let focus_update = if focus_editable || self.focus_gizmo.is_dragging() {
             self.focus_gizmo.update(focus_gizmo::FocusInput {
                 ui,
@@ -7110,7 +7109,7 @@ impl Document {
                 target: focus_target,
                 pointer_over_widget,
                 frame: &self.scene,
-                camera_selected,
+                marker_visible,
             })
         } else {
             FocusUpdate::Idle
@@ -8102,8 +8101,7 @@ impl Document {
                 scene_gizmo::GizmoView { viewport: *view_rect, camera, look_through },
             );
             let focus_target = self.focus_target(look_through);
-            let selected_camera =
-                focus_target.is_some_and(|target| self.editor.selected_nodes().contains(&target.camera));
+            let marker_visible = self.focus_marker_visible(focus_target);
             let _ = focus_gizmo::paint(
                 ui,
                 self.session.project(),
@@ -8111,7 +8109,7 @@ impl Document {
                 camera,
                 *view_rect,
                 active && self.focus_gizmo.hovered(),
-                active && selected_camera,
+                active && marker_visible,
                 active && self.focus_gizmo.target_hovered(),
                 active.then(|| self.focus_gizmo.target_pointer()).flatten(),
             );
@@ -12082,6 +12080,32 @@ mod tests {
         document.apply_view_camera_request(ViewCameraRequest::LookFrom { camera, pinned: false });
         document.refresh().expect("the frame builds");
         (document, camera, cube)
+    }
+
+    #[test]
+    fn the_look_through_focus_target_ignores_selection_while_the_free_view_keeps_it() {
+        let (mut document, camera, cube) = focus_fixture();
+        assert!(document.editor.selected_nodes().is_empty(), "the fixture starts with no selection");
+        let look_through = focus_gizmo::FocusTarget { camera, look_through: true };
+        assert_eq!(document.focus_target(Some(camera)), Some(look_through), "look-through needs no selection");
+        assert!(document.focus_marker_visible(Some(look_through)), "and its marker is visible");
+        document.editor.select_nodes(vec![cube]);
+        assert_eq!(
+            document.focus_target(Some(camera)),
+            Some(look_through),
+            "selecting another node keeps the looked-through camera's marker"
+        );
+        assert!(document.focus_marker_visible(Some(look_through)));
+        assert_eq!(document.focus_target(None), None, "a free view with another node selected has no marker");
+        assert!(!document.focus_marker_visible(None));
+        document.editor.select_nodes(Vec::new());
+        assert_eq!(document.focus_target(None), None, "a free view with no selection has no marker");
+        document.editor.select_nodes(vec![camera]);
+        let free = focus_gizmo::FocusTarget { camera, look_through: false };
+        assert_eq!(document.focus_target(None), Some(free), "a free view keeps the selected camera marker");
+        assert!(document.focus_marker_visible(Some(free)));
+        document.editor.select_nodes(vec![cube]);
+        assert_eq!(document.focus_target(None), None, "selecting another node hides the free-view marker");
     }
 
     #[test]
