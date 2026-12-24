@@ -24,6 +24,12 @@ use geom::{DVec2, DVec3, Frame, MeshData, triangulate_face};
 pub use geom::sweep::{SweepEnd, SweepEnds};
 use thiserror::Error;
 
+pub mod polygon;
+pub mod surface;
+
+pub use polygon::{FillRule, extrusion_surfaces, normalize_profile};
+pub use surface::{ExtrusionSurfaces, PlanarSurface, RuledSurface};
+
 /// A geometry error that a caller can report to the user.
 #[derive(Clone, Debug, Error, PartialEq)]
 pub enum KernelError {
@@ -87,9 +93,9 @@ impl Profile {
 
     /// Checks that every loop is finite, has three or more points and bounds a non-zero area.
     ///
-    /// Self-intersection, hole containment and overlapping holes are not checked here; the caller
-    /// that constructs a feature is responsible for a sane profile until the kernel gains a
-    /// dedicated validator.
+    /// Self-intersection, hole containment and overlapping holes are not checked here; call
+    /// [`normalize_profile`] (or `TruckKernel::extrude`, which normalizes before building) to
+    /// resolve crossings and winding into simple components.
     pub fn validate(&self) -> Result<()> {
         if self.outer.len() < 3 {
             return Err(KernelError::InvalidInput("a profile needs at least three outer points".into()));
@@ -114,6 +120,11 @@ impl Profile {
             }
         }
         Ok(())
+    }
+
+    /// Normalizes this profile with the non-zero fill rule into simple, correctly wound components.
+    pub fn normalized(&self) -> Result<Vec<Profile>> {
+        normalize_profile(self, FillRule::NonZero)
     }
 }
 

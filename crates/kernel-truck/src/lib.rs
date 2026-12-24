@@ -16,10 +16,10 @@
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use geom::{DVec2, DVec3, Frame, MeshData};
+use geom::{DVec3, Frame, MeshData};
 use kernel::{
     BodyId, BooleanOp, KernelError, Loft, Measure, MeshBody, Profile, Result, SolidKernel, Sweep, TessOptions,
-    loft_mesh, signed_area, sweep_mesh,
+    loft_mesh, sweep_mesh,
 };
 use truck_meshalgo::prelude::{MeshedShape, PolygonMesh, RobustMeshableShape, StandardVertex};
 use truck_modeling as tm;
@@ -89,27 +89,16 @@ impl TruckKernel {
 
 impl SolidKernel for TruckKernel {
     fn extrude(&mut self, profile: &Profile, frame: &Frame, height: f64) -> Result<BodyId> {
-        profile.validate()?;
         if !frame.is_orthonormal() {
             return Err(KernelError::InvalidInput("frame axes are not orthonormal".into()));
         }
         if !height.is_finite() || height <= 0.0 || height > MAX_COORDINATE {
             return Err(KernelError::InvalidInput(format!("invalid extrusion height: {height}")));
         }
-
-        let outer = wire_from_loop(frame, &profile.outer, true)?;
-        let mut wires = Vec::with_capacity(1 + profile.holes.len());
-        wires.push(outer);
-        for hole in &profile.holes {
-            wires.push(wire_from_loop(frame, hole, false)?);
-        }
-
-        let face = guard("attach profile plane", || {
-            builder::try_attach_plane(&wires)
-                .map_err(|error| KernelError::Failed(format!("cannot attach profile plane: {error}")))
-        })?;
-        let sweep = tm::Vector3::new(frame.z.x, frame.z.y, frame.z.z) * height;
-        let solid = guard("extrude", || Ok(builder::tsweep(&face, sweep)))?;
+        // The profile is normalized into closed, correctly wound components before the analytic
+        // surfaces and the solid are built, so both read one outline.
+        let surfaces = kernel::extrusion_surfaces(profile, frame, height)?;
+        let solid = guard("extrude", || extrude_solid(&surfaces, *frame, height))?;
         guard("check solid", || ensure_closed(&solid))?;
         self.store(solid)
     }
@@ -252,46 +241,95 @@ fn solid_from_mesh(body: &MeshBody) -> Result<tm::Solid> {
     tm::Solid::try_new(vec![shell]).map_err(|error| KernelError::Failed(format!("a mesh body is not a solid: {error}")))
 }
 
-/// Builds a closed planar wire from a profile loop. Outer loops must be counter-clockwise and
-/// holes clockwise, so the plane normal points along the frame's Z axis.
-fn wire_from_loop(frame: &Frame, points: &[DVec2], counter_clockwise: bool) -> Result<tm::Wire> {
-    if points.len() < 3 {
-        return Err(KernelError::InvalidInput("a profile loop needs at least three points".into()));
-    }
-    if points.iter().any(|point| !point.is_finite()) {
-        return Err(KernelError::InvalidInput("a profile loop has a non-finite point".into()));
-    }
-    let area = signed_area(points);
-    if area.abs() <= 1e-9 {
-        return Err(KernelError::InvalidInput("a profile loop has zero area".into()));
-    }
-    let orientation = predicates::polygon_orientation(points);
-
-    let mut ordered = points.to_vec();
-    let reverse = if orientation != 0 {
-        (counter_clockwise && orientation < 0) || (!counter_clockwise && orientation > 0)
-    } else {
-        (counter_clockwise && area < 0.0) || (!counter_clockwise && area > 0.0)
-    };
-    if reverse {
-        ordered.reverse();
-    }
-
-    let mut vertices = Vec::with_capacity(ordered.len());
-    for point in &ordered {
-        let world = frame.point(point.x, point.y);
-        if !world.is_finite() || world.abs().max_element() > MAX_COORDINATE {
-            return Err(KernelError::InvalidInput("a profile point maps outside the supported world range".into()));
+/// Builds the closed solid of one extrusion from its analytical caps and ruled side surfaces.
+///
+/// Every vertex and edge is shared between the faces that meet along it: the cap wires use the same
+/// bottom and top ring edges as the side quads, and neighbouring sides share their vertical edge.
+/// The side faces are the planar exact ruled surfaces of the extrusion; the caps are the outer wire
+/// and its holes on the two planes, so a hole stays an exact opening rather than a triangulated
+/// approximation.
+fn extrude_solid(surfaces: &kernel::ExtrusionSurfaces, frame: Frame, height: f64) -> Result<tm::Solid> {
+    let offset = frame.z * height;
+    let mut shells: Vec<tm::Shell> = Vec::with_capacity(surfaces.components().len());
+    for component in surfaces.components() {
+        struct Rings {
+            bottom: Vec<tm::Edge>,
+            top: Vec<tm::Edge>,
+            vertical: Vec<tm::Edge>,
         }
-        vertices.push(builder::vertex(tm::Point3::new(world.x, world.y, world.z)));
+        let mut faces: Vec<tm::Face> = Vec::new();
+        let mut built: Vec<Rings> = Vec::new();
+        for ring in std::iter::once(&component.outer).chain(component.holes.iter()) {
+            let count = ring.len();
+            let mut bottom_vertices = Vec::with_capacity(count);
+            let mut top_vertices = Vec::with_capacity(count);
+            for point in ring {
+                let low = frame.point(point.x, point.y);
+                let high = low + offset;
+                bottom_vertices.push(builder::vertex(tm::Point3::new(low.x, low.y, low.z)));
+                top_vertices.push(builder::vertex(tm::Point3::new(high.x, high.y, high.z)));
+            }
+            let mut bottom = Vec::with_capacity(count);
+            let mut top = Vec::with_capacity(count);
+            let mut vertical = Vec::with_capacity(count);
+            for index in 0..count {
+                let next = (index + 1) % count;
+                let (Some(bottom_start), Some(bottom_end)) = (bottom_vertices.get(index), bottom_vertices.get(next))
+                else {
+                    return Err(KernelError::Internal("a normalized ring lost a vertex".into()));
+                };
+                let (Some(top_start), Some(top_end)) = (top_vertices.get(index), top_vertices.get(next)) else {
+                    return Err(KernelError::Internal("a normalized ring lost a vertex".into()));
+                };
+                bottom.push(builder::line(bottom_start, bottom_end));
+                top.push(builder::line(top_start, top_end));
+                vertical.push(builder::line(bottom_start, top_start));
+            }
+            built.push(Rings { bottom, top, vertical });
+        }
+        // Both caps use the ring edges of their own plane; the bottom reverses every loop so its
+        // normal faces down while the holes remain material-free.
+        let top_wires: Vec<tm::Wire> =
+            built.iter().map(|rings| rings.top.iter().cloned().collect::<tm::Wire>()).collect();
+        let top_face = builder::try_attach_plane(&top_wires)
+            .map_err(|error| KernelError::Failed(format!("cannot attach the top cap: {error}")))?;
+        faces.push(top_face);
+        let bottom_wires: Vec<tm::Wire> =
+            built.iter().map(|rings| rings.bottom.iter().rev().map(tm::Edge::inverse).collect::<tm::Wire>()).collect();
+        let bottom_face = builder::try_attach_plane(&bottom_wires)
+            .map_err(|error| KernelError::Failed(format!("cannot attach the bottom cap: {error}")))?;
+        faces.push(bottom_face);
+        // One side face per boundary edge: bottom edge, right vertical, reversed top edge, reversed
+        // left vertical. That order is outward from the material for outer and hole rings alike.
+        for rings in &built {
+            let count = rings.bottom.len();
+            for index in 0..count {
+                let next = (index + 1) % count;
+                let (Some(bottom), Some(top), Some(right), Some(left)) = (
+                    rings.bottom.get(index),
+                    rings.top.get(index),
+                    rings.vertical.get(next),
+                    rings.vertical.get(index),
+                ) else {
+                    return Err(KernelError::Internal("a side face lost an edge".into()));
+                };
+                let wire: tm::Wire =
+                    [bottom.clone(), right.clone(), top.inverse(), left.inverse()].into_iter().collect();
+                let face = builder::try_attach_plane(&[wire])
+                    .map_err(|error| KernelError::Failed(format!("cannot attach a side face: {error}")))?;
+                faces.push(face);
+            }
+        }
+        let shell: tm::Shell = faces.into_iter().collect();
+        if shell.shell_condition() != tm::ShellCondition::Closed {
+            return Err(KernelError::Failed(format!(
+                "the extruded shell is not closed: {:?}",
+                shell.shell_condition()
+            )));
+        }
+        shells.push(shell);
     }
-
-    let mut edges = Vec::with_capacity(vertices.len());
-    for index in 0..vertices.len() {
-        let next = (index + 1) % vertices.len();
-        edges.push(builder::line(&vertices[index], &vertices[next]));
-    }
-    Ok(edges.into_iter().collect())
+    tm::Solid::try_new(shells).map_err(|error| KernelError::Failed(format!("the extruded solid is invalid: {error}")))
 }
 
 fn polygon_volume(mesh: &PolygonMesh) -> Result<f64> {
@@ -376,6 +414,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
     use super::*;
+    use geom::DVec2;
 
     fn frame_for_x_extrusion() -> Frame {
         Frame::from_origin_axes(DVec3::new(-10.0, 0.0, 0.0), DVec3::Y, DVec3::Z).expect("a valid X extrusion frame")
@@ -445,6 +484,77 @@ mod tests {
         let mesh = kernel.tessellate(body, &TessOptions::new(0.01).expect("tessellation")).expect("mesh");
         assert!(mesh.triangle_count() > 12, "triangles: {}", mesh.triangle_count());
         assert!(mesh.positions.iter().flatten().all(|value| value.is_finite()));
+    }
+
+    #[test]
+    fn self_intersecting_and_wrongly_wound_profiles_extrude_their_normalized_solid() {
+        // A bow tie with zero signed area would be refused before normalization; the arrangement
+        // splits it into two triangular prisms of 25 mm^2 each.
+        let bow_tie = Profile {
+            outer: vec![DVec2::new(0.0, 0.0), DVec2::new(10.0, 10.0), DVec2::new(10.0, 0.0), DVec2::new(0.0, 10.0)],
+            holes: Vec::new(),
+        };
+        let mut kernel = TruckKernel::new();
+        let body = kernel.extrude(&bow_tie, &Frame::WORLD, 10.0).expect("bow tie extrudes");
+        let volume = kernel.measure(body).expect("measure").volume;
+        assert!((volume - 500.0).abs() < 0.5, "two 25 mm^2 triangles 10 mm high, got {volume}");
+        let mesh = kernel.tessellate(body, &TessOptions::default()).expect("tessellate");
+        assert!(mesh.positions.iter().flatten().all(|value| value.is_finite()));
+        assert!(mesh.normals.iter().flatten().all(|value| value.is_finite()));
+
+        // A clockwise outer and a hole wound the same way still subtract exactly.
+        let mut outer = Profile::rectangle(100.0, 100.0).expect("outer").outer;
+        outer.reverse();
+        let hole = vec![DVec2::new(40.0, 40.0), DVec2::new(60.0, 40.0), DVec2::new(60.0, 60.0), DVec2::new(40.0, 60.0)];
+        let mixed = Profile { outer, holes: vec![hole] };
+        let mut kernel = TruckKernel::new();
+        let body = kernel.extrude(&mixed, &Frame::WORLD, 18.0).expect("mixed winding extrudes");
+        let volume = kernel.measure(body).expect("measure").volume;
+        let expected = 100.0 * 100.0 * 18.0 - 20.0 * 20.0 * 18.0;
+        assert!((volume - expected).abs() < 1.0, "volume was {volume}, expected {expected}");
+    }
+
+    #[test]
+    fn extrusion_surfaces_match_the_tessellated_solid_normals_and_uvs() {
+        let profile = Profile::rectangle(100.0, 50.0).expect("profile");
+        let frame =
+            Frame::from_origin_axes(DVec3::new(5.0, 7.0, 3.0), DVec3::new(1.0, 1.0, 0.0), DVec3::new(0.0, 0.0, 1.0))
+                .expect("a tilted frame");
+        let surfaces = kernel::extrusion_surfaces(&profile, &frame, 18.0).expect("surfaces");
+        assert_eq!(surfaces.sides().len(), 4);
+        assert_eq!(surfaces.components().len(), 1);
+        for side in surfaces.sides() {
+            let (low, high) = side.ruling(0.3);
+            assert!((high - low).length() - 18.0 < 1.0e-9, "every ruling is the extrusion height");
+            assert!((side.point(0.3, 0.5) - (low + high) * 0.5).length() < 1.0e-12);
+            let normal = side.normal(0.3, 0.5);
+            assert!((normal.length() - 1.0).abs() < 1.0e-12);
+            assert!(normal.dot(high - low).abs() < 1.0e-12, "side normal is perpendicular to its ruling");
+            let uv = side.uv(0.3, 0.5);
+            assert!((uv.x - 0.3 * side_length(side.bottom_start(), side.bottom_end())).abs() < 1.0e-9);
+            assert!((uv.y - 9.0).abs() < 1.0e-9);
+        }
+        assert!((surfaces.top().normal() - frame.z).length() < 1.0e-12);
+        assert!((surfaces.bottom().normal() + frame.z).length() < 1.0e-12);
+        let corner = frame.point(100.0, 50.0);
+        let uv = surfaces.top().uv_at(corner);
+        assert!((uv.x - 100.0).abs() < 1.0e-9 && (uv.y - 50.0).abs() < 1.0e-9);
+
+        // Every tessellated face normal is one of the exact cap or side normals.
+        let mut kernel = TruckKernel::new();
+        let body = kernel.extrude(&profile, &frame, 18.0).expect("body");
+        let mesh = kernel.tessellate(body, &TessOptions::new(0.01).expect("tess")).expect("mesh");
+        for normal in &mesh.normals {
+            let normal = DVec3::new(normal[0] as f64, normal[1] as f64, normal[2] as f64);
+            let matches_cap = (normal - surfaces.top().normal()).length() < 1.0e-5
+                || (normal - surfaces.bottom().normal()).length() < 1.0e-5;
+            let matches_side = surfaces.sides().iter().any(|side| (normal - side.normal(0.5, 0.5)).length() < 1.0e-5);
+            assert!(matches_cap || matches_side, "tessellated normal {normal:?} is not an analytic face normal");
+        }
+    }
+
+    fn side_length(start: DVec3, end: DVec3) -> f64 {
+        (end - start).length()
     }
 
     #[test]
