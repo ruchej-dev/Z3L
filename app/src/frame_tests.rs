@@ -10616,24 +10616,7 @@ fn a_moved_focus_ring_hovers_presses_and_drags_from_where_it_is_drawn() {
     let rect = harness.app.tabs.active().scene_rect().expect("a scene rectangle");
     let centre = rect.center();
     let before_pick = harness.app.tabs.active().session.project().camera(camera).expect("camera").lens().focus();
-    let candidates = {
-        let document = harness.app.tabs.active();
-        let project = document.session.project();
-        let scene_camera = crate::scene_build::camera_by_id(project, camera).expect("the camera");
-        project
-            .query(&model::NodeQuery::any())
-            .into_iter()
-            .filter_map(|node| {
-                let (min, max) = project.bounds_world(node)?;
-                let at = crate::gizmo_math::screen_point(scene_camera, rect, (min + max) * 0.5)?;
-                if !rect.contains(at) {
-                    return None;
-                }
-                let focus = crate::focus_gizmo::target_focus_from_pointer(scene_camera, rect, at, document.frame())?;
-                Some((at, focus))
-            })
-            .collect::<Vec<_>>()
-    };
+    let candidates = focus_candidates(&harness, camera, rect);
     let (picked, picked_focus) = candidates
         .iter()
         .copied()
@@ -10743,6 +10726,26 @@ fn the_f_key_in_the_camera_view_focuses_the_surface_under_the_pointer_in_one_und
         Some(Message::FocusNoSurface.text(Lang::En)),
         "a miss names the missing surface"
     );
+}
+
+/// Screen points of bounded nodes in the active view with the focus depth the camera ray hits there.
+fn focus_candidates(harness: &Harness, camera: Id, rect: egui::Rect) -> Vec<(egui::Pos2, Length)> {
+    let document = harness.app.tabs.active();
+    let project = document.session.project();
+    let scene_camera = crate::scene_build::camera_by_id(project, camera).expect("the camera");
+    project
+        .query(&model::NodeQuery::any())
+        .into_iter()
+        .filter_map(|node| {
+            let (min, max) = project.bounds_world(node)?;
+            let at = crate::gizmo_math::screen_point(scene_camera, rect, (min + max) * 0.5)?;
+            if !rect.contains(at) {
+                return None;
+            }
+            let focus = crate::focus_gizmo::target_focus_from_pointer(scene_camera, rect, at, document.frame())?;
+            Some((at, focus))
+        })
+        .collect()
 }
 
 /// The number of live focus-distance overlay labels drawn in one frame.
@@ -10930,11 +10933,11 @@ fn the_free_view_draws_the_aim_marker_only_for_a_selected_camera() {
 }
 
 #[test]
-fn the_camera_view_draws_its_target_marker_only_while_that_camera_is_selected() {
-    // U242: a view looking through an authored camera shows the focus marker and takes its handles
-    // only while that camera is selected; clearing selection or selecting another node hides it and
-    // turning the view still leaves the U213 passepartout frame in place.
-    let (mut harness, camera) = still_life_camera_harness("frame-camera-marker-selected-only");
+fn the_camera_view_draws_its_target_marker_without_selection() {
+    // X173: a view looking through an authored camera shows the focus marker and takes its handles
+    // even when that camera is not selected; selecting another node does not hide it, while the
+    // free view keeps U242's selected-only rule.
+    let (mut harness, camera) = still_life_camera_harness("frame-camera-marker-unselected");
     let rect = harness.scene();
     let centre = rect.center();
     assert_eq!(focus_label_count(&harness), 1, "the selected look-through camera draws one marker");
@@ -10944,10 +10947,12 @@ fn the_camera_view_draws_its_target_marker_only_while_that_camera_is_selected() 
         "the U213 camera view keeps its dashed passepartout frame with the marker"
     );
 
-    // Clear the selection: the marker vanishes and a drag on the old cube turns nothing.
+    // Clear the selection: the marker stays and the cube still hovers and drags aim and focus.
     harness.app.tabs.active_mut().editor.select_nodes(Vec::new());
     harness.settle();
-    assert_eq!(focus_label_count(&harness), 0, "deselecting the camera removes the look-through marker");
+    assert_eq!(focus_label_count(&harness), 1, "an unselected look-through camera keeps its marker");
+    harness.run(vec![egui::Event::PointerMoved(centre)]);
+    assert!(harness.app.tabs.active().focus_gizmo.hovered(), "the cube hovers without selection");
     let before =
         crate::scene_build::camera_by_id(harness.app.tabs.active().session.project(), camera).expect("the camera");
     let before_revision = harness.revision();
@@ -10957,8 +10962,11 @@ fn the_camera_view_draws_its_target_marker_only_while_that_camera_is_selected() 
     harness.settle();
     let after =
         crate::scene_build::camera_by_id(harness.app.tabs.active().session.project(), camera).expect("the camera");
-    assert_eq!(after.forward(), before.forward(), "an unselected look-through marker takes no drag");
-    assert_eq!(harness.revision(), before_revision, "and writes nothing");
+    assert!(harness.revision().get() > before_revision.get(), "the unselected look-through cube drag writes");
+    assert!((after.forward() - before.forward()).length() > 1.0e-3, "the unselected cube drag turns the camera");
+    assert_ne!(after.focus(), before.focus(), "and catches focus");
+    let focus_after_cube = after.focus();
+    assert_eq!(focus_label_count(&harness), 1, "the marker stays after the drag");
     assert_eq!(
         harness.app.tabs.active().layout.active_camera_mode(),
         crate::view_layout::CameraMode::Authored(camera),
@@ -10969,7 +10977,8 @@ fn the_camera_view_draws_its_target_marker_only_while_that_camera_is_selected() 
         "and the passepartout frame stays"
     );
 
-    // Selecting another node keeps the marker hidden; selecting the camera again brings it back.
+    // Selecting another node keeps the marker and its ring handles; quick focus and the ring drag
+    // still edit focus without selecting the camera.
     let other = harness
         .app
         .tabs
@@ -10982,10 +10991,65 @@ fn the_camera_view_draws_its_target_marker_only_while_that_camera_is_selected() 
         .expect("the still life has a panel");
     harness.app.tabs.active_mut().editor.select_nodes(vec![other]);
     harness.settle();
-    assert_eq!(focus_label_count(&harness), 0, "selecting another node keeps the look-through marker hidden");
+    assert_eq!(focus_label_count(&harness), 1, "selecting another node keeps the look-through marker");
+    let candidates = focus_candidates(&harness, camera, rect);
+    let (picked, picked_focus) = candidates
+        .iter()
+        .copied()
+        .find(|(point, focus)| {
+            point.distance(centre) > 80.0 && (focus.millimetres_f64() - focus_after_cube).abs() > 1.0
+        })
+        .expect("a solid point far from the axis centre whose focus differs from the current one");
+    let drag_to = candidates
+        .iter()
+        .copied()
+        .find(|(point, focus)| {
+            point.distance(picked) > 20.0 && (focus.millimetres_f64() - picked_focus.millimetres_f64()).abs() > 1.0
+        })
+        .map(|(point, _)| point)
+        .expect("a second solid point with a different focus to drag the ring to");
+    harness.run(vec![egui::Event::PointerMoved(picked)]);
+    harness.settle();
+    harness.press(egui::Key::F, egui::Modifiers::NONE);
+    harness.settle();
+    let after_pick = harness.app.tabs.active().session.project().camera(camera).expect("camera").lens().focus();
+    assert_ne!(after_pick.millimetres_f64(), focus_after_cube, "F focuses without selecting the camera");
+    let document = harness.app.tabs.active();
+    assert_eq!(
+        document.focus_gizmo.target_pointer(),
+        Some(picked),
+        "the ring marks the quick-focus point without selection"
+    );
+    assert!(document.focus_gizmo.target_hovered(), "the moved ring hovers without selection");
+    harness.press_at(picked, egui::PointerButton::Primary);
+    assert!(
+        harness.app.tabs.active().focus_gizmo.is_dragging(),
+        "a press on the ring starts a target drag without selection"
+    );
+    harness.run(vec![egui::Event::PointerMoved(drag_to)]);
+    harness.frame();
+    assert_eq!(
+        harness.app.tabs.active().focus_gizmo.target_pointer(),
+        Some(drag_to),
+        "the ring follows the pointer without selection"
+    );
+    let after_drag = harness.app.tabs.active().session.project().camera(camera).expect("camera").lens().focus();
+    assert_ne!(after_drag, after_pick, "the ring drag edits focus without selection");
+    harness.release_at(drag_to, egui::PointerButton::Primary);
+    harness.settle();
+    assert_eq!(focus_label_count(&harness), 1, "the marker stays after the ring drag");
+    assert_eq!(harness.app.tabs.active().editor.selected_nodes(), &[other], "the other node stays selected");
+
+    // The free view keeps U242's selected-only rule.
+    harness.app.tabs.active_mut().apply_view_camera_request(ui::ViewCameraRequest::Free);
+    harness.settle();
+    assert_eq!(focus_label_count(&harness), 0, "a free view with another node selected hides the marker");
+    harness.app.tabs.active_mut().editor.select_nodes(Vec::new());
+    harness.settle();
+    assert_eq!(focus_label_count(&harness), 0, "a free view with no selection hides the marker");
     harness.app.tabs.active_mut().editor.select_nodes(vec![camera]);
     harness.settle();
-    assert_eq!(focus_label_count(&harness), 1, "selecting the camera again restores its marker");
+    assert_eq!(focus_label_count(&harness), 1, "a free view with the camera selected shows its marker");
 }
 
 #[test]

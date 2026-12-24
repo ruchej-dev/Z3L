@@ -6364,14 +6364,14 @@ fn the_camera_focus_overlay_is_painted_offscreen_in_both_themes() {
         );
         println!("the camera focus overlay is in {}", path.display());
 
-        // U242: clearing the selection or selecting another node hides the look-through marker.
+        // X173: the look-through marker stays when selection clears or another node is selected.
         app.tabs.active_mut().editor.select_nodes(Vec::new());
         let jobs = settle(&mut app, &ctx, &render_state, screen);
         let output = run_frame_output(&mut app, &ctx, &render_state, screen, Vec::new());
         let words = crate::test_support::drawn_text(&output.shapes);
         assert!(
-            !words.iter().any(|text| text.starts_with("Focus ")),
-            "an unselected look-through camera paints no focus marker: {words:?}"
+            words.iter().any(|text| text.starts_with("Focus ")),
+            "an unselected look-through camera keeps its focus marker: {words:?}"
         );
         let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the unselected camera view paints");
         let unselected = directory.join(format!("camera-focus-unselected-{name}.png"));
@@ -6392,8 +6392,8 @@ fn the_camera_focus_overlay_is_painted_offscreen_in_both_themes() {
         let output = run_frame_output(&mut app, &ctx, &render_state, screen, Vec::new());
         let words = crate::test_support::drawn_text(&output.shapes);
         assert!(
-            !words.iter().any(|text| text.starts_with("Focus ")),
-            "selecting another node hides the look-through focus marker: {words:?}"
+            words.iter().any(|text| text.starts_with("Focus ")),
+            "selecting another node keeps the look-through focus marker: {words:?}"
         );
         let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the other-node camera view paints");
         let other_node = directory.join(format!("camera-focus-other-node-{name}.png"));
