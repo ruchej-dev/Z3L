@@ -1611,6 +1611,121 @@ fn the_box_tool_gesture_is_painted_offscreen() {
     println!("the box tool is in {}", path.display());
 }
 
+/// Draws three freshly built panels in both theme variants and reads their centre pixels (X182,
+/// ADR 0416): no panel may turn orange or white by its id, and all three must draw the same neutral
+/// placeholder. Ids 2, 3 and 4 are the three tones the old id-hashed palette handed out.
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/fresh-panels-{dark,light}.png"]
+fn freshly_built_panels_are_painted_in_one_neutral_tone_in_both_themes() {
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    let root = model::Container::new(model::Id::new(1).expect("root"), "Scene", model::Placement::IDENTITY, Vec::new());
+    let mut project = model::Project::new(root).expect("a project");
+    let root_id = project.root().id();
+    let size = model::PanelNominalSize::new(testkit::millimetres(400), testkit::millimetres(300)).expect("a size");
+    let mut panels = Vec::new();
+    for index in 0..3 {
+        let at =
+            model::Placement::new(geom::DVec3::new((f64::from(index) - 1.0) * 500.0, 0.0, 0.0), geom::DQuat::IDENTITY)
+                .expect("a place");
+        let panel = project
+            .add_panel(root_id, format!("Fresh {index}"), size, None, testkit::millimetres(18), at)
+            .expect("a freshly built panel");
+        panels.push(panel);
+    }
+    let catalogue = catalog::default_catalogue().expect("the starter catalogue");
+    for (theme_name, variant) in [("dark", ThemeChoice::Dark), ("light", ThemeChoice::Light)] {
+        let ctx = egui::Context::default();
+        let workspace = testkit::scratch_dir("ui-shots").join(format!("fresh-panels-{theme_name}.json"));
+        let mut settings = Settings::default();
+        settings.appearance.theme = variant;
+        settings.panels.scene.visible = false;
+        settings.panels.inspector.visible = false;
+        let session = engine::Session::with_directory(project.clone(), catalogue.clone());
+        let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, settings, session)
+            .expect("the application builds");
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+        let jobs = settle(&mut app, &ctx, &render_state, screen);
+        let pixels_per_point = ctx.pixels_per_point();
+        let size = [
+            (WINDOW.x * pixels_per_point).round().max(1.0) as u32,
+            (WINDOW.y * pixels_per_point).round().max(1.0) as u32,
+        ];
+        let centres: Vec<egui::Pos2> = {
+            let document = app.tabs.active();
+            let frame = document.drawn_frame();
+            let scene = document.scene_rect().expect("a settled frame gives the scene a rectangle");
+            panels
+                .iter()
+                .map(|panel| {
+                    let placement = document.session.project().node(*panel).expect("the fresh panel").placement();
+                    let mut world = placement.translation();
+                    world.x += 200.0;
+                    world.y += 150.0;
+                    world.z += 9.0;
+                    crate::gizmo_math::screen_point(frame.camera, scene, world).expect("the panel is on screen")
+                })
+                .collect()
+        };
+        let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the frame paints");
+        let name = format!("fresh-panels-{theme_name}.png");
+        let path = directory.join(&name);
+        testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+        app.tabs.active_mut().release_target();
+        let picture = Picture { width: size[0], height: size[1], rgba };
+        assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+        let sample = |point: egui::Pos2| -> [u8; 3] {
+            let centre_x = (point.x * pixels_per_point).round() as i32;
+            let centre_y = (point.y * pixels_per_point).round() as i32;
+            let mut sum = [0i32; 3];
+            let mut count = 0i32;
+            for dy in -2..=2 {
+                for dx in -2..=2 {
+                    let x = (centre_x + dx).clamp(0, picture.width as i32 - 1) as usize;
+                    let y = (centre_y + dy).clamp(0, picture.height as i32 - 1) as usize;
+                    let offset = (y * picture.width as usize + x) * 4;
+                    for (channel, total) in sum.iter_mut().enumerate() {
+                        *total += i32::from(picture.rgba[offset + channel]);
+                    }
+                    count += 1;
+                }
+            }
+            [(sum[0] / count) as u8, (sum[1] / count) as u8, (sum[2] / count) as u8]
+        };
+        let colours: Vec<[u8; 3]> = centres.into_iter().map(sample).collect();
+        println!("{name}: fresh panel centre colours {colours:?}");
+        for (panel, colour) in panels.iter().zip(&colours) {
+            let spread = colour.iter().max().expect("channels") - colour.iter().min().expect("channels");
+            assert!(
+                spread <= 28,
+                "{name}: freshly built panel #{} is tinted ({colour:?}, spread {spread}), not neutral",
+                panel.get()
+            );
+        }
+        for (index, colour) in colours.iter().enumerate() {
+            for other in colours.iter().skip(index + 1) {
+                let difference = colour
+                    .iter()
+                    .zip(other.iter())
+                    .map(|(a, b)| i32::from(*a) - i32::from(*b))
+                    .map(i32::abs)
+                    .max()
+                    .unwrap_or(0);
+                assert!(
+                    difference <= 18,
+                    "{name}: fresh panels {colour:?} and {other:?} draw different placeholder tones ({difference})"
+                );
+            }
+        }
+    }
+}
+
 /// Draws a picked panel in both theme variants: its silhouette in the selection ink and the
 /// screen-space outline over the shaded board (X161, X168).
 ///
@@ -1697,14 +1812,14 @@ const OVERLAY_CAMERA_TARGET: [f64; 3] = [150.0, 80.0, 0.0];
 /// reaches the target; it is smaller than the distance between any two of the inks and the board.
 const INK_TOLERANCE: i32 = 12;
 
-/// The two boards the overlay is drawn over: the bright beech face every panel gets, and the dark
-/// tone every edge band wears (`scene_build`'s v1 placeholder materials).
+/// The two boards the overlay is drawn over: the neutral placeholder every unassigned panel wears
+/// since X182, and the dark tone every edge band wears.
 ///
 /// A colour literal is not the theme's business in a test, and these two are read from the scene
 /// rather than picked here, so a picture of the overlay moves when the material does.
 fn boards() -> [(&'static str, egui::Color32); 2] {
     [
-        ("beech", screen_ink(crate::scene_build::PANEL_COLORS[0])),
+        ("panel", screen_ink(crate::scene_build::PANEL_PLACEHOLDER_COLOR)),
         ("band", screen_ink(crate::scene_build::EDGE_BAND_COLOR)),
     ]
 }

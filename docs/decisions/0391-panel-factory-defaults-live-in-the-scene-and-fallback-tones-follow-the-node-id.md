@@ -1,6 +1,6 @@
 # 0391. Panel factory defaults live in the scene, and fallback tones follow the node id
 
-- Status: Accepted; governs `model::PanelMaterialDefaults`, `project::SceneSettings.panel`, `panel.create` and `app/src/scene_build.rs`
+- Status: Accepted; the fallback-tone clause superseded by [0416](0416-an-unassigned-panel-draws-one-neutral-placeholder.md); governs `model::PanelMaterialDefaults`, `project::SceneSettings.panel`, `panel.create` and `app/src/scene_build.rs`
 - Date: 2026-12-21
 
 ## Context

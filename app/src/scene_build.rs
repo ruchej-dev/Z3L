@@ -40,26 +40,21 @@ use ui::settings::DEFAULT_CAMERA_SIZE_MM;
 #[cfg(test)]
 use units::Length;
 
-/// A panel's fallback surface colour, in linear RGB: three tones that keep neighbouring parts
-/// readable when no render material is assigned. The tone is chosen from the panel's stable node id,
-/// never its position in the tree, so an array or a deletion cannot repaint an unrelated panel (U225).
-pub(crate) const PANEL_COLORS: [[f32; 4]; 3] =
-    [[0.62, 0.42, 0.22, 1.0], [0.50, 0.34, 0.20, 1.0], [0.45, 0.47, 0.50, 1.0]];
-
-/// The placeholder tone a panel with no render material draws in, chosen from its stable id.
-fn placeholder_color(id: Id) -> [f32; 4] {
-    let index = usize::try_from(id.get()).unwrap_or(0) % PANEL_COLORS.len();
-    PANEL_COLORS.get(index).copied().unwrap_or(PANEL_COLORS[0])
-}
+/// The neutral placeholder a panel with no render material draws in, in linear RGB.
+///
+/// One tone for every unassigned panel, so freshly built parts look alike instead of turning orange
+/// or white by their id (X182, ADR 0416). A real render material still supplies its own colour.
+pub(crate) const PANEL_PLACEHOLDER_COLOR: [f32; 4] = [0.45, 0.47, 0.50, 1.0];
 
 /// A common debug colour for every band on a panel.
 pub(crate) const EDGE_BAND_COLOR: [f32; 4] = [0.18, 0.20, 0.24, 1.0];
 
 /// The tone a node that could not resolve its contents is drawn in.
 ///
-/// The same neutral grey the panel palette ends on, so a placeholder reads as "something stands here
-/// and the program does not know what" rather than as a piece of a material (`document.md` §5.4).
-pub(crate) const INSTANCE_PLACEHOLDER_COLOR: [f32; 4] = PANEL_COLORS[2];
+/// The same neutral grey an unassigned panel wears, so a placeholder reads as "something stands
+/// here and the program does not know what" rather than as a piece of a material (`document.md`
+/// §5.4).
+pub(crate) const INSTANCE_PLACEHOLDER_COLOR: [f32; 4] = PANEL_PLACEHOLDER_COLOR;
 
 /// The colour and surface one record of the render's material library names.
 ///
@@ -2287,16 +2282,16 @@ impl<'a> Evaluation<'a> {
         let request = PanelEval::new(panel, &geometry, world, &[], &band_profile, &cutter);
         let evaluated = self.cache.panel_of(owner, revision, &request, self.kernel, &self.options).map_err(describe)?;
         let transform = DMat4::from_rotation_translation(world.rotation(), world.translation());
-        let placeholder = placeholder_color(panel.id());
         // One material for the board itself — both faces and the edges — which is what a 3D object
-        // carries (Y7). A panel that names none keeps the placeholder tone, so a shop that has not
-        // filled its library still sees a board and not a black rectangle.
+        // carries (Y7). A panel that names none keeps one neutral placeholder tone, so freshly
+        // built boards look alike and a shop that has not filled its library still sees a board and
+        // not a black rectangle (X182, ADR 0416).
         let reference = panel.render_material();
         let paint = self
             .materials
             .paint_of(panel.render_appearance())
             .map_err(|refusal| format!("{}: {refusal}", panel.name()))?;
-        let color = paint.map_or(placeholder, |paint| paint.color);
+        let color = paint.map_or(PANEL_PLACEHOLDER_COLOR, |paint| paint.color);
         let surface = paint.map_or(Surface::MATTE, |paint| paint.surface);
         let decor = self.materials.decor_of(reference);
         let normal = self.materials.normal_of(reference);
@@ -5394,27 +5389,54 @@ mod tests {
         let (store, library) = store_of("scene-build-placeholder", [board(1, [0.6, 0.45, 0.25], None)]);
         let scene = paint(&shelf_session(None, library.clone()), &store);
         let drawable = scene.frame.drawables.first().expect("the shelf draws");
-        assert_eq!(
-            drawable.color,
-            placeholder_color(id(2).expect("the shelf id")),
-            "a shop that has not named a material still sees a board"
-        );
+        assert_eq!(drawable.color, PANEL_PLACEHOLDER_COLOR, "a shop that has not named a material still sees a board");
         assert_eq!(drawable.surface, Surface::MATTE, "and it is the matte paint every drawable was");
         assert!(drawable.decor.is_none());
 
         // A reference the library does not hold is the same quiet answer, never a black rectangle.
         let scene = paint(&shelf_session(Some(material(9)), library), &store);
-        assert_eq!(
-            scene.frame.drawables.first().expect("the shelf draws").color,
-            placeholder_color(id(2).expect("the shelf id"))
-        );
+        assert_eq!(scene.frame.drawables.first().expect("the shelf draws").color, PANEL_PLACEHOLDER_COLOR);
+    }
+
+    #[test]
+    fn freshly_built_panels_with_the_same_configuration_share_one_neutral_placeholder() {
+        // X182, ADR 0416: the old id-hashed palette gave ids 2 and 3 orange boards and id 4 grey,
+        // so newly built panels looked randomly orange or white. Every unassigned panel now uses
+        // the same neutral tone, while a panel naming a real record keeps that record's colour.
+        let root = Container::new(id(1).expect("root"), "Root", Placement::IDENTITY, Vec::new());
+        let mut project = Project::new(root).expect("a project");
+        let root_id = project.root().id();
+        let size = PanelNominalSize::new(millimetres(600).expect("length"), millimetres(400).expect("length"))
+            .expect("a size");
+        let mut panels = Vec::new();
+        for index in 0..4 {
+            let at = Placement::new(geom::DVec3::new(f64::from(index) * 700.0, 0.0, 0.0), geom::DQuat::IDENTITY)
+                .expect("a place");
+            let panel = project
+                .add_panel(root_id, format!("Panel {index}"), size, None, millimetres(18).expect("thickness"), at)
+                .expect("a fresh panel");
+            panels.push(panel);
+        }
+        let (store, library) = store_of("scene-build-fresh-placeholder", [board(1, [0.6, 0.45, 0.25], None)]);
+        let session = Session::new(project).with_materials(library);
+        let scene = paint(&session, &store);
+        for panel in &panels {
+            let drawable = scene
+                .frame
+                .drawables()
+                .iter()
+                .find(|drawable| drawable.id == *panel)
+                .expect("the freshly built panel draws");
+            assert_eq!(drawable.color, PANEL_PLACEHOLDER_COLOR, "panel #{} uses the one neutral tone", panel.get());
+        }
+        assert_eq!(PANEL_PLACEHOLDER_COLOR, INSTANCE_PLACEHOLDER_COLOR, "panel and instance placeholders agree");
     }
 
     #[test]
     fn arraying_a_panel_never_repaints_an_unrelated_panels_placeholder_tone() {
         // U225: the fallback tone used to come from a tree-order counter, so an array's copied members
-        // inserted before another frame shifted every later panel's colour. The tone now follows the
-        // node id, so arraying one panel leaves the other frame's panel exactly as it was.
+        // inserted before another frame shifted every later panel's colour. Since X182 every panel
+        // without a material uses the same neutral tone, so arraying one leaves another's alone.
         let root = Container::new(id(1).expect("root"), "Root", Placement::IDENTITY, Vec::new());
         let mut project = Project::new(root).expect("a project");
         let root = project.root().id();
