@@ -354,6 +354,144 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    measured CPU improvement; existing mesh/engine/param tests stay green; cargo xtask ci
    --changed green; committed in stream/core.
   `files: crates/mesh/src,crates/engine/src,crates/param/src,Cargo.toml`
+- `[ ]` **X176** End profile: a bottom-only edge profile builds a valid body or is refused before the panel disappears
+  Why: ProfileWindow hides Shift for a new EdgeProfile (shift=0), so a bottom-only radius on a
+   new profile passes validation while profile_inset/profile_levels build the band at face A
+   and can degenerate the body and make the panel disappear; there is no bottom-only regression
+   test.
+  Shape: Add regression tests in param for an 18 mm panel EdgeProfile::postform with (top=0,
+   bottom=3, shift=ZERO), (0, 3, HALF/ONE), (0, 18, ZERO) and (3, 0, ZERO) expecting a valid
+   body or a named ParamError with a clear reason; then fix the model/command validation or
+   normalization for an inconsistent shift/bottom combination and profile_inset/profile_levels
+   for z_low <= EPS and bottom == thickness where needed, and make ProfileWindow expose or
+   derive Shift for new profiles with EN/RU messages; report a profile build refusal in the
+   card/Diagnostics instead of losing the panel. Follow owner answer Q1.
+  Done: Regression tests cover bottom-only profiles with Shift zero/half/one, full-thickness
+   bottom and top+bottom > thickness refusal; a UI test proves a new bottom-only profile does
+   not send a hidden inconsistent shift; existing profile tests stay green; cargo xtask ci
+   --changed green; committed in stream/core.
+  `files: crates/ui/src/panel_card.rs,crates/param/src/lib.rs,crates/param/src/machining.rs,crates/model/src/project/panel_cmds.rs,crates/model/src/panel/mod.rs,crates/model/src/panel_features.rs,crates/text/src/messages.rs`
+- `[ ]` **U255** Panel card live validation: show profile, corner and machining input bounds before Apply
+  Why: ProfileWindow fields use a global MAX_THICKNESS_MM range and check top+bottom against
+   thickness only in commit; CornerWindow checks only positive_length; machining fields show
+   geometry limits only after a refused dispatch, so the maker learns the limit after Apply.
+  Shape: Add live bounds and inline mistakes before Apply in the panel card: ProfileWindow
+   ranges/checks from panel last_known_thickness and top+bottom or incompatible Shift;
+   CornerWindow shows the maximum radius/chamfer derived from the adjacent sides;
+   Fasten/Cutout/Groove/Milling fields explain their geometry bounds before dispatch, without
+   removing model/command validation. Keep the existing shared Scrub/message widgets and
+   document schema unchanged. Depends on X176 for coherent profile messages.
+  Done: UI tests prove an oversized corner radius/chamfer and a profile radius sum over
+   thickness show a readable message before Apply without dispatching a command; the field/hint
+   states the limit; model refusals remain; ui-rules and UI tests green; cargo xtask ci
+   --changed green; committed in stream/core.
+  `files: crates/ui/src/panel_card.rs,crates/ui/src/scrub.rs,crates/ui/src/machining/fasten.rs,crates/ui/src/machining/cutout.rs,crates/ui/src/machining/groove.rs,crates/ui/src/machining/milling.rs,crates/text/src/messages.rs`
+- `[ ]` **U256** Unified ItemPicker foundation: one configurable popup browser for boards, bandings, fasteners and tools
+  Why: MaterialPicker already provides one Area(Order::Middle) browser with search, sheet
+   families, list and preview, but it is bound to BoardView/Trait::Sheet; edge banding,
+   fasteners and cutters fall back to flat ComboBoxes without search, filters or preview, and
+   duplicating popup windows would violate the one-host rule.
+  Shape: Extract a generalized ItemPicker (in crates/ui/src/item_picker.rs or a parameterized
+   material_picker.rs) with configurable rows, family/kind/trait filters, text search, property
+   predicates, preview region and click/Enter selection, Escape reset then close, with state
+   held in PanelCard (not the document). Keep one Order::Middle popup host and re-base
+   MaterialPicker on it without changing U141/O36/U252 behaviour; prepare configurations for
+   BoardView, BandingView, ToolView and fastener NomenclatureItem. Owner answer Q4 sets the
+   module boundary.
+  Done: Unit/UI tests prove search and family filter rows, Enter selects preview or first row,
+   Escape closes with no revision change, one Order::Middle host is drawn, and existing
+   material_picker tests pass after the refactor; ui-rules green; cargo xtask ci --changed
+   green; committed in stream/core.
+  `files: crates/ui/src/material_picker.rs,crates/ui/src,crates/text/src/messages.rs,crates/catalog/src/view.rs`
+- `[ ]` **U257** Panel material picker: property filters, board swatches and arrow-key navigation
+  Why: MaterialPicker offers only sheet family, text search and a text preview; the maker
+   cannot filter boards by thickness, sheet size, colour/decor or built-in, cannot see a visual
+   swatch, and keyboard navigation lacks arrow keys.
+  Shape: Extend the ItemPicker MaterialPicker configuration for BoardView with property filters
+   (thickness equal/range, sheet width/length, colour/decor, built-in and supplier/group where
+   the record carries it), a colour/decor swatch without new assets, and ArrowUp/ArrowDown
+   movement through visible rows; keep catalogue Query search and plain boards under the same
+   filters. Depends on U256.
+  Done: Picker tests prove thickness and colour filters narrow visible_boards, filters combine
+   with text search, arrow keys move preview/selection, preview carries the record facts and
+   plain boards follow the same filters; catalog/ui tests green; cargo xtask ci --changed
+   green; committed in stream/core.
+  `files: crates/ui/src/material_picker.rs,crates/ui/src,crates/catalog/src/view.rs,crates/catalog/src/catalogue.rs,crates/text/src/messages.rs`
+- `[ ]` **U258** Panel edge banding picker instead of ComboBoxes and explicit material choice when adding banding
+  Why: Edge, corner and ring banding rows use ComboBoxes over every catalogue banding, and Add
+   banding silently takes bands.first() as the new material; the maker cannot search or filter
+   by thickness/width/colour and may not know which band was chosen.
+  Shape: Replace edge/corner/ring banding ComboBoxes with the ItemPicker BandingView
+   configuration (search, thickness/width/colour filters, preview with name, thickness, width,
+   colour, temporary); make Add banding choose the material through the picker and show the
+   chosen record instead of silently taking the first band; keep included_in_size, remove and
+   the existing PanelEdgeBandingSet/PanelCornerBandingSet/PanelRingBandingSet commands
+   unchanged. Depends on U256; owner question Q3 covers optional flag changes.
+  Done: UI tests prove the banding picker opens, search/filter narrows rows, selection updates
+   the row through its command, Add banding requires or visibly shows a chosen material and
+   never silently picks the first, existing U189/banding tests stay green; ui-rules green;
+   cargo xtask ci --changed green; committed in stream/core.
+  `files: crates/ui/src/panel_card.rs,crates/ui/src,crates/ui/src/material_picker.rs,crates/text/src/messages.rs`
+- `[ ]` **U259** Fastener window: record picker with search and preview, and searchable join-board selection
+  Why: FastenWindow uses flat ComboBoxes for fastener records, join boards and span/end
+   choices; a long fastener catalogue has no search, type grouping or preview of sizes and
+   material, and join candidates are flat names.
+  Shape: In FastenFields replace the fastener ComboBox with the ItemPicker fastener
+   configuration (kind fastener, search, optional subtype/purpose filter from catalogue
+   properties, preview of name/id/properties) and give join-board selection search or a picker
+   over standing_against candidates; keep the short span/end ComboBoxes and one command/undo
+   entry through SetFastening/MachiningUpdate. Depends on U256.
+  Done: UI tests prove the fastener picker opens, search narrows choices, a selection updates
+   the draft and Confirm writes one command; missing fitting kind gives FastenerNone; join
+   candidates come from standing_against; existing fasten.rs tests and ui-rules green; cargo
+   xtask ci --changed green; committed in stream/core.
+  `files: crates/ui/src/machining/fasten.rs,crates/ui/src/panel_card.rs,crates/ui/src,crates/text/src/messages.rs`
+- `[ ]` **U260** Milling cutter picker and groove park-answer details without storing a tool in the document
+  Why: The milling cutter_picker is a ComboBox over ToolClass::Router with only name and
+   diameter, and groove show_park only prints a count and tool name; the card does not show
+   available saw/router characteristics or explain what fits a width when GrooveCut is None.
+  Shape: Replace cutter_picker with the ItemPicker router-tool configuration (search,
+   diameter/cutting-length filters, preview of diameter and class, preserving CutterMissing);
+   in groove show the park answer with saw or router tool name and kerf/diameter or pass count,
+   and for GrooveCut::None explain the width and which park tools fit from the catalogue
+   without storing a tool in the document. Depends on U256; owner question Q2 governs any
+   schema change.
+  Done: UI tests prove the cutter picker filters/searches Router tools and writes Milling
+   through panel.machining.update, preview shows diameter/cutting length, groove display names
+   the chosen park tool and reports GrooveNoTool with width guidance, and Groove stores no
+   tool; milling/groove tests and ui-rules green; cargo xtask ci --changed green; committed in
+   stream/core.
+  `files: crates/ui/src/machining/milling.rs,crates/ui/src/machining/groove.rs,crates/ui/src,crates/ui/src/machining/mod.rs,crates/catalog/src/view.rs,crates/text/src/messages.rs`
+- `[ ]` **U261** Panel card navigation: category counts, cross-links and a compact panel summary
+  Why: Nine panel card categories show no active-item counts, related settings are split across
+   Shape, Banding, Machining and Fasteners without cross-links, and empty sections look like
+   filled ones, making it hard for a maker to see what is already set on a panel.
+  Shape: Add active counts or badges and tooltips to the category strip and headers for
+   profiles, bandings, machining and fasteners (hidden or quiet at zero), add cross-links from
+   shape/edge rows to the related banding/profile category and from banding rows to a
+   conflicting profile/bevel, and show a compact read-only panel summary (size, material,
+   thickness, bandings, treatments) in Dimensions/Shape; keep Diagnostics hidden when empty and
+   add no document fields. Depends on the picker tasks as useful but not required; follow the
+   ui-design audit and update the surface notes.
+  Done: UI tests prove counts match real records and hide at zero, a cross-link opens the
+   target category, the summary reads only current values, Diagnostics stays hidden when empty,
+   existing panel_card tests and ui-rules stay green, and both-theme verification is recorded;
+   cargo xtask ci --changed green; committed in stream/core.
+  `files: crates/ui/src/panel_card.rs,crates/ui/src/machining/mod.rs,crates/text/src/messages.rs,.pi/skills/ui-design/references`
+- `[ ]` **X177** ProfileTarget::Cutout is either built correctly or explicitly refused instead of saving an unbuildable profile
+  Why: validate_panel_profile accepts an EdgeProfile on ProfileTarget::Cutout and the record
+   exports, but build_profile_body returns ProfileTargetUnsupported, so a maker can save a
+   profile that later leaves the panel unbuilt; K3 supports end treatments on cutout contours.
+  Shape: Resolve owner question Q5: either implement cutout profile geometry in param
+   build_profile_body and mesh using the existing ProfileTarget::Cutout and CutoutShape paths
+   with tests for rectangular and contour cutouts, or if implementation is deferred, reject the
+   record in validate_panel_profile with a readable message and record the debt/refusal in the
+   card; never keep a silently saved unsupported record. Depends on X176 for profile stability.
+  Done: Either a cutout profile builds a panel and removes material along the cutout contour
+   with passing param/mesh tests, or the record is refused or diagnosed before save with a
+   readable EN/RU message and a regression test; existing cutout/profile tests green; cargo
+   xtask ci --changed green; committed in stream/core.
+  `files: crates/param/src/lib.rs,crates/param/src/machining.rs,crates/model/src/project/panel_cmds.rs,crates/ui/src/panel_card.rs,crates/ui/src/machining/cutout.rs,crates/text/src/messages.rs`
 
 ## Done
 
