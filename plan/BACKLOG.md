@@ -161,32 +161,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: app/tests/recipes,docs/research,crates/mcp/src,crates/engine/src/inspect.rs,crates/testkit/src`
 
 ## Bugs
-- `[ ]` **X172** A picked focus ring in the camera view stays dead: hover and drag hit-test the axis centre instead of the drawn ring
-  Why: Observation (owner forward, 2026-12-24): in the look-through camera view, after a quick
-   focus pick the ring stays at the picked screen point (FocusGizmo::picked) but hovering it
-   does not highlight it and pressing it does not drag the focus target; only a press 14-36 pt
-   from the axis centre reacts. Expectation: the ring where it is drawn can be hovered and
-   dragged, and dragging from it moves the focus target held at that point. Suspected cause:
-   FocusGizmo::update (app/src/focus_gizmo.rs:360) measures pointer distance to
-   overlay.target_screen for both hover and PressTarget, not to the drawn ring anchor
-   target_pointer(), so a picked ring farther than TARGET_HIT_RADIUS from the axis centre is a
-   dead marker.
-  Shape: In app/src/focus_gizmo.rs FocusGizmo::update use the drawn ring anchor
-   (target_pointer() when a target drag is live or a picked ring exists; otherwise
-   overlay.target_screen) for target_hover and the PressTarget hit-test within
-   TARGET_HIT_RADIUS, so hover, press and drag start where the ring is drawn; keep the aim-cube
-   hit-test on overlay.target_screen with HANDLE_HIT_RADIUS and its precedence; a press on the
-   moved ring returns PressTarget at that pointer and the drag path uses the focus captured by
-   that pick; keep picked cleared on view/camera change and outside look-through. Add
-   focus_gizmo regression tests: with a picked ring > TARGET_HIT_RADIUS from
-   overlay.target_screen, hover sets target_hover, press returns PressTarget at the ring
-   pointer, drag edits focus and the ring follows the pointer; the old axis-centre point no
-   longer grabs the ring; the aim cube is unaffected; look-through and free-view cases covered.
-  Done: A regression test that failed before the fix proves a moved ring can be hovered,
-   pressed and dragged to change focus while the cube still works; both views covered; painted
-   visuals unchanged beyond hover state (both-theme shots if any); fmt/clippy/tests and cargo
-   xtask ci --changed green; committed in stream/core.
-  `files: app/src/focus_gizmo.rs,app/src/document.rs,app/src/frame_tests.rs,app/src/ui_shots.rs`
 - `[ ]` **X173** Look-through camera view has no focus marker unless the camera is selected in the tree: show the viewed camera marker regardless of selection
   Why: Observation (owner forward, 2026-12-24): in the look-through camera view the focus/aim
    marker (aim cube and focus ring) appears only when the viewed camera node is selected in the
@@ -333,6 +307,33 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/ui/src/camera_card.rs,crates/text/src/messages.rs,app/src/document.rs,app/src/ui_shots.rs,app/src/frame_tests.rs`
 
 ## Done
+
+- `[x]` **X172** A picked focus ring in the camera view stays dead: hover and drag hit-test the axis centre instead of the drawn ring
+  Why: Observation (owner forward, 2026-12-24): in the look-through camera view, after a quick
+   focus pick the ring stays at the picked screen point (FocusGizmo::picked) but hovering it
+   does not highlight it and pressing it does not drag the focus target; only a press 14-36 pt
+   from the axis centre reacts. Expectation: the ring where it is drawn can be hovered and
+   dragged, and dragging from it moves the focus target held at that point. Suspected cause:
+   FocusGizmo::update (app/src/focus_gizmo.rs:360) measures pointer distance to
+   overlay.target_screen for both hover and PressTarget, not to the drawn ring anchor
+   target_pointer(), so a picked ring farther than TARGET_HIT_RADIUS from the axis centre is a
+   dead marker.
+  Shape: In app/src/focus_gizmo.rs FocusGizmo::update use the drawn ring anchor
+   (target_pointer() when a target drag is live or a picked ring exists; otherwise
+   overlay.target_screen) for target_hover and the PressTarget hit-test within
+   TARGET_HIT_RADIUS, so hover, press and drag start where the ring is drawn; keep the aim-cube
+   hit-test on overlay.target_screen with HANDLE_HIT_RADIUS and its precedence; a press on the
+   moved ring returns PressTarget at that pointer and the drag path uses the focus captured by
+   that pick; keep picked cleared on view/camera change and outside look-through. Add
+   focus_gizmo regression tests: with a picked ring > TARGET_HIT_RADIUS from
+   overlay.target_screen, hover sets target_hover, press returns PressTarget at the ring
+   pointer, drag edits focus and the ring follows the pointer; the old axis-centre point no
+   longer grabs the ring; the aim cube is unaffected; look-through and free-view cases covered.
+  Done: A regression test that failed before the fix proves a moved ring can be hovered,
+   pressed and dragged to change focus while the cube still works; both views covered; painted
+   visuals unchanged beyond hover state (both-theme shots if any); fmt/clippy/tests and cargo
+   xtask ci --changed green; committed in stream/core.
+  `files: app/src/focus_gizmo.rs,app/src/document.rs,app/src/frame_tests.rs,app/src/ui_shots.rs` — `ecf91d3`
 
 - `[x]` **Y75** Fix the global volume's unit mismatch: extinction is per metre and distances are millimetres, so fog is opaque and floods the picture
   Why: Owner turned the Y72 Volume on in the kitchen scene and the whole picture became a flat
