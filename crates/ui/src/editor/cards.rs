@@ -20,7 +20,7 @@ use text::Message;
 use super::Editor;
 use super::PanelBuild;
 use super::boolean::BooleanArm;
-use crate::command::{dispatch, json};
+use crate::command::{dispatch, dispatch_in, json};
 use crate::contact_card::ContactAction;
 use crate::container_card::ContainerAction;
 use crate::contour_edit::{ContourEdit, ContourTarget};
@@ -408,10 +408,17 @@ impl Editor {
             }
             NodeAction::Duplicate { node } => {
                 let params = json(&NodeDuplicate { node })?;
-                let outcome = dispatch(session, NODE_DUPLICATE_ID, &params)?;
+                let scope = session.edit_scope();
+                let previous_selection = self.selected_nodes().to_vec();
+                let outcome = dispatch_in(Some(scope), session, NODE_DUPLICATE_ID, &params)?;
                 if let Some(id) = outcome.created_id() {
                     self.selection.replace(id);
-                    self.mode_request = Some(crate::transform::TransformMode::Move);
+                    // The copy is carried in the measured object move, not the free handle drag
+                    // (X180); the shell takes the open scope and starts the carry on the next frame.
+                    self.mode_request = Some(crate::transform::TransformMode::Object);
+                    self.duplicate_carry = Some(super::DuplicateCarry { scope, node: id, previous_selection });
+                } else {
+                    session.end_edit();
                 }
             }
             NodeAction::Delete { node } => {

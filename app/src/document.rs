@@ -82,7 +82,7 @@ use crate::scene_writer::SceneWriter;
 use crate::shortcuts::{DraftKey, Shortcuts, drawing_key, take_drawing_shortcut};
 use crate::side_panels::Chrome;
 use crate::strip::{strip_area, view_region};
-use crate::translate_gizmo::TranslateGizmo;
+use crate::translate_gizmo::{FollowEnd, TranslateGizmo};
 use crate::vertex_gizmo;
 use crate::vertex_gizmo::{MeshVertexCommit, VertexGizmo, VertexPreview};
 use crate::view_cluster;
@@ -680,6 +680,20 @@ struct RenderFrameKey {
     interior: u64,
 }
 
+/// A just-duplicated node whose copy is in an open edit scope (X180).
+///
+/// The copy and the placement that follows share one undo entry; a click or Enter closes the scope
+/// with the copy placed, while Escape or another dismissal rolls the copy back through the same
+/// scope.
+struct DuplicateCarry {
+    /// The open edit scope holding the duplicate and its placement.
+    scope: engine::EditScope,
+    /// The selection before the copy was made, restored when the gesture is rolled back.
+    previous_selection: Vec<Id>,
+    /// Whether the object move has actually taken the copy into its hand.
+    started: bool,
+}
+
 pub(crate) struct Document {
     pub(crate) session: Session,
     pub(crate) editor: Editor,
@@ -871,6 +885,8 @@ pub(crate) struct Document {
     fill_carriage: Option<Carriage>,
     /// The exact distances of the translate drag in progress, measured once when it starts.
     move_distances: Option<MoveDistances>,
+    /// The carry of a just-duplicated copy and its open edit scope (X180).
+    duplicate_carry: Option<DuplicateCarry>,
     /// The corner orientation widget, which owns the roll-ring drag across frames.
     gizmo: gizmo::Gizmo,
     /// The right-click menu of a running polyline: the kind of the next segment and the way out.
@@ -1248,6 +1264,7 @@ impl Document {
             distances: None,
             fill_carriage: None,
             move_distances: None,
+            duplicate_carry: None,
             gizmo: gizmo::Gizmo::default(),
             draft_menu: ui::DraftMenu::default(),
             highlighted: Vec::new(),
@@ -2557,6 +2574,16 @@ impl Document {
     /// The selection and creation target the palette's parameter builders read.
     pub(crate) fn palette_context(&self) -> PaletteContext {
         PaletteContext::new(self.editor.selected_nodes().to_vec(), self.editor.creation_target(self.session.project()))
+    }
+
+    /// Duplicates `node` into the object-move carry, for the palette's Duplicate entry (X180).
+    ///
+    /// The palette cannot dispatch this one command through `Session::dispatch`: the copy and the
+    /// placement that follows share an edit scope the shell takes on the next frame, exactly as
+    /// the node menu's Duplicate row does.
+    pub(crate) fn duplicate_for_carry(&mut self, node: Id, lang: Lang) -> Result<(), String> {
+        self.editor.apply_node_action(&mut self.session, ui::NodeAction::Duplicate { node }, lang)?;
+        self.refresh()
     }
 
     /// Draws the scene tree's body.
@@ -6633,7 +6660,10 @@ impl Document {
     }
 
     /// Dispatches one `node.placement.set_many` for a finished drag and rebuilds the scene.
-    fn apply_gizmo_commit(&mut self, commit: PlacementCommit) -> Result<(), String> {
+    ///
+    /// `scope` is the open edit scope of a duplicate carry, so the copy and its placement are one
+    /// undo entry (X180); a plain drag passes `None` and writes its own entry.
+    fn apply_gizmo_commit(&mut self, commit: PlacementCommit, scope: Option<engine::EditScope>) -> Result<(), String> {
         // Defence in depth: the viewport refuses a locked selection before the drag starts, and the
         // commit refuses it again, so no other path can move a locked node either.
         if let Some(name) = locked_change(self.session.project(), &commit, &self.editor) {
@@ -6643,7 +6673,7 @@ impl Document {
             let request = contact.place;
             let params = serde_json::to_value(request)
                 .map_err(|error| format!("could not encode the contact placement: {error}"))?;
-            self.session.dispatch(NODE_CONTACT_PLACE_ID, &params).map_err(|error| error.to_string())?;
+            self.dispatch_gizmo_command(scope, NODE_CONTACT_PLACE_ID, &params)?;
             return self.refresh();
         }
         let request = NodePlacementSetMany {
@@ -6658,10 +6688,87 @@ impl Document {
         };
         let params =
             serde_json::to_value(request).map_err(|error| format!("could not encode the placement batch: {error}"))?;
-        self.session.dispatch(NODE_PLACEMENT_SET_MANY_ID, &params).map_err(|error| error.to_string())?;
+        self.dispatch_gizmo_command(scope, NODE_PLACEMENT_SET_MANY_ID, &params)?;
         // The preview already showed the new position; rebuilding here keeps the document, the
         // scene and the inspector in agreement without waiting a frame.
         self.refresh()
+    }
+
+    /// Dispatches one placement command, inside an open edit scope when the gesture owns one.
+    fn dispatch_gizmo_command(
+        &mut self,
+        scope: Option<engine::EditScope>,
+        id: &str,
+        params: &serde_json::Value,
+    ) -> Result<(), String> {
+        let outcome = match scope {
+            Some(scope) => self.session.dispatch_in(scope, id, params),
+            None => self.session.dispatch(id, params),
+        };
+        outcome.map(|_| ()).map_err(|error| error.to_string())
+    }
+
+    /// Starts the object-move carry for a just-duplicated copy, or finishes a copy that cannot move.
+    ///
+    /// The duplicate has already made the copy in the editor's open scope: a movable copy is handed
+    /// to the translate gizmo at `pointer`, and a copy with no allowed axis or no mode for it keeps
+    /// its own single undo entry without a carry (X180).
+    fn arm_duplicate_carry(&mut self, mode: TransformMode, pointer: Option<egui::Pos2>, allow: bool) {
+        let Some(request) = self.editor.take_duplicate_carry() else {
+            return;
+        };
+        if self.duplicate_carry.take().is_some() {
+            self.translate_gizmo.cancel();
+        }
+        let movable = self.session.project().move_axes(&[request.node]) != [false, false, false]
+            && self.editor.locked_selection(self.session.project()).is_none();
+        let Some(at) = pointer.filter(|_| allow && mode == TransformMode::Object && movable) else {
+            self.session.end_edit();
+            return;
+        };
+        self.translate_gizmo.grab(at);
+        self.duplicate_carry = Some(DuplicateCarry {
+            scope: request.scope,
+            previous_selection: request.previous_selection,
+            started: false,
+        });
+    }
+
+    /// Closes or rolls back a duplicate carry once its object-move hold ends (X180).
+    fn settle_duplicate_carry(&mut self) {
+        let Some(carry) = self.duplicate_carry.as_mut() else {
+            return;
+        };
+        if self.translate_gizmo.is_following() {
+            carry.started = true;
+            return;
+        }
+        if let Some(end) = self.translate_gizmo.take_follow_end() {
+            let Some(carry) = self.duplicate_carry.take() else {
+                return;
+            };
+            match end {
+                FollowEnd::Placed => {
+                    self.session.end_edit();
+                    if let Err(error) = self.refresh() {
+                        self.last_error = Some(error);
+                    }
+                }
+                FollowEnd::Cancelled => {
+                    if self.session.cancel_edit(carry.scope) {
+                        self.editor.select_nodes(carry.previous_selection);
+                        if let Err(error) = self.refresh() {
+                            self.last_error = Some(error);
+                        }
+                    }
+                }
+            }
+            return;
+        }
+        if !carry.started && !self.translate_gizmo.has_request() {
+            self.duplicate_carry = None;
+            self.session.end_edit();
+        }
     }
 
     /// Dispatches one `mesh.vertices.move` for a finished vertex drag and rebuilds the scene.
@@ -6995,6 +7102,8 @@ impl Document {
         // the user drags it over a panel, so releasing there still commits the move — a carried
         // piece included, because its own distance fields are chrome around the hand (N24, N25).
         let capturing = self.translate_gizmo.is_dragging()
+            || self.translate_gizmo.has_request()
+            || self.editor.has_duplicate_carry()
             || self.rotate_gizmo.is_dragging()
             || self.box_grips.is_dragging()
             || self.focus_gizmo.is_dragging()
@@ -7485,6 +7594,28 @@ impl Document {
             self.contact_gizmo.reset();
         }
 
+        // A Duplicate row handed its copy here: take it into the object-move carry for this frame,
+        // before the targets and rule are read (X180). A tool that owns the pointer leaves the copy
+        // where it was made instead of starting a carry under it.
+        let carry_allowed = interactive
+            && !contour_editing
+            && !drawing
+            && !pointing
+            && !drilling
+            && !boxing
+            && !pulling
+            && !filling
+            && !contacting
+            && !measuring
+            && !voiding
+            && !area_pulling
+            && !self.box_grips.is_dragging()
+            && !focus_dragging
+            && !focus_picking
+            && !material_picking
+            && !navigating
+            && self.editor.mesh_edit().is_none();
+        self.arm_duplicate_carry(shell.mode, pointer, carry_allowed);
         // The selection is groomed once per frame: the interaction, the overlay and the gizmos all
         // act on the same movable nodes, so a selection of thousands is walked once instead of once
         // per surface (K19).
@@ -7571,6 +7702,7 @@ impl Document {
                 Some(Transform::Move | Transform::Object) => {
                     let pinned = self.move_pinned();
                     let lang = ui::language(ui.ctx());
+                    let place_on_enter = self.duplicate_carry.is_some();
                     self.translate_gizmo.update(
                         ui,
                         &response,
@@ -7580,6 +7712,7 @@ impl Document {
                         pinned,
                         handle_length,
                         lang,
+                        place_on_enter,
                     )
                 }
                 Some(Transform::Rotate | Transform::ObjectRotate) => {
@@ -7589,13 +7722,21 @@ impl Document {
         };
         match update {
             Ok(Some(commit)) => {
-                if let Err(error) = self.apply_gizmo_commit(commit) {
+                let outcome = if let Some(carry) = self.duplicate_carry.take() {
+                    let result = self.apply_gizmo_commit(commit, Some(carry.scope));
+                    self.session.end_edit();
+                    result
+                } else {
+                    self.apply_gizmo_commit(commit, None)
+                };
+                if let Err(error) = outcome {
                     self.last_error = Some(error);
                 }
             }
             Ok(None) => {}
             Err(error) => self.last_error = Some(error),
         }
+        self.settle_duplicate_carry();
         // The camera gestures are the input of a move of the eye: the middle button, the right
         // button and the wheel, whatever tool holds the piece.
         let gesture = ui.input(|input| {

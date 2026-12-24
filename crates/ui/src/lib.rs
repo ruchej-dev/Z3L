@@ -92,8 +92,9 @@ pub use draw_fields::{PointRow, PointState, Reference, SketchAngle, XEnd, field_
 pub use draw_menu::{DraftMenu, DraftMenuChoice};
 pub use drilling::{BoreDraft, BoreKind, DrillPlane, DrillingDraft, DrillingDraftError, EDGE_STEP, EDGE_STEP_LARGE};
 pub use editor::{
-    ArrayArm, BandRule, BandView, BooleanArm, ContactArm, ContactTarget, Editor, FILL_CLASSES, FillArm, FillSpread,
-    InsertArm, InsertPreview, InsertRefusal, InsertSurface, LoftArm, PanelBuild, PanelShape, SelectionBand, SweepArm,
+    ArrayArm, BandRule, BandView, BooleanArm, ContactArm, ContactTarget, DuplicateCarry, Editor, FILL_CLASSES, FillArm,
+    FillSpread, InsertArm, InsertPreview, InsertRefusal, InsertSurface, LoftArm, PanelBuild, PanelShape, SelectionBand,
+    SweepArm,
 };
 pub use inventory::{ActsOn, Applies, NodeKind, Place, Row};
 pub use measure::{Measure, MeasureClick, MeasureStage};

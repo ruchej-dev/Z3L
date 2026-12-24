@@ -281,6 +281,16 @@ impl Palette {
         }
     }
 
+    /// Records a command the shell dispatched itself, closes the palette, and keeps its history.
+    ///
+    /// A Duplicate entry enters a gesture that belongs to the shell (X180), so the palette cannot
+    /// dispatch it through [`Palette::activate`]; the shell runs the same committed action and
+    /// calls this so the entry is remembered and the palette closes exactly as a local dispatch.
+    pub fn completed(&mut self, id: &str) {
+        self.record(id);
+        self.close();
+    }
+
     /// Draws the modal for one frame and returns the command the user chose, if any.
     ///
     /// The keys are consumed before the list draws, so an arrow never moves the text cursor and

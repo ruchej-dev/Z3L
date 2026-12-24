@@ -136,6 +136,11 @@ pub struct Editor {
     /// The mode is the window's view state and this editor belongs to one tab, so a menu entry
     /// records the wish here and the shell writes it once per frame (U113).
     mode_request: Option<crate::transform::TransformMode>,
+    /// A just-duplicated node whose copy the shell must carry in the object move (X180).
+    ///
+    /// The copy and the placement that follows it share the open edit scope, so the gesture is
+    /// one undo entry and Escape can roll the copy back; the shell takes this once per frame.
+    duplicate_carry: Option<DuplicateCarry>,
     /// Whether a menu entry asked to reveal the inspector panel for the next draw (U253).
     ///
     /// The panel's visibility is the window's view state, so the tab records the wish and the shell
@@ -183,6 +188,20 @@ pub struct Editor {
     properties_card: PropertiesCard,
     error: Option<String>,
     initialized: bool,
+}
+
+/// The newly duplicated node and the open edit scope that holds it, handed to the shell.
+///
+/// The scope keeps the duplicate and the placement that follows in one undo entry; the shell
+/// cancels it when the carry is dismissed and closes it when the copy is placed (X180).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DuplicateCarry {
+    /// The open edit scope holding the copy and the placement.
+    pub scope: engine::EditScope,
+    /// The copy the object move carries.
+    pub node: Id,
+    /// The selection before the copy was made, restored when the gesture is rolled back.
+    pub previous_selection: Vec<Id>,
 }
 
 impl Editor {
@@ -239,6 +258,16 @@ impl Editor {
     /// counts.
     pub fn take_mode_request(&mut self) -> Option<crate::transform::TransformMode> {
         self.mode_request.take()
+    }
+
+    /// Takes the copy a Duplicate row made, for the shell to carry in the object move (X180).
+    pub fn take_duplicate_carry(&mut self) -> Option<DuplicateCarry> {
+        self.duplicate_carry.take()
+    }
+
+    /// Whether a freshly duplicated copy is waiting for the shell's carry (X180).
+    pub fn has_duplicate_carry(&self) -> bool {
+        self.duplicate_carry.is_some()
     }
 
     /// Takes whether a menu entry asked to reveal the inspector panel (U253).

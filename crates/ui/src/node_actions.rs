@@ -1360,13 +1360,19 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_selects_the_copy_and_asks_for_move() {
+    fn duplicate_selects_the_copy_and_hands_it_to_the_object_move() {
         let mut session = engine::Session::with_directory(sample_project(), testkit::sample_catalog());
         let mut editor = cached_editor();
         editor.apply_node_action(&mut session, NodeAction::Duplicate { node: id(2) }, Lang::En).expect("duplicate");
         let copy = editor.selected_node().expect("the copy is selected");
         assert_ne!(copy, id(2));
-        assert_eq!(editor.take_mode_request(), Some(crate::transform::TransformMode::Move));
+        assert_eq!(editor.take_mode_request(), Some(crate::transform::TransformMode::Object));
+        let carry = editor.take_duplicate_carry().expect("the shell takes the copy to carry it");
+        assert_eq!(carry.node, copy, "the carry moves the new copy");
+        assert_eq!(carry.previous_selection, Vec::<Id>::new(), "the prior selection is kept for a rollback");
+        assert!(session.cancel_edit(carry.scope), "the copy and its scope roll back together");
+        assert!(session.project().node(copy).is_none(), "a cancelled duplicate leaves no copy");
+        assert!(!session.can_undo(), "and no undo entry");
     }
 
     #[test]

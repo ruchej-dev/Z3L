@@ -144,6 +144,19 @@ impl Hand {
     }
 }
 
+/// How a piece carried by the object move left the hand, which the shell reads for a duplicate
+/// carry (X180).
+///
+/// A placed carry has been answered by a click or Enter; a cancelled one was dismissed with Escape,
+/// a mode switch or a command under the hand, and a duplicate rolls its copy back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FollowEnd {
+    /// The piece was put down by a click or Enter.
+    Placed,
+    /// The piece went back where it was taken.
+    Cancelled,
+}
+
 impl Hold {
     /// The axis this hold moves along, while it has one.
     fn axis(self) -> Option<Axis> {
@@ -284,6 +297,8 @@ pub(crate) struct TranslateGizmo {
     /// Whether a camera gesture moved the view under the piece, which the carry owes the pointer a
     /// return for once the gesture ends.
     moved_by_gesture: bool,
+    /// How the last carried piece left the hand, read once by the shell (X180).
+    follow_end: Option<FollowEnd>,
 }
 
 impl TranslateGizmo {
@@ -310,6 +325,9 @@ impl TranslateGizmo {
     /// The shell calls this when a tool takes the pointer: the object move blocks nothing, and a
     /// piece in hand is not a mode the rest of the editor has to wait for (N25).
     pub(crate) fn cancel(&mut self) {
+        if self.drag.as_ref().is_some_and(|drag| drag.hold.follows()) {
+            self.follow_end = Some(FollowEnd::Cancelled);
+        }
         self.drag = None;
         self.request = None;
     }
@@ -321,6 +339,17 @@ impl TranslateGizmo {
     /// dropped with the mode, so a stray click never arms a piece much later.
     pub(crate) fn grab(&mut self, pointer: egui::Pos2) {
         self.request = Some(pointer);
+        self.follow_end = None;
+    }
+
+    /// Whether a grab is still waiting for the frame that takes the piece.
+    pub(crate) fn has_request(&self) -> bool {
+        self.request.is_some()
+    }
+
+    /// Takes how the last carried piece left the hand, leaving none behind (X180).
+    pub(crate) fn take_follow_end(&mut self) -> Option<FollowEnd> {
+        self.follow_end.take()
     }
 
     /// Where the carry's own hand is on screen, when a piece is in it.
@@ -563,12 +592,15 @@ impl TranslateGizmo {
         pinned: Option<f64>,
         handle_length: f32,
         lang: Lang,
+        place_on_enter: bool,
     ) -> Result<Option<PlacementCommit>, String> {
         self.consumed_click = false;
         let outcome = if let Some(drag) = self.drag.take() {
             match drag.hold {
                 Hold::Handle(axis) => self.continue_handle(ui, viewport, target, drag, axis, pinned),
-                Hold::Following { .. } => self.continue_follow(ui, response, viewport, target, drag, pinned, lang),
+                Hold::Following { .. } => {
+                    self.continue_follow(ui, response, viewport, target, drag, pinned, lang, place_on_enter)
+                }
             }
         } else {
             self.begin(ui, response, viewport, target, pointer_over_widget, handle_length)
@@ -671,26 +703,38 @@ impl TranslateGizmo {
         mut drag: Drag,
         pinned: Option<f64>,
         lang: Lang,
+        place_on_enter: bool,
     ) -> Result<Option<PlacementCommit>, String> {
         // The mode is the window's one value, and it is read again here: a piece in hand whose tool
         // is switched under it goes back where it was taken, because nothing said where it goes.
         if target.move_kind != MoveKind::Object {
+            self.follow_end = Some(FollowEnd::Cancelled);
             return Ok(None);
         }
-        let (pointer, escape) = ui.input(|input| (input.pointer.latest_pos(), input.key_pressed(egui::Key::Escape)));
+        let (pointer, escape, enter) = ui.input(|input| {
+            (input.pointer.latest_pos(), input.key_pressed(egui::Key::Escape), input.key_pressed(egui::Key::Enter))
+        });
+        // A field that holds the keyboard owns Enter, not the carry: only a key that no widget took
+        // places the piece (ADR 0103, ADR 0106), so a typed gap locks its face as it always did.
+        // Enter places the carried copy only when the gesture owns it (X180): on an ordinary
+        // carry Enter belongs to the gap field, where it locks the typed face (ADR 0103).
+        let enter = enter && place_on_enter;
         // Escape belongs to the field while a number is pinned, as it does in a held drag: the first
         // press returns the pointer and the next one puts the piece back.
         if escape && pinned.is_none() {
             self.consumed_click = true;
+            self.follow_end = Some(FollowEnd::Cancelled);
             return Ok(None);
         }
         // A command that landed under the hand — an undo, a delete, a rename from the tree — moved
         // the document the targets and the rule were read from, so the piece goes back instead of
         // committing a distance measured against a scene that is no longer there (N25).
         if target.project.revision() != drag.revision {
+            self.follow_end = Some(FollowEnd::Cancelled);
             return Ok(None);
         }
         let clicked = response.clicked_by(egui::PointerButton::Primary);
+        let placing = clicked || enter;
         if drag.contact
             && let Some(at) = pointer
             && refresh_contact_candidates(&mut drag, &target, ui.ctx(), viewport, at, clicked)
@@ -724,10 +768,12 @@ impl TranslateGizmo {
         } else {
             drag.contact_multi_near = false;
         }
-        // The piece is put down by a click whether or not the hand ever named a direction: a piece
-        // taken and put back without travelling is no move, and the click still ends the hold.
-        if clicked {
+        // The piece is put down by a click or Enter whether or not the hand ever named a direction:
+        // a piece taken and put back without travelling is no move, and the click still ends the
+        // hold.
+        if placing {
             self.consumed_click = true;
+            self.follow_end = Some(FollowEnd::Placed);
             if drag.contact_multi_near {
                 return Err(Message::ContactMultiRefused.text(lang).to_owned());
             }
