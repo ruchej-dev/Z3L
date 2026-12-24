@@ -884,6 +884,15 @@ impl Scripted {
     }
 }
 
+/// Why a turn paused instead of finishing: its own limit or repeated truncated replies (J59).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PauseReason {
+    /// The configured reply allowance ran out (J46).
+    ReplyLimit,
+    /// The model kept hitting the output-token bound and hit the idle guard (J59).
+    OutputTokens,
+}
+
 /// One turn of the conversation: the answers it has asked for, the batch each one named, and the
 /// person's stop.
 ///
@@ -900,8 +909,10 @@ pub struct Turn {
     asked: bool,
     stopped: bool,
     done: bool,
-    /// The turn paused because its configured reply allowance ran out, not because it finished or failed.
-    paused_at_limit: bool,
+    /// Why the turn paused instead of finishing; `None` while running or done normally (J46, J59).
+    pause: Option<PauseReason>,
+    /// Whether any reply of this turn stopped at the output-token bound (J59).
+    output_truncated: bool,
     /// The last reply is arriving in pieces, so the panel says thinking rather than waiting.
     streaming: bool,
     /// The backend failed; the turn ended with an error line.
@@ -951,7 +962,8 @@ impl Turn {
             asked: false,
             stopped: false,
             done: false,
-            paused_at_limit: false,
+            pause: None,
+            output_truncated: false,
             streaming: false,
             failed: false,
             checklist: Vec::new(),
@@ -984,9 +996,19 @@ impl Turn {
         self.limit
     }
 
+    /// Whether the turn paused at its configured reply limit or a repeated truncation (J46, J59).
+    pub fn is_paused(&self) -> bool {
+        self.pause.is_some()
+    }
+
     /// Whether the turn paused because its configured reply allowance ran out (J46).
     pub fn is_paused_at_limit(&self) -> bool {
-        self.paused_at_limit
+        matches!(self.pause, Some(PauseReason::ReplyLimit))
+    }
+
+    /// Whether the turn paused because truncated replies kept hitting the idle guard (J59).
+    pub fn is_paused_at_output_limit(&self) -> bool {
+        matches!(self.pause, Some(PauseReason::OutputTokens))
     }
 
     /// Whether the turn ended because the backend failed.
@@ -999,16 +1021,21 @@ impl Turn {
         self.asked && self.streaming
     }
 
-    /// Grants a fresh reply allowance to a turn paused at its limit, keeping its history and usage.
+    /// Grants a fresh reply allowance to a turn paused at its limit or on repeated truncation,
+    /// keeping its history and usage (J46, J59).
     pub fn resume_at_limit(&mut self) -> bool {
-        if !self.paused_at_limit {
-            return false;
-        }
-        let Some(limit) = self.limit else {
+        let Some(pause) = self.pause.take() else {
             return false;
         };
-        self.budget = Some(self.calls.saturating_add(limit));
-        self.paused_at_limit = false;
+        if self.limit.is_some() {
+            let allowance = self.limit.unwrap_or(0);
+            self.budget = Some(self.calls.saturating_add(allowance));
+        } else if matches!(pause, PauseReason::ReplyLimit) {
+            self.pause = Some(pause);
+            return false;
+        }
+        self.idle_rounds = 0;
+        self.output_truncated = false;
         self.done = false;
         self.stopped = false;
         true
@@ -1101,7 +1128,7 @@ impl Turn {
             && self.calls >= budget
         {
             conversation.push(Speaker::Note, Message::AssistantLimitNotice.with(lang, [budget.to_string()]));
-            self.paused_at_limit = true;
+            self.pause = Some(PauseReason::ReplyLimit);
             self.done = true;
             return;
         }
@@ -1119,7 +1146,9 @@ impl Turn {
     /// piece of an answer still arriving appends what it says and leaves the request in flight,
     /// which is how a process that streams its work is watched instead of waited for (ADR 0230).
     fn receive(&mut self, reply: Reply, conversation: &mut Conversation, lang: Lang, tools: &mut dyn Tools) {
+        let truncated = reply.finish_reason.as_deref() == Some("length");
         if !reply.more
+            && !truncated
             && reply.tool_calls.is_empty()
             && self.build_changed
             && !self.verified
@@ -1149,10 +1178,20 @@ impl Turn {
         }
         self.streaming = false;
         self.checklist = reply.checklist;
-        if reply.finish_reason.as_deref() == Some("length") {
+        if truncated {
+            self.output_truncated = true;
             conversation.push(Speaker::Note, Message::AssistantReplyTruncatedLine.text(lang));
         }
         if reply.tool_calls.is_empty() {
+            if truncated {
+                // A cut-off reply is not an answer: ask again within the J54 caps and pause
+                // readably when the repeated truncations reach the idle guard (J59).
+                self.idle_rounds = self.idle_rounds.saturating_add(1);
+                if self.idle_rounds >= MAX_IDLE_ROUNDS {
+                    self.pause_for_output(lang, conversation);
+                }
+                return;
+            }
             // The model spoke and asked for nothing: the answer is the answer.
             self.done = true;
             return;
@@ -1210,6 +1249,7 @@ impl Turn {
                     dispatched = true;
                     self.batches = self.batches.saturating_add(1);
                     self.idle_rounds = 0;
+                    self.output_truncated = false;
                     self.reads_seen.clear();
                     if let Some(last) = reply.calls.last() {
                         self.current = Some(last.command().to_owned());
@@ -1255,11 +1295,22 @@ impl Turn {
         if !dispatched {
             self.idle_rounds = self.idle_rounds.saturating_add(1);
             if self.idle_rounds >= MAX_IDLE_ROUNDS {
-                let sentence = Message::AssistantIdleLoopLine.with(lang, [MAX_IDLE_ROUNDS.to_string()]);
-                conversation.push(Speaker::Note, sentence);
-                self.done = true;
+                if self.output_truncated {
+                    self.pause_for_output(lang, conversation);
+                } else {
+                    let sentence = Message::AssistantIdleLoopLine.with(lang, [MAX_IDLE_ROUNDS.to_string()]);
+                    conversation.push(Speaker::Note, sentence);
+                    self.done = true;
+                }
             }
         }
+    }
+
+    /// Pauses on repeated truncated replies with a visible Continue, never as a completed answer.
+    fn pause_for_output(&mut self, lang: Lang, conversation: &mut Conversation) {
+        conversation.push(Speaker::Note, Message::AssistantOutputLimitNotice.text(lang));
+        self.pause = Some(PauseReason::OutputTokens);
+        self.done = true;
     }
 }
 
@@ -1768,21 +1819,29 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn finish_reason_length_is_drawn_as_a_visible_truncation_note() {
+    fn finish_reason_length_is_drawn_and_continues_to_the_next_reply() {
+        // J59: a reply cut at the output-token bound is not an answer: the turn says so visibly
+        // and asks again within its caps until the model finishes.
         let (mut session, _panel) = session();
         let scope = session.edit_scope();
-        let mut backend = Scripted::new(vec![Reply {
-            text: "partial answer".to_owned(),
-            finish_reason: Some("length".to_owned()),
-            ..Reply::default()
-        }]);
+        let mut backend = Scripted::new(vec![
+            Reply {
+                text: "partial answer".to_owned(),
+                reasoning: "Maybe choose ".to_owned(),
+                finish_reason: Some("length".to_owned()),
+                ..Reply::default()
+            },
+            Reply::saying("continued answer"),
+        ]);
         let mut conversation = Conversation::new();
         conversation.push(Speaker::Person, "write a lot");
         let mut turn = Turn::new();
 
-        drive(&mut turn, &mut backend, &mut conversation, &mut session, scope, 8);
+        drive(&mut turn, &mut backend, &mut conversation, &mut session, scope, 12);
 
-        assert!(turn.is_done());
+        assert!(turn.is_done(), "the continuation ended the turn normally");
+        assert!(!turn.is_failed(), "the truncated reply was not an error");
+        assert_eq!(turn.calls(), 2, "the cut reply was followed by one continuation");
         assert!(
             conversation
                 .lines()
@@ -1790,6 +1849,60 @@ pub(crate) mod tests {
                 .any(|line| { line.speaker == Speaker::Note && line.text.contains("finish_reason=length") }),
             "the truncation is visible, never silent: {:?}",
             conversation.lines()
+        );
+        assert_eq!(
+            conversation.lines().last().map(|line| (line.speaker, line.text.as_str())),
+            Some((Speaker::Agent, "continued answer")),
+            "the continuation is the answer the person gets"
+        );
+        for lang in [Lang::En, Lang::Ru] {
+            let note = Message::AssistantReplyTruncatedLine.text(lang);
+            assert!(note.contains("finish_reason=length"), "the note names the wire bound in {lang:?}: {note}");
+            assert!(!note.trim().is_empty());
+        }
+    }
+
+    #[test]
+    fn repeated_truncated_replies_pause_readably_and_continue_resumes() {
+        // J59: if every reply hits the bound, the turn pauses at the idle guard with a visible
+        // notice and Continue instead of pretending the cut answer was complete.
+        let (mut session, _panel) = session();
+        let scope = session.edit_scope();
+        let mut answers: Vec<Reply> = (0..MAX_IDLE_ROUNDS)
+            .map(|_| Reply {
+                reasoning: "Maybe choose ".to_owned(),
+                finish_reason: Some("length".to_owned()),
+                ..Reply::default()
+            })
+            .collect();
+        answers.push(Reply::saying("continued and done"));
+        let mut backend = Scripted::new(answers);
+        let mut conversation = Conversation::new();
+        conversation.push(Speaker::Person, "write a lot");
+        let mut turn = Turn::new();
+
+        drive(&mut turn, &mut backend, &mut conversation, &mut session, scope, (MAX_IDLE_ROUNDS * 2 + 8) as usize);
+
+        assert!(turn.is_done(), "the repeated truncations paused the turn");
+        assert!(turn.is_paused_at_output_limit(), "the pause names the output-token reason");
+        assert!(!turn.is_paused_at_limit(), "it is not disguised as a configured reply-limit pause");
+        assert!(!turn.is_failed(), "it is not a backend error");
+        assert!(
+            conversation.lines().iter().any(|line| line.text == Message::AssistantOutputLimitNotice.text(Lang::En)),
+            "the transcript says why the turn paused: {:?}",
+            conversation.lines()
+        );
+        for lang in [Lang::En, Lang::Ru] {
+            assert!(!Message::AssistantOutputLimitNotice.text(lang).trim().is_empty());
+            assert!(!Message::AssistantStatusOutputLimit.text(lang).trim().is_empty());
+        }
+        assert!(turn.resume_at_limit(), "Continue resumes the same turn");
+        assert!(!turn.is_done() && !turn.is_paused(), "the resumed turn runs again");
+        drive(&mut turn, &mut backend, &mut conversation, &mut session, scope, 12);
+        assert!(turn.is_done() && !turn.is_paused(), "the continued reply finishes the turn");
+        assert_eq!(
+            conversation.lines().last().map(|line| (line.speaker, line.text.as_str())),
+            Some((Speaker::Agent, "continued and done"))
         );
     }
 

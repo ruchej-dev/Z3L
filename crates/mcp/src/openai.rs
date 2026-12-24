@@ -501,12 +501,25 @@ fn ready(result: Result<Reply, BackendError>) -> Receiver<Result<Reply, BackendE
     answer
 }
 
-/// The output-token bound sent with every completion request (J54).
+/// The output-token bound sent with every plain completion request (J54).
 ///
 /// It caps both spoken text and hidden reasoning so one reply cannot spend minutes thinking
 /// silently; a provider that stops at the bound reports `finish_reason=length`, which the turn
 /// draws as a visible truncation note instead of pretending the answer is whole.
 pub const MAX_REPLY_TOKENS: u32 = 4096;
+
+/// The output-token bound a reasoning model receives in place of [`MAX_REPLY_TOKENS`] (J59).
+///
+/// A reasoning provider counts hidden reasoning inside `max_tokens`, so a 4096-token budget can
+/// be spent before the model writes an answer or calls a tool. Reasoning families keep the low
+/// reasoning effort and a bounded budget, but twice the room for their visible answer.
+pub const REASONING_REPLY_TOKENS: u32 = 8192;
+
+/// The `max_tokens` one model receives: reasoning families get [`REASONING_REPLY_TOKENS`], every
+/// other model keeps [`MAX_REPLY_TOKENS`] (J54, J59).
+pub fn reply_token_budget(model: &str) -> u32 {
+    if reasoning_effort_for(model).is_some() { REASONING_REPLY_TOKENS } else { MAX_REPLY_TOKENS }
+}
 
 /// The reasoning parameter a model family supports, when this build knows one (J54).
 fn reasoning_effort_for(model: &str) -> Option<&'static str> {
@@ -561,7 +574,7 @@ fn request_body(endpoint: &Endpoint, transcript: &Conversation) -> Value {
         // the whole completion, which is read exactly as before.
         "stream": true,
         "stream_options": { "include_usage": true },
-        "max_tokens": MAX_REPLY_TOKENS,
+        "max_tokens": reply_token_budget(endpoint.model()),
     });
     if let Some(effort) = reasoning_effort_for(endpoint.model())
         && let Some(object) = body.as_object_mut()
@@ -1005,8 +1018,9 @@ fn system_message() -> String {
          refuses readably and you write `visual_check: UNAVAILABLE`. After a build batch call \n\
          `{TOOL_BLUEPRINT_VERIFY}` on the current scene and do not claim the build is done or \n\
          `READY` until it returns `verdict: PASS`; a build after that invalidates the pass. When a \n\
-         reply stops with `finish_reason=length` its text is visibly truncated: never claim it is \n\
-         complete.\n\n\
+         reply stops with `finish_reason=length` its text is visibly truncated and the turn \n\
+         continues from the break: carry on with the next tool call or the rest of the answer, \n\
+         and never claim the work is complete.\n\n\
          The program, as it describes itself:\n{guide}\n\n\
          The command ids of this build, each with its label:\n{catalogue}{skills}",
         guide = engine::guide(),
@@ -2981,11 +2995,21 @@ mod tests {
     fn generation_bounds_travel_with_the_request_and_finish_reason_length_is_kept() {
         let deepseek =
             request_body(&Endpoint::new("https://api.example.com/v1", "deepseek-v4.1-flash"), &Conversation::new());
-        assert_eq!(deepseek["max_tokens"], json!(MAX_REPLY_TOKENS), "max_tokens bounds every reply");
+        assert_eq!(
+            deepseek["max_tokens"],
+            json!(REASONING_REPLY_TOKENS),
+            "a reasoning model gets room for hidden reasoning plus its answer, still bounded"
+        );
+        const {
+            assert!(REASONING_REPLY_TOKENS > MAX_REPLY_TOKENS, "J54 still bounds every reasoning reply");
+        }
         assert_eq!(deepseek["reasoning_effort"], json!("low"), "a reasoning model gets its reasoning bound");
         let local = request_body(&Endpoint::new("https://api.example.com/v1", "local-model"), &Conversation::new());
         assert_eq!(local["max_tokens"], json!(MAX_REPLY_TOKENS));
         assert!(local.get("reasoning_effort").is_none(), "a model with no reasoning parameter is not sent one");
+        assert_eq!(reply_token_budget("gpt-5-mini"), REASONING_REPLY_TOKENS);
+        assert_eq!(reply_token_budget("o3"), REASONING_REPLY_TOKENS);
+        assert_eq!(reply_token_budget("local-model"), MAX_REPLY_TOKENS);
 
         let whole = reply_from(&json!({
             "choices": [{ "message": { "content": "cut" }, "finish_reason": "length" }]
@@ -3015,5 +3039,102 @@ mod tests {
             std::thread::sleep(Duration::from_millis(2));
         }
         assert_eq!(last.expect("the stream ended").finish_reason.as_deref(), Some("length"));
+    }
+
+    #[test]
+    fn a_reply_truncated_inside_hidden_reasoning_continues_to_the_tool_call() {
+        // J59: the provider spends the whole reply bound on hidden reasoning and stops with
+        // finish_reason=length. The turn must not report done at revision 0: it continues within
+        // the J54 caps, tells the model it was cut off, and lands the tool-calling continuation.
+        let (mut session, panel) = fixture();
+        session.set_agent_mode(engine::AgentMode::Build);
+        let scope = session.edit_scope();
+        let arguments = json!({
+            "steps": [{ "command": "node.rename", "params": { "node": panel.get(), "name": "Left" } }]
+        })
+        .to_string();
+        let mut connections = 0usize;
+        let cut_reasoning = "Maybe choose ".repeat(1200);
+        let (url, requests) = testkit::stub_stream(move |stream| {
+            connections += 1;
+            write_stream_head(stream, "");
+            match connections {
+                1 => {
+                    write_event(
+                        stream,
+                        &json!({ "choices": [{ "delta": { "reasoning_content": cut_reasoning } }] }).to_string(),
+                    );
+                    write_event(
+                        stream,
+                        &json!({ "choices": [{ "delta": {}, "finish_reason": "length" }] }).to_string(),
+                    );
+                }
+                2 => {
+                    write_event(
+                        stream,
+                        &json!({
+                            "choices": [{
+                                "delta": { "tool_calls": [{
+                                    "index": 0,
+                                    "id": "call-batch",
+                                    "function": { "name": "command_batch", "arguments": arguments }
+                                }] }
+                            }]
+                        })
+                        .to_string(),
+                    );
+                    write_event(
+                        stream,
+                        &json!({ "choices": [{ "delta": {}, "finish_reason": "tool_calls" }] }).to_string(),
+                    );
+                }
+                _ => {
+                    write_event(
+                        stream,
+                        &json!({ "choices": [{ "delta": { "content": "Renamed the side." } }] }).to_string(),
+                    );
+                    write_event(stream, &json!({ "choices": [{ "delta": {}, "finish_reason": "stop" }] }).to_string());
+                }
+            }
+            write_event(stream, "[DONE]");
+        });
+        let mut backend = OpenAi::new(Endpoint::new(url, "deepseek-v4.1-flash"), Some(keyed("openai-j59")));
+        let mut conversation = Conversation::new();
+        conversation.push(Speaker::Person, "build the cabinet");
+        let mut turn = Turn::new();
+        let before = session.project().revision();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut checked_truncated = false;
+        while !turn.is_done() && Instant::now() < deadline {
+            {
+                let mut door = crate::reads::MessageDoor::new(&mut session, scope);
+                turn.advance(&mut backend, &mut conversation, Lang::En, &mut door);
+            }
+            if !checked_truncated && conversation.lines().iter().any(|line| line.text.contains("finish_reason=length"))
+            {
+                checked_truncated = true;
+                assert!(!turn.is_done(), "a truncated reply never ends the turn as done");
+                assert_eq!(session.project().revision(), before, "nothing is claimed at revision 0");
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        session.end_edit();
+        assert!(checked_truncated, "the truncation note reached the transcript");
+        assert!(turn.is_done(), "the turn finished after the continuation");
+        assert_eq!(turn.calls(), 3, "the turn continued past the cut reply to the tool call and answer");
+        assert!(!turn.is_paused_at_limit(), "the continuation finished inside the J54 caps");
+        assert_eq!(name(&session, panel).as_deref(), Some("Left"), "the continued tool call landed");
+        let first = requests.recv_timeout(Duration::from_secs(5)).expect("the first stub request");
+        let second = requests.recv_timeout(Duration::from_secs(5)).expect("the continuation request");
+        assert_eq!(
+            first.body["max_tokens"],
+            json!(REASONING_REPLY_TOKENS),
+            "the reasoning model's bound leaves room for its answer"
+        );
+        assert!(
+            second.body["messages"].to_string().contains("finish_reason=length"),
+            "the continuation request carries the truncation report: {}",
+            second.body
+        );
     }
 }
