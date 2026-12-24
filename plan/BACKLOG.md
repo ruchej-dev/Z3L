@@ -48,42 +48,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
-- `[ ]` **Y76** Volumetric light shafts as dust in direct light: no global fog veil, banded inhomogeneous density, soft penumbra edges and distance falloff
-  Why: Owner, 2026-12-24: the Y72/Y75 volume looks like darkened glass in front of the camera.
-   In a real room the air is invisible; you see a beam only because strong direct light
-   (brighter than the room's ambient light) scatters off the dust inside it, so the shaft is
-   non-uniform, volumetric, has bands of different density, and its edges blur as a gradient
-   while the density fades into the depth of the room.
-  Shape: Rework the volumetric medium in crates/final/src/volume.rs, the WGSL volume block,
-   uniform/layout, render settings and Render-place Volume section (still a render setting, no
-   document data or schema bump; new ADR supersedes/amends ADR 0408): (1) no veil: do not
-   multiply the traced picture by a homogeneous camera transmittance and do not add a uniform
-   glow; air outside direct light leaves the surface picture indistinguishable from volume-off,
-   volume is visible only where a light's shadow ray reaches through glass/opening with strong
-   contrast against unlit air; (2) inhomogeneous medium: deterministic static world-space 3D
-   fBm noise (2-4 octaves, no new bindings) modulating density per step to give non-uniform
-   bands/striations and empty gaps, with a smooth spatial envelope (height and distance fade
-   from the light/aperture so density is lost into the depth of the room); (3) soft edges:
-   penumbra via a small deterministic spread of shadow directions or equivalent soft-shadow
-   weighting so shaft borders are a smooth gradient, not a binary cut; (4) keep single
-   scattering with HG anisotropy (default on-state gives visible sun shafts in a sunlit
-   interior without slider tweaks: low extinction, forward-ish g, sensible brightness), RGB
-   colour, glass Fresnel/absorption attenuation, opaque blocking, spectral refusal; (5)
-   controls: on/off, density/strength, colour, anisotropy (Advanced) and the noise/falloff
-   controls actually used, shared EN/RU scrub/colour widgets with UI audit; default OFF and OFF
-   byte-identical.
-  Done: CPU tests cover noise field determinism/range/banding, envelope monotonicity,
-   phase/units/validation and off/zero identity; opt-in GPU tests prove background pixels
-   outside a beam are unchanged with volume on vs off, opaque wall blocks the shaft and tinted
-   glass tints/attenuates it, the lit shaft has measurable spatial density variation, a
-   cross-section across a shadow border is a smooth gradient, density falls with distance, and
-   OFF is byte-identical; a sunlit-room render picture/evidence shows visible banded shafts and
-   an un-darkened room; cost stays within the Y72 budget (+20 % preview / +25 % final over OFF)
-   or a measured justified budget is recorded in docs/performance.md; ADR + README row,
-   changelog, map/debt, fmt/clippy/tests and cargo xtask ci --changed green; committed in
-   stream/render.
-  `files: crates/final/src/volume.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/gpu/mod.rs,crates/final/src/job.rs,crates/final/src/lib.rs,crates/final/src/device_tests.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,crates/text/src/messages.rs,docs/decisions`
-
 - `[ ]` **J54** Chat render_preview visual verification channel and per-turn loop/batch limits (J51 TZ-5/TZ-6)
   Why: Owner's external expert analysis: visual reverse comparison and loop control must be
    supported by the program, not only prompts; DeepSeek Flash looped calculations and declared
@@ -235,6 +199,34 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    inspect/blueprint tests stay green; cargo xtask ci --changed green; committed in
    stream/core.
   `files: crates/engine/src/inspect.rs,crates/engine/src/guide.rs,crates/mcp/src/blueprint.rs`
+- `[ ]` **X175** Tree drag-and-drop does not work in the app (scroll area steals the drag) and row state toggles stay hidden: fix DnD through the real panel path, always show eye/lock with state
+  Why: Observation (owner, 2026-12-24): dragging a row in the scene tree does nothing in the
+   app although N47 reparent drag code exists and has a bare-Ui test; the row eye/lock toggles
+   are hidden until hover/flag (test
+   a_row_at_rest_reveals_nothing_and_a_flagged_row_keeps_its_toggle) instead of always showing
+   their state. Expectation: dragging a node onto a container row reparents into it, onto a
+   heading/tree background reparents to the root (model allows root), with grab cursor, accent
+   outline only on a valid target, locked sources/targets refused; the eye and lock toggles are
+   visible on every row always, with the icon showing state and a tooltip naming the action.
+   Suspected cause for DnD: background ScrollArea drag competes in scroll_wide_body (needs
+   DragScroll::Never) and only a bare-Ui test exercised it.
+  Shape: Fix tree drag-and-drop in crates/ui/src/scene_tree.rs and app/src/side_panels.rs: set
+   DragScroll::Never in scroll_wide_body (rows keep manual horizontal scroll), drop targets =
+   container rows (into) and heading rows/tree background (reparent to root), grab cursor while
+   dragging, accent outline on valid targets only, locked source/target refused; add a test
+   through the real scroll_wide_body/panel pointer-event path that drags a row onto a container
+   and onto the background and asserts the resulting reparent commands/undo. Show eye and lock
+   toggles on every tree row in both states with state-bearing icons (open padlock dim vs
+   closed padlock strong; eye/eye-slash) and tooltips naming the action; dim rows via
+   flags.hides (including ancestor-hidden); rewrite the row-toggle test. Update EN/RU messages
+   and both-theme shots.
+  Done: A pointer-event test through the real panel path proves dragging a node onto a
+   container reparents it inside (one undo entry), dragging onto tree background/heading
+   reparents to root, locked sources/targets refuse, and the scroll area no longer steals the
+   drag; eye and lock toggles are always visible on every row with correct state icons and
+   tooltips; existing tree tests pass and cargo xtask ci --changed green; committed in
+   stream/core.
+  `files: crates/ui/src/scene_tree.rs,app/src/side_panels.rs,crates/ui/src/editor/selection.rs,crates/ui/src/node_actions.rs,crates/text/src/messages.rs,app/src/frame_tests.rs`
 
 ## Next
 - `[ ]` **J12** the profile becomes skill cards, and a card becomes a recorded prototype
@@ -459,8 +451,119 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    the catalogue validation and order export; other existing starter tests stay green; cargo
    xtask ci --changed green; committed in stream/catalog.
   `files: crates/catalog/src/starter.rs,crates/catalog/src/mechanism.rs,crates/catalog/src/catalogue.rs,docs/domain/classes.md`
+- `[ ]` **U253** Context menus: four-kind rule ADR (R1-R8), node/selection/empty-space cleanup, and audit fixes (lock guard, Show all, width/rows, one popup host)
+  Why: Owner brief 2026-12-24 after the clean-room study of K3 context menus
+   (MebelMenuFullPKM.xml/MebelMenuMy.xml behaviour only, wiki «Организация работы в К3-Мебель»;
+   no wording/assets/format copied): right-click must be a small per-kind per-state menu (2-7
+   rows, Параметры default, move/copy/delete and level exits), not the drifted lists we have
+   today (5 transform modes, add child, insert from catalogue, name by geometry, convert,
+   niche, find in tree). Rules are needed so new commands land in the right place, and audit
+   defects in the current menus must be fixed: panel.build.set lock bypass; Show all enabled
+   no-op; label column 132pt overflows the longest EN/RU labels; row count/keyboard navigation;
+   tree and viewport use separate popup hosts.
+  Shape: Write an ADR for rules R1-R8: four menu kinds only (Node, Selection, Empty-space,
+   Command-in-flight), one owner list each shared by tree and viewport; admission test R2 (acts
+   on the pointed object/selection, expected on this kind, saves >=2 interactions, meaningful
+   or absent via Applies::Context(ActsOn)); fixed skeleton R3 (node: Параметры/Переименовать |
+   state | level exits | kind edits in frequency order ending Дублировать | Удалить last;
+   empty: level exits | view; selection: level exits | batch edits | Удалить last; command:
+   alternatives with tick | switches | Готово last); one source of truth R4 in inventory.rs
+   Place::ContextMenu + Applies::Context(ActsOn), session-only NodeAction rows documented;
+   applicability R5 (absent or visible-disabled with EN/RU reason, single lock guard for every
+   edit, view rows no revision/undo, same word everywhere); geometry R6 (24pt rows, min width
+   178pt from longest active-language label, no scrolling, <=8 rows, pointer-anchored,
+   Chrome::covers, Escape/outside press close without picking, right click does not select,
+   right drag pans); R7 tests as the gate; R8 no place in a context menu without a sentence
+   naming the kind. Update .pi/skills/ui-design/references/surfaces*.md and cargo xtask kb
+   --write and plan/map.md. Implement the node menu skeleton (Параметры selects+reveals
+   inspector card; Переименовать selects+reveals+focuses name field, disabled MenuLocked when
+   locked; state Скрыть/Показать, Заблокировать/Снять, Изолировать; kind edits e.g. panel build
+   toggle lock-guarded; Дублировать selects copy and sets mode_request=Move; Удалить last), the
+   selection menu (>=2 selected and pointer on a member: level exits, Сгруппировать, Удалить
+   выделение via node.delete.many with Place::ContextMenu and the same Confirm as the Delete
+   key, one undo; no single-node rows) and the empty-space menu for viewport and tree
+   background (Закрыть группу viewport only, Закрыть каркас when any open frame, separator,
+   Показать всё disabled with a reason when nothing is hidden); unify command menus (fill
+   operation, polyline draft) on menu::show 24pt rows; remove transform modes
+   (NodeAction::Mode/Orientation + MenuSource.orientation), Add child, Insert from catalogue,
+   Name by geometry (F3), Convert to group, Niche, Find in tree (F2) from context menus, keep
+   their commands on other surfaces and update inventory Place columns (find-in-tree stays
+   Ctrl+F + tree header button). Fix audit defects: PanelBuild and every edit entry pass
+   apply_node_action's single lock guard; Show all no-op; menu width natural_width min 178 per
+   language with fit test; max rows fit 640x480; one popup host for tree and viewport (shared
+   Area, Escape+outside-press close, Chrome::covers), keyboard row navigation to plan/debt.
+   Note: tree has no root row, Subject::Root is unreachable - keep or drop but do not document
+   as reachable. Exact-set tests per NodeKind x state, inventory reachability via ui-rules,
+   label fit EN/RU, no revision/undo from view rows, selection delete via Confirm.
+  Done: ADR + surfaces/kb updated; exact menu-set tests cover every NodeKind x state (panel,
+   panel with class, group, component, product open/closed, object, camera, light, instance,
+   drilling, inside open frame/group, locked, multi-selection, empty with/without frame/group);
+   longest EN/RU labels fit the measured width; lock bypass regression fails before the fix;
+   Show all disabled with reason when nothing hidden; one popup host shared; inventory/places
+   consistent and ui-rules green; fmt/clippy/tests and cargo xtask ci --changed green;
+   committed in stream/core (CHANGELOG/map finalized by primary).
+  `files: crates/ui/src/node_actions.rs,crates/ui/src/inventory.rs,crates/ui/src/menu.rs,crates/ui/src/draw_menu.rs,crates/ui/src/scene_tree.rs,crates/text/src/messages.rs,app/src/side_panels.rs,app/src/document.rs,.pi/skills/ui-design/references/surfaces.md,.pi/skills/ui-design/references/surfaces-cards.md,docs/decisions,plan/map.md`
+- `[ ]` **U254** Close frame and Close group: view-level exits in the context menus with Editor::close_group and MenuSource.open_group
+  Why: Owner brief 2026-12-24: a context menu needs level exits Закрыть каркас and Закрыть
+   группу (Close frame / Close group) as in the K3 behaviour study; today the wording is
+   Open/Close the product and there is no way to close an open group from the context menu
+   (only Escape selection-based).
+  Shape: Rename TreeOpenProduct/TreeCloseProduct messages to Open frame/Close frame (EN/RU
+   «Открыть каркас»/«Закрыть каркас») and use them on the tree and menu. Close frame closes the
+   open product frame via the existing Editor::close_product. Add NodeAction::CloseGroup {
+   group } and Editor::close_group(project, group): remove the group from the open levels,
+   select the group when the selection was on or inside it, touch no document/undo/arm state;
+   Escape keeps the existing selection-based exit_level. Resolve the candidate open group into
+   MenuSource.open_group: Option<Id> - the innermost open group whose world box (same
+   level_bounds/open_frame::OpenBoxes corners the brackets draw) the pointer ray crosses
+   (viewport empty space) or which is/contains the pointed node/row (tree; tree background
+   never has it); enabled even on locked nodes. Update node/selection/empty menus and exact-set
+   tests for open frame and open group states, wording EN/RU, both-theme shots.
+  Done: Tests prove Close frame closes the open product frame and Close group closes the
+   innermost open group via the menu/action in one view-state change with no document revision
+   or undo, selects the group when the selection was inside it, has no effect outside an open
+   group/frame, and is enabled on locked nodes; exact menu sets updated for both states;
+   wording EN/RU shown; fmt/clippy/tests and cargo xtask ci --changed green; committed in
+   stream/core.
+  `files: crates/ui/src/node_actions.rs,crates/ui/src/scene_tree.rs,crates/ui/src/menu.rs,crates/ui/src/editor/creation.rs,crates/text/src/messages.rs,app/src/document.rs,app/src/open_frame.rs`
 
 ## Done
+
+- `[x]` **Y76** Volumetric light shafts as dust in direct light: no global fog veil, banded inhomogeneous density, soft penumbra edges and distance falloff
+  Why: Owner, 2026-12-24: the Y72/Y75 volume looks like darkened glass in front of the camera.
+   In a real room the air is invisible; you see a beam only because strong direct light
+   (brighter than the room's ambient light) scatters off the dust inside it, so the shaft is
+   non-uniform, volumetric, has bands of different density, and its edges blur as a gradient
+   while the density fades into the depth of the room.
+  Shape: Rework the volumetric medium in crates/final/src/volume.rs, the WGSL volume block,
+   uniform/layout, render settings and Render-place Volume section (still a render setting, no
+   document data or schema bump; new ADR supersedes/amends ADR 0408): (1) no veil: do not
+   multiply the traced picture by a homogeneous camera transmittance and do not add a uniform
+   glow; air outside direct light leaves the surface picture indistinguishable from volume-off,
+   volume is visible only where a light's shadow ray reaches through glass/opening with strong
+   contrast against unlit air; (2) inhomogeneous medium: deterministic static world-space 3D
+   fBm noise (2-4 octaves, no new bindings) modulating density per step to give non-uniform
+   bands/striations and empty gaps, with a smooth spatial envelope (height and distance fade
+   from the light/aperture so density is lost into the depth of the room); (3) soft edges:
+   penumbra via a small deterministic spread of shadow directions or equivalent soft-shadow
+   weighting so shaft borders are a smooth gradient, not a binary cut; (4) keep single
+   scattering with HG anisotropy (default on-state gives visible sun shafts in a sunlit
+   interior without slider tweaks: low extinction, forward-ish g, sensible brightness), RGB
+   colour, glass Fresnel/absorption attenuation, opaque blocking, spectral refusal; (5)
+   controls: on/off, density/strength, colour, anisotropy (Advanced) and the noise/falloff
+   controls actually used, shared EN/RU scrub/colour widgets with UI audit; default OFF and OFF
+   byte-identical.
+  Done: CPU tests cover noise field determinism/range/banding, envelope monotonicity,
+   phase/units/validation and off/zero identity; opt-in GPU tests prove background pixels
+   outside a beam are unchanged with volume on vs off, opaque wall blocks the shaft and tinted
+   glass tints/attenuates it, the lit shaft has measurable spatial density variation, a
+   cross-section across a shadow border is a smooth gradient, density falls with distance, and
+   OFF is byte-identical; a sunlit-room render picture/evidence shows visible banded shafts and
+   an un-darkened room; cost stays within the Y72 budget (+20 % preview / +25 % final over OFF)
+   or a measured justified budget is recorded in docs/performance.md; ADR + README row,
+   changelog, map/debt, fmt/clippy/tests and cargo xtask ci --changed green; committed in
+   stream/render.
+  `files: crates/final/src/volume.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/gpu/mod.rs,crates/final/src/job.rs,crates/final/src/lib.rs,crates/final/src/device_tests.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,crates/text/src/messages.rs,docs/decisions` — `c89f1fc`
 
 - `[x]` **X173** Look-through camera view has no focus marker unless the camera is selected in the tree: show the viewed camera marker regardless of selection
   Why: Observation (owner forward, 2026-12-24): in the look-through camera view the focus/aim

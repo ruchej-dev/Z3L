@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- The final render's volumetric medium is now dust light shafts instead of a global fog veil: the room outside a beam stays as bright as with the volume off, the light shaft has banded dust density, soft penumbra edges and distance/height falloff, Render → Setup → Light gains Falloff and Advanced noise scale, band depth and anisotropy controls, and off stays byte-identical (Y76, ADR 0412).
+
 - Turning on the final render's volumetric fog no longer floods the picture with a flat colour: density in 1/m is converted to 1/mm for millimetre path lengths, so 0.05 1/m over 3 m is a light haze (~0.86 transmittance) instead of an opaque wall while off/zero-density output stays identical (Y75, ADR 0408).
 
 - The assistant can now validate a Furniture Blueprint and verify a built scene against it with the read-only `blueprint_check` and `blueprint_verify` tools: typed strict schema/observation validation, dimension chains, class/status rules, blocking questions, and a PASS/FAIL/UNKNOWN comparison against the product envelope, node classes, order-package parts and bounds, with no document or undo change (J53, ADR 0411).

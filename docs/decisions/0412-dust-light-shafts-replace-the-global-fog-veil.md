@@ -29,9 +29,9 @@ sky sun and point lamps with the existing glass-aware shadow traversal.
   border into a smooth gradient while each tap keeps Fresnel/Beer–Lambert glass attenuation and
   opaque blocking.
 - **Model and controls.** `final::volume::Volume` keeps its render-setting contract and validation
-  by field name, adds `noise_scale` (0.05..5 m, default 1.5 m), `band_depth` (0..1, default 0.75)
-  and `falloff` (0.5..50 m, default 6 m), and the on-state defaults become density 0.08 1/m,
-  brightness 1.6, anisotropy 0.5 so a sunlit interior shows visible shafts without slider
+  by field name, adds `noise_scale` (0.05..5 m, default 1.8 m), `band_depth` (0..1, default 0.85)
+  and `falloff` (0.5..50 m, default 6 m), and the on-state defaults become density 0.1 1/m,
+  brightness 2.0, anisotropy 0.5 so a sunlit interior shows visible shafts without slider
   tweaks. A third uniform `vec4` `volume_shape` carries the shaping values (no new binding).
   Render Setup's Light-card Volume section exposes on/off, density, colour, brightness, falloff,
   and Advanced noise scale, band depth and anisotropy in EN/RU; default OFF; a volume edit still
