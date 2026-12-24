@@ -49,6 +49,80 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 ## Now
 
 ## Bugs
+- `[ ]` **X178** Scene tree drag-and-drop: thick insertion line between rows, clear container/root targets, and dragging back out of a container works
+  Why: Owner report 2026-12-24: scene-tree drag-and-drop is awkward — while dragging there is
+   no familiar thick horizontal insertion line between rows and the container/root target is
+   unclear; dragging a panel inside a product moves it in, but dragging it back out of the
+   container or block does not work, and dropping between siblings is missing.
+  Shape: Fix and extend tree drag-and-drop (X175): draw a thick horizontal insertion line
+   between rows when dropping before/after a sibling, an accent target outline when dropping
+   into a container, and clear root/heading/background targets; route drop positions through
+   the real panel scroller/pointer path so a node can move into a container and back out or to
+   the root, including a panel inside a product block; keep grab cursor, locked refusals and
+   one node.reparent undo entry per drop; add readable EN/RU states. Build a pointer-event test
+   through the real scene tree panel for in, out, between-siblings and root drops and take
+   both-theme screenshots of the insertion line and container indicator.
+  Done: A pointer-event test through the real panel proves dragging into a container, back out
+   of it, between two siblings, onto a heading/background and back to the root all dispatch the
+   expected reparent in one undo entry while locked rows refuse; both-theme screenshots/pixel
+   checks show the thick insertion line, container highlight and grab feedback; existing tree
+   tests stay green; cargo xtask ci --changed green; committed in stream/core.
+  `files: crates/ui/src/scene_tree.rs,app/src/side_panels.rs,crates/ui/src/node_actions.rs,app/src/document.rs,crates/ui/src/theme.rs,app/src/frame_tests.rs,crates/text/src/messages.rs`
+- `[ ]` **X179** Context menus: rows highlight on pointer hover in every menu kind and both themes
+  Why: Owner report 2026-12-24: in context menus moving the pointer over rows shows no hover
+   state and rows are not highlighted.
+  Shape: Add a clear hover highlight for every row in the shared menu grammar (node, selection,
+   empty-space, command-in-flight and draft menus) in both themes using theme tokens, keeping
+   24 pt row height, label fit, disabled rows and tick/switch marks intact. Add headless
+   pointer-move tests through the real context-menu host and both-theme screenshots of a
+   hovered row.
+  Done: Pointer-move/hover tests prove each menu kind highlights the row under the pointer in
+   both themes and languages without changing selection or revision; disabled rows keep their
+   reason and no hover action; both-theme screenshots show the highlight; existing menu tests
+   stay green; cargo xtask ci --changed green; committed in stream/core.
+  `files: crates/ui/src/menu.rs,crates/ui/src/node_actions.rs,crates/ui/src/draw_menu.rs,crates/ui/src/theme.rs,app/src/frame_tests.rs`
+- `[ ]` **X180** Duplicate enters an active object move that follows the pointer from the source point, not ineffective free move or camera pan
+  Why: Owner report 2026-12-24: duplicating a node enables move mode but the move gesture is
+   not activated, so mouse motion does not carry the copy; the owner expects K3-like behaviour
+   where the command immediately grabs the object and moves it from its original point,
+   specifically an object move rather than a free move or camera pan.
+  Shape: After Duplicate or a move command that names an object, capture the new node at the
+   source point in an active object-move gesture so pointer motion drags the copy immediately,
+   with a visible preview, click or Enter to place and Escape to cancel/roll back, one undo
+   entry covering copy plus move, and exclusion of the camera/free-move path. Add tests for
+   duplicate-and-drag from the original point, commit, cancel and undo.
+  Done: A test proves Duplicate immediately captures the copy and pointer motion moves it from
+   the original point in object-move mode without panning the camera; confirm places at one
+   undo entry, Escape cancels leaving no stray copy, and existing duplicates keep one undo;
+   tests green, cargo xtask ci --changed green; committed in stream/core.
+  `files: crates/ui/src/editor/cards.rs,crates/ui/src/node_actions.rs,crates/ui/src/transform.rs,crates/ui/src/editor/mod.rs,app/src/translate_gizmo.rs,app/src/document.rs,app/src/frame_tests.rs,crates/text/src/messages.rs`
+- `[ ]` **X181** Escape resets the active tool or transform mode back to Select when no menu or field owns the key
+  Why: Owner report 2026-12-24: Escape cannot reset the selected tool or transform mode (move,
+   rotate, scale, duplicate and other modes), so the maker stays stuck in a mode.
+  Shape: Make Escape return to Select from every active tool/transform mode (Move, Rotate,
+   Scale, Duplicate and other armed modes) when Escape is not consumed by an open menu, popup,
+   dialog or focused field; preserve the existing layered Escape order for
+   card/field/draft/menu first and add a clear final mode reset. Cover each mode and the Escape
+   precedence sequence with tests.
+  Done: Tests prove Escape resets Move, Rotate, Scale, Duplicate and other active modes to
+   Select when no popup/field/menu consumes it, while an open menu, field or dialog still
+   receives Escape first; view state only with no document revision/undo change; all relevant
+   mode tests green; cargo xtask ci --changed green; committed in stream/core.
+  `files: app/src/document.rs,crates/ui/src/transform.rs,crates/ui/src/editor/mod.rs,crates/ui/src/inventory.rs,app/src/frame_tests.rs`
+- `[ ]` **X182** Newly built panels no longer get random orange or white colours; default material/placeholder appearance is consistent
+  Why: Owner report 2026-12-24: newly built panels are coloured randomly orange or white, so
+   panel appearance is inconsistent and looks like a selection or placeholder fault.
+  Shape: Investigate and fix panel creation/render colour: inspect placeholder_color hash,
+   default material and role colours, creation defaults and selected/hover highlight paths;
+   make new panels take the consistent configured/default material or neutral placeholder with
+   no random orange/white variation, while keeping real material colours, selection ink and
+   design styles intact. Add a regression test and a screenshot/pixel check of a freshly built
+   panel in both themes.
+  Done: A regression test proves freshly built panels with the same configuration draw the same
+   expected colour, no random orange/white placeholder variation remains, and existing
+   material/selection/render tests stay green; both-theme screenshot/pixel check shows the
+   consistent panel; cargo xtask ci --changed green; committed in stream/core.
+  `files: app/src/scene_build.rs,crates/engine/src/panel_cmds/panel.rs,crates/ui/src/theme.rs,crates/model/src/panel/mod.rs,app/src/frame_tests.rs,app/src/ui_shots.rs`
 
 ## Next
 - `[ ]` **J12** the profile becomes skill cards, and a card becomes a recorded prototype
@@ -440,6 +514,40 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    readable EN/RU message and a regression test; existing cutout/profile tests green; cargo
    xtask ci --changed green; committed in stream/core.
   `files: crates/param/src/lib.rs,crates/param/src/machining.rs,crates/model/src/project/panel_cmds.rs,crates/ui/src/panel_card.rs,crates/ui/src/machining/cutout.rs,crates/text/src/messages.rs`
+- `[ ]` **U262** Open-frame context menus: working Add panel and Add accessory rows, and a clear decision on Create fitting
+  Why: Owner report 2026-12-24: when a frame (product) is open the context menu should offer
+   Add panel and Add accessory; the owner also questions what Create fitting means in the
+   context menu and how it should work.
+  Shape: Add working context-menu rows for an open frame/group and its empty space: Add panel
+   (arms the existing panel creation in the open frame at the menu point) and Add accessory (a
+   clear insertion path for an existing accessory/interior/catalogue item, defined with the
+   owner before coding); review Create fitting in the container context menu against the owner
+   answer in plan/questions.md and either remove it, keep it with a clear container-specific
+   label/behaviour, or define the exact scenario. Coordinate with U254 level exits and U253
+   menu kinds, keep one inventory source and EN/RU messages; add exact menu-set tests and
+   both-theme screenshots.
+  Done: Open-frame/group node and empty-space menus show working Add panel and Add accessory
+   rows with exact-set tests proving the dispatched creation/insertion command; Create fitting
+   is either removed or works with the documented scenario per the owner answer; both-theme
+   screenshots and headless tests verify the menus in EN/RU; existing context-menu tests and
+   ui-rules stay green; cargo xtask ci --changed green; committed in stream/core.
+  `files: crates/ui/src/node_actions.rs,crates/ui/src/inventory.rs,crates/ui/src/editor/creation.rs,crates/ui/src/editor/insert.rs,crates/ui/src/palette.rs,app/src/document.rs,crates/text/src/messages.rs,app/src/frame_tests.rs`
+- `[ ]` **U263** Free-move gizmo: drag by the object centre and by plane-square handles between axes to move on two axes
+  Why: Owner request 2026-12-24: improve free movement beyond the axis arrows — allow dragging
+   by the object centre and by the little plane markers between axes to move on two axes at
+   once, as in Blender.
+  Shape: Extend the free-move gizmo in app/src/translate_gizmo.rs/gizmo_math.rs: keep the
+   existing axis arrows, add a centre handle that moves in the screen/view plane or current
+   free plane consistently, and add square plane handles between each pair of axes for two-axis
+   constrained movement; give hover and active feedback with theme inks, correct hit testing
+   and stable scale at zoom levels, keep snapping/cancel/undo behaviour and no document
+   mutation outside commands. Add pointer tests and both-theme screenshots.
+  Done: Pointer tests prove the centre handle and each plane-square handle start and commit the
+   expected two-axis/free translation in one undo entry, axis arrows still work, hover/active
+   states are distinct, Escape cancels and snaps still apply; both-theme screenshots show the
+   plane markers and hover feedback; existing gizmo tests and ui-rules stay green; cargo xtask
+   ci --changed green; committed in stream/core.
+  `files: app/src/translate_gizmo.rs,app/src/gizmo.rs,app/src/gizmo_math.rs,app/src/document.rs,app/src/frame_tests.rs,crates/ui/src/theme.rs,crates/text/src/messages.rs`
 
 ## Done
 
