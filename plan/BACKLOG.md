@@ -49,19 +49,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 ## Now
 
 ## Bugs
-- `[ ]` **X181** Escape resets the active tool or transform mode back to Select when no menu or field owns the key
-  Why: Owner report 2026-12-24: Escape cannot reset the selected tool or transform mode (move,
-   rotate, scale, duplicate and other modes), so the maker stays stuck in a mode.
-  Shape: Make Escape return to Select from every active tool/transform mode (Move, Rotate,
-   Scale, Duplicate and other armed modes) when Escape is not consumed by an open menu, popup,
-   dialog or focused field; preserve the existing layered Escape order for
-   card/field/draft/menu first and add a clear final mode reset. Cover each mode and the Escape
-   precedence sequence with tests.
-  Done: Tests prove Escape resets Move, Rotate, Scale, Duplicate and other active modes to
-   Select when no popup/field/menu consumes it, while an open menu, field or dialog still
-   receives Escape first; view state only with no document revision/undo change; all relevant
-   mode tests green; cargo xtask ci --changed green; committed in stream/core.
-  `files: app/src/document.rs,crates/ui/src/transform.rs,crates/ui/src/editor/mod.rs,crates/ui/src/inventory.rs,app/src/frame_tests.rs`
 - `[ ]` **X182** Newly built panels no longer get random orange or white colours; default material/placeholder appearance is consistent
   Why: Owner report 2026-12-24: newly built panels are coloured randomly orange or white, so
    panel appearance is inconsistent and looks like a selection or placeholder fault.
@@ -498,6 +485,20 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: app/src/cli,app/src/cli.rs,app/src/file_menu.rs,app/src/main.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,crates/ui/src/inventory.rs,crates/text/src/messages.rs`
 
 ## Done
+
+- `[x]` **X181** Escape resets the active tool or transform mode back to Select when no menu or field owns the key
+  Why: Owner report 2026-12-24: Escape cannot reset the selected tool or transform mode (move,
+   rotate, scale, duplicate and other modes), so the maker stays stuck in a mode.
+  Shape: Make Escape return to Select from every active tool/transform mode (Move, Rotate,
+   Scale, Duplicate and other armed modes) when Escape is not consumed by an open menu, popup,
+   dialog or focused field; preserve the existing layered Escape order for
+   card/field/draft/menu first and add a clear final mode reset. Cover each mode and the Escape
+   precedence sequence with tests.
+  Done: Tests prove Escape resets Move, Rotate, Scale, Duplicate and other active modes to
+   Select when no popup/field/menu consumes it, while an open menu, field or dialog still
+   receives Escape first; view state only with no document revision/undo change; all relevant
+   mode tests green; cargo xtask ci --changed green; committed in stream/core.
+  `files: app/src/document.rs,crates/ui/src/transform.rs,crates/ui/src/editor/mod.rs,crates/ui/src/inventory.rs,app/src/frame_tests.rs` — `bf62128`
 
 - `[x]` **X180** Duplicate enters an active object move that follows the pointer from the source point, not ineffective free move or camera pan
   Why: Owner report 2026-12-24: duplicating a node enables move mode but the move gesture is

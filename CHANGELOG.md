@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- Escape now resets any active tool or transform mode (Move, Object, Rotate, ObjectRotate, a duplicate carry and other armed tools) back to Select when no open menu, popup, dialog, focused field, live gesture or pinned distance owns the key; a live drag keeps its first Escape and view-state changes leave no document revision or undo (X181).
+
 - Duplicating a node now immediately picks up the copy in the active object-move gesture: moving the pointer carries the copy from its source point without panning the camera, click or Enter places it, Escape rolls the copy and move back with no stray copy, and copy plus move remain one undo entry (X180).
 
 - Context-menu rows now highlight clearly under the pointer in every menu kind and in both themes and languages: the shared menu grammar paints a menu-hover fill with an accent hairline while keeping 24 pt rows, tick/switch marks, disabled reasons and no document change (X179).
