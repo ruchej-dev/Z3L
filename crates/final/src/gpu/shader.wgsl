@@ -77,9 +77,8 @@ const NO_LIGHT: u32 = 4294967295u;
 // the point lights and the rectangular faces multiply their physical radiance by this one number:
 // 1000 W at one metre is about half a key light of intensity one, in the viewport and here alike.
 const LIGHT_EXPOSURE: f32 = 0.006;
-// The volume's fixed step count, noise octaves, penumbra spread and longest integration distance,
-// `volume.rs` (Y72, Y76).
-const VOLUME_STEPS: u32 = 4u;
+// The volume's noise octaves, penumbra spread and longest integration distance, `volume.rs`
+// (Y72, Y76, Y77): one jittered, stratified camera-ray step per sample with pdf compensation.
 const VOLUME_OCTAVES: u32 = 3u;
 const VOLUME_PENUMBRA: f32 = 0.04;
 const MAX_VOLUME_DISTANCE: f32 = 100000.0;
@@ -306,6 +305,10 @@ struct Uniform {
     volume_color: vec4<f32>,
     // Volume shape (Y76): x noise scale in metres, y band depth, z falloff in metres, w unused.
     volume_shape: vec4<f32>,
+    // Scene flags (Y77): x one when any face may be a transmissive pane, so shadow rays keep the
+    // pane interface loop; zero lets the any-hit traversal treat every face as opaque and skip
+    // material and normal evaluation. y, z, w unused.
+    scene_flags: vec4<u32>,
 };
 
 @group(0) @binding(0) var<uniform> camera: Uniform;
@@ -354,6 +357,13 @@ struct Hit {
     geometric: vec3<f32>,
     face: u32,
     instance: u32,
+};
+
+// One traversal stack slot: a node index and the entry distance its parent's slab test gave it, so
+// a pop compares the stored entry with the current best instead of testing the same box twice (Y77).
+struct StackItem {
+    index: u32,
+    entry: f32,
 };
 
 // What a surface is made of, in the shading frame.
@@ -596,6 +606,32 @@ fn intersect_face(ray: Ray, face: Face, t_max: f32) -> Hit {
     return hit;
 }
 
+// The same triangle test with no hit record, normal or material work: the any-hit shadow traverser
+// only needs to know whether the segment meets a face before `t_max` (Y77).
+fn intersects_face(ray: Ray, face: Face, t_max: f32) -> bool {
+    let v0 = face.a.xyz;
+    let edge1 = face.b.xyz - v0;
+    let edge2 = face.c.xyz - v0;
+    let pvec = cross(ray.direction, edge2);
+    let determinant = dot(edge1, pvec);
+    if (abs(determinant) <= 1.0e-9) {
+        return false;
+    }
+    let inverse = 1.0 / determinant;
+    let tvec = ray.origin - v0;
+    let u = dot(tvec, pvec) * inverse;
+    if (u < 0.0 || u > 1.0) {
+        return false;
+    }
+    let qvec = cross(tvec, edge1);
+    let v = dot(ray.direction, qvec) * inverse;
+    if (v < 0.0 || u + v > 1.0) {
+        return false;
+    }
+    let t = dot(edge2, qvec) * inverse;
+    return t > T_MIN && t < t_max;
+}
+
 // The shared-geometry instance helpers: a rigid transform maps template points and directions to
 // world, and its inverse is the three dot products because the axes are orthonormal (Y48). The
 // instance records live at the end of `tables` (binding 3), because a compute stage already spends
@@ -692,23 +728,31 @@ fn trace_template(template_root: u32, ray: Ray, t_max: f32, decline: bool) -> Hi
     miss.geometric = vec3<f32>(0.0);
     miss.face = 0u;
     miss.instance = 0u;
-    var stack: array<u32, MAX_STACK>;
-    stack[0] = template_root;
+    var stack: array<StackItem, MAX_STACK>;
     var top = 1u;
     var best = t_max;
     var best_face = -1;
     var best_normal = vec3<f32>(0.0);
     var best_geometric = vec3<f32>(0.0);
+    if (template_root >= camera.counts.y) {
+        return miss;
+    }
+    let root_entry = bounds_entry(ray, nodes[template_root].min.xyz, nodes[template_root].max.xyz, best);
+    if (root_entry < 0.0) {
+        return miss;
+    }
+    stack[0] = StackItem(template_root, root_entry);
     while (top > 0u) {
         top = top - 1u;
-        let index = stack[top];
+        let item = stack[top];
+        if (item.entry >= best) {
+            continue;
+        }
+        let index = item.index;
         if (index >= camera.counts.y) {
             continue;
         }
         let node = nodes[index];
-        if (bounds_entry(ray, node.min.xyz, node.max.xyz, best) < 0.0) {
-            continue;
-        }
         if (node.info.y > 0u) {
             let end = min(node.info.x + node.info.y, camera.counts.x);
             for (var face = node.info.x; face < end; face = face + 1u) {
@@ -734,22 +778,22 @@ fn trace_template(template_root: u32, ray: Ray, t_max: f32, decline: bool) -> Hi
         }
         let left_entry = bounds_entry(ray, nodes[left].min.xyz, nodes[left].max.xyz, best);
         let right_entry = bounds_entry(ray, nodes[left + 1u].min.xyz, nodes[left + 1u].max.xyz, best);
-        let left_hit = left_entry >= 0.0;
-        let right_hit = right_entry >= 0.0;
+        let left_hit = left_entry >= 0.0 && left_entry < best;
+        let right_hit = right_entry >= 0.0 && right_entry < best;
         if (left_hit && right_hit) {
             if (left_entry <= right_entry) {
-                stack[top] = left + 1u;
-                stack[top + 1u] = left;
+                stack[top] = StackItem(left + 1u, right_entry);
+                stack[top + 1u] = StackItem(left, left_entry);
             } else {
-                stack[top] = left;
-                stack[top + 1u] = left + 1u;
+                stack[top] = StackItem(left, left_entry);
+                stack[top + 1u] = StackItem(left + 1u, right_entry);
             }
             top = top + 2u;
         } else if (left_hit) {
-            stack[top] = left;
+            stack[top] = StackItem(left, left_entry);
             top = top + 1u;
         } else if (right_hit) {
-            stack[top] = left + 1u;
+            stack[top] = StackItem(left + 1u, right_entry);
             top = top + 1u;
         }
     }
@@ -775,8 +819,15 @@ fn trace_instanced(ray: Ray, t_max: f32, decline: bool) -> Hit {
     miss.geometric = vec3<f32>(0.0);
     miss.face = 0u;
     miss.instance = 0u;
-    var stack: array<u32, MAX_STACK>;
-    stack[0] = 0u;
+    var stack: array<StackItem, MAX_STACK>;
+    if (camera.counts.y == 0u) {
+        return miss;
+    }
+    let root_entry = bounds_entry(ray, nodes[0].min.xyz, nodes[0].max.xyz, t_max);
+    if (root_entry < 0.0) {
+        return miss;
+    }
+    stack[0] = StackItem(0u, root_entry);
     var top = 1u;
     var best = t_max;
     var best_face = -1;
@@ -786,14 +837,15 @@ fn trace_instanced(ray: Ray, t_max: f32, decline: bool) -> Hit {
     let instance_count = camera.area_count.z;
     while (top > 0u) {
         top = top - 1u;
-        let index = stack[top];
+        let item = stack[top];
+        if (item.entry >= best) {
+            continue;
+        }
+        let index = item.index;
         if (index >= camera.counts.y) {
             continue;
         }
         let node = nodes[index];
-        if (bounds_entry(ray, node.min.xyz, node.max.xyz, best) < 0.0) {
-            continue;
-        }
         if (node.info.y > 0u) {
             let end = min(node.info.x + node.info.y, instance_count);
             for (var ii = node.info.x; ii < end; ii = ii + 1u) {
@@ -822,22 +874,22 @@ fn trace_instanced(ray: Ray, t_max: f32, decline: bool) -> Hit {
         }
         let left_entry = bounds_entry(ray, nodes[left].min.xyz, nodes[left].max.xyz, best);
         let right_entry = bounds_entry(ray, nodes[left + 1u].min.xyz, nodes[left + 1u].max.xyz, best);
-        let left_hit = left_entry >= 0.0;
-        let right_hit = right_entry >= 0.0;
+        let left_hit = left_entry >= 0.0 && left_entry < best;
+        let right_hit = right_entry >= 0.0 && right_entry < best;
         if (left_hit && right_hit) {
             if (left_entry <= right_entry) {
-                stack[top] = left + 1u;
-                stack[top + 1u] = left;
+                stack[top] = StackItem(left + 1u, right_entry);
+                stack[top + 1u] = StackItem(left, left_entry);
             } else {
-                stack[top] = left;
-                stack[top + 1u] = left + 1u;
+                stack[top] = StackItem(left, left_entry);
+                stack[top + 1u] = StackItem(left + 1u, right_entry);
             }
             top = top + 2u;
         } else if (left_hit) {
-            stack[top] = left;
+            stack[top] = StackItem(left, left_entry);
             top = top + 1u;
         } else if (right_hit) {
-            stack[top] = left + 1u;
+            stack[top] = StackItem(left + 1u, right_entry);
             top = top + 1u;
         }
     }
@@ -866,8 +918,12 @@ fn trace(ray: Ray, t_max: f32, decline: bool) -> Hit {
     if (camera.strip.w != 0u) {
         return trace_instanced(ray, t_max, decline);
     }
-    var stack: array<u32, MAX_STACK>;
-    stack[0] = 0u;
+    var stack: array<StackItem, MAX_STACK>;
+    let root_entry = bounds_entry(ray, nodes[0].min.xyz, nodes[0].max.xyz, t_max);
+    if (root_entry < 0.0) {
+        return miss;
+    }
+    stack[0] = StackItem(0u, root_entry);
     var top = 1u;
     var best = t_max;
     var best_face = -1;
@@ -875,14 +931,15 @@ fn trace(ray: Ray, t_max: f32, decline: bool) -> Hit {
     var best_geometric = vec3<f32>(0.0);
     while (top > 0u) {
         top = top - 1u;
-        let index = stack[top];
+        let item = stack[top];
+        if (item.entry >= best) {
+            continue;
+        }
+        let index = item.index;
         if (index >= camera.counts.y) {
             continue;
         }
         let node = nodes[index];
-        if (bounds_entry(ray, node.min.xyz, node.max.xyz, best) < 0.0) {
-            continue;
-        }
         if (node.info.y > 0u) {
             let end = min(node.info.x + node.info.y, camera.counts.x);
             for (var face = node.info.x; face < end; face = face + 1u) {
@@ -908,22 +965,22 @@ fn trace(ray: Ray, t_max: f32, decline: bool) -> Hit {
         }
         let left_entry = bounds_entry(ray, nodes[left].min.xyz, nodes[left].max.xyz, best);
         let right_entry = bounds_entry(ray, nodes[left + 1u].min.xyz, nodes[left + 1u].max.xyz, best);
-        let left_hit = left_entry >= 0.0;
-        let right_hit = right_entry >= 0.0;
+        let left_hit = left_entry >= 0.0 && left_entry < best;
+        let right_hit = right_entry >= 0.0 && right_entry < best;
         if (left_hit && right_hit) {
             if (left_entry <= right_entry) {
-                stack[top] = left + 1u;
-                stack[top + 1u] = left;
+                stack[top] = StackItem(left + 1u, right_entry);
+                stack[top + 1u] = StackItem(left, left_entry);
             } else {
-                stack[top] = left;
-                stack[top + 1u] = left + 1u;
+                stack[top] = StackItem(left, left_entry);
+                stack[top + 1u] = StackItem(left + 1u, right_entry);
             }
             top = top + 2u;
         } else if (left_hit) {
-            stack[top] = left;
+            stack[top] = StackItem(left, left_entry);
             top = top + 1u;
         } else if (right_hit) {
-            stack[top] = left + 1u;
+            stack[top] = StackItem(left + 1u, right_entry);
             top = top + 1u;
         }
     }
@@ -937,6 +994,189 @@ fn trace(ray: Ray, t_max: f32, decline: bool) -> Hit {
     hit.face = u32(best_face);
     hit.instance = 0u;
     return hit;
+}
+
+// The any-hit shadow traversers (Y77): they answer whether a segment meets any face before
+// `t_max`, with no nearest-hit ordering, hit normal or material evaluation. They run only for a
+// scene the host marked as having no transmissive pane material, so every face is opaque.
+fn trace_template_any(ray: Ray, template_root: u32, t_max: f32) -> bool {
+    if (template_root >= camera.counts.y) {
+        return false;
+    }
+    let root_entry = bounds_entry(ray, nodes[template_root].min.xyz, nodes[template_root].max.xyz, t_max);
+    if (root_entry < 0.0 || root_entry >= t_max) {
+        return false;
+    }
+    var stack: array<StackItem, MAX_STACK>;
+    stack[0] = StackItem(template_root, root_entry);
+    var top = 1u;
+    while (top > 0u) {
+        top = top - 1u;
+        let item = stack[top];
+        if (item.entry >= t_max) {
+            continue;
+        }
+        let index = item.index;
+        if (index >= camera.counts.y) {
+            continue;
+        }
+        let node = nodes[index];
+        if (node.info.y > 0u) {
+            let end = min(node.info.x + node.info.y, camera.counts.x);
+            for (var face = node.info.x; face < end; face = face + 1u) {
+                if (intersects_face(ray, faces[face], t_max)) {
+                    return true;
+                }
+            }
+            continue;
+        }
+        let left = node.info.x;
+        if (left + 1u >= camera.counts.y) {
+            continue;
+        }
+        if (top + 2u > MAX_STACK) {
+            break;
+        }
+        let left_entry = bounds_entry(ray, nodes[left].min.xyz, nodes[left].max.xyz, t_max);
+        let right_entry = bounds_entry(ray, nodes[left + 1u].min.xyz, nodes[left + 1u].max.xyz, t_max);
+        let left_hit = left_entry >= 0.0 && left_entry < t_max;
+        let right_hit = right_entry >= 0.0 && right_entry < t_max;
+        if (left_hit && right_hit) {
+            stack[top] = StackItem(left + 1u, right_entry);
+            stack[top + 1u] = StackItem(left, left_entry);
+            top = top + 2u;
+        } else if (left_hit) {
+            stack[top] = StackItem(left, left_entry);
+            top = top + 1u;
+        } else if (right_hit) {
+            stack[top] = StackItem(left + 1u, right_entry);
+            top = top + 1u;
+        }
+    }
+    return false;
+}
+
+fn trace_any_hit_instanced(ray: Ray, t_max: f32) -> bool {
+    if (camera.counts.y == 0u) {
+        return false;
+    }
+    let root_entry = bounds_entry(ray, nodes[0].min.xyz, nodes[0].max.xyz, t_max);
+    if (root_entry < 0.0 || root_entry >= t_max) {
+        return false;
+    }
+    var stack: array<StackItem, MAX_STACK>;
+    stack[0] = StackItem(0u, root_entry);
+    var top = 1u;
+    let instance_count = camera.area_count.z;
+    while (top > 0u) {
+        top = top - 1u;
+        let item = stack[top];
+        if (item.entry >= t_max) {
+            continue;
+        }
+        let index = item.index;
+        if (index >= camera.counts.y) {
+            continue;
+        }
+        let node = nodes[index];
+        if (node.info.y > 0u) {
+            let end = min(node.info.x + node.info.y, instance_count);
+            for (var ii = node.info.x; ii < end; ii = ii + 1u) {
+                let inst = instance_at(ii);
+                var local_ray: Ray;
+                local_ray.origin = instance_local_point(inst, ray.origin);
+                local_ray.direction = instance_local_direction(inst, ray.direction);
+                local_ray.inverse = vec3<f32>(1.0) / local_ray.direction;
+                if (trace_template_any(local_ray, inst.info.x, t_max)) {
+                    return true;
+                }
+            }
+            continue;
+        }
+        let left = node.info.x;
+        if (left + 1u >= camera.counts.y) {
+            continue;
+        }
+        if (top + 2u > MAX_STACK) {
+            break;
+        }
+        let left_entry = bounds_entry(ray, nodes[left].min.xyz, nodes[left].max.xyz, t_max);
+        let right_entry = bounds_entry(ray, nodes[left + 1u].min.xyz, nodes[left + 1u].max.xyz, t_max);
+        let left_hit = left_entry >= 0.0 && left_entry < t_max;
+        let right_hit = right_entry >= 0.0 && right_entry < t_max;
+        if (left_hit && right_hit) {
+            stack[top] = StackItem(left + 1u, right_entry);
+            stack[top + 1u] = StackItem(left, left_entry);
+            top = top + 2u;
+        } else if (left_hit) {
+            stack[top] = StackItem(left, left_entry);
+            top = top + 1u;
+        } else if (right_hit) {
+            stack[top] = StackItem(left + 1u, right_entry);
+            top = top + 1u;
+        }
+    }
+    return false;
+}
+
+fn trace_any_hit(ray: Ray, t_max: f32) -> bool {
+    if (camera.counts.y == 0u || !(t_max > T_MIN)) {
+        return false;
+    }
+    if (camera.strip.w != 0u) {
+        return trace_any_hit_instanced(ray, t_max);
+    }
+    let root_entry = bounds_entry(ray, nodes[0].min.xyz, nodes[0].max.xyz, t_max);
+    if (root_entry < 0.0 || root_entry >= t_max) {
+        return false;
+    }
+    var stack: array<StackItem, MAX_STACK>;
+    stack[0] = StackItem(0u, root_entry);
+    var top = 1u;
+    while (top > 0u) {
+        top = top - 1u;
+        let item = stack[top];
+        if (item.entry >= t_max) {
+            continue;
+        }
+        let index = item.index;
+        if (index >= camera.counts.y) {
+            continue;
+        }
+        let node = nodes[index];
+        if (node.info.y > 0u) {
+            let end = min(node.info.x + node.info.y, camera.counts.x);
+            for (var face = node.info.x; face < end; face = face + 1u) {
+                if (intersects_face(ray, faces[face], t_max)) {
+                    return true;
+                }
+            }
+            continue;
+        }
+        let left = node.info.x;
+        if (left + 1u >= camera.counts.y) {
+            continue;
+        }
+        if (top + 2u > MAX_STACK) {
+            break;
+        }
+        let left_entry = bounds_entry(ray, nodes[left].min.xyz, nodes[left].max.xyz, t_max);
+        let right_entry = bounds_entry(ray, nodes[left + 1u].min.xyz, nodes[left + 1u].max.xyz, t_max);
+        let left_hit = left_entry >= 0.0 && left_entry < t_max;
+        let right_hit = right_entry >= 0.0 && right_entry < t_max;
+        if (left_hit && right_hit) {
+            stack[top] = StackItem(left + 1u, right_entry);
+            stack[top + 1u] = StackItem(left, left_entry);
+            top = top + 2u;
+        } else if (left_hit) {
+            stack[top] = StackItem(left, left_entry);
+            top = top + 1u;
+        } else if (right_hit) {
+            stack[top] = StackItem(left + 1u, right_entry);
+            top = top + 1u;
+        }
+    }
+    return false;
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -1965,6 +2205,15 @@ fn visibility(
     absorption: vec3<f32>,
 ) -> vec3<f32> {
     var through = vec3<f32>(1.0);
+    // No transmissive pane in the frame: the shadow segment is an opaque any-hit test, so no hit
+    // face, normal or material is built at all (Y77).
+    if (camera.scene_flags.x == 0u) {
+        if (!(distance > T_MIN)) {
+            return note_visibility(through);
+        }
+        let ray = make_ray(origin, direction);
+        return note_visibility(select(through, vec3<f32>(0.0), trace_any_hit(ray, distance)));
+    }
     var within = inside;
     var tint = absorption;
     // How much longer the refracted path inside the slab is than the straight chord between the two
@@ -5145,19 +5394,17 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         let distance = min(max(primary_distance, 0.0), MAX_VOLUME_DISTANCE);
         var scattered = vec3<f32>(0.0);
         if (distance > 0.0) {
-            let span = distance / f32(VOLUME_STEPS);
+            // One jittered, stratified position along the camera ray per sample (Y77). A uniform
+            // position on the segment has pdf 1 / distance, so its in-scatter weight is `distance`
+            // (the old four-segment span is gone): four times fewer volumetric shadow rays for the
+            // same Monte Carlo integral.
             let volume_seed = hash(pixel_seed ^ hash(sample * 0x9e3779b1u + 0x7f4a7c15u) ^ 0x51f15e5du);
-            for (var step = 0u; step < VOLUME_STEPS; step = step + 1u) {
-                let jitter = rand01(hash(volume_seed ^ hash(step * 0x9e3779b9u + 0x6a09e667u)));
-                let start = f32(step) * span;
-                let ray_distance = start + jitter * span;
-                let point = primary_origin + primary_direction * ray_distance;
-                let bands = volume_density_factor(volume_noise(point, noise_scale_mm), band_depth);
-                let envelope = volume_envelope(ray_distance, point.z, falloff);
-                let local_extinction = extinction * bands * envelope;
-                if (!(local_extinction > 0.0)) {
-                    continue;
-                }
+            let ray_distance = sample_1d(4u, sample, pixel_seed) * distance;
+            let point = primary_origin + primary_direction * ray_distance;
+            let bands = volume_density_factor(volume_noise(point, noise_scale_mm), band_depth);
+            let envelope = volume_envelope(ray_distance, point.z, falloff);
+            let local_extinction = extinction * bands * envelope;
+            if (local_extinction > 0.0) {
                 if (camera.key.w > 0.5) {
                     let to_sun = safe_normalize(camera.key_direction.xyz);
                     if (dot(to_sun, to_sun) > 0.5) {
@@ -5165,7 +5412,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                         let phase_value = volume_phase(dot(primary_direction, to_sun), anisotropy);
                         scattered = scattered
                             + volume_inscatter(
-                                span,
+                                distance,
                                 local_extinction,
                                 color,
                                 brightness,
@@ -5181,7 +5428,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                         let phase_value = volume_phase(dot(primary_direction, to_sun), anisotropy);
                         scattered = scattered
                             + volume_inscatter(
-                                span,
+                                distance,
                                 local_extinction,
                                 color,
                                 brightness,
@@ -5191,7 +5438,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                     }
                 }
                 if (camera.counts.w > 0u) {
-                    let pick = sample_pair(0u, sample * VOLUME_STEPS + step, volume_seed);
+                    let pick = sample_pair(0u, sample, volume_seed);
                     let picked = pick_point_light(pick);
                     if (picked != NO_LIGHT && picked < camera.counts.w) {
                         let share = point_share(picked);
@@ -5209,7 +5456,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                             let ies = point_ies_weight(picked, -direction);
                             let light = camera.point_colour[picked].rgb * irradiance * ies * through_light / share;
                             scattered = scattered
-                                + volume_inscatter(span, local_extinction, color, brightness, phase_value, light);
+                                + volume_inscatter(distance, local_extinction, color, brightness, phase_value, light);
                         }
                     }
                 }
