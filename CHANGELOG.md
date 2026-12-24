@@ -22,6 +22,12 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- A reply cut off by the token bound inside hidden reasoning no longer ends the assistant turn as done: it shows a visible truncation note and continues within the turn caps, pauses with Continue after repeated truncations, uses a larger reply budget for reasoning models so hidden reasoning leaves room for the answer, and records a truncated outcome in the transcript and sidecar (J59, ADR 0413).
+
+- The starter catalogue's 3 mm HDF back sheet can now be used to create a panel linked to its catalogue record (3 mm thickness, material link and order price intact) in one command, and the panel card's Thickness side now says that writing a thickness clears the catalogue material link (U252).
+
+- The assistant can crop and zoom an attached or restored chat picture with a bounded read-only tool (at most 1024 px per side and 1 MiB), so sketch details can be inspected without temp files or document edits (J58).
+
 - Bought fittings — a cup hinge, runner or handle — can now be created and placed from their catalogue records by command, the container context menu, the fitting insertion card and the command palette, with the record's class deciding the attachment surface and a readable refusal for a record that is not a fitting, in one undo entry (U251).
 
 - Blueprint checks now refuse parts or cut lists that cannot fit the catalogue sheet before anything is built, schema failures name the field, and the assistant must pass verification on the current scene before claiming a build is done (J57).

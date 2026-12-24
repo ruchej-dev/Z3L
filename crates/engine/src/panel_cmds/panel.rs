@@ -1863,6 +1863,51 @@ mod tests {
     }
 
     #[test]
+    fn a_three_millimetre_hdf_back_is_created_linked_to_its_catalogue_record_in_one_command() {
+        // U252, O52: the starter catalogue carries the 3 mm HDF row, so panel.create names it
+        // directly, keeps the material link and takes the record's thickness in one undo entry.
+        let directory = catalog::default_catalogue().expect("the starter package");
+        let board =
+            directory.boards().find(|board| board.name == "HDF back sheet 3 mm").expect("the O52 3 mm HDF record");
+        assert_eq!(board.thickness, Length::from_millimetres(3).expect("3 mm"));
+        let (project, product) = testkit::sample_product_project();
+        let mut session = Session::with_directory(project, directory);
+        assert!(session.open_product(product), "the product opens");
+        let request = PanelCreate {
+            parent: product,
+            name: "Back".to_owned(),
+            nominal_size: testkit::sample_panel_nominal_size(),
+            material: board.id,
+            kind: PanelType::Shelf,
+            placement: Placement::IDENTITY,
+            class: None,
+            outline: None,
+            bevels: Vec::new(),
+            trims: PanelTrims::ZERO,
+            bend: None,
+            edge_band: None,
+            finish: None,
+        };
+        let before = session.project().revision();
+        let created = session
+            .dispatch(CREATE_ID, &params(&request))
+            .expect("the 3 mm HDF back creates")
+            .created_id()
+            .expect("a panel id");
+        assert_eq!(session.project().revision().get(), before.get() + 1, "the create is one entry");
+        let panel = session.project().panel(created).expect("the panel");
+        assert_eq!(panel.material(), Some(board.id), "the catalogue material link is kept");
+        assert_eq!(panel.last_known_thickness(), Length::from_millimetres(3).expect("3 mm"));
+        assert_eq!(
+            session.panel_geometry(created).expect("the board resolves").thickness(),
+            Length::from_millimetres(3).expect("3 mm"),
+            "the resolved board is the record's 3 mm"
+        );
+        session.undo().expect("one undo removes the back");
+        assert!(session.project().panel(created).is_none());
+    }
+
+    #[test]
     fn a_bend_gives_the_panel_the_bent_furniture_type_in_the_same_undo_entry() {
         // U223: a bent panel always carries `10.16` bent-panel, even when a create passes another
         // class beside the form; a conversion on a flat panel sets it, and clearing removes it, in

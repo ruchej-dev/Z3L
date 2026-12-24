@@ -103,49 +103,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    end numbers with no refusal counted; an unrepresentable bend is still refused naming its
    object; cargo xtask ci is green.
   `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
-- `[ ]` **J58** Bounded crop and zoom tool for assistant image attachments so sketch details can be inspected
-  Why: Incident 2026-12-24: the chat image attachment in the wardrobe build was 765x715 with no
-   way to look closer, while the image-brief skill requires inspecting crops (dimensions,
-   labels, hardware); the model could only read the whole picture. A bounded crop/zoom tool on
-   attachments is needed for reliable sketch reading.
-  Shape: Add a read-only image crop/zoom tool to the chat/MCP tool surface: given a chat image
-   attachment, a rectangle (pixel or normalized) and an optional zoom, return an enlarged
-   bounded PNG region as an image content part through the existing attachment path. Hard caps:
-   output at most ~1024 px a side and <= 1 MiB (reuse the existing preview/attachment limit),
-   refuse out-of-bounds, degenerate, missing or unsupported attachments readably, no temp
-   files, logs or secrets; count calls against the J54 per-turn tool cap; works with image_url
-   attachments restored in history after J54. No document writes, commands or document fields.
-   Tests with a generated image: crop returns the requested enlarged region as an image part,
-   caps clamp/refuse, bad inputs refuse without network/logging the image bytes.
-  Done: Stub-endpoint and unit tests prove a crop/zoom request returns an image content part
-   bounded by the pixel/byte cap with the expected region and no temp files/secrets, invalid
-   rectangles and unknown attachments refuse readably, and image attachments restored from a
-   session still crop; cargo xtask ci --changed green; committed in stream/agent.
-  `files: crates/mcp/src/attachment.rs,crates/mcp/src/tools.rs,crates/mcp/src/chat.rs,crates/mcp/src/reads.rs,crates/mcp/src/openai.rs,app/src/chat.rs,plan/map.md`
-- `[ ]` **U252** A panel can be created with an explicit thickness (3 mm HDF back) without losing its catalogue material link
-  Why: Incident 2026-12-24 (in-app wardrobe build): the build needed a 3 mm HDF back and boards
-   whose thickness differs from the catalogue record, but panel.create takes thickness only
-   from the material record, while panel.thickness.set clears the catalogue material link by
-   design (D8: a panel carries either a record's thickness or its own, never both); the default
-   catalogue only held a 4 mm HDF row, so a 3 mm HDF back could not be created linked to its
-   material.
-  Shape: Make creating a board with an explicit thickness possible while keeping its catalogue
-   material reference: choose and implement the smallest model-consistent path as an explicit
-   decision (ADR if D8 or PanelCreate changes): either panel.create gains an optional thickness
-   that keeps the material link/price and the panel carries both the record reference and its
-   own thickness, or (if the one-or-the-other rule stays) the thickness is selected through a
-   catalogue record and the create/UI path chooses the 3 mm HDF record (O52);
-   panel.thickness.set's clearing stays documented if unchanged. Update the panel card and
-   EN/RU messages to name what happens to the material link; no silent loss. Tests: creating a
-   3 mm HDF back from a record or explicit thickness yields thickness 3 mm with the material
-   link and export price intact, panel.thickness.set's documented behaviour is unchanged or
-   updated by the ADR, invalid/thin thickness refused readably, both-theme UI shots if the card
-   changes.
-  Done: A 3 mm HDF back board can be created with the material linked in one command (and via
-   the catalog record O52), its thickness, material link and order price survive export,
-   existing D8/thickness tests are updated or preserved per ADR, tests and shots green,
-   fmt/clippy and cargo xtask ci --changed green; committed in stream/core.
-  `files: crates/engine/src/panel_cmds/panel.rs,crates/model/src/lib.rs,crates/model/src/project/instance_cmds.rs,crates/ui/src/panel_card.rs,crates/text/src/messages.rs,app/src/document.rs,crates/catalog/src/starter.rs`
 - `[ ]` **U253** Context menus: four-kind rule ADR (R1-R8), node/selection/empty-space cleanup, and audit fixes (lock guard, Show all, width/rows, one popup host)
   Why: Owner brief 2026-12-24 after the clean-room study of K3 context menus
    (MebelMenuFullPKM.xml/MebelMenuMy.xml behaviour only, wiki «Организация работы в К3-Мебель»;
@@ -221,45 +178,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    wording EN/RU shown; fmt/clippy/tests and cargo xtask ci --changed green; committed in
    stream/core.
   `files: crates/ui/src/node_actions.rs,crates/ui/src/scene_tree.rs,crates/ui/src/menu.rs,crates/ui/src/editor/creation.rs,crates/text/src/messages.rs,app/src/document.rs,app/src/open_frame.rs`
-- `[ ]` **J59** Assistant turn silently ends as done when a reply hits the 4096-token bound inside hidden reasoning: continue or pause readably, never report done with revision 0
-  Why: Incident 2026-12-24 (app build with J54, session chat-001a2a6a8288a-7f3b3-1
-   «сконструируй тумбу», turn 3 «делай» in Build mode): after command_list (mode build,
-   open_product null, revision 0) and query materials (EGGER 16), the second reply streamed 14
-   837 chars of hidden reasoning cut mid-sentence («Maybe choose »), ended with
-   finish_reason=length and only the note «Ответ модели оборван на лимите выходных токенов
-   (finish_reason=length); он неполный.», then turn_end outcome=done (meta.json last_outcome:
-   done, completion 4446 tokens). Zero build tool calls were made, document stayed revision 0,
-   so the maker saw the assistant stop after one line with the item unbuilt and the turn
-   recorded as done. Cause: J54 (a207003, merged 0f2e303) added MAX_REPLY_TOKENS=4096 in
-   crates/mcp/src/openai.rs:504 sent as max_tokens per reply (plus reasoning_effort low for
-   deepseek); the provider counts hidden reasoning inside max_tokens, so the whole budget is
-   spent thinking. In crates/mcp/src/chat.rs:1103 receive() only pushes the truncation note
-   and, since tool_calls is empty, sets self.done = true - no continuation and no pause; the
-   12-reply pause limit was not involved (2 calls).
-  Shape: In crates/mcp/src/openai.rs, chat.rs and sessions.rs: (1) never end a turn as silently
-   done on finish_reason=length - either auto-continue the reply within the existing J54 turn
-   caps (4 command_batch, 32 tool calls, 16 idle rounds, 12 replies, repeat-read/repeat-batch
-   guards intact) or pause at a named/visible limit with the existing paused_at_limit /
-   turn_reply_limit Continue mechanism, and record a non-done outcome (e.g. truncated/paused)
-   in the sidecar turn record and meta; a truncation mid-reasoning must leave a readable
-   UI/transcript state with a Continue action, never look like a completed choice. (2) Keep one
-   reply's hidden reasoning from consuming the answer budget: exclude reasoning from the reply
-   bound where the provider supports it, or raise/make the reply token bound configurable per
-   provider/model, without losing J54's protection against minutes of silent reasoning and
-   without removing max_tokens. No new CAD commands, document fields or dependencies. Update
-   ADR 0413 and J54 docs/support text where the bound changes; add tests with a stub
-   SSE/chat-completions endpoint returning finish_reason=length after hidden reasoning (no tool
-   calls), followed by a tool-calling continuation, proving the turn either continues to a tool
-   call or pauses readably, never reports done, and never claims a complete build at revision
-   0; cover both EN/RU text and the meta/transcript outcome.
-  Done: Stub-endpoint tests reproduce the 14 837-char reasoning cut at finish_reason=length and
-   prove the turn does not end as done: it either continues within the caps to a tool call or
-   pauses with a visible Continue and non-done outcome in transcript/meta; the reply bound no
-   longer lets hidden reasoning consume the whole answer budget (or is raised/configurable with
-   measured reasoning), per-turn caps and guards from J54 still pass; existing chat/mcp/app
-   tests green; ADR 0413 updated; fmt/clippy/tests and cargo xtask ci --changed green;
-   committed in stream/agent.
-  `files: crates/mcp/src/openai.rs,crates/mcp/src/chat.rs,crates/mcp/src/sessions.rs,crates/mcp/src/tools.rs,app/src/chat.rs,docs/decisions/0413-assistant-preview-images-turn-caps-and-bounded-context.md`
 - `[ ]` **O53** Catalogue UX and Feature Audit: unified master-detail workspace, supplier price matrices, property tuples and model drag-and-drop
   Why: Owner request: the catalogue application (z3l catalogue) is cumbersome and hard to
    navigate. Pain points: (1) split master-detail navigation requires constant context
@@ -369,8 +287,206 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    with screenshots and its performance is checked and recorded; existing and new tests are
    green, cargo xtask ci --changed green, committed in stream/render.
   `files: crates/render/src,crates/render/src/scene.wgsl,docs/performance.md`
+- `[ ]` **W3** Robust kernel booleans: adaptive tolerances and Shewchuk exact predicates in kernel-truck for coplanar faces and small features
+  Why: Kernel-truck boolean operations (union, difference and intersection of solids, coplanar
+   faces and small features) currently rely on fixed tolerances and floating-point orientation
+   tests and can fail or produce corrupted results on coplanar faces, shared planes and tiny
+   features; owner-requested robustness fix with adaptive tolerances and Shewchuk robust
+   predicates in kernel-truck.
+  Shape: Implement an adaptive/relative tolerance policy for boolean, triangulation and
+   intersection tests scaled to scene coordinate magnitudes and feature size, and Shewchuk
+   exact/adaptive orientation and incircle-style predicates as needed (pure Rust, following
+   AGENTS §4.4 non-panic and §4.9 domain rules, no new native dependencies); integrate them
+   into the kernel-truck boolean pipeline so coplanar faces, shared planes and small features
+   resolve reliably; add regression tests for coplanar faces, shared planes, thin/small
+   features and near-degenerate inputs; keep the kernel port API and layering unchanged;
+   measure and verify no performance regression.
+  Done: Adaptive tolerance policy and robust predicate implementation live in
+   crates/kernel-truck; coplanar-face, shared-plane and small-feature boolean regression tests
+   fail before and pass after; existing kernel-truck and kernel tests stay green; performance
+   is measured with no regression; cargo xtask ci --changed green; committed in stream/core.
+  `files: crates/kernel-truck/src,crates/kernel/src,crates/param/src`
+- `[ ]` **F4** Robust 2D polygon normalization (self-intersection resolution, winding correction) and analytical ruled surface generation for extrusion in the kernel
+  Why: 2D contours fed to kernel extrusion may self-intersect or have inconsistent winding, and
+   extrusion should generate analytical ruled surfaces rather than relying on fragile
+   generic/approximate paths; owner-requested kernel robustness and quality task, follow-up to
+   robust kernel booleans.
+  Shape: Implement robust 2D polygon normalization in kernel/kernel-truck: detect and resolve
+   self-intersections by splitting at intersections and keeping valid regions per rule, and
+   normalize winding/orientation including mixed/HOLES rings; implement and generate analytical
+   ruled surfaces for extrusion (exact rulings and side surfaces, normals, UVs and tessellation
+   consistency) in kernel-truck behind the kernel port. Keep layering/API, pure Rust
+   dependencies and non-panic rules (§4.4); add tests for self-intersecting contours,
+   mixed/HOLES winding, extrusion side surfaces exactness/normals and tessellation; regression
+   tests fail before and pass after; check performance.
+  Done: 2D polygon normalization resolves self-intersections and corrects winding with passing
+   tests; extrusion emits analytical ruled surfaces with correct normals, UVs and tessellation
+   with passing tests; existing kernel/param tests stay green; performance checked; cargo xtask
+   ci --changed green; committed in stream/core.
+  `files: crates/kernel-truck/src,crates/kernel/src,crates/param/src,crates/geom/src`
+- `[ ]` **F5** Rotation Minimizing Frames (Bishop frames) and tensor-product NURBS surface generation for trajectory sweeps in the kernel
+  Why: Trajectory sweeps currently risk frame flipping/twisting along curved paths and
+   approximate surfaces; owner-requested kernel task to use rotation-minimizing (Bishop) frames
+   for sweep profiles and generate tensor-product NURBS surfaces for sweeps so flips are
+   avoided and surface exactness improves.
+  Shape: Implement double-reflection RMF/Bishop frame propagation along sweep trajectories and
+   tensor-product NURBS surface construction for swept profiles in crates/kernel-truck behind
+   the kernel port (pure Rust, §4.4 non-panic, layering unchanged); handle open and closed
+   paths and closed profiles with correct seam/twist handling; add tests for curved
+   trajectories (no frame flips, consistent twist), NURBS surface
+   evaluation/normals/tessellation and closed loops; regression tests fail before and pass
+   after; keep existing sweep/blends behaviour and performance.
+  Done: Bishop/RMF frames and tensor-product NURBS sweep surfaces are implemented in
+   crates/kernel-truck with tests proving curved paths without frame flips, consistent twist,
+   closed trajectories/seams and NURBS evaluation/normals/tessellation; existing kernel/param
+   tests stay green; performance is preserved; cargo xtask ci --changed green; committed in
+   stream/core.
+  `files: crates/kernel-truck/src,crates/kernel/src,crates/param/src`
+- `[ ]` **F6** Arc-length contour re-parameterization and Coons/Gordon surface lofting for smooth multi-section skinning with C1/C2 continuity
+  Why: Multi-section skinning and lofting between profile contours can distort parametrization
+   across uneven vertex spacing and produce low-continuity seams; owner-requested kernel task
+   for arc-length re-parameterization of profile contours and Coons/Gordon patch surface
+   lofting with C1/C2 continuity.
+  Shape: Implement arc-length re-parameterization for closed and open contours (robust matching
+   across sections with different segment counts and seam start), and Coons/Gordon surface
+   lofting over multiple sections in crates/kernel-truck behind the kernel port (pure Rust,
+   non-panic §4.4, layering unchanged, no new native dependencies), preserving C1/C2 continuity
+   across sections where requested and handling closed profiles/seams and caps; add tests for
+   uneven vertex spacing re-parameterization, multi-section loft continuity (C1/C2
+   tangency/curvature checks) and seams/closed profiles; regression tests fail before and pass
+   after; check tessellation/normals and performance.
+  Done: Arc-length re-parameterization and Coons/Gordon lofting are implemented and tested in
+   crates/kernel-truck (C1/C2 continuity, closed/open sections, seams and caps); existing
+   kernel/param tests stay green; tessellation/normals and performance are checked; cargo xtask
+   ci --changed green; committed in stream/core.
+  `files: crates/kernel-truck/src,crates/kernel/src,crates/param/src`
+- `[ ]` **F7** Curvature-adaptive Delaunay meshing and sliver triangle post-processing (Laplacian smoothing) to optimize mesh density and visual quality
+  Why: Tessellation currently produces overly dense flat regions and sliver/thin triangles on
+   curved or complex surfaces, hurting mesh quality and performance; owner-requested kernel
+   task for curvature-adaptive Delaunay meshing with sliver post-processing and Laplacian
+   smoothing to optimize density and visual quality.
+  Shape: Implement curvature-adaptive refinement and anisotropic sizing for Delaunay
+   triangulation in crates/kernel-truck (or the mesh/kernel tessellation path behind the kernel
+   port), with sliver-triangle detection/removal/flipping and boundary-preserving Laplacian
+   smoothing; respect feature edges, creases and tolerances; pure Rust, non-panic §4.4,
+   layering unchanged; add tests for curvature-adaptive density (fewer triangles on flat
+   regions, more on high curvature), sliver removal and surface deviation bounds, boundary
+   preservation and tessellation validity; regression tests fail before and pass after; measure
+   triangle counts and performance.
+  Done: Curvature-adaptive Delaunay meshing and sliver/Laplacian post-processing are
+   implemented with tests proving adaptive density, sliver reduction, surface deviation and
+   boundary preservation, and tessellation validity; existing kernel/mesh/param tests stay
+   green; triangle counts and performance are measured; cargo xtask ci --changed green;
+   committed in stream/core.
+  `files: crates/kernel-truck/src,crates/kernel/src,crates/mesh/src,crates/param/src`
+- `[ ]` **M73** Rayon parallelization for independent body evaluations and content-addressable parameter hashing caches in the mesh/engine layers
+  Why: Independent body evaluations run sequentially and repeated parameter derivations/caches
+   are keyed too coarsely or recomputed, costing CPU on larger projects; owner-requested task
+   to parallelize independent body evaluations with Rayon and add content-addressable hashing
+   caches for parameter and derived geometry in the mesh and engine layers.
+  Shape: Use Rayon (`rayon` is pure Rust and permissively licensed; if not already a workspace
+   dependency, add it with a one-sentence justification per AGENTS §2/§4.8 and pass `cargo
+   xtask layers` and Cargo gates) to evaluate independent bodies and derived items in parallel
+   while keeping deterministic output ordering and revision-keyed caches; implement
+   content-addressable parameter/value hashing (stable hash with a collision-safe key or
+   verified value) to cache derived meshes and invariants in mesh/engine with correct
+   invalidation on revision and parameter changes; respect layering (mesh/engine layers, no
+   forbidden dependencies) and §4.4 non-panic and thread-safety rules; add tests for
+   deterministic parallel results, cache hit/miss invalidation, equal content reaching equal
+   cache entries, hash collision/verification behaviour, and measure the CPU overhead
+   improvement.
+  Done: Rayon parallelization for independent body evaluations and content-addressable
+   parameter hashing caches are implemented with deterministic tests, correct invalidation and
+   measured CPU improvement; existing mesh/engine/param tests stay green; cargo xtask ci
+   --changed green; committed in stream/core.
+  `files: crates/mesh/src,crates/engine/src,crates/param/src,Cargo.toml`
 
 ## Done
+
+- `[x]` **J59** Assistant turn silently ends as done when a reply hits the 4096-token bound inside hidden reasoning: continue or pause readably, never report done with revision 0
+  Why: Incident 2026-12-24 (app build with J54, session chat-001a2a6a8288a-7f3b3-1
+   «сконструируй тумбу», turn 3 «делай» in Build mode): after command_list (mode build,
+   open_product null, revision 0) and query materials (EGGER 16), the second reply streamed 14
+   837 chars of hidden reasoning cut mid-sentence («Maybe choose »), ended with
+   finish_reason=length and only the note «Ответ модели оборван на лимите выходных токенов
+   (finish_reason=length); он неполный.», then turn_end outcome=done (meta.json last_outcome:
+   done, completion 4446 tokens). Zero build tool calls were made, document stayed revision 0,
+   so the maker saw the assistant stop after one line with the item unbuilt and the turn
+   recorded as done. Cause: J54 (a207003, merged 0f2e303) added MAX_REPLY_TOKENS=4096 in
+   crates/mcp/src/openai.rs:504 sent as max_tokens per reply (plus reasoning_effort low for
+   deepseek); the provider counts hidden reasoning inside max_tokens, so the whole budget is
+   spent thinking. In crates/mcp/src/chat.rs:1103 receive() only pushes the truncation note
+   and, since tool_calls is empty, sets self.done = true - no continuation and no pause; the
+   12-reply pause limit was not involved (2 calls).
+  Shape: In crates/mcp/src/openai.rs, chat.rs and sessions.rs: (1) never end a turn as silently
+   done on finish_reason=length - either auto-continue the reply within the existing J54 turn
+   caps (4 command_batch, 32 tool calls, 16 idle rounds, 12 replies, repeat-read/repeat-batch
+   guards intact) or pause at a named/visible limit with the existing paused_at_limit /
+   turn_reply_limit Continue mechanism, and record a non-done outcome (e.g. truncated/paused)
+   in the sidecar turn record and meta; a truncation mid-reasoning must leave a readable
+   UI/transcript state with a Continue action, never look like a completed choice. (2) Keep one
+   reply's hidden reasoning from consuming the answer budget: exclude reasoning from the reply
+   bound where the provider supports it, or raise/make the reply token bound configurable per
+   provider/model, without losing J54's protection against minutes of silent reasoning and
+   without removing max_tokens. No new CAD commands, document fields or dependencies. Update
+   ADR 0413 and J54 docs/support text where the bound changes; add tests with a stub
+   SSE/chat-completions endpoint returning finish_reason=length after hidden reasoning (no tool
+   calls), followed by a tool-calling continuation, proving the turn either continues to a tool
+   call or pauses readably, never reports done, and never claims a complete build at revision
+   0; cover both EN/RU text and the meta/transcript outcome.
+  Done: Stub-endpoint tests reproduce the 14 837-char reasoning cut at finish_reason=length and
+   prove the turn does not end as done: it either continues within the caps to a tool call or
+   pauses with a visible Continue and non-done outcome in transcript/meta; the reply bound no
+   longer lets hidden reasoning consume the whole answer budget (or is raised/configurable with
+   measured reasoning), per-turn caps and guards from J54 still pass; existing chat/mcp/app
+   tests green; ADR 0413 updated; fmt/clippy/tests and cargo xtask ci --changed green;
+   committed in stream/agent.
+  `files: crates/mcp/src/openai.rs,crates/mcp/src/chat.rs,crates/mcp/src/sessions.rs,crates/mcp/src/tools.rs,app/src/chat.rs,docs/decisions/0413-assistant-preview-images-turn-caps-and-bounded-context.md` — `13455ae`
+
+- `[x]` **U252** A panel can be created with an explicit thickness (3 mm HDF back) without losing its catalogue material link
+  Why: Incident 2026-12-24 (in-app wardrobe build): the build needed a 3 mm HDF back and boards
+   whose thickness differs from the catalogue record, but panel.create takes thickness only
+   from the material record, while panel.thickness.set clears the catalogue material link by
+   design (D8: a panel carries either a record's thickness or its own, never both); the default
+   catalogue only held a 4 mm HDF row, so a 3 mm HDF back could not be created linked to its
+   material.
+  Shape: Make creating a board with an explicit thickness possible while keeping its catalogue
+   material reference: choose and implement the smallest model-consistent path as an explicit
+   decision (ADR if D8 or PanelCreate changes): either panel.create gains an optional thickness
+   that keeps the material link/price and the panel carries both the record reference and its
+   own thickness, or (if the one-or-the-other rule stays) the thickness is selected through a
+   catalogue record and the create/UI path chooses the 3 mm HDF record (O52);
+   panel.thickness.set's clearing stays documented if unchanged. Update the panel card and
+   EN/RU messages to name what happens to the material link; no silent loss. Tests: creating a
+   3 mm HDF back from a record or explicit thickness yields thickness 3 mm with the material
+   link and export price intact, panel.thickness.set's documented behaviour is unchanged or
+   updated by the ADR, invalid/thin thickness refused readably, both-theme UI shots if the card
+   changes.
+  Done: A 3 mm HDF back board can be created with the material linked in one command (and via
+   the catalog record O52), its thickness, material link and order price survive export,
+   existing D8/thickness tests are updated or preserved per ADR, tests and shots green,
+   fmt/clippy and cargo xtask ci --changed green; committed in stream/core.
+  `files: crates/engine/src/panel_cmds/panel.rs,crates/model/src/lib.rs,crates/model/src/project/instance_cmds.rs,crates/ui/src/panel_card.rs,crates/text/src/messages.rs,app/src/document.rs,crates/catalog/src/starter.rs` — `6ae5d06`
+
+- `[x]` **J58** Bounded crop and zoom tool for assistant image attachments so sketch details can be inspected
+  Why: Incident 2026-12-24: the chat image attachment in the wardrobe build was 765x715 with no
+   way to look closer, while the image-brief skill requires inspecting crops (dimensions,
+   labels, hardware); the model could only read the whole picture. A bounded crop/zoom tool on
+   attachments is needed for reliable sketch reading.
+  Shape: Add a read-only image crop/zoom tool to the chat/MCP tool surface: given a chat image
+   attachment, a rectangle (pixel or normalized) and an optional zoom, return an enlarged
+   bounded PNG region as an image content part through the existing attachment path. Hard caps:
+   output at most ~1024 px a side and <= 1 MiB (reuse the existing preview/attachment limit),
+   refuse out-of-bounds, degenerate, missing or unsupported attachments readably, no temp
+   files, logs or secrets; count calls against the J54 per-turn tool cap; works with image_url
+   attachments restored in history after J54. No document writes, commands or document fields.
+   Tests with a generated image: crop returns the requested enlarged region as an image part,
+   caps clamp/refuse, bad inputs refuse without network/logging the image bytes.
+  Done: Stub-endpoint and unit tests prove a crop/zoom request returns an image content part
+   bounded by the pixel/byte cap with the expected region and no temp files/secrets, invalid
+   rectangles and unknown attachments refuse readably, and image attachments restored from a
+   session still crop; cargo xtask ci --changed green; committed in stream/agent.
+  `files: crates/mcp/src/attachment.rs,crates/mcp/src/tools.rs,crates/mcp/src/chat.rs,crates/mcp/src/reads.rs,crates/mcp/src/openai.rs,app/src/chat.rs,plan/map.md` — `c1752ea`
 
 - `[x]` **U251** Fittings can be created and placed by command and UI: runner, hinge and handle from catalogue records
   Why: Incident 2026-12-24 (in-app wardrobe build): the blueprint needed runners (50.03),

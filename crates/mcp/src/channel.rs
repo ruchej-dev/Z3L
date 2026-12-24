@@ -50,11 +50,11 @@ use crate::ServeError;
 use crate::blueprint::{BlueprintCheckRequest, BlueprintVerifyRequest};
 use crate::server::{result, tool_error};
 use crate::tools::{
-    Answer, BatchRequest, CalculateRequest, CommandListRequest, FindingsRequest, InspectRequest, KnowledgeRequest,
-    OpenRequest, PreviewRequest, RunRequest, SessionsRequest, TOOL_ACTION, TOOL_BATCH, TOOL_BLUEPRINT_CHECK,
-    TOOL_BLUEPRINT_VERIFY, TOOL_CALCULATE, TOOL_FINDINGS, TOOL_INSPECT, TOOL_KNOWLEDGE, TOOL_LIST, TOOL_MATERIALS,
-    TOOL_OPEN, TOOL_PREVIEW, TOOL_QUERY, TOOL_RUN, TOOL_SESSIONS, TOOL_UNDO, UiRequest, UndoRequest,
-    attached_definitions, parse,
+    Answer, BatchRequest, CalculateRequest, CommandListRequest, CropRequest, FindingsRequest, InspectRequest,
+    KnowledgeRequest, OpenRequest, PreviewRequest, RunRequest, SessionsRequest, TOOL_ACTION, TOOL_BATCH,
+    TOOL_BLUEPRINT_CHECK, TOOL_BLUEPRINT_VERIFY, TOOL_CALCULATE, TOOL_CROP, TOOL_FINDINGS, TOOL_INSPECT,
+    TOOL_KNOWLEDGE, TOOL_LIST, TOOL_MATERIALS, TOOL_OPEN, TOOL_PREVIEW, TOOL_QUERY, TOOL_RUN, TOOL_SESSIONS, TOOL_UNDO,
+    UiRequest, UndoRequest, attached_definitions, parse,
 };
 
 /// The file the channel publishes its port and token in, inside the settings folder.
@@ -137,6 +137,8 @@ pub enum Call {
     BlueprintVerify(BlueprintVerifyRequest),
     /// `knowledge`: read the Furniture Knowledge Base by topic, read-only (J55).
     Knowledge(KnowledgeRequest),
+    /// `image_crop`: one bounded PNG region of a chat image attachment, read-only (J58).
+    Crop(CropRequest),
 }
 
 impl Call {
@@ -158,6 +160,7 @@ impl Call {
             Self::BlueprintCheck(_) => "blueprint check",
             Self::BlueprintVerify(_) => "blueprint verification",
             Self::Knowledge(_) => "knowledge lookup",
+            Self::Crop(_) => "image crop",
         }
     }
 }
@@ -880,13 +883,14 @@ fn intent(name: &str, arguments: Option<Map<String, Value>>) -> Result<Call, Err
             parse::<BlueprintVerifyRequest>(TOOL_BLUEPRINT_VERIFY, arguments).map_err(tool_error)?,
         ),
         TOOL_KNOWLEDGE => Call::Knowledge(parse::<KnowledgeRequest>(TOOL_KNOWLEDGE, arguments).map_err(tool_error)?),
+        TOOL_CROP => Call::Crop(parse::<CropRequest>(TOOL_CROP, arguments).map_err(tool_error)?),
         other => {
             return Err(ErrorData::invalid_params(
                 format!(
                     "no tool is named `{other}`; a window offers {TOOL_INSPECT}, {TOOL_LIST}, {TOOL_RUN}, \
                      {TOOL_BATCH}, {TOOL_UNDO}, {TOOL_QUERY}, {TOOL_FINDINGS}, {TOOL_PREVIEW}, {TOOL_MATERIALS}, \
                      {TOOL_OPEN}, {TOOL_ACTION}, {TOOL_CALCULATE}, {TOOL_SESSIONS}, {TOOL_BLUEPRINT_CHECK}, \
-                     {TOOL_BLUEPRINT_VERIFY}, {TOOL_KNOWLEDGE}"
+                     {TOOL_BLUEPRINT_VERIFY}, {TOOL_KNOWLEDGE}, {TOOL_CROP}"
                 ),
                 None,
             ));

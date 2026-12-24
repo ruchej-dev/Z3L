@@ -103,6 +103,8 @@ enum TurnState {
     IdleTimeout,
     /// The turn paused at its configured reply limit.
     Limit(u32),
+    /// The turn paused after repeated output-token truncations.
+    OutputLimit,
 }
 
 /// Which severity of finding the panel lists.
@@ -1571,14 +1573,26 @@ impl Chat {
         findings_button_text(&self.findings, lang)
     }
 
-    /// Whether a turn is actually running; a turn paused at its limit is not busy until Continue.
+    /// Whether a turn is actually running; a paused turn is not busy until Continue.
     pub(crate) fn is_busy(&self) -> bool {
-        self.turn.as_ref().is_some_and(|turn| !turn.is_paused_at_limit())
+        self.turn.as_ref().is_some_and(|turn| !turn.is_paused())
+    }
+
+    /// Whether a turn is paused and offers Continue (J46, J59).
+    pub(crate) fn is_paused(&self) -> bool {
+        self.turn.as_ref().is_some_and(|turn| turn.is_paused())
     }
 
     /// Whether a turn is paused at its configured reply limit and offers Continue (J46).
+    #[cfg(test)]
     pub(crate) fn is_paused_at_limit(&self) -> bool {
         self.turn.as_ref().is_some_and(|turn| turn.is_paused_at_limit())
+    }
+
+    /// Whether a turn is paused after repeated output-token truncations (J59).
+    #[cfg(test)]
+    pub(crate) fn is_paused_at_output_limit(&self) -> bool {
+        self.turn.as_ref().is_some_and(|turn| turn.is_paused_at_output_limit())
     }
 
     /// Whether a turn is paused; a test reads this after a limited turn stops.
@@ -1798,11 +1812,6 @@ impl Chat {
         total
     }
 
-    /// The configured reply limit of the paused turn, when it is waiting for Continue.
-    fn paused_limit(&self) -> Option<u32> {
-        self.turn.as_ref().filter(|turn| turn.is_paused_at_limit()).and_then(|turn| turn.limit())
-    }
-
     /// The live state the compact status strip displays (J46).
     fn turn_state(&self) -> TurnState {
         if self.backend.is_none() {
@@ -1811,6 +1820,9 @@ impl Chat {
         if let Some(turn) = &self.turn {
             if turn.is_paused_at_limit() {
                 return TurnState::Limit(turn.limit().unwrap_or(0));
+            }
+            if turn.is_paused_at_output_limit() {
+                return TurnState::OutputLimit;
             }
             if turn.is_stopped() {
                 return TurnState::Stopped;
@@ -1885,6 +1897,7 @@ impl Chat {
             TurnState::Error => Message::AssistantStatusError.text(lang).to_owned(),
             TurnState::IdleTimeout => Message::AssistantStatusIdleTimeout.text(lang).to_owned(),
             TurnState::Limit(limit) => Message::AssistantStatusLimit.with(lang, [limit.to_string()]),
+            TurnState::OutputLimit => Message::AssistantStatusOutputLimit.text(lang).to_owned(),
         };
         let mut parts = vec![word];
         if let Some(seconds) = self
@@ -1932,7 +1945,7 @@ impl Chat {
         match state {
             TurnState::NoModel | TurnState::Stopped => theme::warn(ui),
             TurnState::Error | TurnState::IdleTimeout => theme::danger(ui),
-            TurnState::Limit(_) => theme::warn(ui),
+            TurnState::Limit(_) | TurnState::OutputLimit => theme::warn(ui),
             TurnState::Thinking | TurnState::Waiting | TurnState::Executing => theme::accent(ui),
             TurnState::Ready => theme::text_dim(ui),
         }
@@ -2028,7 +2041,13 @@ impl Chat {
         // scope closes, and the new message starts its own scope (J46, ADR 0187).
         if let Some(turn) = self.turn.take() {
             let usage = turn.usage();
-            let outcome = if turn.is_paused_at_limit() { "limit" } else { "done" };
+            let outcome = if turn.is_paused_at_limit() {
+                "limit"
+            } else if turn.is_paused_at_output_limit() {
+                "truncated"
+            } else {
+                "done"
+            };
             if !usage.is_empty() {
                 self.session_usage.accumulate(usage.clone());
                 self.last_turn_usage = Some(usage.clone());
@@ -2163,7 +2182,7 @@ impl Chat {
         let Some(mut turn) = self.turn.take() else {
             return;
         };
-        if turn.is_paused_at_limit() {
+        if turn.is_paused() {
             self.turn = Some(turn);
             return;
         }
@@ -2177,11 +2196,13 @@ impl Chat {
             // The door the window is: every batch of the message in its one scope, the reads and
             // material operations answered by the functions the tool server publishes, and a view
             // operation queued for the shell to open after this step (J36).
+            let images = self.conversation.images().to_vec();
             let conversation = &mut self.conversation;
             let mut door = mcp::MessageDoor::new(session, scope)
                 .with_workshop(workshop)
                 .with_surfaces(surfaces)
-                .with_actions(actions);
+                .with_actions(actions)
+                .with_images(&images);
             if let Some(window) = window {
                 door = door.with_window(window);
             }
@@ -2192,7 +2213,7 @@ impl Chat {
         }
         self.checklist = turn.checklist().to_vec();
         self.step = turn.current().map(str::to_owned);
-        if turn.is_paused_at_limit() {
+        if turn.is_paused() {
             // Keep the turn and its edit scope alive so Continue resumes the same message.
             self.turn = Some(turn);
             return;
@@ -2466,7 +2487,7 @@ impl Chat {
                     if stop.clicked() {
                         *action = ChatAction::Stop;
                     }
-                } else if self.is_paused_at_limit() {
+                } else if self.is_paused() {
                     let cont = ui
                         .add(egui::Button::new(RichText::new(Message::AssistantContinue.text(lang)).strong()))
                         .on_hover_text(Message::AssistantContinueHint.text(lang));
@@ -2487,12 +2508,17 @@ impl Chat {
             });
         });
         self.last_status_rect = Some(strip.response.rect);
-        let notice = self
-            .paused_limit()
-            .map(|limit| (Message::AssistantLimitNotice.with(lang, [limit.to_string()]), theme::warn(ui)));
+        let notice = self.turn.as_ref().filter(|turn| turn.is_paused()).map(|turn| {
+            let text = if turn.is_paused_at_output_limit() {
+                Message::AssistantOutputLimitNotice.text(lang).to_owned()
+            } else {
+                Message::AssistantLimitNotice.with(lang, [turn.limit().unwrap_or(0).to_string()])
+            };
+            (text, theme::warn(ui))
+        });
         let warning = self.threshold_warning(lang).map(|text| (text, theme::warn(ui)));
         let step = self.step.as_deref().or_else(|| self.turn.as_ref().and_then(Turn::current));
-        let show_step = self.is_busy() || self.is_paused_at_limit() || step.is_some() || !self.checklist.is_empty();
+        let show_step = self.is_busy() || self.is_paused() || step.is_some() || !self.checklist.is_empty();
         if notice.is_some() || warning.is_some() || show_step {
             let lead = notice.map(|(text, _)| text).or_else(|| warning.map(|(text, _)| text));
             let mut parts = Vec::new();

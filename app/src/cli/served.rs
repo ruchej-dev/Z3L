@@ -160,6 +160,7 @@ fn attach(args: &McpArgs) -> Result<(), CliError> {
                     mcp::Answer::ok(mcp::blueprint::verify_answer(&session, request))
                 }
                 mcp::Call::Knowledge(request) => mcp::knowledge_answer(request),
+                mcp::Call::Crop(_) => mcp::Answer::refused(mcp::NO_CHAT_IMAGES),
             };
             pending.answer(answer);
         }

@@ -37,11 +37,11 @@ use crate::preview::{MAX_BYTES, PreviewSize, Previewer, base64};
 use crate::report::{self, Write};
 use crate::sessions::{ExportFormat, SessionStore, signals};
 use crate::tools::{
-    Answer, BatchRequest, CalculateRequest, CommandListRequest, FindingsRequest, KnowledgeRequest, NO_WINDOW_ACTION,
-    NO_WINDOW_OPEN, OpenRequest, PreviewRequest, RunRequest, SessionsRequest, StepRequest, TOOL_ACTION, TOOL_BATCH,
-    TOOL_BLUEPRINT_CHECK, TOOL_BLUEPRINT_VERIFY, TOOL_CALCULATE, TOOL_FINDINGS, TOOL_KNOWLEDGE, TOOL_LIST,
-    TOOL_MATERIALS, TOOL_OPEN, TOOL_PREVIEW, TOOL_QUERY, TOOL_RUN, TOOL_SESSIONS, TOOL_UNDO, UiRequest, UndoRequest,
-    parse,
+    Answer, BatchRequest, CalculateRequest, CommandListRequest, CropRequest, FindingsRequest, KnowledgeRequest,
+    NO_CHAT_IMAGES, NO_WINDOW_ACTION, NO_WINDOW_OPEN, OpenRequest, PreviewRequest, RunRequest, SessionsRequest,
+    StepRequest, TOOL_ACTION, TOOL_BATCH, TOOL_BLUEPRINT_CHECK, TOOL_BLUEPRINT_VERIFY, TOOL_CALCULATE, TOOL_CROP,
+    TOOL_FINDINGS, TOOL_KNOWLEDGE, TOOL_LIST, TOOL_MATERIALS, TOOL_OPEN, TOOL_PREVIEW, TOOL_QUERY, TOOL_RUN,
+    TOOL_SESSIONS, TOOL_UNDO, UiRequest, UndoRequest, parse,
 };
 
 /// What the server tells a client about the vocabulary it is about to use.
@@ -315,6 +315,10 @@ impl CommandServer {
                 let request = parse::<PreviewRequest>(TOOL_PREVIEW, arguments).map_err(tool_error)?;
                 Ok(self.preview(&request))
             }
+            TOOL_CROP => {
+                let _: CropRequest = parse::<CropRequest>(TOOL_CROP, arguments).map_err(tool_error)?;
+                Ok(Answer::refused(NO_CHAT_IMAGES))
+            }
             TOOL_MATERIALS => {
                 let request = parse::<MaterialRequest>(TOOL_MATERIALS, arguments).map_err(tool_error)?;
                 Ok(self.materials(&request))
@@ -358,7 +362,7 @@ impl CommandServer {
                     "no tool is named `{other}`; this server offers {TOOL_LIST}, {TOOL_RUN}, {TOOL_BATCH}, \
                      {TOOL_UNDO}, {TOOL_QUERY}, {TOOL_FINDINGS}, {TOOL_PREVIEW}, {TOOL_MATERIALS}, {TOOL_OPEN}, \
                      {TOOL_ACTION}, {TOOL_CALCULATE}, {TOOL_SESSIONS}, {TOOL_BLUEPRINT_CHECK}, \
-                     {TOOL_BLUEPRINT_VERIFY}, {TOOL_KNOWLEDGE}"
+                     {TOOL_BLUEPRINT_VERIFY}, {TOOL_KNOWLEDGE}, {TOOL_CROP}"
                 ),
                 None,
             )),

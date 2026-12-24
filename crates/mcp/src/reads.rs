@@ -17,16 +17,18 @@
 use engine::{BatchOptions, BatchReport, BatchStep, EditScope, Session};
 use materials::{MaterialRequest, Workshop};
 
+use crate::attachment::ChatImage;
 use crate::blueprint::{
     check_answer_for_session, parse_check_arguments, parse_verify_arguments, schema_refusal, verify_answer,
 };
 use crate::chat::{BATCH_TOOL, CHECKLIST_TOOL, ToolCall, Tools};
 use crate::server::{asking, calculate_answer, findings, listing, material_request};
 use crate::tools::{
-    Answer, CalculateRequest, CommandListRequest, FindingsRequest, InspectRequest, KnowledgeRequest, NO_WINDOW_ACTION,
-    NO_WINDOW_INSPECT, NO_WINDOW_OPEN, OpenRequest, PreviewRequest, ScratchpadCall, Surface, TOOL_ACTION,
-    TOOL_BLUEPRINT_CHECK, TOOL_BLUEPRINT_VERIFY, TOOL_CALCULATE, TOOL_FINDINGS, TOOL_INSPECT, TOOL_KNOWLEDGE,
-    TOOL_LIST, TOOL_MATERIALS, TOOL_OPEN, TOOL_PREVIEW, TOOL_QUERY, TOOL_SCRATCHPAD, UiRequest,
+    Answer, CalculateRequest, CommandListRequest, CropRequest, FindingsRequest, InspectRequest, KnowledgeRequest,
+    NO_CHAT_IMAGES, NO_WINDOW_ACTION, NO_WINDOW_INSPECT, NO_WINDOW_OPEN, OpenRequest, PreviewRequest, ScratchpadCall,
+    Surface, TOOL_ACTION, TOOL_BLUEPRINT_CHECK, TOOL_BLUEPRINT_VERIFY, TOOL_CALCULATE, TOOL_CROP, TOOL_FINDINGS,
+    TOOL_INSPECT, TOOL_KNOWLEDGE, TOOL_LIST, TOOL_MATERIALS, TOOL_OPEN, TOOL_PREVIEW, TOOL_QUERY, TOOL_SCRATCHPAD,
+    UiRequest,
 };
 
 /// The door one chat message is: the session it edits, the scope every batch of it lands in, and
@@ -48,12 +50,23 @@ pub struct MessageDoor<'a> {
     window: Option<&'a crate::inspect::Window>,
     /// The shell's picture port for `render_preview`; `None` answers the no-device sentence (J54).
     previewer: Option<&'a dyn crate::Previewer>,
+    /// The chat's image history for `image_crop`; `None` is a door with no conversation (J58).
+    images: Option<&'a [ChatImage]>,
 }
 
 impl<'a> MessageDoor<'a> {
     /// The door over `session`, whose every batch lands inside `scope`.
     pub const fn new(session: &'a mut Session, scope: EditScope) -> Self {
-        Self { session, scope, workshop: None, surfaces: None, actions: None, window: None, previewer: None }
+        Self {
+            session,
+            scope,
+            workshop: None,
+            surfaces: None,
+            actions: None,
+            window: None,
+            previewer: None,
+            images: None,
+        }
     }
 
     /// The same door over the workshop material library the window and the CLI read (J36).
@@ -85,6 +98,13 @@ impl<'a> MessageDoor<'a> {
     /// The same door with the shell's picture port, so `render_preview` draws the scene (J54).
     pub fn with_previewer(mut self, previewer: &'a dyn crate::Previewer) -> Self {
         self.previewer = Some(previewer);
+        self
+    }
+
+    /// The same door with the conversation's image history, so `image_crop` reads its attachments
+    /// (J58).
+    pub fn with_images(mut self, images: &'a [ChatImage]) -> Self {
+        self.images = Some(images);
         self
     }
 }
@@ -213,6 +233,18 @@ impl<'a> MessageDoor<'a> {
                 };
                 crate::server::preview(self.session, &request, self.previewer)
             }
+            TOOL_CROP => {
+                let request = match serde_json::from_value::<CropRequest>(call.arguments.clone()) {
+                    Ok(request) => request,
+                    Err(error) => {
+                        return Answer::refused(format!("`{}` cannot read its arguments: {error}", call.name));
+                    }
+                };
+                match self.images {
+                    Some(images) => image_crop(images, &request),
+                    None => Answer::refused(NO_CHAT_IMAGES),
+                }
+            }
             TOOL_SCRATCHPAD => match serde_json::from_value::<ScratchpadCall>(call.arguments.clone()) {
                 Ok(scratchpad) => Answer::ok(serde_json::json!({
                     "ok": true,
@@ -223,6 +255,47 @@ impl<'a> MessageDoor<'a> {
             },
             _ => answer(self.session, call),
         }
+    }
+}
+
+/// The `image_crop` answer: one bounded PNG of the requested region, or the sentence that says why
+/// none (J58).
+///
+/// The attachment number is 1-based in the chat's image order, so the same call finds the same
+/// image after a saved session is restored from its `image_url` parts.
+pub fn image_crop(images: &[ChatImage], request: &CropRequest) -> Answer {
+    let Some(index) = request.attachment.checked_sub(1).map(|index| index as usize) else {
+        return Answer::refused(format!("an attachment is numbered from 1; this chat holds {} image(s)", images.len()));
+    };
+    let Some(chat) = images.get(index) else {
+        return Answer::refused(format!(
+            "there is no image attachment {} in this chat: it holds {} image(s)",
+            request.attachment,
+            images.len()
+        ));
+    };
+    let image = match chat.attachment() {
+        Ok(image) => image,
+        Err(sentence) => return Answer::refused(sentence.to_owned()),
+    };
+    match image.crop(request.rect, request.normalized, request.zoom) {
+        Ok(result) => {
+            let bytes = result.png.len();
+            Answer::ok(serde_json::json!({
+                "attachment": request.attachment,
+                "name": chat.name(),
+                "source_width": result.source_width,
+                "source_height": result.source_height,
+                "rect": result.rect,
+                "width": result.width,
+                "height": result.height,
+                "zoom": result.zoom,
+                "bytes": bytes,
+                "mime_type": "image/png",
+            }))
+            .with_image(result.png)
+        }
+        Err(error) => Answer::refused(error.to_string()),
     }
 }
 
@@ -256,6 +329,10 @@ fn answer_unbounded(session: &Session, call: &ToolCall) -> Answer {
             Ok(request) => crate::server::preview(session, &request, None),
             Err(error) => Answer::refused(format!("`{}` cannot read its arguments: {error}", call.name)),
         },
+        TOOL_CROP => match serde_json::from_value::<CropRequest>(call.arguments.clone()) {
+            Ok(_) => Answer::refused(NO_CHAT_IMAGES),
+            Err(error) => Answer::refused(format!("`{}` cannot read its arguments: {error}", call.name)),
+        },
         TOOL_QUERY => match serde_json::from_value(call.arguments.clone()) {
             Ok(query) => asking(session, query),
             Err(error) => Answer::refused(format!("`{}` cannot read its arguments: {error}", call.name)),
@@ -286,7 +363,7 @@ fn answer_unbounded(session: &Session, call: &ToolCall) -> Answer {
         other => Answer::refused(format!(
             "`{other}` is not a read the assistant makes: it knows `{TOOL_LIST}`, `{TOOL_QUERY}`, \
              `{TOOL_FINDINGS}`, `{TOOL_CALCULATE}`, `{TOOL_PREVIEW}`, `{TOOL_SCRATCHPAD}`, \
-             `{TOOL_BLUEPRINT_CHECK}`, `{TOOL_BLUEPRINT_VERIFY}` and `{TOOL_KNOWLEDGE}`"
+             `{TOOL_BLUEPRINT_CHECK}`, `{TOOL_BLUEPRINT_VERIFY}`, `{TOOL_KNOWLEDGE}` and `{TOOL_CROP}`"
         )),
     }
 }
@@ -715,6 +792,79 @@ mod tests {
         bytes.extend_from_slice(&64u32.to_be_bytes());
         bytes.extend_from_slice(&[8, 6, 0, 0, 0]);
         bytes
+    }
+
+    fn crop_png() -> Vec<u8> {
+        use image::ImageEncoder as _;
+        use std::io::Cursor;
+        let image = image::RgbaImage::from_fn(8, 8, |x, y| image::Rgba([(x * 20) as u8, (y * 30) as u8, 7, 255]));
+        let mut png = Vec::new();
+        let mut cursor = Cursor::new(&mut png);
+        image::codecs::png::PngEncoder::new(&mut cursor)
+            .write_image(image.as_raw(), 8, 8, image::ExtendedColorType::Rgba8)
+            .expect("the test picture encodes");
+        png
+    }
+
+    #[test]
+    fn image_crop_returns_the_region_and_refuses_bad_rectangles_and_unknown_attachments() {
+        let (project, _) = sample_product_project();
+        let mut session = Session::with_directory(project, sample_catalog());
+        let attachment = crate::ImageAttachment::from_bytes("sketch.png", crop_png()).expect("a PNG");
+        let images = vec![crate::ChatImage::ready(attachment)];
+        let before = session.project().revision().get();
+        let scope = session.edit_scope();
+        let mut door = MessageDoor::new(&mut session, scope).with_images(&images);
+        let cropped =
+            door.read(&ToolCall::new("c1", TOOL_CROP, json!({"attachment": 1, "rect": [2, 1, 6, 5], "zoom": 2})));
+        assert!(!cropped.failed(), "the crop answers with a picture: {:?}", cropped.body());
+        assert_eq!(cropped.body()["mime_type"], json!("image/png"));
+        assert_eq!(cropped.body()["source_width"], json!(8));
+        assert_eq!(cropped.body()["source_height"], json!(8));
+        assert_eq!(cropped.body()["rect"], json!([2, 1, 6, 5]));
+        assert_eq!(cropped.body()["width"], json!(8));
+        assert_eq!(cropped.body()["height"], json!(8));
+        let png = cropped.image().expect("the crop carries a PNG image");
+        assert!(png.len() <= crate::MAX_CROP_BYTES);
+        let decoded = image::load_from_memory(png).expect("a PNG").to_rgba8();
+        assert_eq!(decoded.get_pixel(0, 0).0, [40, 30, 7, 255], "the crop starts where asked");
+        assert_eq!(decoded.get_pixel(7, 7).0, [100, 120, 7, 255], "and ends where asked");
+
+        let unknown = door.read(&ToolCall::new("c2", TOOL_CROP, json!({"attachment": 2, "rect": [0, 0, 4, 4]})));
+        assert!(unknown.failed(), "a missing attachment refuses");
+        let sentence = unknown.body()["error"].as_str().unwrap_or_default();
+        assert!(sentence.contains("no image attachment 2") && sentence.contains("1 image"), "{sentence}");
+        let degenerate = door.read(&ToolCall::new("c3", TOOL_CROP, json!({"attachment": 1, "rect": [4, 0, 4, 4]})));
+        assert!(degenerate.failed());
+        assert!(
+            degenerate.body()["error"].as_str().is_some_and(|text| text.contains("degenerate")),
+            "a degenerate rectangle refuses readably: {:?}",
+            degenerate.body()
+        );
+        let mistyped =
+            door.read(&ToolCall::new("c4", TOOL_CROP, json!({"attachment": 1, "rect": [0, 0, 4, 4], "extra": true})));
+        assert!(mistyped.failed());
+        assert!(mistyped.body()["error"].as_str().is_some_and(|text| text.contains("extra")));
+        assert_eq!(session.project().revision().get(), before, "crop moves no revision");
+        session.end_edit();
+
+        let scope = session.edit_scope();
+        let mut headless = MessageDoor::new(&mut session, scope);
+        let refused = headless.read(&ToolCall::new("c5", TOOL_CROP, json!({"attachment": 1, "rect": [0, 0, 4, 4]})));
+        assert!(refused.failed(), "a door with no chat history refuses");
+        assert!(
+            refused.body()["error"].as_str().is_some_and(|text| text.contains("no chat image attachments")),
+            "the refusal names the missing history: {:?}",
+            refused.body()
+        );
+
+        let broken = vec![crate::ChatImage::from_data_url(1, "data:image/gif;base64,R0lGODlhAQABAAAAACw=")];
+        let scope = session.edit_scope();
+        let mut door = MessageDoor::new(&mut session, scope).with_images(&broken);
+        let refused = door.read(&ToolCall::new("c6", TOOL_CROP, json!({"attachment": 1, "rect": [0, 0, 4, 4]})));
+        assert!(refused.failed(), "an unsupported restored attachment refuses");
+        let sentence = refused.body()["error"].as_str().unwrap_or_default();
+        assert!(sentence.contains("attachment 1") && sentence.contains("PNG, JPEG or WebP"), "{sentence}");
     }
 
     #[test]

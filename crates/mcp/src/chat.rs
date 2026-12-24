@@ -32,7 +32,7 @@ use serde_json::{Value, json};
 use text::{Lang, Message};
 use thiserror::Error;
 
-use crate::attachment::{AttachmentError, ImageAttachment, MAX_ATTACHMENTS};
+use crate::attachment::{AttachmentError, ChatImage, ImageAttachment, MAX_ATTACHMENTS};
 use crate::sessions::{Captured, StoredSpeaker, now_millis};
 use crate::tools::{Answer, TOOL_BATCH, TOOL_BLUEPRINT_VERIFY};
 
@@ -213,6 +213,9 @@ pub struct Conversation {
     /// The images of the last person message, for a backend that speaks its own protocol and reads
     /// only the latest message (J38). The wire messages carry their own copies.
     last_person_images: Vec<ImageAttachment>,
+    /// Every image in the wire history in arrival order, ready for the bounded crop tool (J58):
+    /// person attachments and tool pictures alike, rebuilt from `image_url` parts on restore.
+    images: Vec<ChatImage>,
     /// Structured events captured for the local session sidecar (J47): drawn lines, streamed
     /// snapshots and tool calls/results, drained by the shell when it saves a turn.
     captured: Vec<Captured>,
@@ -271,6 +274,7 @@ impl Conversation {
                 "type": "image_url",
                 "image_url": { "url": image.data_url() },
             }));
+            self.images.push(ChatImage::ready(image.clone()));
         }
         self.messages.push(json!({ "role": "user", "content": parts }));
         let names: Vec<&str> = images.iter().map(|image| image.name.as_str()).collect();
@@ -289,6 +293,11 @@ impl Conversation {
     /// The images attached to the latest person message, empty for a text-only message.
     pub fn last_person_images(&self) -> &[ImageAttachment] {
         &self.last_person_images
+    }
+
+    /// Every image in the conversation's wire history, in arrival order, for the crop tool (J58).
+    pub fn images(&self) -> &[ChatImage] {
+        &self.images
     }
 
     /// Adds one line the panel draws and the history does not carry.
@@ -469,6 +478,7 @@ impl Conversation {
             attachment: crate::sessions::AttachmentMeta::of(&image),
             at: now_millis(),
         });
+        self.images.push(ChatImage::ready(image));
     }
 
     /// Forgets everything, which is what closing the tab does with it.
@@ -479,6 +489,7 @@ impl Conversation {
         self.open = None;
         self.open_reasoning = None;
         self.last_person_images.clear();
+        self.images.clear();
         self.captured.clear();
         self.captured_reasoning.clear();
     }
@@ -494,6 +505,23 @@ impl Conversation {
         self.clear();
         self.lines = lines;
         self.messages = messages;
+        let mut ordinal = 1usize;
+        for message in &self.messages {
+            let Some(parts) = message.get("content").and_then(Value::as_array) else {
+                continue;
+            };
+            for part in parts {
+                if part.get("type").and_then(Value::as_str) != Some("image_url") {
+                    continue;
+                }
+                let image = match part.pointer("/image_url/url").and_then(Value::as_str) {
+                    Some(url) => ChatImage::from_data_url(ordinal, url),
+                    None => ChatImage::unreadable(ordinal, "the image part carries no data URL"),
+                };
+                self.images.push(image);
+                ordinal = ordinal.saturating_add(1);
+            }
+        }
     }
 
     /// Whether the conversation holds nothing yet.
@@ -856,6 +884,15 @@ impl Scripted {
     }
 }
 
+/// Why a turn paused instead of finishing: its own limit or repeated truncated replies (J59).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PauseReason {
+    /// The configured reply allowance ran out (J46).
+    ReplyLimit,
+    /// The model kept hitting the output-token bound and hit the idle guard (J59).
+    OutputTokens,
+}
+
 /// One turn of the conversation: the answers it has asked for, the batch each one named, and the
 /// person's stop.
 ///
@@ -872,8 +909,10 @@ pub struct Turn {
     asked: bool,
     stopped: bool,
     done: bool,
-    /// The turn paused because its configured reply allowance ran out, not because it finished or failed.
-    paused_at_limit: bool,
+    /// Why the turn paused instead of finishing; `None` while running or done normally (J46, J59).
+    pause: Option<PauseReason>,
+    /// Whether any reply of this turn stopped at the output-token bound (J59).
+    output_truncated: bool,
     /// The last reply is arriving in pieces, so the panel says thinking rather than waiting.
     streaming: bool,
     /// The backend failed; the turn ended with an error line.
@@ -923,7 +962,8 @@ impl Turn {
             asked: false,
             stopped: false,
             done: false,
-            paused_at_limit: false,
+            pause: None,
+            output_truncated: false,
             streaming: false,
             failed: false,
             checklist: Vec::new(),
@@ -956,9 +996,19 @@ impl Turn {
         self.limit
     }
 
+    /// Whether the turn paused at its configured reply limit or a repeated truncation (J46, J59).
+    pub fn is_paused(&self) -> bool {
+        self.pause.is_some()
+    }
+
     /// Whether the turn paused because its configured reply allowance ran out (J46).
     pub fn is_paused_at_limit(&self) -> bool {
-        self.paused_at_limit
+        matches!(self.pause, Some(PauseReason::ReplyLimit))
+    }
+
+    /// Whether the turn paused because truncated replies kept hitting the idle guard (J59).
+    pub fn is_paused_at_output_limit(&self) -> bool {
+        matches!(self.pause, Some(PauseReason::OutputTokens))
     }
 
     /// Whether the turn ended because the backend failed.
@@ -971,16 +1021,21 @@ impl Turn {
         self.asked && self.streaming
     }
 
-    /// Grants a fresh reply allowance to a turn paused at its limit, keeping its history and usage.
+    /// Grants a fresh reply allowance to a turn paused at its limit or on repeated truncation,
+    /// keeping its history and usage (J46, J59).
     pub fn resume_at_limit(&mut self) -> bool {
-        if !self.paused_at_limit {
-            return false;
-        }
-        let Some(limit) = self.limit else {
+        let Some(pause) = self.pause.take() else {
             return false;
         };
-        self.budget = Some(self.calls.saturating_add(limit));
-        self.paused_at_limit = false;
+        if self.limit.is_some() {
+            let allowance = self.limit.unwrap_or(0);
+            self.budget = Some(self.calls.saturating_add(allowance));
+        } else if matches!(pause, PauseReason::ReplyLimit) {
+            self.pause = Some(pause);
+            return false;
+        }
+        self.idle_rounds = 0;
+        self.output_truncated = false;
         self.done = false;
         self.stopped = false;
         true
@@ -1073,7 +1128,7 @@ impl Turn {
             && self.calls >= budget
         {
             conversation.push(Speaker::Note, Message::AssistantLimitNotice.with(lang, [budget.to_string()]));
-            self.paused_at_limit = true;
+            self.pause = Some(PauseReason::ReplyLimit);
             self.done = true;
             return;
         }
@@ -1091,7 +1146,9 @@ impl Turn {
     /// piece of an answer still arriving appends what it says and leaves the request in flight,
     /// which is how a process that streams its work is watched instead of waited for (ADR 0230).
     fn receive(&mut self, reply: Reply, conversation: &mut Conversation, lang: Lang, tools: &mut dyn Tools) {
+        let truncated = reply.finish_reason.as_deref() == Some("length");
         if !reply.more
+            && !truncated
             && reply.tool_calls.is_empty()
             && self.build_changed
             && !self.verified
@@ -1121,10 +1178,20 @@ impl Turn {
         }
         self.streaming = false;
         self.checklist = reply.checklist;
-        if reply.finish_reason.as_deref() == Some("length") {
+        if truncated {
+            self.output_truncated = true;
             conversation.push(Speaker::Note, Message::AssistantReplyTruncatedLine.text(lang));
         }
         if reply.tool_calls.is_empty() {
+            if truncated {
+                // A cut-off reply is not an answer: ask again within the J54 caps and pause
+                // readably when the repeated truncations reach the idle guard (J59).
+                self.idle_rounds = self.idle_rounds.saturating_add(1);
+                if self.idle_rounds >= MAX_IDLE_ROUNDS {
+                    self.pause_for_output(lang, conversation);
+                }
+                return;
+            }
             // The model spoke and asked for nothing: the answer is the answer.
             self.done = true;
             return;
@@ -1182,6 +1249,7 @@ impl Turn {
                     dispatched = true;
                     self.batches = self.batches.saturating_add(1);
                     self.idle_rounds = 0;
+                    self.output_truncated = false;
                     self.reads_seen.clear();
                     if let Some(last) = reply.calls.last() {
                         self.current = Some(last.command().to_owned());
@@ -1227,11 +1295,22 @@ impl Turn {
         if !dispatched {
             self.idle_rounds = self.idle_rounds.saturating_add(1);
             if self.idle_rounds >= MAX_IDLE_ROUNDS {
-                let sentence = Message::AssistantIdleLoopLine.with(lang, [MAX_IDLE_ROUNDS.to_string()]);
-                conversation.push(Speaker::Note, sentence);
-                self.done = true;
+                if self.output_truncated {
+                    self.pause_for_output(lang, conversation);
+                } else {
+                    let sentence = Message::AssistantIdleLoopLine.with(lang, [MAX_IDLE_ROUNDS.to_string()]);
+                    conversation.push(Speaker::Note, sentence);
+                    self.done = true;
+                }
             }
         }
+    }
+
+    /// Pauses on repeated truncated replies with a visible Continue, never as a completed answer.
+    fn pause_for_output(&mut self, lang: Lang, conversation: &mut Conversation) {
+        conversation.push(Speaker::Note, Message::AssistantOutputLimitNotice.text(lang));
+        self.pause = Some(PauseReason::OutputTokens);
+        self.done = true;
     }
 }
 
@@ -1740,21 +1819,29 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn finish_reason_length_is_drawn_as_a_visible_truncation_note() {
+    fn finish_reason_length_is_drawn_and_continues_to_the_next_reply() {
+        // J59: a reply cut at the output-token bound is not an answer: the turn says so visibly
+        // and asks again within its caps until the model finishes.
         let (mut session, _panel) = session();
         let scope = session.edit_scope();
-        let mut backend = Scripted::new(vec![Reply {
-            text: "partial answer".to_owned(),
-            finish_reason: Some("length".to_owned()),
-            ..Reply::default()
-        }]);
+        let mut backend = Scripted::new(vec![
+            Reply {
+                text: "partial answer".to_owned(),
+                reasoning: "Maybe choose ".to_owned(),
+                finish_reason: Some("length".to_owned()),
+                ..Reply::default()
+            },
+            Reply::saying("continued answer"),
+        ]);
         let mut conversation = Conversation::new();
         conversation.push(Speaker::Person, "write a lot");
         let mut turn = Turn::new();
 
-        drive(&mut turn, &mut backend, &mut conversation, &mut session, scope, 8);
+        drive(&mut turn, &mut backend, &mut conversation, &mut session, scope, 12);
 
-        assert!(turn.is_done());
+        assert!(turn.is_done(), "the continuation ended the turn normally");
+        assert!(!turn.is_failed(), "the truncated reply was not an error");
+        assert_eq!(turn.calls(), 2, "the cut reply was followed by one continuation");
         assert!(
             conversation
                 .lines()
@@ -1762,6 +1849,60 @@ pub(crate) mod tests {
                 .any(|line| { line.speaker == Speaker::Note && line.text.contains("finish_reason=length") }),
             "the truncation is visible, never silent: {:?}",
             conversation.lines()
+        );
+        assert_eq!(
+            conversation.lines().last().map(|line| (line.speaker, line.text.as_str())),
+            Some((Speaker::Agent, "continued answer")),
+            "the continuation is the answer the person gets"
+        );
+        for lang in [Lang::En, Lang::Ru] {
+            let note = Message::AssistantReplyTruncatedLine.text(lang);
+            assert!(note.contains("finish_reason=length"), "the note names the wire bound in {lang:?}: {note}");
+            assert!(!note.trim().is_empty());
+        }
+    }
+
+    #[test]
+    fn repeated_truncated_replies_pause_readably_and_continue_resumes() {
+        // J59: if every reply hits the bound, the turn pauses at the idle guard with a visible
+        // notice and Continue instead of pretending the cut answer was complete.
+        let (mut session, _panel) = session();
+        let scope = session.edit_scope();
+        let mut answers: Vec<Reply> = (0..MAX_IDLE_ROUNDS)
+            .map(|_| Reply {
+                reasoning: "Maybe choose ".to_owned(),
+                finish_reason: Some("length".to_owned()),
+                ..Reply::default()
+            })
+            .collect();
+        answers.push(Reply::saying("continued and done"));
+        let mut backend = Scripted::new(answers);
+        let mut conversation = Conversation::new();
+        conversation.push(Speaker::Person, "write a lot");
+        let mut turn = Turn::new();
+
+        drive(&mut turn, &mut backend, &mut conversation, &mut session, scope, (MAX_IDLE_ROUNDS * 2 + 8) as usize);
+
+        assert!(turn.is_done(), "the repeated truncations paused the turn");
+        assert!(turn.is_paused_at_output_limit(), "the pause names the output-token reason");
+        assert!(!turn.is_paused_at_limit(), "it is not disguised as a configured reply-limit pause");
+        assert!(!turn.is_failed(), "it is not a backend error");
+        assert!(
+            conversation.lines().iter().any(|line| line.text == Message::AssistantOutputLimitNotice.text(Lang::En)),
+            "the transcript says why the turn paused: {:?}",
+            conversation.lines()
+        );
+        for lang in [Lang::En, Lang::Ru] {
+            assert!(!Message::AssistantOutputLimitNotice.text(lang).trim().is_empty());
+            assert!(!Message::AssistantStatusOutputLimit.text(lang).trim().is_empty());
+        }
+        assert!(turn.resume_at_limit(), "Continue resumes the same turn");
+        assert!(!turn.is_done() && !turn.is_paused(), "the resumed turn runs again");
+        drive(&mut turn, &mut backend, &mut conversation, &mut session, scope, 12);
+        assert!(turn.is_done() && !turn.is_paused(), "the continued reply finishes the turn");
+        assert_eq!(
+            conversation.lines().last().map(|line| (line.speaker, line.text.as_str())),
+            Some((Speaker::Agent, "continued and done"))
         );
     }
 
@@ -2075,6 +2216,76 @@ pub(crate) mod tests {
         bytes.extend_from_slice(&240u32.to_be_bytes());
         bytes.extend_from_slice(&[8, 6, 0, 0, 0]);
         ImageAttachment::from_bytes("shot.png", bytes).expect("a PNG")
+    }
+
+    fn croppable_png() -> Vec<u8> {
+        use image::ImageEncoder as _;
+        use std::io::Cursor;
+        let image = image::RgbaImage::from_fn(8, 8, |x, y| image::Rgba([(x * 20) as u8, (y * 30) as u8, 7, 255]));
+        let mut png = Vec::new();
+        let mut cursor = Cursor::new(&mut png);
+        image::codecs::png::PngEncoder::new(&mut cursor)
+            .write_image(image.as_raw(), 8, 8, image::ExtendedColorType::Rgba8)
+            .expect("the test picture encodes");
+        png
+    }
+
+    #[test]
+    fn an_image_restored_from_a_saved_session_still_crops() {
+        // J58: the wire history restores image_url parts, and an attachment is found by its 1-based
+        // order there, so a restored session can still inspect a sketch crop.
+        let dir = testkit::scratch_dir("chat-crop-restore").join("sessions");
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = crate::SessionStore::at(dir);
+        let now = crate::now_millis();
+        let image = ImageAttachment::from_bytes("plan.png", croppable_png()).expect("a PNG");
+        let meta = crate::SessionMeta::new(
+            "chat-crop-restore",
+            "look",
+            crate::ProjectBinding::default(),
+            crate::BackendInfo::none(),
+            now,
+        );
+        let mut writer = store.create(meta, Vec::new()).expect("the session creates");
+        writer
+            .turn_start(
+                1,
+                now,
+                crate::TurnStart {
+                    text: "look at this".into(),
+                    attachments: vec![crate::AttachmentMeta::of(&image)],
+                    backend: crate::BackendInfo::none(),
+                    project: crate::ProjectBinding::default(),
+                    revision: None,
+                },
+            )
+            .expect("the turn starts");
+        writer.turn_end(1, now + 1, "done", 1, 1, crate::StoredUsage::default()).expect("the turn ends");
+        let id = writer.id().to_owned();
+        drop(writer);
+        let loaded = store.load(&id).expect("the session loads");
+        let mut conversation = Conversation::new();
+        conversation.restore(Vec::new(), crate::wire_messages(&loaded.records));
+        assert_eq!(conversation.images().len(), 1, "the restored attachment is in the image history");
+
+        let (mut session, _panel) = session();
+        let scope = session.edit_scope();
+        let images = conversation.images().to_vec();
+        let mut door = crate::reads::MessageDoor::new(&mut session, scope).with_images(&images);
+        let answer = door.read(&ToolCall::new(
+            "c1",
+            crate::tools::TOOL_CROP,
+            json!({"attachment": 1, "rect": [2, 1, 6, 5], "zoom": 2}),
+        ));
+        assert!(!answer.failed(), "a restored image crops: {:?}", answer.body());
+        assert_eq!(answer.body()["source_width"], json!(8));
+        assert_eq!(answer.body()["source_height"], json!(8));
+        assert_eq!(answer.body()["rect"], json!([2, 1, 6, 5]));
+        let png = answer.image().expect("the crop carries an image");
+        let decoded = image::load_from_memory(png).expect("a PNG").to_rgba8();
+        assert_eq!(decoded.dimensions(), (8, 8));
+        assert_eq!(decoded.get_pixel(0, 0).0, [40, 30, 7, 255]);
+        session.end_edit();
     }
 
     /// A scripted backend that keeps what it was asked, so a test sees the transcript the wire sees.

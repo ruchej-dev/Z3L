@@ -48,6 +48,10 @@ glam = { version = "0.34", features = ["serde"] }
 log = "0.4"
 # Writes the interface shots U81 renders; already in the tree through `epaint`.
 png = "0.18"
+# Decodes the three formats a chat image attachment may carry (PNG, JPEG, WebP) for the bounded
+# crop/zoom tool (J58). MIT OR Apache-2.0, pure Rust, already in the tree through `eframe`/`arboard`
+# with PNG; enabling JPEG and WebP adds only `zune-jpeg` and `image-webp`.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 # Runs a future on the thread that owns it: the test harness drives wgpu's futures with it, and the
 # shell parks the file manager's answer on a worker thread with it (X91). Already in the tree
 # through `eframe`.

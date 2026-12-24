@@ -38,8 +38,8 @@ use text::Lang;
 use crate::blueprint::{BlueprintCheckRequest, BlueprintVerifyRequest};
 use crate::chat::{BATCH_TOOL, BackendError, CHECKLIST_TOOL, ChatBackend, Conversation, Reply, ToolCall, Usage};
 use crate::tools::{
-    CalculateRequest, CommandListRequest, FindingsRequest, InspectRequest, KnowledgeRequest, OpenRequest,
-    PreviewRequest, StepRequest, TOOL_ACTION, TOOL_BLUEPRINT_CHECK, TOOL_BLUEPRINT_VERIFY, TOOL_CALCULATE,
+    CalculateRequest, CommandListRequest, CropRequest, FindingsRequest, InspectRequest, KnowledgeRequest, OpenRequest,
+    PreviewRequest, StepRequest, TOOL_ACTION, TOOL_BLUEPRINT_CHECK, TOOL_BLUEPRINT_VERIFY, TOOL_CALCULATE, TOOL_CROP,
     TOOL_FINDINGS, TOOL_INSPECT, TOOL_KNOWLEDGE, TOOL_LIST, TOOL_MATERIALS, TOOL_OPEN, TOOL_PREVIEW, TOOL_QUERY,
     TOOL_SCRATCHPAD, UiRequest,
 };
@@ -501,12 +501,25 @@ fn ready(result: Result<Reply, BackendError>) -> Receiver<Result<Reply, BackendE
     answer
 }
 
-/// The output-token bound sent with every completion request (J54).
+/// The output-token bound sent with every plain completion request (J54).
 ///
 /// It caps both spoken text and hidden reasoning so one reply cannot spend minutes thinking
 /// silently; a provider that stops at the bound reports `finish_reason=length`, which the turn
 /// draws as a visible truncation note instead of pretending the answer is whole.
 pub const MAX_REPLY_TOKENS: u32 = 4096;
+
+/// The output-token bound a reasoning model receives in place of [`MAX_REPLY_TOKENS`] (J59).
+///
+/// A reasoning provider counts hidden reasoning inside `max_tokens`, so a 4096-token budget can
+/// be spent before the model writes an answer or calls a tool. Reasoning families keep the low
+/// reasoning effort and a bounded budget, but twice the room for their visible answer.
+pub const REASONING_REPLY_TOKENS: u32 = 8192;
+
+/// The `max_tokens` one model receives: reasoning families get [`REASONING_REPLY_TOKENS`], every
+/// other model keeps [`MAX_REPLY_TOKENS`] (J54, J59).
+pub fn reply_token_budget(model: &str) -> u32 {
+    if reasoning_effort_for(model).is_some() { REASONING_REPLY_TOKENS } else { MAX_REPLY_TOKENS }
+}
 
 /// The reasoning parameter a model family supports, when this build knows one (J54).
 fn reasoning_effort_for(model: &str) -> Option<&'static str> {
@@ -561,7 +574,7 @@ fn request_body(endpoint: &Endpoint, transcript: &Conversation) -> Value {
         // the whole completion, which is read exactly as before.
         "stream": true,
         "stream_options": { "include_usage": true },
-        "max_tokens": MAX_REPLY_TOKENS,
+        "max_tokens": reply_token_budget(endpoint.model()),
     });
     if let Some(effort) = reasoning_effort_for(endpoint.model())
         && let Some(object) = body.as_object_mut()
@@ -795,6 +808,28 @@ fn tools() -> Value {
         {
             "type": "function",
             "function": {
+                "name": TOOL_CROP,
+                "description": "Read one region of a chat image attachment as an enlarged PNG image \
+                                block so sketch details, dimensions, labels and hardware can be \
+                                inspected. `attachment` is the 1-based number of an image in this \
+                                chat's history in arrival order (person attachments, then tool \
+                                pictures such as `render_preview` and earlier crops). `rect` is \
+                                `[x0, y0, x1, y1]` with a top-left origin and exclusive right and \
+                                bottom edges, in pixels unless `normalized` is true (0..=1 fractions \
+                                of the image size); optional `zoom` (default 1, at most 16) enlarges \
+                                the crop. The output is capped at 1024 pixels a side (the scale \
+                                shrinks to fit) and 1 MiB encoded (refused when over); invalid, \
+                                out-of-bounds, degenerate, unknown, missing or undecodable \
+                                attachments refuse readably. Read-only in Plan and Build: writes no \
+                                document, moves no revision, reads no file; the crop returns as an \
+                                image content part in the next request through the same attachment \
+                                path.",
+                "parameters": schema::<CropRequest>(),
+            }
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": TOOL_SCRATCHPAD,
                 "description": "Record the one-line working state and decisions of this turn so \
                                 later tool rounds read it in the wire history instead of \
@@ -927,7 +962,12 @@ fn system_message() -> String {
          three sides, never one body per face.\n\n\
          A person may attach up to four PNG, JPEG or WebP images to a message; they arrive beside the \
          text as image content parts. Read what they show when you can, and if the endpoint or model \
-         refuses images say so plainly and ask for a text description instead of guessing.\n\n\
+         refuses images say so plainly and ask for a text description instead of guessing. When a \
+         detail is too small to read, call `{TOOL_CROP}` with the image's 1-based number and a pixel \
+         or normalized rectangle (optional zoom) to inspect a bounded enlarged crop; repeat on the \
+         regions the image-brief skill asks for (overall outline, sections, labels, dimensions, \
+         hardware) before recording any number or status. The crop returns as an image content part \
+         in the next request and writes nothing.\n\n\
          Use `{TOOL_CALCULATE}` for every calculation instead of doing arithmetic in your head: any \
          dimension arithmetic, cutting layout, sheet area, angle, percentage or unit conversion. \
          It is mandatory for sizes, layouts, areas, angles and percentages — call it, read its \
@@ -978,8 +1018,9 @@ fn system_message() -> String {
          refuses readably and you write `visual_check: UNAVAILABLE`. After a build batch call \n\
          `{TOOL_BLUEPRINT_VERIFY}` on the current scene and do not claim the build is done or \n\
          `READY` until it returns `verdict: PASS`; a build after that invalidates the pass. When a \n\
-         reply stops with `finish_reason=length` its text is visibly truncated: never claim it is \n\
-         complete.\n\n\
+         reply stops with `finish_reason=length` its text is visibly truncated and the turn \n\
+         continues from the break: carry on with the next tool call or the rest of the answer, \n\
+         and never claim the work is complete.\n\n\
          The program, as it describes itself:\n{guide}\n\n\
          The command ids of this build, each with its label:\n{catalogue}{skills}",
         guide = engine::guide(),
@@ -1598,6 +1639,7 @@ mod tests {
                 TOOL_INSPECT,
                 TOOL_CALCULATE,
                 TOOL_PREVIEW,
+                TOOL_CROP,
                 TOOL_SCRATCHPAD,
                 TOOL_BLUEPRINT_CHECK,
                 TOOL_BLUEPRINT_VERIFY,
@@ -2741,6 +2783,18 @@ mod tests {
         assert!(line.contains("failed") && line.contains("chat backend broke"), "the chat failure is logged: {line}");
         assert!(!line.contains(KEY_TEXT), "and still never logs the key: {line}");
     }
+    fn croppable_png_bytes() -> Vec<u8> {
+        use image::ImageEncoder as _;
+        use std::io::Cursor;
+        let image = image::RgbaImage::from_fn(8, 8, |x, y| image::Rgba([(x * 20) as u8, (y * 30) as u8, 7, 255]));
+        let mut png = Vec::new();
+        let mut cursor = Cursor::new(&mut png);
+        image::codecs::png::PngEncoder::new(&mut cursor)
+            .write_image(image.as_raw(), 8, 8, image::ExtendedColorType::Rgba8)
+            .expect("the test picture encodes");
+        png
+    }
+
     fn sample_png_bytes() -> Vec<u8> {
         let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
         bytes.extend_from_slice(&13u32.to_be_bytes());
@@ -2840,14 +2894,122 @@ mod tests {
     }
 
     #[test]
+    fn an_image_crop_returns_a_bounded_png_content_part_to_the_next_request() {
+        // J58: the chat wire offers image_crop, the model crops a sketch attachment, and the next
+        // request receives the enlarged region as an image content part with no key or temp file.
+        let mut served = 0u32;
+        let (url, requests) = testkit::stub_stream(move |stream| {
+            served += 1;
+            let body = if served == 1 {
+                json!({
+                    "choices": [{
+                        "message": {
+                            "content": Value::Null,
+                            "tool_calls": [{
+                                "id": "call-crop",
+                                "type": "function",
+                                "function": {
+                                    "name": TOOL_CROP,
+                                    "arguments": "{\"attachment\":1,\"rect\":[2,1,6,5],\"zoom\":2}",
+                                },
+                            }],
+                        },
+                        "finish_reason": "tool_calls",
+                    }]
+                })
+            } else {
+                json!({ "choices": [{ "message": { "content": "The sketch is 8 pixels wide." }, "finish_reason": "stop" }] })
+            }
+            .to_string();
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = std::io::Write::write_all(stream, response.as_bytes());
+        });
+        let (mut session, _panel) = fixture();
+        let scope = session.edit_scope();
+        let attachment = crate::ImageAttachment::from_bytes("sketch.png", croppable_png_bytes()).expect("a PNG");
+        let mut conversation = Conversation::new();
+        conversation
+            .push_with_images(Speaker::Person, "read the sketch", std::slice::from_ref(&attachment))
+            .expect("the image attaches");
+        let images = conversation.images().to_vec();
+        let mut backend = OpenAi::new(Endpoint::new(url, "stub-model"), Some(keyed("openai-crop")));
+        let mut turn = Turn::new();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        {
+            let mut door = crate::reads::MessageDoor::new(&mut session, scope).with_images(&images);
+            while !turn.is_done() && Instant::now() < deadline {
+                turn.advance(&mut backend, &mut conversation, Lang::En, &mut door);
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+        session.end_edit();
+        assert!(turn.is_done(), "the turn finished after the crop");
+
+        let first = requests.recv_timeout(Duration::from_secs(5)).expect("the first completion request");
+        let second = requests.recv_timeout(Duration::from_secs(5)).expect("the second completion request");
+        let offered: Vec<&str> = first.body["tools"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|tool| tool["function"]["name"].as_str())
+            .collect();
+        assert!(offered.contains(&TOOL_CROP), "image_crop is listed in chat tools: {offered:?}");
+        let messages = second.body["messages"].as_array().expect("the next request carries the history");
+        let urls: Vec<&str> = messages
+            .iter()
+            .flat_map(|message| message["content"].as_array().into_iter().flatten())
+            .filter(|part| part["type"] == "image_url")
+            .filter_map(|part| part["image_url"]["url"].as_str())
+            .collect();
+        assert_eq!(urls.len(), 2, "the original attachment and the crop both travel as image parts: {urls:?}");
+        let crop = crate::ImageAttachment::from_data_url("crop.png", urls[1]).expect("a PNG data URL");
+        let decoded = image::load_from_memory(crop.bytes()).expect("a PNG").to_rgba8();
+        assert_eq!(decoded.dimensions(), (8, 8), "the requested 2x enlargement of a 4x4 region");
+        assert_eq!(decoded.get_pixel(0, 0).0, [40, 30, 7, 255], "the requested region starts at (2, 1)");
+        assert_eq!(decoded.get_pixel(7, 7).0, [100, 120, 7, 255], "and ends at (6, 5)");
+        assert!(
+            messages.iter().any(|message| {
+                message["role"] == "tool"
+                    && message["content"].as_str().is_some_and(|text| {
+                        text.contains("\"rect\":[2,1,6,5]") && text.contains("\"mime_type\":\"image/png\"")
+                    })
+            }),
+            "the tool result reports the crop geometry beside the picture"
+        );
+        assert!(!second.body.to_string().contains(KEY_TEXT), "the key never enters the request body");
+        assert!(
+            !conversation.lines().iter().any(|line| line.text.contains(KEY_TEXT)),
+            "and never enters the transcript"
+        );
+        assert!(
+            conversation.lines().iter().any(|line| line.text.contains("image_crop returned an image (8 x 8")),
+            "the person sees the crop through the existing attachment path: {:?}",
+            conversation.lines()
+        );
+    }
+
+    #[test]
     fn generation_bounds_travel_with_the_request_and_finish_reason_length_is_kept() {
         let deepseek =
             request_body(&Endpoint::new("https://api.example.com/v1", "deepseek-v4.1-flash"), &Conversation::new());
-        assert_eq!(deepseek["max_tokens"], json!(MAX_REPLY_TOKENS), "max_tokens bounds every reply");
+        assert_eq!(
+            deepseek["max_tokens"],
+            json!(REASONING_REPLY_TOKENS),
+            "a reasoning model gets room for hidden reasoning plus its answer, still bounded"
+        );
+        const {
+            assert!(REASONING_REPLY_TOKENS > MAX_REPLY_TOKENS, "J54 still bounds every reasoning reply");
+        }
         assert_eq!(deepseek["reasoning_effort"], json!("low"), "a reasoning model gets its reasoning bound");
         let local = request_body(&Endpoint::new("https://api.example.com/v1", "local-model"), &Conversation::new());
         assert_eq!(local["max_tokens"], json!(MAX_REPLY_TOKENS));
         assert!(local.get("reasoning_effort").is_none(), "a model with no reasoning parameter is not sent one");
+        assert_eq!(reply_token_budget("gpt-5-mini"), REASONING_REPLY_TOKENS);
+        assert_eq!(reply_token_budget("o3"), REASONING_REPLY_TOKENS);
+        assert_eq!(reply_token_budget("local-model"), MAX_REPLY_TOKENS);
 
         let whole = reply_from(&json!({
             "choices": [{ "message": { "content": "cut" }, "finish_reason": "length" }]
@@ -2877,5 +3039,102 @@ mod tests {
             std::thread::sleep(Duration::from_millis(2));
         }
         assert_eq!(last.expect("the stream ended").finish_reason.as_deref(), Some("length"));
+    }
+
+    #[test]
+    fn a_reply_truncated_inside_hidden_reasoning_continues_to_the_tool_call() {
+        // J59: the provider spends the whole reply bound on hidden reasoning and stops with
+        // finish_reason=length. The turn must not report done at revision 0: it continues within
+        // the J54 caps, tells the model it was cut off, and lands the tool-calling continuation.
+        let (mut session, panel) = fixture();
+        session.set_agent_mode(engine::AgentMode::Build);
+        let scope = session.edit_scope();
+        let arguments = json!({
+            "steps": [{ "command": "node.rename", "params": { "node": panel.get(), "name": "Left" } }]
+        })
+        .to_string();
+        let mut connections = 0usize;
+        let cut_reasoning = "Maybe choose ".repeat(1200);
+        let (url, requests) = testkit::stub_stream(move |stream| {
+            connections += 1;
+            write_stream_head(stream, "");
+            match connections {
+                1 => {
+                    write_event(
+                        stream,
+                        &json!({ "choices": [{ "delta": { "reasoning_content": cut_reasoning } }] }).to_string(),
+                    );
+                    write_event(
+                        stream,
+                        &json!({ "choices": [{ "delta": {}, "finish_reason": "length" }] }).to_string(),
+                    );
+                }
+                2 => {
+                    write_event(
+                        stream,
+                        &json!({
+                            "choices": [{
+                                "delta": { "tool_calls": [{
+                                    "index": 0,
+                                    "id": "call-batch",
+                                    "function": { "name": "command_batch", "arguments": arguments }
+                                }] }
+                            }]
+                        })
+                        .to_string(),
+                    );
+                    write_event(
+                        stream,
+                        &json!({ "choices": [{ "delta": {}, "finish_reason": "tool_calls" }] }).to_string(),
+                    );
+                }
+                _ => {
+                    write_event(
+                        stream,
+                        &json!({ "choices": [{ "delta": { "content": "Renamed the side." } }] }).to_string(),
+                    );
+                    write_event(stream, &json!({ "choices": [{ "delta": {}, "finish_reason": "stop" }] }).to_string());
+                }
+            }
+            write_event(stream, "[DONE]");
+        });
+        let mut backend = OpenAi::new(Endpoint::new(url, "deepseek-v4.1-flash"), Some(keyed("openai-j59")));
+        let mut conversation = Conversation::new();
+        conversation.push(Speaker::Person, "build the cabinet");
+        let mut turn = Turn::new();
+        let before = session.project().revision();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut checked_truncated = false;
+        while !turn.is_done() && Instant::now() < deadline {
+            {
+                let mut door = crate::reads::MessageDoor::new(&mut session, scope);
+                turn.advance(&mut backend, &mut conversation, Lang::En, &mut door);
+            }
+            if !checked_truncated && conversation.lines().iter().any(|line| line.text.contains("finish_reason=length"))
+            {
+                checked_truncated = true;
+                assert!(!turn.is_done(), "a truncated reply never ends the turn as done");
+                assert_eq!(session.project().revision(), before, "nothing is claimed at revision 0");
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        session.end_edit();
+        assert!(checked_truncated, "the truncation note reached the transcript");
+        assert!(turn.is_done(), "the turn finished after the continuation");
+        assert_eq!(turn.calls(), 3, "the turn continued past the cut reply to the tool call and answer");
+        assert!(!turn.is_paused_at_limit(), "the continuation finished inside the J54 caps");
+        assert_eq!(name(&session, panel).as_deref(), Some("Left"), "the continued tool call landed");
+        let first = requests.recv_timeout(Duration::from_secs(5)).expect("the first stub request");
+        let second = requests.recv_timeout(Duration::from_secs(5)).expect("the continuation request");
+        assert_eq!(
+            first.body["max_tokens"],
+            json!(REASONING_REPLY_TOKENS),
+            "the reasoning model's bound leaves room for its answer"
+        );
+        assert!(
+            second.body["messages"].to_string().contains("finish_reason=length"),
+            "the continuation request carries the truncation report: {}",
+            second.body
+        );
     }
 }

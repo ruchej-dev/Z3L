@@ -19925,6 +19925,79 @@ fn a_chat_turn_is_saved_with_its_transcript_restored_and_continued_without_extra
 }
 
 #[test]
+fn a_turn_truncated_inside_hidden_reasoning_pauses_with_continue_and_saves_a_non_done_outcome() {
+    // J59: repeated replies that stop at the output-token bound inside hidden reasoning must not
+    // end as done at revision 0. They pause readably with Continue and the finalized turn records
+    // a non-done outcome in the sidecar and its meta.
+    let (mut harness, panel) = chat_fixture("frame-chat-truncated-reasoning");
+    harness.app.assistant_open = true;
+    harness.app.tabs.active_mut().session.set_agent_mode(engine::AgentMode::Build);
+    let store = mcp::SessionStore::at(harness.path.parent().expect("folder").join("assistant-sessions"));
+    harness.app.chat_mut().apply_sessions(store.clone());
+    harness.app.settings.assistant.turn_reply_limit = None;
+    let mut answers: Vec<mcp::Reply> = (0..mcp::chat::MAX_IDLE_ROUNDS)
+        .map(|_| mcp::Reply {
+            reasoning: "Maybe choose ".to_owned(),
+            finish_reason: Some("length".to_owned()),
+            ..Default::default()
+        })
+        .collect();
+    answers.push(mcp::Reply::saying("continued answer"));
+    harness.app.chat_mut().backend = Some(Box::new(mcp::Scripted::new(answers)));
+    let before = harness.revision();
+
+    harness.app.send_chat("сконструируй тумбу".to_owned(), Lang::En);
+    for _ in 0..80 {
+        harness.frame();
+        if harness.app.chat().is_paused_at_output_limit() {
+            break;
+        }
+    }
+    assert!(harness.app.chat().is_paused_at_output_limit(), "the repeated truncations paused the turn");
+    assert!(!harness.app.chat().is_busy(), "a paused turn is not reported as running");
+    assert_eq!(harness.revision(), before, "nothing was written at revision 0");
+    assert_eq!(panel_name(&harness, panel).as_deref(), Some("Side"), "the fixture panel is untouched");
+    assert!(harness.drew(Message::AssistantContinue.text(Lang::En)), "Continue is offered: {:?}", harness.drawn);
+    assert!(
+        harness.drew(Message::AssistantOutputLimitNotice.text(Lang::En)),
+        "the pause names the output-token reason: {:?}",
+        harness.drawn
+    );
+    assert!(
+        harness.app.chat().conversation.lines().iter().any(|line| line.text.contains("finish_reason=length")),
+        "the transcript says the reply was cut off"
+    );
+    assert!(
+        !harness.app.chat().conversation.lines().iter().any(|line| line.speaker == mcp::Speaker::Agent),
+        "the cut replies never look like a completed answer"
+    );
+
+    // A new message finalizes the paused turn: its saved outcome is not done.
+    harness.app.send_chat("continue differently".to_owned(), Lang::En);
+    let list = store.list().expect("list saved sessions");
+    let id = list.first().expect("the turn was saved").id.clone();
+    let loaded = store.load(&id).expect("load the saved session");
+    assert_eq!(loaded.meta.last_outcome.as_deref(), Some("truncated"), "meta records the non-done outcome");
+    assert!(
+        loaded.records.iter().any(|record| matches!(
+            &record.event,
+            mcp::Event::TurnEnd { outcome, .. } if outcome == "truncated"
+        )),
+        "the sidecar turn_end names the truncation"
+    );
+    assert!(
+        mcp::display_lines(&loaded.records).iter().any(|line| line.text.contains("finish_reason=length")),
+        "the saved transcript keeps the visible truncation note"
+    );
+    for lang in [Lang::En, Lang::Ru] {
+        assert!(!Message::AssistantReplyTruncatedLine.text(lang).trim().is_empty());
+        assert!(!Message::AssistantOutputLimitNotice.text(lang).trim().is_empty());
+        assert!(!Message::AssistantContinue.text(lang).trim().is_empty());
+    }
+    drive_turn(&mut harness, 12);
+}
+
+#[test]
 fn the_saved_chats_list_and_settings_controls_draw_and_rename_delete_confirm_inline() {
     let (mut harness, panel) = chat_fixture("frame-sessions-ui");
     harness.app.assistant_open = true;
