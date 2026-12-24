@@ -3113,6 +3113,7 @@ messages! {
     PropertyStockGroup = ["Stock group", "Складская группа"],
     PropertyPrice = ["Price", "Цена"],
     PropertyArticle = ["Article", "Артикул"],
+    PropertyExtension = ["Extension", "Выкат"],
     PropertyDensity = ["Density", "Плотность"],
     PropertyTextured = ["Textured", "С текстурой"],
     PropertyEmission = ["Emission class", "Класс эмиссии"],

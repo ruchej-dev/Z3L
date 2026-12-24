@@ -1124,3 +1124,96 @@ fn a_hinge_system_resolves_one_fitting_row_per_part_with_its_price() {
     assert_eq!(rows[1].get(8), Some(&Cell::Integer(15_000)));
     assert_eq!(rows[2].get(8), Some(&Cell::Integer(2 * 500)));
 }
+
+#[test]
+fn the_starter_s_3_mm_hdf_back_sheet_exports_its_stock_and_price() {
+    // O52: the default catalogue's 3 mm HDF record is a board a panel can name, so the package
+    // embeds its thickness, sheet, stock group and sheet price and prices the part from that row.
+    let (mut project, product) = testkit::sample_product_project();
+    let catalog = catalog::default_catalogue().expect("the starter package");
+    let back_id = ItemId::new(1, 4).expect("the 3 mm HDF record");
+    let back = project
+        .add_panel(
+            product,
+            "Back",
+            PanelNominalSize::new(millimetres(800), millimetres(2_150)).expect("a valid size"),
+            Some(back_id),
+            millimetres(3),
+            Placement::IDENTITY,
+        )
+        .expect("a 3 mm back panel");
+
+    let package = OrderPackage::build(&project, &catalog, golden_options(&project)).expect("the package");
+    let parts = package.table("parts").expect("the parts table");
+    let part = parts
+        .rows()
+        .iter()
+        .find(|row| matches!(row.first(), Some(Cell::Integer(id)) if *id == back.get() as i64))
+        .expect("the back is a part");
+    assert_eq!(part.get(3), Some(&Cell::Text("1-4".to_owned())), "the part names the 3 mm record");
+    assert_eq!(part.get(4), Some(&Cell::Integer(3_000)), "its thickness is the record's 3 mm");
+    assert_eq!(part.get(14), Some(&Cell::Text("HDF back sheet 3 mm".to_owned())));
+
+    let materials = package.table("materials").expect("the materials table");
+    let material = materials
+        .rows()
+        .iter()
+        .find(|row| row.first() == Some(&Cell::Text("1-4".to_owned())))
+        .expect("the 3 mm board is a material the order uses");
+    assert_eq!(material.get(1), Some(&Cell::Text("HDF back sheet 3 mm".to_owned())));
+    assert_eq!(material.get(2), Some(&Cell::Text("hdf".to_owned())));
+    assert_eq!(material.get(3), Some(&Cell::Integer(3_000)));
+    assert_eq!(material.get(5), Some(&Cell::Text("raw".to_owned())));
+    assert_eq!(material.get(6), Some(&Cell::Integer(2_800_000)));
+    assert_eq!(material.get(7), Some(&Cell::Integer(2_070_000)));
+    assert_eq!(material.get(8), Some(&Cell::Text("hdf-3".to_owned())));
+    assert_eq!(material.get(9), Some(&Cell::Integer(75_000)), "the sheet's stocked price");
+
+    let sheets = package.table("sheets").expect("the sheets table");
+    let sheet = sheets
+        .rows()
+        .iter()
+        .find(|row| row.first() == Some(&Cell::Text("1-4".to_owned())))
+        .expect("the 3 mm board is a sheet the order cuts from");
+    assert_eq!(sheet.get(1), Some(&Cell::Text("hdf-3".to_owned())));
+    assert_eq!(sheet.get(6), Some(&Cell::Integer(75_000)));
+}
+
+#[test]
+fn the_starter_s_fittings_export_their_class_article_and_piece_price() {
+    // O52: the cup hinge, ball-bearing runner and handle records each carry a registry class, an
+    // article and a piece price, and the fittings table writes all three beside the record.
+    let (mut project, product) = testkit::sample_product_project();
+    let catalog = catalog::default_catalogue().expect("the starter package");
+    let expected = [
+        (304, "50.02.01", "Cup hinge 35 overlay", "H-35", 45_000),
+        (305, "50.03.02", "Ball-bearing runner 450", "R-450", 120_000),
+        (306, "50.04", "Handle 128", "HD-128", 25_000),
+    ];
+    let mut nodes = Vec::new();
+    for (serial, class_text, name, _, _) in expected {
+        let item = ItemId::new(1, serial).expect("a fitting record");
+        let class = catalog.item(item).and_then(catalog::NomenclatureItem::class).expect("a classed record");
+        assert_eq!(class.to_string(), class_text);
+        let node = project.add_instance(product, name, item, Placement::IDENTITY, None).expect("a fitting instance");
+        project
+            .set_property(node, SYSTEM_CLASS, PropertyValue::class(class))
+            .expect("the instance carries the record's class");
+        nodes.push(node);
+    }
+
+    let package = OrderPackage::build(&project, &catalog, golden_options(&project)).expect("the package");
+    let fittings = package.table("fittings").expect("the fittings table");
+    for (node, (serial, class_text, _, article, price_minor)) in nodes.iter().zip(expected) {
+        let row = fittings
+            .rows()
+            .iter()
+            .find(|row| matches!(row.first(), Some(Cell::Integer(id)) if *id == node.get() as i64))
+            .unwrap_or_else(|| panic!("the fitting {serial} is a purchase line"));
+        assert_eq!(row.get(4), Some(&Cell::Text(class_text.to_owned())), "the row carries the record's class");
+        assert_eq!(row.get(5), Some(&Cell::Text(article.to_owned())), "and its article");
+        assert_eq!(row.get(6), Some(&Cell::Integer(1)), "one fitting per node");
+        assert_eq!(row.get(7), Some(&Cell::Text(format!("1-{serial}"))), "the record is named beside it");
+        assert_eq!(row.get(8), Some(&Cell::Integer(price_minor)), "priced by the record's piece price");
+    }
+}

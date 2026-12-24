@@ -230,9 +230,10 @@ panel that carries it and whose `machining_id` names the machining record
 ([fasteners](fasteners.md) §6). The table is keyed by `node_id+machining_id`.
 
 `node_id`, `machining_id` (zero for a classed node), `host_id` (the parent, the object it is mounted
-in), `product_id`, `class`, `article` (empty until the catalogue carries articles), `qty`, `material_id`
-(the catalogue record, empty when a node was classed as a fitting by hand) and `price_minor` (that
-record's price per piece times `qty`, zero when the record is absent or priced in another unit).
+in), `product_id`, `class`, `article` (the record's own article, empty when it carries none), `qty`,
+`material_id` (the catalogue record, empty when a node was classed as a fitting by hand) and
+`price_minor` (that record's price per piece times `qty`, zero when the record is absent or priced in
+another unit).
 
 A node's count is one in version 1. A run's count is **derived**: the positions the record's own
 layout rule yields over the stretch the span covers, so replacing the fastener or a workshop's table

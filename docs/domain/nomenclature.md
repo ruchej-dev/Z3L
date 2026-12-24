@@ -94,9 +94,10 @@ Rules:
 - a record's properties are complete at its own id: a set's default is copied when the record is made
   (§4.1) and never resolved on read, so a later edit cannot change what a panel is made of;
 - `article` is a reserved property slug — the maker's own code, searched and matched by an importer —
-  and not a field; the reserved slugs are `thickness`, `width`, `length`, `color`, `sheet-length`,
-  `sheet-width`, `kerf`, `diameter`, `cutting-length`, `point-angle`, `group`, `article` and `price`;
-  `depth`, `cut-multiple`, `material`, `layout-rule` and `default` are reserved the same way and are
+  and not a field; the reserved slugs are `thickness`, `width`, `length`, `extension`, `color`,
+  `sheet-length`, `sheet-width`, `kerf`, `diameter`, `cutting-length`, `point-angle`, `group`,
+  `article` and `price`; `depth`, `cut-multiple`, `material`, `layout-rule` and `default` are
+  reserved the same way and are
   the ones `view` and `select` read — one list, held by the loader, not three lists that drift;
 - **a record that declares axes carries neither `article` nor `price`** (§11.1): its article and its
   price belong to a cell of the supplier's matrix, so the loader refuses a record that holds both and
@@ -198,7 +199,10 @@ Rules:
 - the starter package files its records under *Materials*, *Profiles*, *Banding*, *Components*,
   *Assemblies* and *Tools*: the tools — a saw blade, a router bit, a drill — have a section of their
   own, because they are what a machine mounts and not a material a build is made of. A factory's own
-  directory lists them the same way, and a record a workshop files elsewhere is filed there.
+  directory lists them the same way, and a record a workshop files elsewhere is filed there. The
+  package's *Materials* hold both a 4 mm and a 3 mm HDF back sheet, and its *Components* hold one
+  classed record each of a cup hinge (overlay), a ball-bearing runner and a handle with their
+  articles and piece prices (O52).
 
 ## 5. Properties
 

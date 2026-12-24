@@ -517,6 +517,12 @@ with a damper is the same class, because a damper is an article property and not
 knob and a profile handle are one class with the aliases `bar`, `knob` and `profile handle`: no rule
 differs and the article names the shape.
 
+The starter package ships one record each of the three fittings a wardrobe asks for before a
+supplier's package arrives: a cup hinge in its overlay form (`50.02.01`), a ball-bearing runner
+(`50.03.02`) and a handle (`50.04`), with their articles, dimensions and piece prices; the runner
+also carries its extension travel. Their classes are registry rows and the records are data, so a
+build picks them without a number or a kind name written in code (O52).
+
 The light profile is the family's exception that proves the axes independent: `level = fitting` puts
 its line with the bought parts, `supply = linear` puts it in the linear cut list, because the shop
 buys it by the metre and cuts it.

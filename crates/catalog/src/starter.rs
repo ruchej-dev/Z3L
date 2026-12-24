@@ -32,8 +32,9 @@ use crate::set::{Set, SetCode, SetEntry, SetRegistry};
 use crate::slug::Slug;
 use crate::unit::{Quantity, Unit, UnitCode, UnitRegistry};
 use crate::view::{
-    COLOR_SLUG, CUT_MULTIPLE_SLUG, CUTTING_LENGTH_SLUG, DEPTH_SLUG, DIAMETER_SLUG, KERF_SLUG, LAYOUT_RULE_SLUG,
-    LENGTH_SLUG, POINT_ANGLE_SLUG, SHEET_LENGTH_SLUG, SHEET_WIDTH_SLUG, THICKNESS_SLUG, WIDTH_SLUG,
+    ARTICLE_SLUG, COLOR_SLUG, CUT_MULTIPLE_SLUG, CUTTING_LENGTH_SLUG, DEPTH_SLUG, DIAMETER_SLUG, EXTENSION_SLUG,
+    KERF_SLUG, LAYOUT_RULE_SLUG, LENGTH_SLUG, POINT_ANGLE_SLUG, SHEET_LENGTH_SLUG, SHEET_WIDTH_SLUG, THICKNESS_SLUG,
+    WIDTH_SLUG,
 };
 
 /// The package number the starter package owns.
@@ -294,6 +295,35 @@ impl Starter {
         self
     }
 
+    /// Adds a bought fitting: a piece sized by length, width and depth and classed by the registry.
+    ///
+    /// A runner, a cup hinge and a handle are components the shop buys whole; the class names what
+    /// the fitting is and where it mounts (`docs/domain/classes.md` §7.5). The dimensions fill the
+    /// card and the phantom box until a part document is linked, and the article is added beside
+    /// them because a supplier's model joins its record by that code.
+    pub fn component(mut self, serial: u32, name: &str, size: (Length, Length, Length), class_text: &str) -> Self {
+        let props = BTreeMap::from([
+            (code(LENGTH), PropertyValue::Length(size.0)),
+            (code(WIDTH), PropertyValue::Length(size.1)),
+            (code(DEPTH), PropertyValue::Length(size.2)),
+        ]);
+        self.rows.push(Row {
+            serial,
+            kind: "component".to_owned(),
+            folder: folder_code(COMPONENTS),
+            unit: unit_code(UNIT_PIECE),
+            prefix: "component",
+            name: name.to_owned(),
+            props,
+            axes: BTreeMap::new(),
+            class: Some(class(class_text)),
+            group: None,
+            price: None,
+            part: None,
+        });
+        self
+    }
+
     /// Adds a bar: a pipe or a rod the shop buys by the metre and cuts to length.
     ///
     /// The cut multiple is the shortest run it is bought in, so a 0.6 m rail costs a whole metre
@@ -482,6 +512,25 @@ impl Starter {
         self
     }
 
+    /// Gives the last record added the maker's article code.
+    ///
+    /// The article is a property of the record and never a field of its own: a supplier's model
+    /// joins its record by this code and a workshop searches it beside the name (`§3`, O42).
+    pub fn article(mut self, article: &str) -> Self {
+        if let Some(row) = self.rows.last_mut() {
+            row.props.insert(code(ARTICLE), PropertyValue::Text(article.to_owned()));
+        }
+        self
+    }
+
+    /// Gives the last record added the extension travel a runner pulls a drawer out.
+    pub fn extension(mut self, extension: Length) -> Self {
+        if let Some(row) = self.rows.last_mut() {
+            row.props.insert(code(EXTENSION), PropertyValue::Length(extension));
+        }
+        self
+    }
+
     /// Gives the last record added the part document it places.
     ///
     /// A board is a board and a part is a file: a fastener, a hinge or a runner whose record names a
@@ -585,6 +634,8 @@ const DEPTH: u16 = 13;
 const CUT_MULTIPLE: u16 = 14;
 const LAYOUT_RULE: u16 = 15;
 const POINT_ANGLE: u16 = 16;
+const ARTICLE: u16 = 17;
+const EXTENSION: u16 = 18;
 
 /// The set codes of the starter package.
 const SET_SHEET: u16 = 1;
@@ -660,6 +711,12 @@ fn properties() -> Result<PropertyRegistry, CatalogError> {
                 max: millidegrees(MAX_POINT_ANGLE_DEGREES),
             },
         )?,
+        // The maker's own article code, a text a supplier joins its model to and a search reads
+        // beside the name (`§3`, `§5.3`, O42).
+        Property::new(code(ARTICLE), slug(ARTICLE_SLUG)?, "Article", PropertyType::Text { max_chars: 128 })?,
+        // A runner's extension travel is a length the build asks the record for; the drawer's clear
+        // pull-out is measured from it and never written as a number in code (Q3, O52).
+        Property::new(code(EXTENSION), slug(EXTENSION_SLUG)?, "Extension", millimetre_range(MAX_SIZE_MM))?,
     ])
 }
 
@@ -748,6 +805,8 @@ fn sets() -> Result<SetRegistry, CatalogError> {
                 SetEntry::new(code(DEPTH), true),
                 SetEntry::new(code(MATERIAL), false),
                 SetEntry::new(code(COLOR), false),
+                SetEntry::new(code(ARTICLE), false),
+                SetEntry::new(code(EXTENSION), false),
             ],
         )?,
         Set::new(set_code(SET_PRICE), slug("price")?, "Price", [SetEntry::new(code(PRICE), false)])?,
@@ -1013,12 +1072,15 @@ fn fastener_kind() -> Result<Kind, CatalogError> {
     Ok(row.with_sets([slug("fastener")?, slug("price")?, slug("purchase")?]))
 }
 
-/// The directory a workspace opens with: an oak and a white carcass board, the thin sheet a back is
-/// cut from, the two edges and the cornice a top is finished with.
+/// The directory a workspace opens with: an oak and a white carcass board, the thin sheets a back is
+/// cut from, the two edges, the cornice a top is finished with and the fittings a wardrobe hangs on.
 ///
 /// The 4 mm HDF row is not a convenience: an applied or a grooved back is a thin sheet and an inset
 /// one is a carcass board, so without the row the planes of two back types would have no material to
-/// read and would fall back to a number written in code (`docs/domain/prototypes.md` §16.4).
+/// read and would fall back to a number written in code (`docs/domain/prototypes.md` §16.4). The
+/// 3 mm HDF row is the sheet a maker also buys for a 3 mm back, and the three fitting records give
+/// a build a cup hinge, a drawer runner and a handle to pick with their classes, articles and piece
+/// prices before a supplier's package arrives (O52).
 pub fn default_catalogue() -> Result<Catalogue, CatalogError> {
     let sheet = (millimetres(2_800), millimetres(2_070));
     Starter::new()
@@ -1034,6 +1096,10 @@ pub fn default_catalogue() -> Result<Catalogue, CatalogError> {
         .decor("raw")
         .in_sheet(sheet)
         .stocked("hdf-4", Money::from_minor(95_000))
+        .board("hdf", 4, "HDF back sheet 3 mm", "hdf", millimetres(3))
+        .decor("raw")
+        .in_sheet(sheet)
+        .stocked("hdf-3", Money::from_minor(75_000))
         .banding(101, "Oak ABS edge", "abs", millimetres(2), millimetres(22))
         .decor("oak")
         .stocked("edge-oak", Money::from_minor(1_200))
@@ -1046,6 +1112,18 @@ pub fn default_catalogue() -> Result<Catalogue, CatalogError> {
         // A leg a workshop buys whole: three numbers, no diameter, and the class that counts it.
         .support(301, "Adjustable leg 60 x 60 x 50", (millimetres(60), millimetres(60), millimetres(50)))
         .stocked("leg-60", Money::from_minor(18_000))
+        // The three fittings a wardrobe's drawers and doors hang on: classed by the class registry,
+        // joined by their article and priced by the piece so the order package writes a line each.
+        .component(304, "Cup hinge 35 overlay", (millimetres(35), millimetres(35), millimetres(13)), "50.02.01")
+        .article("H-35")
+        .stocked("hinge-35", Money::from_minor(45_000))
+        .component(305, "Ball-bearing runner 450", (millimetres(450), millimetres(45), millimetres(12)), "50.03.02")
+        .article("R-450")
+        .extension(millimetres(450))
+        .stocked("runner-450", Money::from_minor(120_000))
+        .component(306, "Handle 128", (millimetres(128), millimetres(12), millimetres(10)), "50.04")
+        .article("HD-128")
+        .stocked("handle-128", Money::from_minor(25_000))
         // The rail's pipe, bought by the metre and never in the 0.6 m a build asks for.
         .bar(104, "Chrome hanging pipe 25", millimetres(2_000), millimetres(25), millimetres(1_000), "20.06")
         .stocked("pipe-25", Money::from_minor(32_000))
@@ -1218,7 +1296,7 @@ mod tests {
         );
         assert_eq!(
             directory.boards().filter(|board| !board.built_in).count(),
-            3,
+            4,
             "the shop's own boards, without the program's plain ones"
         );
 
@@ -1362,6 +1440,85 @@ mod tests {
     }
 
     #[test]
+    fn the_default_directory_carries_the_3_mm_hdf_back_sheet_with_its_stock() {
+        // O52: a 3 mm back is a sheet the shop buys as surely as the 4 mm one, so the default
+        // catalogue carries both rows under the same HDF kind, decor and sheet rules.
+        let directory = default_catalogue().expect("the starter package");
+        let id = ItemId::new(STARTER_PACKAGE, 4).expect("the 3 mm HDF item id");
+        let record = directory.item(id).expect("the 3 mm HDF back sheet");
+        assert_eq!(record.name(), "HDF back sheet 3 mm");
+        assert_eq!(record.kind(), KindCode::new(HDF_KIND_CODE).expect("the HDF kind"));
+        assert_eq!(record.class(), None, "a sheet record names no fitting class");
+        let kind = directory.kinds().get(record.kind()).expect("the HDF kind");
+        for trait_ in [Trait::Sheet, Trait::Nestable, Trait::Bought, Trait::PriceSheet] {
+            assert!(kind.has(trait_), "the 3 mm HDF row is a {trait_:?} sheet kind");
+        }
+        let board = directory.board(id).expect("the 3 mm board");
+        assert_eq!(board.thickness, millimetres(3));
+        assert_eq!(board.color.as_deref(), Some("raw"));
+        let sheet = board.sheet.expect("the 3 mm back is bought as a sheet");
+        assert_eq!((sheet.length, sheet.width), (millimetres(2_800), millimetres(2_070)));
+        assert_eq!(
+            record.folder().and_then(|folder| directory.folders().get(folder)).map(Folder::label),
+            Some("Materials")
+        );
+        assert_eq!(directory.text(record, GROUP_SLUG), Some("hdf-3"));
+        let price = directory.price(record).expect("the 3 mm back is priced");
+        assert_eq!(price.unit, PriceUnit::Sheet);
+        assert_eq!(price.value().minor(), 75_000);
+        assert_eq!(price.currency().code(), "RUB");
+        assert!(
+            directory.boards().any(|other| other.id == ItemId::new(STARTER_PACKAGE, 3).expect("the 4 mm id")),
+            "the 4 mm row stays beside it"
+        );
+    }
+
+    #[test]
+    fn the_default_directory_carries_a_classed_runner_a_cup_hinge_and_a_handle() {
+        // O52: the three fittings a wardrobe build asks for are records of the component kind,
+        // classed in the class registry, carrying their article and piece price (and the runner
+        // its extension travel) so the order package writes one priced line per fitting.
+        let directory = default_catalogue().expect("the starter package");
+        let expected = [
+            (304, "50.02.01", "Cup hinge 35 overlay", "H-35", 45_000, "hinge-35", None),
+            (305, "50.03.02", "Ball-bearing runner 450", "R-450", 120_000, "runner-450", Some(millimetres(450))),
+            (306, "50.04", "Handle 128", "HD-128", 25_000, "handle-128", None),
+        ];
+        for (serial, class_text, name, article, price_minor, group, extension) in expected {
+            let id = ItemId::new(STARTER_PACKAGE, serial).expect("a fitting id");
+            let record = directory.item(id).unwrap_or_else(|| panic!("the fitting record {serial}"));
+            assert_eq!(record.name(), name);
+            assert_eq!(record.kind(), KindCode::new(COMPONENT_KIND_CODE).expect("the component kind"));
+            let class = class_text.parse::<ClassCode>().expect("a class code");
+            assert!(class.is_assignable(), "the class is in the registry: {class_text}");
+            assert_eq!(record.class(), Some(class), "the record carries its fitting class");
+            let kind = directory.kinds().get(record.kind()).expect("the component kind");
+            for trait_ in [Trait::Piece, Trait::Bought, Trait::PricePiece] {
+                assert!(kind.has(trait_), "a fitting is a {trait_:?} bought component");
+            }
+            assert_eq!(directory.text(record, ARTICLE_SLUG), Some(article));
+            assert_eq!(directory.text(record, GROUP_SLUG), Some(group));
+            assert_eq!(directory.length(record, EXTENSION_SLUG), extension);
+            assert_eq!(
+                record.folder().and_then(|folder| directory.folders().get(folder)).map(Folder::label),
+                Some("Components")
+            );
+            let price = directory.price(record).expect("a fitting is priced");
+            assert_eq!(price.unit, PriceUnit::Piece, "a fitting is bought by the piece");
+            assert_eq!(price.value().minor(), price_minor);
+            assert_eq!(price.currency().code(), "RUB");
+        }
+        // The catalogue was validated as one directory by `default_catalogue`, class registry and
+        // the shipped rule table both included; the starter rule is still there for the fastener.
+        assert!(directory.rules().iter().any(|table| table.id().to_string() == "system-32-side"));
+        for item in directory.items() {
+            if let Some(class) = item.class() {
+                assert!(class.is_assignable(), "every classed starter record names a registry row: {class}");
+            }
+        }
+    }
+
+    #[test]
     fn the_plain_boards_follow_the_shop_s_own_and_stand_in_thickness_order() {
         // The program's own boards are a fallback, never the shop's pick: a maker choosing a material
         // sees the boards they buy first and the plain rows under them, thinnest first (O36).
@@ -1372,8 +1529,8 @@ mod tests {
             boards[..first_plain].iter().all(|board| !board.built_in),
             "a plain board never stands in front of one the shop buys"
         );
-        assert_eq!(first_plain, 3, "the starter's own three boards come first");
-        assert_eq!(boards.len(), 3 + crate::plain::PLAIN_BOARDS.len());
+        assert_eq!(first_plain, 4, "the starter's own four boards come first");
+        assert_eq!(boards.len(), 4 + crate::plain::PLAIN_BOARDS.len());
         let thicknesses: Vec<i64> = boards[first_plain..].iter().map(|board| board.thickness.micrometres()).collect();
         assert!(thicknesses.windows(2).all(|pair| pair[0] <= pair[1]), "in thickness order: {thicknesses:?}");
         assert_eq!(directory.plain_boards().count(), crate::plain::PLAIN_BOARDS.len());

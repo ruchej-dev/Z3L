@@ -4061,6 +4061,7 @@ impl CatalogueEditor {
                     catalog::CUTTING_LENGTH_SLUG,
                     "point-angle",
                     catalog::CUT_MULTIPLE_SLUG,
+                    catalog::EXTENSION_SLUG,
                 ] {
                     let Some(code) = property_code_for_kind(catalogue, kind, slug) else { continue };
                     let required = kind.required().contains(&code);
@@ -4435,6 +4436,7 @@ impl CatalogueEditor {
                     "price",
                     "group",
                     "color",
+                    "extension",
                 ];
                 let remaining: Vec<PropertyCode> = kind
                     .accepts()
@@ -6000,9 +6002,19 @@ fn table_columns(catalogue: &Catalogue, active: Option<&catalog::Kind>, narrow: 
             if has("sheet-length") && has("sheet-width") {
                 columns.push(CatalogueColumn::SheetSize);
             }
-            if ["length", "width", "depth", "diameter", "kerf", "cutting-length", "point-angle", "cut-multiple"]
-                .iter()
-                .any(|slug| has(slug))
+            if [
+                "length",
+                "width",
+                "depth",
+                "extension",
+                "diameter",
+                "kerf",
+                "cutting-length",
+                "point-angle",
+                "cut-multiple",
+            ]
+            .iter()
+            .any(|slug| has(slug))
             {
                 columns.push(CatalogueColumn::Dimensions);
             }
@@ -6110,8 +6122,8 @@ fn property_value_text(catalogue: &Catalogue, row: &Property, value: &PropertyVa
 
 /// The compact dimensions of a record: its accepted length, section and tool facts in a row.
 fn dimensions_text(catalogue: &Catalogue, item: &NomenclatureItem, lang: Lang) -> String {
-    const SLUGS: [&str; 8] =
-        ["length", "width", "depth", "diameter", "kerf", "cutting-length", "point-angle", "cut-multiple"];
+    const SLUGS: [&str; 9] =
+        ["length", "width", "depth", "extension", "diameter", "kerf", "cutting-length", "point-angle", "cut-multiple"];
     let Some(kind) = catalogue.kinds().get(item.kind()) else { return String::new() };
     let mut parts = Vec::new();
     for slug in SLUGS {
@@ -6686,6 +6698,7 @@ fn property_label(slug: &str, label: &str, lang: Lang) -> String {
         "group" => Message::PropertyStockGroup,
         "price" => Message::PropertyPrice,
         "article" => Message::PropertyArticle,
+        "extension" => Message::PropertyExtension,
         "density" => Message::PropertyDensity,
         "textured" => Message::PropertyTextured,
         "emission" => Message::PropertyEmission,
@@ -10254,6 +10267,7 @@ mod tests {
             vec![
                 CatalogueColumn::Name,
                 CatalogueColumn::Kind,
+                CatalogueColumn::Article,
                 CatalogueColumn::Dimensions,
                 CatalogueColumn::Price,
                 CatalogueColumn::Folder,
@@ -10277,7 +10291,7 @@ mod tests {
         );
         assert_eq!(
             table_columns(&catalogue, Some(kind_of(hardware)), true),
-            vec![CatalogueColumn::Name, CatalogueColumn::Dimensions, CatalogueColumn::Price, CatalogueColumn::Kind,]
+            vec![CatalogueColumn::Name, CatalogueColumn::Dimensions, CatalogueColumn::Price, CatalogueColumn::Article,]
         );
 
         editor.kind = Some(board);
@@ -10289,7 +10303,7 @@ mod tests {
 
         editor.kind = Some(hardware);
         let hardware_wide = render(&mut editor, egui::vec2(1500.0, 900.0));
-        for expected in ["Name", "Kind", "Dimensions", "Price / unit", "Folder", "Archived"] {
+        for expected in ["Name", "Kind", "Article", "Dimensions", "Price / unit", "Folder", "Archived"] {
             assert!(
                 hardware_wide.iter().any(|text| text == expected),
                 "the hardware table draws `{expected}`: {hardware_wide:?}"
@@ -10325,7 +10339,7 @@ mod tests {
         }
         editor.kind = Some(hardware);
         let narrow_hardware = render(&mut editor, egui::vec2(720.0, 600.0));
-        for expected in ["Name", "Dimensions", "Price / unit", "Kind"] {
+        for expected in ["Name", "Dimensions", "Price / unit", "Article"] {
             assert!(
                 narrow_hardware.iter().any(|text| text == expected),
                 "the 720 hardware table draws `{expected}`: {narrow_hardware:?}"
