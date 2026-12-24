@@ -1183,34 +1183,42 @@ setting changes, no revision/undo); ignored GPU shots
 and asserted the plate keeps the camera's 3:2 aspect, reaches `Ready`, and leaves the U213 frame in
 place.
 
-### 1.20 Volumetric light in the final render (Y72)
+### 1.20 Volumetric light in the final render (Y72, reworked by Y76)
 
-Y72 adds an opt-in global homogeneous fog/haze medium (`crates/final/src/volume.rs`,
-`final::Volume`) with single scattering from the key/sun, physical-sky sun and point lamps, glass
-transmittance through the existing `visibility` traversal (Fresnel + Beer–Lambert), HG
-anisotropy, four fixed stratified steps per camera sample with analytic homogeneous step weights
-and jitter, and a 100 m cap. Off is the default and byte-identical to before; no new storage
-binding is added (two `vec4` words in the uniform), and the shader skips the volume branch when
-density is zero or the frame has no sun/sky/point light.
+Y72 added an opt-in global homogeneous fog/haze medium (`crates/final/src/volume.rs`,
+`final::Volume`) with single scattering from the key/sun, physical-sky sun and point lamps,
+glass transmittance through the existing `visibility` traversal (Fresnel + Beer–Lambert), HG
+anisotropy, four fixed stratified steps per camera sample and a 100 m cap. Y76 replaced the
+homogeneous veil with dust light shafts: no camera transmittance or uniform glow (air outside a
+shaft leaves the surface picture identical to volume off), deterministic static world-space 3D
+value-noise fBm bands (three octaves, existing `value_noise`, no new binding) with a smooth
+distance/height envelope, four-tap deterministic penumbra cone, and three uniform words per
+volume (`volume`, `volume_color`, `volume_shape`) with still no new storage binding. Off stays
+the default and byte-identical, and the shader skips the volume branch when density is zero or
+the frame has no sun/sky/point light.
 
 Cost probe `final::device_tests::volume_cost_probe_reports_overhead_against_volume_off` (dev
-profile, RTX 5060 Ti, 2026-12-23, interior-daylight-glass fixture plus a sun and one point lamp,
-volume density 0.05 1/m, 4 samples, best of five after warmup; asserts ≤20 % preview / ≤25 % final):
+profile, RTX 5060 Ti, 2026-12-24, interior-daylight-glass fixture plus a sun and one point lamp,
+4 samples, best of five after warmup; asserts ≤20 % preview / ≤25 % final over OFF):
 
-| Shape | Volume off | Volume on (4 steps) | Overhead |
+| Shape | Volume off | Volume on (4 steps, 4-tap penumbra) | Overhead |
 |---|---|---|---|
-| Preview 320×180, 4 spp, 16 ms target | 140.8 ms | 156.1 ms | **+10.9 %** |
-| Final 960×540, 4 spp, 256 ms target | 469.8 ms | 526.7 ms | **+12.1 %** |
+| Preview 320×180, 4 spp, 16 ms target | 150.3 ms | 156.8 ms | **+4.3 %** |
+| Final 960×540, 4 spp, 256 ms target | 478.3 ms | 525.0 ms | **+9.8 %** |
 
 Hard budgets stay unchanged with volume off (Y70 Balanced p95 ≤16 ms, cancel ≤50 ms, Y68
 adaptive preview and Y69 overlay); a volume-only setting change touches only the uniform so Y67
 scene cache rebuilds/upload counters stay at zero. Extinction stays in `1/m` in the setting and
-uniform and is converted once to `1/mm` at the shader volume block and in the CPU helpers (Y75):
-the default 0.05 `1/m` over a 3000 mm room has optical depth 0.15, transmittance ≈ 0.8607 and
-~14 % single scattering. CPU tests (`crates/final/src/volume.rs`) cover validation, analytic
-transmittance/step-weight identity, HG normalization, an analytic slab, the room-scale
-millimetre case and off/zero-density identity; GPU opt-in tests (not run during Y75 because the
-owner's app held the GPU) cover off/zero-density identity, glass attenuation and opaque blocking,
-point lamp glow localization, anisotropy and the cost probe. UI shots
+uniform and is converted once to `1/mm` at the shader volume block and in the CPU helpers (Y75);
+the Y76 on-state defaults are density 0.1 `1/m`, brightness 2.0, anisotropy 0.5, noise scale
+1.8 m, band depth 0.85 and falloff 6 m, and 0.1 `1/m` over a 4000 mm room stays a light dust
+(optical depth 0.4, no veil because there is no camera transmittance). CPU tests
+(`crates/final/src/volume.rs`) cover validation by field name, noise determinism/range/banding,
+envelope distance/height monotonicity, HG normalization, units, single-scatter scaling and
+off/zero identity; opt-in GPU tests cover off/zero byte identity, unlit background equality
+with the volume on (no veil), opaque blocking, tinted glass attenuation, point lamp glow
+localization, anisotropy, spatial density variation, a smooth penumbra border, distance
+falloff and a sunlit-room render (mean brightness 0.0274 off → 0.0465 on, no darkening) whose
+evidence PNGs are `target/volume-shafts-off.png` and `target/volume-shafts-on.png`. UI shots
 `target/ui-shots/render-volume-{dark,light}-{en,ru}.png` verify the Setup Volume section in both
 themes/languages.

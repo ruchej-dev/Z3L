@@ -467,6 +467,9 @@ pub(crate) struct Uniform {
     pub(crate) volume: [f32; 4],
     /// Volume colour (Y72): `xyz` linear RGB scattering albedo, `w` unused.
     pub(crate) volume_color: [f32; 4],
+    /// Volume shape (Y76): `x` noise scale in metres, `y` band depth `0..=1`, `z` falloff in
+    /// metres, `w` unused.
+    pub(crate) volume_shape: [f32; 4],
 }
 
 /// The light-mix channel of every scene light the frame carries (Y27).
@@ -1748,6 +1751,7 @@ pub(crate) fn uniform_quality(
         spectral: [if quality.spectral { 1 } else { 0 }, 0, 0, 0],
         volume: volume_words.0,
         volume_color: volume_words.1,
+        volume_shape: volume_words.2,
     })
 }
 

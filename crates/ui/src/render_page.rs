@@ -100,13 +100,33 @@ pub const MIN_VOLUME_DENSITY: f32 = 0.0;
 /// The largest extinction coefficient the Render page offers, in `1/m`.
 pub const MAX_VOLUME_DENSITY: f32 = 2.0;
 /// The default extinction coefficient the page opens with, in `1/m`.
-pub const DEFAULT_VOLUME_DENSITY: f32 = 0.05;
+pub const DEFAULT_VOLUME_DENSITY: f32 = 0.1;
 /// The volume brightness bounds in percent of the tracer's multiplier (Y72).
 pub const MAX_VOLUME_BRIGHTNESS_PERCENT: f32 = 400.0;
+/// The default volume brightness in percent for visible shafts without tweaks (Y76).
+pub const DEFAULT_VOLUME_BRIGHTNESS_PERCENT: f32 = 200.0;
 /// The volume anisotropy bounds in percent of the Henyey-Greenstein `g` (Y72).
 pub const MIN_VOLUME_ANISOTROPY_PERCENT: f32 = -90.0;
 /// The largest forward anisotropy the page offers, in percent.
 pub const MAX_VOLUME_ANISOTROPY_PERCENT: f32 = 90.0;
+/// The default forward-ish anisotropy in percent (Y76).
+pub const DEFAULT_VOLUME_ANISOTROPY_PERCENT: f32 = 50.0;
+/// The dust noise cell-size bounds in metres (Y76).
+pub const MIN_VOLUME_NOISE_SCALE: f32 = 0.05;
+/// The largest world-space noise cell, in metres.
+pub const MAX_VOLUME_NOISE_SCALE: f32 = 5.0;
+/// The default dust noise cell size, in metres.
+pub const DEFAULT_VOLUME_NOISE_SCALE: f32 = 1.8;
+/// The largest band modulation depth, in percent.
+pub const MAX_VOLUME_BAND_DEPTH_PERCENT: f32 = 100.0;
+/// The default band modulation depth, in percent.
+pub const DEFAULT_VOLUME_BAND_DEPTH_PERCENT: f32 = 85.0;
+/// The shortest distance/height falloff, in metres.
+pub const MIN_VOLUME_FALLOFF: f32 = 0.5;
+/// The longest distance/height falloff, in metres.
+pub const MAX_VOLUME_FALLOFF: f32 = 50.0;
+/// The default distance/height falloff, in metres.
+pub const DEFAULT_VOLUME_FALLOFF: f32 = 6.0;
 
 /// The studio a page opens with: a soft room behind the scene.
 ///
@@ -749,6 +769,12 @@ pub struct Settings {
     pub volume_brightness: f32,
     /// The volume's Henyey-Greenstein anisotropy in percent (-90..=90 is -0.9..=0.9).
     pub volume_anisotropy: f32,
+    /// The dust noise's world-space cell size in metres (Y76).
+    pub volume_noise_scale: f32,
+    /// The band modulation depth in percent (0 uniform, 100 empty gaps) (Y76).
+    pub volume_band_depth: f32,
+    /// The dust distance/height falloff in metres (Y76).
+    pub volume_falloff: f32,
     /// Which part of the camera frame the render outputs (Y28).
     pub area: RenderArea,
     /// The crop rectangle's first column, in whole pixels of the frame.
@@ -807,8 +833,11 @@ impl Settings {
             volume_enabled: false,
             volume_density: DEFAULT_VOLUME_DENSITY,
             volume_color: [1.0; 3],
-            volume_brightness: 100.0,
-            volume_anisotropy: 0.0,
+            volume_brightness: DEFAULT_VOLUME_BRIGHTNESS_PERCENT,
+            volume_anisotropy: DEFAULT_VOLUME_ANISOTROPY_PERCENT,
+            volume_noise_scale: DEFAULT_VOLUME_NOISE_SCALE,
+            volume_band_depth: DEFAULT_VOLUME_BAND_DEPTH_PERCENT,
+            volume_falloff: DEFAULT_VOLUME_FALLOFF,
             area: RenderArea::Full,
             crop_x: 0,
             crop_y: 0,
@@ -946,9 +975,16 @@ impl Settings {
         for channel in &mut self.volume_color {
             *channel = finite_or(*channel, 1.0).clamp(0.0, 1.0);
         }
-        self.volume_brightness = finite_or(self.volume_brightness, 100.0).clamp(0.0, MAX_VOLUME_BRIGHTNESS_PERCENT);
-        self.volume_anisotropy =
-            finite_or(self.volume_anisotropy, 0.0).clamp(MIN_VOLUME_ANISOTROPY_PERCENT, MAX_VOLUME_ANISOTROPY_PERCENT);
+        self.volume_brightness = finite_or(self.volume_brightness, DEFAULT_VOLUME_BRIGHTNESS_PERCENT)
+            .clamp(0.0, MAX_VOLUME_BRIGHTNESS_PERCENT);
+        self.volume_anisotropy = finite_or(self.volume_anisotropy, DEFAULT_VOLUME_ANISOTROPY_PERCENT)
+            .clamp(MIN_VOLUME_ANISOTROPY_PERCENT, MAX_VOLUME_ANISOTROPY_PERCENT);
+        self.volume_noise_scale = finite_or(self.volume_noise_scale, DEFAULT_VOLUME_NOISE_SCALE)
+            .clamp(MIN_VOLUME_NOISE_SCALE, MAX_VOLUME_NOISE_SCALE);
+        self.volume_band_depth = finite_or(self.volume_band_depth, DEFAULT_VOLUME_BAND_DEPTH_PERCENT)
+            .clamp(0.0, MAX_VOLUME_BAND_DEPTH_PERCENT);
+        self.volume_falloff =
+            finite_or(self.volume_falloff, DEFAULT_VOLUME_FALLOFF).clamp(MIN_VOLUME_FALLOFF, MAX_VOLUME_FALLOFF);
         self.crop_x = self.crop_x.min(bounds.max_side);
         self.crop_y = self.crop_y.min(bounds.max_side);
         self.crop_width = self.crop_width.min(bounds.max_side);
@@ -1139,6 +1175,9 @@ pub struct RenderInputs {
     volume_color: [f32; 3],
     volume_brightness: f32,
     volume_anisotropy: f32,
+    volume_noise_scale: f32,
+    volume_band_depth: f32,
+    volume_falloff: f32,
     area: RenderArea,
     crop: Option<FrameRect>,
     region: Option<model::Id>,
@@ -1166,6 +1205,9 @@ impl RenderInputs {
             volume_color: settings.volume_color,
             volume_brightness: settings.volume_brightness,
             volume_anisotropy: settings.volume_anisotropy,
+            volume_noise_scale: settings.volume_noise_scale,
+            volume_band_depth: settings.volume_band_depth,
+            volume_falloff: settings.volume_falloff,
             area: settings.area,
             crop: (settings.area == RenderArea::Crop).then_some(FrameRect {
                 x: settings.crop_x,
@@ -4040,6 +4082,19 @@ fn volume_card(ui: &mut Ui, settings: &mut Settings, lang: text::Lang) {
             let _ = response.on_hover_text(Message::RenderVolumeBrightnessHint.text(lang));
         });
         ui.end_row();
+        ui.label(Message::RenderVolumeFalloff.text(lang)).on_hover_text(Message::RenderVolumeFalloffHint.text(lang));
+        ui.horizontal(|ui| {
+            let response = Scrub::new(&mut settings.volume_falloff)
+                .decimals(2)
+                .speed(0.1)
+                .range(MIN_VOLUME_FALLOFF..=MAX_VOLUME_FALLOFF)
+                .unit("m")
+                .policy(CommitPolicy::Live)
+                .show(ui)
+                .response;
+            let _ = response.on_hover_text(Message::RenderVolumeFalloffHint.text(lang));
+        });
+        ui.end_row();
     });
     ui.add_space(theme::STEP);
     egui::CollapsingHeader::new(
@@ -4048,6 +4103,34 @@ fn volume_card(ui: &mut Ui, settings: &mut Settings, lang: text::Lang) {
     .id_salt("render.volume.advanced")
     .default_open(false)
     .show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(Message::RenderVolumeNoiseScale.text(lang))
+                .on_hover_text(Message::RenderVolumeNoiseScaleHint.text(lang));
+            let response = Scrub::new(&mut settings.volume_noise_scale)
+                .decimals(2)
+                .speed(0.05)
+                .range(MIN_VOLUME_NOISE_SCALE..=MAX_VOLUME_NOISE_SCALE)
+                .unit("m")
+                .policy(CommitPolicy::Live)
+                .show(ui)
+                .response;
+            let _ = response.on_hover_text(Message::RenderVolumeNoiseScaleHint.text(lang));
+        });
+        ui.add_space(theme::STEP * 0.5);
+        ui.horizontal(|ui| {
+            ui.label(Message::RenderVolumeBandDepth.text(lang))
+                .on_hover_text(Message::RenderVolumeBandDepthHint.text(lang));
+            let response = Scrub::new(&mut settings.volume_band_depth)
+                .decimals(0)
+                .speed(1.0)
+                .range(0.0..=MAX_VOLUME_BAND_DEPTH_PERCENT)
+                .unit("%")
+                .policy(CommitPolicy::Live)
+                .show(ui)
+                .response;
+            let _ = response.on_hover_text(Message::RenderVolumeBandDepthHint.text(lang));
+        });
+        ui.add_space(theme::STEP * 0.5);
         ui.horizontal(|ui| {
             ui.label(Message::RenderVolumeAnisotropy.text(lang))
                 .on_hover_text(Message::RenderVolumeAnisotropyHint.text(lang));
@@ -4557,6 +4640,28 @@ mod tests {
             }
         }
         let mut found = None;
+        for clipped in &output.shapes {
+            walk(&clipped.shape, &matches, &mut found);
+        }
+        found
+    }
+
+    /// Every display centre of the text `matches`, in draw order.
+    fn text_centers_where(output: &egui::FullOutput, matches: impl Fn(&str) -> bool) -> Vec<egui::Pos2> {
+        fn walk(shape: &egui::Shape, matches: &impl Fn(&str) -> bool, found: &mut Vec<egui::Pos2>) {
+            match shape {
+                egui::Shape::Text(text) if matches(&text.galley.job.text) => {
+                    found.push(text.pos + text.galley.size() / 2.0);
+                }
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        walk(shape, matches, found);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut found = Vec::new();
         for clipped in &output.shapes {
             walk(&clipped.shape, &matches, &mut found);
         }
@@ -5464,12 +5569,15 @@ mod tests {
         // Y72: the Volume section lives at the end of Setup's Light card, starts OFF with its fields
         // hidden, and edits only the render settings (no document revision path exists here).
         let mut page = PageRun::new(Stage::Idle, false);
-        page.screen = egui::vec2(1400.0, 2000.0);
+        page.screen = egui::vec2(1400.0, 3200.0);
         assert!(!page.settings.volume_enabled, "the volume starts off");
         assert_eq!(page.settings.volume_density, DEFAULT_VOLUME_DENSITY);
         assert_eq!(page.settings.volume_color, [1.0; 3]);
-        assert_eq!(page.settings.volume_brightness, 100.0);
-        assert_eq!(page.settings.volume_anisotropy, 0.0);
+        assert_eq!(page.settings.volume_brightness, DEFAULT_VOLUME_BRIGHTNESS_PERCENT);
+        assert_eq!(page.settings.volume_anisotropy, DEFAULT_VOLUME_ANISOTROPY_PERCENT);
+        assert_eq!(page.settings.volume_noise_scale, DEFAULT_VOLUME_NOISE_SCALE);
+        assert_eq!(page.settings.volume_band_depth, DEFAULT_VOLUME_BAND_DEPTH_PERCENT);
+        assert_eq!(page.settings.volume_falloff, DEFAULT_VOLUME_FALLOFF);
         for lang in [text::Lang::En, text::Lang::Ru] {
             crate::set_language(&page.ctx, lang);
             let (_, output) = page.frame(Vec::new());
@@ -5494,6 +5602,7 @@ mod tests {
             Message::RenderVolumeDensity,
             Message::RenderVolumeColor,
             Message::RenderVolumeBrightness,
+            Message::RenderVolumeFalloff,
             Message::RenderCardAdvanced,
         ] {
             assert!(
@@ -5503,10 +5612,31 @@ mod tests {
         }
         crate::set_language(&page.ctx, text::Lang::Ru);
         let (_, output) = page.frame(Vec::new());
-        for label in [Message::RenderVolumeDensity, Message::RenderVolumeColor, Message::RenderVolumeBrightness] {
+        for label in [
+            Message::RenderVolumeDensity,
+            Message::RenderVolumeColor,
+            Message::RenderVolumeBrightness,
+            Message::RenderVolumeFalloff,
+        ] {
             assert!(
                 text_center_where(&output, |text| text == label.text(text::Lang::Ru)).is_some(),
                 "the Russian `{label:?}` row is drawn"
+            );
+        }
+        // Advanced opens the noise and anisotropy rows (the first Advanced header is the volume's).
+        let (_, output) = page.frame(Vec::new());
+        let label = Message::RenderCardAdvanced.text(text::Lang::Ru);
+        let at = text_centers_where(&output, |text| text == label)
+            .into_iter()
+            .min_by(|a, b| a.y.total_cmp(&b.y))
+            .expect("the volume Advanced header is drawn");
+        assert_eq!(page.click_at(at), None);
+        let (_, output) = page.frame(Vec::new());
+        for label in [Message::RenderVolumeNoiseScale, Message::RenderVolumeBandDepth, Message::RenderVolumeAnisotropy]
+        {
+            assert!(
+                text_center_where(&output, |text| text == label.text(text::Lang::Ru)).is_some(),
+                "the Russian advanced `{label:?}` row is drawn"
             );
         }
         // Hostile numbers clamp to the page's ranges instead of reaching the tracer.
@@ -5514,11 +5644,17 @@ mod tests {
         page.settings.volume_color = [2.0, -1.0, f32::INFINITY];
         page.settings.volume_brightness = 999.0;
         page.settings.volume_anisotropy = -500.0;
+        page.settings.volume_noise_scale = f32::NAN;
+        page.settings.volume_band_depth = 999.0;
+        page.settings.volume_falloff = 0.0;
         page.settings.clamp(bounds());
         assert_eq!(page.settings.volume_density, DEFAULT_VOLUME_DENSITY);
         assert_eq!(page.settings.volume_color, [1.0, 0.0, 1.0]);
         assert_eq!(page.settings.volume_brightness, MAX_VOLUME_BRIGHTNESS_PERCENT);
         assert_eq!(page.settings.volume_anisotropy, MIN_VOLUME_ANISOTROPY_PERCENT);
+        assert_eq!(page.settings.volume_noise_scale, DEFAULT_VOLUME_NOISE_SCALE);
+        assert_eq!(page.settings.volume_band_depth, MAX_VOLUME_BAND_DEPTH_PERCENT);
+        assert_eq!(page.settings.volume_falloff, MIN_VOLUME_FALLOFF);
     }
 
     #[test]
@@ -5542,6 +5678,15 @@ mod tests {
         settings.volume_anisotropy = 20.0;
         let forward = RenderInputs::of(&settings, trace, &environment);
         assert_ne!(brighter, forward, "anisotropy changes the traced inputs");
+        settings.volume_noise_scale = 2.5;
+        let coarser = RenderInputs::of(&settings, trace, &environment);
+        assert_ne!(forward, coarser, "noise scale changes the traced inputs");
+        settings.volume_band_depth = 40.0;
+        let banded = RenderInputs::of(&settings, trace, &environment);
+        assert_ne!(coarser, banded, "band depth changes the traced inputs");
+        settings.volume_falloff = 9.0;
+        let fading = RenderInputs::of(&settings, trace, &environment);
+        assert_ne!(banded, fading, "falloff changes the traced inputs");
     }
 
     #[test]

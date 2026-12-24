@@ -1638,22 +1638,37 @@ messages! {
     RenderExposure = ["Exposure", "Экспозиция"],
     RenderStudio = ["Studio", "Студия"],
     RenderVolume = ["Volume", "Объём"],
-    RenderVolumeEnable = ["Fog and light shafts", "Туман и световые лучи"],
+    RenderVolumeEnable = ["Light shafts in dust", "Лучи света в пыли"],
     RenderVolumeHint = [
-        "Global haze lit by the sun and point lamps; off leaves the picture unchanged",
-        "Глобальная дымка, освещённая солнцем и точечными лампами; выкл. оставляет изображение без изменений"
+        "Direct sun and lamp shafts scattered by dust; air stays clear outside the light, off leaves the picture unchanged",
+        "Лучи солнца и ламп, рассеянные пылью; вне света воздух прозрачен, выкл. оставляет изображение без изменений"
     ],
     RenderVolumeDensity = ["Density", "Плотность"],
     RenderVolumeDensityHint = [
-        "Extinction per metre, 0 to 2 1/m; higher makes the haze thicker",
-        "Ослабление на метр, от 0 до 2 1/м; выше — дымка гуще"
+        "Dust scattering strength per metre, 0 to 2 1/m; higher makes the shafts stronger",
+        "Сила рассеяния пыли на метр, от 0 до 2 1/м; выше — лучи ярче"
     ],
     RenderVolumeColor = ["Colour", "Цвет"],
-    RenderVolumeColorHint = ["Linear RGB scattering tint of the haze", "Линейный RGB оттенок рассеяния дымки"],
+    RenderVolumeColorHint = ["Linear RGB scattering tint of the dust", "Линейный RGB оттенок рассеяния пыли"],
     RenderVolumeBrightness = ["Brightness", "Яркость"],
     RenderVolumeBrightnessHint = [
         "Multiplier on the scattered light, 0 to 400 %",
         "Множитель рассеянного света, от 0 до 400 %"
+    ],
+    RenderVolumeFalloff = ["Falloff", "Затухание"],
+    RenderVolumeFalloffHint = [
+        "Distance and height fade of the dust in metres; 0.5 to 50 m",
+        "Затухание пыли по расстоянию и высоте в метрах; от 0.5 до 50 м"
+    ],
+    RenderVolumeNoiseScale = ["Noise scale", "Масштаб шума"],
+    RenderVolumeNoiseScaleHint = [
+        "World-space dust band size in metres; 0.05 to 5 m",
+        "Размер полос пыли в пространстве, в метрах; от 0.05 до 5 м"
+    ],
+    RenderVolumeBandDepth = ["Band depth", "Глубина полос"],
+    RenderVolumeBandDepthHint = [
+        "How strongly the dust bands modulate density, 0 to 100 %; full depth leaves empty gaps",
+        "Насколько полосы пыли меняют плотность, от 0 до 100 %; полная глубина даёт пустые разрывы"
     ],
     RenderVolumeAnisotropy = ["Anisotropy", "Анизотропия"],
     RenderVolumeAnisotropyHint = [
