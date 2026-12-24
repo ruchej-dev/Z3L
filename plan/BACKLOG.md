@@ -48,6 +48,42 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
+- `[ ]` **Y76** Volumetric light shafts as dust in direct light: no global fog veil, banded inhomogeneous density, soft penumbra edges and distance falloff
+  Why: Owner, 2026-12-24: the Y72/Y75 volume looks like darkened glass in front of the camera.
+   In a real room the air is invisible; you see a beam only because strong direct light
+   (brighter than the room's ambient light) scatters off the dust inside it, so the shaft is
+   non-uniform, volumetric, has bands of different density, and its edges blur as a gradient
+   while the density fades into the depth of the room.
+  Shape: Rework the volumetric medium in crates/final/src/volume.rs, the WGSL volume block,
+   uniform/layout, render settings and Render-place Volume section (still a render setting, no
+   document data or schema bump; new ADR supersedes/amends ADR 0408): (1) no veil: do not
+   multiply the traced picture by a homogeneous camera transmittance and do not add a uniform
+   glow; air outside direct light leaves the surface picture indistinguishable from volume-off,
+   volume is visible only where a light's shadow ray reaches through glass/opening with strong
+   contrast against unlit air; (2) inhomogeneous medium: deterministic static world-space 3D
+   fBm noise (2-4 octaves, no new bindings) modulating density per step to give non-uniform
+   bands/striations and empty gaps, with a smooth spatial envelope (height and distance fade
+   from the light/aperture so density is lost into the depth of the room); (3) soft edges:
+   penumbra via a small deterministic spread of shadow directions or equivalent soft-shadow
+   weighting so shaft borders are a smooth gradient, not a binary cut; (4) keep single
+   scattering with HG anisotropy (default on-state gives visible sun shafts in a sunlit
+   interior without slider tweaks: low extinction, forward-ish g, sensible brightness), RGB
+   colour, glass Fresnel/absorption attenuation, opaque blocking, spectral refusal; (5)
+   controls: on/off, density/strength, colour, anisotropy (Advanced) and the noise/falloff
+   controls actually used, shared EN/RU scrub/colour widgets with UI audit; default OFF and OFF
+   byte-identical.
+  Done: CPU tests cover noise field determinism/range/banding, envelope monotonicity,
+   phase/units/validation and off/zero identity; opt-in GPU tests prove background pixels
+   outside a beam are unchanged with volume on vs off, opaque wall blocks the shaft and tinted
+   glass tints/attenuates it, the lit shaft has measurable spatial density variation, a
+   cross-section across a shadow border is a smooth gradient, density falls with distance, and
+   OFF is byte-identical; a sunlit-room render picture/evidence shows visible banded shafts and
+   an un-darkened room; cost stays within the Y72 budget (+20 % preview / +25 % final over OFF)
+   or a measured justified budget is recorded in docs/performance.md; ADR + README row,
+   changelog, map/debt, fmt/clippy/tests and cargo xtask ci --changed green; committed in
+   stream/render.
+  `files: crates/final/src/volume.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/gpu/mod.rs,crates/final/src/job.rs,crates/final/src/lib.rs,crates/final/src/device_tests.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,crates/text/src/messages.rs,docs/decisions`
+
 - `[ ]` **J54** Chat render_preview visual verification channel and per-turn loop/batch limits (J51 TZ-5/TZ-6)
   Why: Owner's external expert analysis: visual reverse comparison and loop control must be
    supported by the program, not only prompts; DeepSeek Flash looped calculations and declared
