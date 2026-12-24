@@ -95,7 +95,13 @@ impl Editor {
     }
 
     /// Leaves the open product and drops the arm, so nothing is armed to receive a part.
+    ///
+    /// Closing when no frame is open is a no-op, so a stale menu row or a direct action cannot
+    /// drop an armed tool outside the level it would leave (U254).
     pub fn close_product(&mut self, session: &mut Session) {
+        if session.active_product().is_none() {
+            return;
+        }
         session.close_product();
         self.clear_creation_parent();
         self.cancel_fill();

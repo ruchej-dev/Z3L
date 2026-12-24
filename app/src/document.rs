@@ -8485,6 +8485,9 @@ impl Document {
             if !open.contains(&level.id) {
                 continue;
             }
+            if !project.container(level.id).is_some_and(|container| !container.is_product()) {
+                continue;
+            }
             let Some(corners) = level.corners else { continue };
             let mut min = corners[0];
             let mut max = corners[0];

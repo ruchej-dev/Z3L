@@ -295,7 +295,7 @@ fn node_entries(node: Id, source: &MenuSource<'_>) -> Vec<Entry> {
     }
     if container.is_some_and(Container::is_product) {
         let active = source.active_product == Some(node);
-        let label = if active { Message::TreeCloseProduct } else { Message::TreeOpenProduct };
+        let label = if active { Message::TreeCloseFrame } else { Message::TreeOpenFrame };
         let action = if active { NodeAction::CloseProduct } else { NodeAction::OpenProduct { node } };
         entries.push(session_entry(label, action, section));
     }
@@ -353,7 +353,7 @@ fn selection_entries(pointed: Id, source: &MenuSource<'_>) -> Vec<Entry> {
         entries.push(session_entry(Message::TreeCloseGroup, NodeAction::CloseGroup { group }, false));
     }
     if source.active_product.is_some() {
-        entries.push(session_entry(Message::TreeCloseProduct, NodeAction::CloseProduct, entries.is_empty()));
+        entries.push(session_entry(Message::TreeCloseFrame, NodeAction::CloseProduct, entries.is_empty()));
     }
     let mut batch = Vec::new();
     let mut destructive = Vec::new();
@@ -400,7 +400,7 @@ fn empty_entries(source: &MenuSource<'_>) -> Vec<Entry> {
         entries.push(session_entry(Message::TreeCloseGroup, NodeAction::CloseGroup { group }, false));
     }
     if source.active_product.is_some() {
-        entries.push(session_entry(Message::TreeCloseProduct, NodeAction::CloseProduct, entries.is_empty()));
+        entries.push(session_entry(Message::TreeCloseFrame, NodeAction::CloseProduct, entries.is_empty()));
     }
     let any_hidden = !source.flags.hidden().is_empty();
     entries.push(Entry {
@@ -865,9 +865,9 @@ mod tests {
         assert!(labels(&group_entries).contains(&Message::CmdUngroup), "a group ungroups");
         // A closed product offers Open; the open one offers Close.
         let closed = menu(&project, &flags, &[product], Subject::Node(product));
-        assert!(labels(&closed).contains(&Message::TreeOpenProduct));
+        assert!(labels(&closed).contains(&Message::TreeOpenFrame));
         let open = menu_with_source(&project, &flags, &[product], Some(product), None, Subject::Node(product));
-        assert!(labels(&open).contains(&Message::TreeCloseProduct));
+        assert!(labels(&open).contains(&Message::TreeCloseFrame));
         // Removed rows stay out of every kind.
         let mut all = vec![closed, open, group_entries, component_entries];
         for node in [shelf, object, camera, light, instance, drilling] {
@@ -894,8 +894,23 @@ mod tests {
         let group = project.parent_of(shelf).expect("the shelf's group");
         let mut flags = flags;
         flags.set_locked(group, true);
+        flags.set_locked(product, true);
         // A node inside an open group: Close group is enabled even on a locked group and edits nothing.
         let rows = entries(Subject::Node(shelf), &source(&project, &flags, &[shelf], Some(product), Some(group)));
+        assert_eq!(
+            labels(&rows),
+            vec![
+                Message::MenuParameters,
+                Message::CmdRename,
+                Message::TreeHide,
+                Message::TreeLock,
+                Message::TreeIsolate,
+                Message::TreeCloseGroup,
+                Message::CmdDuplicate,
+                Message::CmdDelete,
+            ],
+            "the open group's exit leads its own section before the kind edits"
+        );
         let close_group = rows
             .iter()
             .find(|entry| entry.action == NodeAction::CloseGroup { group })
@@ -904,22 +919,69 @@ mod tests {
         assert!(close_group.enabled, "a view exit is enabled even when the group is locked");
         assert!(close_group.reason.is_none());
 
-        let product_menu = entries(Subject::Node(product), &source(&project, &flags, &[product], Some(product), None));
-        assert!(
-            product_menu
-                .iter()
-                .any(|entry| entry.action == NodeAction::CloseProduct && entry.label == Message::TreeCloseProduct)
+        // A closed frame offers Open frame, never Close frame.
+        let closed_frame = sample_product_project();
+        let closed = entries(
+            Subject::Node(closed_frame.1),
+            &source(&closed_frame.0, &ViewFlags::default(), &[closed_frame.1], None, None),
         );
+        assert!(labels(&closed).contains(&Message::TreeOpenFrame));
+        assert!(!labels(&closed).contains(&Message::TreeCloseFrame));
 
+        // An open frame on a locked product: Close frame is live and quiet.
+        let product_menu = entries(Subject::Node(product), &source(&project, &flags, &[product], Some(product), None));
+        let close_frame = product_menu
+            .iter()
+            .find(|entry| entry.action == NodeAction::CloseProduct)
+            .expect("the open frame offers its exit");
+        assert_eq!(close_frame.label, Message::TreeCloseFrame);
+        assert!(close_frame.enabled, "a view exit is enabled even when the frame is locked");
+        assert!(close_frame.reason.is_none());
+        assert!(!labels(&product_menu).contains(&Message::TreeOpenFrame));
+
+        let selection =
+            entries(Subject::Node(shelf), &source(&project, &flags, &[shelf, id(3)], Some(product), Some(group)));
+        assert_eq!(
+            labels(&selection),
+            vec![Message::TreeCloseGroup, Message::TreeCloseFrame, Message::CmdGroup, Message::CmdDeleteSelection,],
+            "the selection menu leads with both level exits, then batch edits"
+        );
         let empty = entries(Subject::Empty, &source(&project, &flags, &[], Some(product), Some(group)));
         assert_eq!(
             labels(&empty),
-            vec![Message::TreeCloseGroup, Message::TreeCloseProduct, Message::TreeShowAll],
+            vec![Message::TreeCloseGroup, Message::TreeCloseFrame, Message::TreeShowAll],
             "empty space leads with level exits, then the view row"
         );
         assert_eq!(empty.last().map(|entry| entry.section), Some(true), "the view row opens its own section");
         assert!(!empty[2].enabled, "nothing is hidden yet");
         assert_eq!(empty[2].reason, Some(Message::TreeShowAllNothing));
+
+        // A closed group or no open frame leaves the exits out of every menu.
+        let bare = entries(Subject::Empty, &source(&project, &ViewFlags::default(), &[], None, None));
+        assert_eq!(labels(&bare), vec![Message::TreeShowAll], "no level exit without an open level");
+        for lang in [Lang::En, Lang::Ru] {
+            assert_eq!(
+                Message::TreeOpenFrame.text(lang),
+                match lang {
+                    Lang::En => "Open frame",
+                    Lang::Ru => "Открыть каркас",
+                }
+            );
+            assert_eq!(
+                Message::TreeCloseFrame.text(lang),
+                match lang {
+                    Lang::En => "Close frame",
+                    Lang::Ru => "Закрыть каркас",
+                }
+            );
+            assert_eq!(
+                Message::TreeCloseGroup.text(lang),
+                match lang {
+                    Lang::En => "Close group",
+                    Lang::Ru => "Закрыть группу",
+                }
+            );
+        }
     }
 
     #[test]
@@ -1329,17 +1391,49 @@ mod tests {
         let mut session = engine::Session::with_directory(project.clone(), testkit::sample_catalog());
         let mut editor = cached_editor();
         let revision = session.project().revision();
-        // Opening a group is view state; close it while a child is selected.
+        // Opening a group is view state; close it through the menu action while a child is selected.
         editor.select_node(Some(id(2)));
         editor.enter_group(&mut session, group);
         assert!(editor.open_containers().contains(&group), "the group opened");
         editor.select_node(Some(id(2)));
-        assert!(editor.close_group(session.project(), group));
+        editor.apply_node_action(&mut session, NodeAction::CloseGroup { group }, Lang::En).expect("close group");
         assert!(!editor.open_containers().contains(&group), "the group closed");
         assert_eq!(editor.selected_node(), Some(group), "a selection inside it moves to the group");
         assert_eq!(session.project().revision(), revision, "closing touches no document");
         assert!(!session.can_undo(), "and leaves no undo entry");
         assert!(!editor.close_group(session.project(), group), "closing a closed group does nothing");
+        // A selection on the group itself stays on it, and the arm state is untouched.
+        editor.enter_group(&mut session, group);
+        editor.select_node(Some(group));
+        let parent = editor.creation_parent();
+        assert!(editor.close_group(session.project(), group));
+        assert_eq!(editor.selected_node(), Some(group), "a selection on the group stays on the group");
+        assert_eq!(editor.creation_parent(), parent, "a view exit touches no arm");
+    }
+
+    #[test]
+    fn close_frame_is_view_state_and_no_ops_without_an_open_frame() {
+        let (project, product) = sample_product_project();
+        let mut session = engine::Session::with_directory(project, testkit::sample_catalog());
+        let mut editor = cached_editor();
+        let revision = session.project().revision();
+        editor.apply_node_action(&mut session, NodeAction::OpenProduct { node: product }, Lang::En).expect("open");
+        assert_eq!(session.active_product(), Some(product));
+        assert_eq!(editor.creation_target(session.project()), product, "opening arms the frame");
+        editor.apply_node_action(&mut session, NodeAction::CloseProduct, Lang::En).expect("close");
+        assert_eq!(session.active_product(), None, "Close frame closes the open frame");
+        assert_eq!(editor.creation_target(session.project()), session.project().root().id());
+        assert_eq!(session.project().revision(), revision, "closing touches no document");
+        assert!(!session.can_undo(), "and leaves no undo entry");
+
+        // With no frame open the same action changes nothing — the arm stays armed.
+        let container = id(3);
+        assert!(editor.arm_creation(session.project(), container), "a container can receive the next part");
+        editor.apply_node_action(&mut session, NodeAction::CloseProduct, Lang::En).expect("no-op close");
+        assert_eq!(editor.creation_parent(), Some(container), "no open frame, no arm dropped");
+        assert_eq!(session.active_product(), None);
+        assert_eq!(session.project().revision(), revision);
+        assert!(!session.can_undo());
     }
 
     fn collect_texts(shape: &egui::epaint::Shape, out: &mut Vec<(Rect, String)>) {
