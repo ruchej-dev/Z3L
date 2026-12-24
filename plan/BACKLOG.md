@@ -49,19 +49,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 ## Now
 
 ## Bugs
-- `[ ]` **X179** Context menus: rows highlight on pointer hover in every menu kind and both themes
-  Why: Owner report 2026-12-24: in context menus moving the pointer over rows shows no hover
-   state and rows are not highlighted.
-  Shape: Add a clear hover highlight for every row in the shared menu grammar (node, selection,
-   empty-space, command-in-flight and draft menus) in both themes using theme tokens, keeping
-   24 pt row height, label fit, disabled rows and tick/switch marks intact. Add headless
-   pointer-move tests through the real context-menu host and both-theme screenshots of a
-   hovered row.
-  Done: Pointer-move/hover tests prove each menu kind highlights the row under the pointer in
-   both themes and languages without changing selection or revision; disabled rows keep their
-   reason and no hover action; both-theme screenshots show the highlight; existing menu tests
-   stay green; cargo xtask ci --changed green; committed in stream/core.
-  `files: crates/ui/src/menu.rs,crates/ui/src/node_actions.rs,crates/ui/src/draw_menu.rs,crates/ui/src/theme.rs,app/src/frame_tests.rs`
 - `[ ]` **X180** Duplicate enters an active object move that follows the pointer from the source point, not ineffective free move or camera pan
   Why: Owner report 2026-12-24: duplicating a node enables move mode but the move gesture is
    not activated, so mouse motion does not carry the copy; the owner expects K3-like behaviour
@@ -526,6 +513,20 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: app/src/cli,app/src/cli.rs,app/src/file_menu.rs,app/src/main.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,crates/ui/src/inventory.rs,crates/text/src/messages.rs`
 
 ## Done
+
+- `[x]` **X179** Context menus: rows highlight on pointer hover in every menu kind and both themes
+  Why: Owner report 2026-12-24: in context menus moving the pointer over rows shows no hover
+   state and rows are not highlighted.
+  Shape: Add a clear hover highlight for every row in the shared menu grammar (node, selection,
+   empty-space, command-in-flight and draft menus) in both themes using theme tokens, keeping
+   24 pt row height, label fit, disabled rows and tick/switch marks intact. Add headless
+   pointer-move tests through the real context-menu host and both-theme screenshots of a
+   hovered row.
+  Done: Pointer-move/hover tests prove each menu kind highlights the row under the pointer in
+   both themes and languages without changing selection or revision; disabled rows keep their
+   reason and no hover action; both-theme screenshots show the highlight; existing menu tests
+   stay green; cargo xtask ci --changed green; committed in stream/core.
+  `files: crates/ui/src/menu.rs,crates/ui/src/node_actions.rs,crates/ui/src/draw_menu.rs,crates/ui/src/theme.rs,app/src/frame_tests.rs` — `09fe6c2`
 
 - `[x]` **X178** Scene tree drag-and-drop: thick insertion line between rows, clear container/root targets, and dragging back out of a container works
   Why: Owner report 2026-12-24: scene-tree drag-and-drop is awkward — while dragging there is

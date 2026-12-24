@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- Context-menu rows now highlight clearly under the pointer in every menu kind and in both themes and languages: the shared menu grammar paints a menu-hover fill with an accent hairline while keeping 24 pt rows, tick/switch marks, disabled reasons and no document change (X179).
+
 - Dragging a row in the scene tree now shows a thick insertion line before or after a sibling and an accent outline on a container, heading or background target, with a live EN/RU destination hint in the status bar; a node can be dragged into a container, back out of it or out of a product block and reordered among siblings, while locked or no-op targets refuse and each drop remains one undo entry (X178).
 
 - The final render's reservoir light sampling now uses true one-winner ReSTIR DI with unshadowed target evaluation of fresh and neighbouring candidates, geometry-aware spatial reuse and the area-light Jacobian, tracing one visibility ray for the selected sample; secondary bounces on reservoir runs choose one light class stochastically instead of tracing every class, with the default picture and reference bench unchanged and the etalon speck budget re-measured for the schema 63 scene (Y78).
