@@ -405,6 +405,24 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    tests stay green; performance is preserved; cargo xtask ci --changed green; committed in
    stream/core.
   `files: crates/kernel-truck/src,crates/kernel/src,crates/param/src`
+- `[ ]` **F6** Arc-length contour re-parameterization and Coons/Gordon surface lofting for smooth multi-section skinning with C1/C2 continuity
+  Why: Multi-section skinning and lofting between profile contours can distort parametrization
+   across uneven vertex spacing and produce low-continuity seams; owner-requested kernel task
+   for arc-length re-parameterization of profile contours and Coons/Gordon patch surface
+   lofting with C1/C2 continuity.
+  Shape: Implement arc-length re-parameterization for closed and open contours (robust matching
+   across sections with different segment counts and seam start), and Coons/Gordon surface
+   lofting over multiple sections in crates/kernel-truck behind the kernel port (pure Rust,
+   non-panic §4.4, layering unchanged, no new native dependencies), preserving C1/C2 continuity
+   across sections where requested and handling closed profiles/seams and caps; add tests for
+   uneven vertex spacing re-parameterization, multi-section loft continuity (C1/C2
+   tangency/curvature checks) and seams/closed profiles; regression tests fail before and pass
+   after; check tessellation/normals and performance.
+  Done: Arc-length re-parameterization and Coons/Gordon lofting are implemented and tested in
+   crates/kernel-truck (C1/C2 continuity, closed/open sections, seams and caps); existing
+   kernel/param tests stay green; tessellation/normals and performance are checked; cargo xtask
+   ci --changed green; committed in stream/core.
+  `files: crates/kernel-truck/src,crates/kernel/src,crates/param/src`
 
 ## Done
 
