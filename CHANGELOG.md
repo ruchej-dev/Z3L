@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- The inspector reports a split shelf as one run, checks drawer fronts against their own bay, and stops duplicating warnings (X174).
+
 - The starter catalogue ships a 3 mm HDF back sheet and classed records with articles and prices for a cup hinge, a ball-bearing runner and a handle (O52).
 
 - The assistant can now look up a compact Furniture Knowledge Base on demand: a read-only lookup answers steady topics for construction rules, gaps, materials, hardware, joins, capabilities and verification, while the base system prompt embeds only the five furniture skills and loads the render and material skills on request; the skills are shorter, cite topic ids and use synthetic example numbers instead of the real test-sketch values (J55).

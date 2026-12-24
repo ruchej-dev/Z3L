@@ -84,33 +84,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: app/tests/recipes,docs/research,crates/mcp/src,crates/engine/src/inspect.rs,crates/testkit/src`
 
 ## Bugs
-- `[ ]` **X174** Inspector accuracy: adjacent coplanar split shelves are one run, drawer fronts check their own bay, and inspect stops duplicating warnings
-  Why: Observation (incident 2026-12-24, wardrobe build): the engine inspector gives false
-   positives and duplicates. (1) shelf_fit flags a bottom split as 1120/592/1120 in one
-   2832/2836 opening as three loose panels although the parts are adjacent coplanar horizontals
-   at one z forming one shelf/run. (2) door_gap compares 552 mm drawer fronts against the 2860
-   mm product opening instead of their own drawer bay. (3) inspect returns the same warnings in
-   both findings and warnings (~30 KB JSON), spending assistant context twice. Expectation: a
-   split bottom spanning one opening is one shelf/run without warnings; drawer fronts are
-   checked against their drawer bay opening (or the product-envelope rule exempts drawer fronts
-   10.26/10.27); each warning appears once. Suspected cause: shelf_fit checks each panel in
-   isolation instead of merging adjacent coplanar horizontals at one z; door_gap pairs fronts
-   with the product envelope opening; inspect serializes findings and warnings from the same
-   list.
-  Shape: In crates/engine/src/inspect.rs: make shelf_fit merge adjacent coplanar horizontals at
-   one z spanning one opening into a single shelf/run and emit no warning for the split bottom;
-   make door_gap compare drawer fronts to the drawer bay opening (or exempt classes 10.26/10.27
-   from the product-envelope rule as the class rules define); make inspect emit each warning
-   once in one array (keep any consumer compatibility, update callers/blueprint_verify). Keep
-   true defects flagged: a real gap/loose panel/overlap still warns. Golden tests with the
-   2026-12-24 wardrobe numbers: opening 2964x2932, bottom 1120/592/1120 produces no shelf_fit
-   warning; four 552 mm drawer fronts in a 2860 opening produce no door_gap warning; the JSON
-   carries no duplicated warnings; existing inspect tests green.
-  Done: Regression tests with the incident numbers pass after the fix (fail before), true
-   loose/gap cases still warn, findings/warnings are not duplicated, and existing
-   inspect/blueprint tests stay green; cargo xtask ci --changed green; committed in
-   stream/core.
-  `files: crates/engine/src/inspect.rs,crates/engine/src/guide.rs,crates/mcp/src/blueprint.rs`
 - `[ ]` **X175** Tree drag-and-drop does not work in the app (scroll area steals the drag) and row state toggles stay hidden: fix DnD through the real panel path, always show eye/lock with state
   Why: Observation (owner, 2026-12-24): dragging a row in the scene tree does nothing in the
    app although N47 reparent drag code exists and has a bare-Ui test; the row eye/lock toggles
@@ -435,6 +408,34 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/mcp/src/openai.rs,crates/mcp/src/chat.rs,crates/mcp/src/sessions.rs,crates/mcp/src/tools.rs,app/src/chat.rs,docs/decisions/0413-assistant-preview-images-turn-caps-and-bounded-context.md`
 
 ## Done
+
+- `[x]` **X174** Inspector accuracy: adjacent coplanar split shelves are one run, drawer fronts check their own bay, and inspect stops duplicating warnings
+  Why: Observation (incident 2026-12-24, wardrobe build): the engine inspector gives false
+   positives and duplicates. (1) shelf_fit flags a bottom split as 1120/592/1120 in one
+   2832/2836 opening as three loose panels although the parts are adjacent coplanar horizontals
+   at one z forming one shelf/run. (2) door_gap compares 552 mm drawer fronts against the 2860
+   mm product opening instead of their own drawer bay. (3) inspect returns the same warnings in
+   both findings and warnings (~30 KB JSON), spending assistant context twice. Expectation: a
+   split bottom spanning one opening is one shelf/run without warnings; drawer fronts are
+   checked against their drawer bay opening (or the product-envelope rule exempts drawer fronts
+   10.26/10.27); each warning appears once. Suspected cause: shelf_fit checks each panel in
+   isolation instead of merging adjacent coplanar horizontals at one z; door_gap pairs fronts
+   with the product envelope opening; inspect serializes findings and warnings from the same
+   list.
+  Shape: In crates/engine/src/inspect.rs: make shelf_fit merge adjacent coplanar horizontals at
+   one z spanning one opening into a single shelf/run and emit no warning for the split bottom;
+   make door_gap compare drawer fronts to the drawer bay opening (or exempt classes 10.26/10.27
+   from the product-envelope rule as the class rules define); make inspect emit each warning
+   once in one array (keep any consumer compatibility, update callers/blueprint_verify). Keep
+   true defects flagged: a real gap/loose panel/overlap still warns. Golden tests with the
+   2026-12-24 wardrobe numbers: opening 2964x2932, bottom 1120/592/1120 produces no shelf_fit
+   warning; four 552 mm drawer fronts in a 2860 opening produce no door_gap warning; the JSON
+   carries no duplicated warnings; existing inspect tests green.
+  Done: Regression tests with the incident numbers pass after the fix (fail before), true
+   loose/gap cases still warn, findings/warnings are not duplicated, and existing
+   inspect/blueprint tests stay green; cargo xtask ci --changed green; committed in
+   stream/core.
+  `files: crates/engine/src/inspect.rs,crates/engine/src/guide.rs,crates/mcp/src/blueprint.rs` — `517d5c0`
 
 - `[x]` **O52** Starter catalogue carries the 3 mm HDF back sheet and records for a runner, a cup hinge and a handle
   Why: Incident 2026-12-24 (in-app wardrobe build): the default catalogue carries only a 4 mm
