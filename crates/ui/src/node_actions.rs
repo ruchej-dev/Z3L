@@ -72,6 +72,11 @@ pub enum NodeAction {
     ArmInsert {
         parent: Id,
     },
+    /// Arms the fitting insertion tool in this container, so the next click places a bought fitting
+    /// from a catalogue record under it (U251). View state only, like the catalogue arm.
+    ArmFitting {
+        parent: Id,
+    },
     /// Makes this product the session's one open working product.
     OpenProduct {
         node: Id,
@@ -509,6 +514,10 @@ fn action_of(id: &str, node: Id, container: Option<&Container>, source: &MenuSou
         {
             NodeAction::FindInTree
         }
+        // A bought fitting is placed from the container's menu: the row arms the fitting insertion
+        // tool, whose card lists only fitting records and whose click writes the fitting command
+        // that refuses a non-fitting class (U251).
+        "catalogue.fitting.create" if container.is_some() => NodeAction::ArmFitting { parent: node },
         "node.name.auto" => NodeAction::NameByGeometry { node },
         "node.duplicate" => NodeAction::Duplicate { node },
         "node.delete" => NodeAction::Delete { node },
@@ -962,6 +971,7 @@ mod tests {
                 Message::CmdNameByGeometry,
                 Message::CmdDuplicate,
                 Message::CmdConvertToGroup,
+                Message::CmdCreateFitting,
                 Message::FindInTree,
                 Message::CmdDelete,
             ],

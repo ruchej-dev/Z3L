@@ -406,6 +406,12 @@ impl Editor {
                 self.arm_creation(session.project(), parent);
                 self.arm_insertion();
             }
+            NodeAction::ArmFitting { parent } => {
+                // The fitting arm is the same gesture over the fitting records; the next click
+                // commits `catalogue.fitting.create` (U251).
+                self.arm_creation(session.project(), parent);
+                self.arm_fitting();
+            }
             NodeAction::OpenProduct { node } => {
                 self.open_product(session, node);
             }

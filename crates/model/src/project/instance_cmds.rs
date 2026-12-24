@@ -22,12 +22,32 @@ impl Project {
         placement: Placement,
         bounds: Option<Bounds>,
     ) -> Result<Id, ProjectError> {
+        self.add_classed_instance(parent, name, item, placement, bounds, None)
+    }
+
+    /// Adds an instance and stores its class in the same revision.
+    ///
+    /// A catalogue record that carries a class gives its node that class, so the tree, the order
+    /// package and the class rules read the same meaning the record does (ADR 0267). Writing the
+    /// class before the node attaches keeps the creation one revision instead of two.
+    pub fn add_classed_instance(
+        &mut self,
+        parent: Id,
+        name: impl Into<String>,
+        item: ItemId,
+        placement: Placement,
+        bounds: Option<Bounds>,
+        class: Option<ClassCode>,
+    ) -> Result<Id, ProjectError> {
         if !self.is_container(parent) {
             return Err(ProjectError::ContainerNotFound { id: parent });
         }
         let next_revision = self.next_revision()?;
         let id = self.allocate_id()?;
-        let instance = Instance::new(id, name, item, placement, bounds);
+        let mut instance = Instance::new(id, name, item, placement, bounds);
+        if let Some(class) = class {
+            instance.set_property(SYSTEM_CLASS, PropertyValue::class(class))?;
+        }
         if self.attach(parent, None, Node::Instance(instance)).is_none() {
             return Err(ProjectError::ContainerNotFound { id: parent });
         }

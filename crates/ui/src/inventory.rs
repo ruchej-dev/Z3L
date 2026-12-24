@@ -1580,6 +1580,16 @@ pub const ROWS: &[Row] = &[
         applies: Applies::Always,
         icon: None,
     },
+    // The fitting door is the container's menu arm, the insertion card that commits it and the
+    // palette's default record: one command, three surfaces that create the same instance from a
+    // fitting catalogue record (U251). It acts on a container, so the menu offers it on one.
+    Row {
+        id: "catalogue.fitting.create",
+        label: Message::CmdCreateFitting,
+        places: &[Place::Palette, Place::ContextMenu, Place::ToolCard],
+        applies: Applies::Context(ActsOn::Container),
+        icon: None,
+    },
     // Detaching is the deliberate copy of one instance into the document (O13). Its gesture is
     // designed with insertion (O14), because a person can place an instance only from there; until
     // then a command line or the assistant is the door that reaches this id (ADR 0117, ADR 0149).
@@ -1799,7 +1809,7 @@ mod tests {
         // surface that owns the value (rename and the material slot). The table is the record of
         // that set, so a builder that grows or shrinks has to change the column with it (U94).
         let answered = in_place(Place::Palette).count();
-        assert_eq!(answered, 23, "the palette row count moved");
+        assert_eq!(answered, 24, "the palette row count moved");
         for row in in_place(Place::Palette) {
             assert!(!row.has(Place::Api), "`{}` is not reachable from the palette", row.id);
         }

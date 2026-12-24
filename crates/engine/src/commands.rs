@@ -484,6 +484,7 @@ static COMMANDS: &[CommandSpec] = &[
     connection_cmds::CONNECTION_PATCH_SET,
     connection_cmds::CONNECTION_REMOVE,
     catalogue_cmds::INSERT,
+    catalogue_cmds::FITTING_CREATE,
     catalogue_cmds::DETACH,
     catalogue_cmds::RELINK,
     catalogue_cmds::INSTANCE_DRILL_SET,
@@ -692,6 +693,18 @@ pub enum CommandError {
     UnknownRecord {
         /// The missing record id.
         item: ItemId,
+    },
+    /// The record a fitting command was handed is not classed as a fitting.
+    #[error("`{command}` cannot place catalogue record {item} ({name}) as a fitting: {reason}")]
+    NotFitting {
+        /// The stable command id.
+        command: &'static str,
+        /// The record that was refused.
+        item: ItemId,
+        /// The record's name.
+        name: String,
+        /// Why its class is not a fitting class.
+        reason: String,
     },
     /// The placement would put a part inside one that stays behind.
     #[error("`{command}`: `{moved}` would come to rest inside `{standing}`")]
@@ -1143,10 +1156,12 @@ mod tests {
         // Relinking a promoted interior asset moves the scene's instances to the commodity (N45).
         let relink = registry.get("catalogue.relink").expect("catalogue.relink is registered");
         assert_eq!(relink.label().text(Lang::En), "Use the catalogue item");
+        let fitting = registry.get("catalogue.fitting.create").expect("catalogue.fitting.create is registered");
+        assert_eq!(fitting.label().text(Lang::En), "Create fitting");
         // V7 adds the parameterised cylinder alias beside the box alias.
         let cylinder = registry.get("object.cylinder.create").expect("object.cylinder.create is registered");
         assert_eq!(cylinder.label().text(Lang::En), "Cylinder");
-        assert_eq!(registry.specs().len(), 147);
+        assert_eq!(registry.specs().len(), 148);
     }
 
     #[test]

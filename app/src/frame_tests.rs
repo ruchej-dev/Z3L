@@ -16705,6 +16705,88 @@ fn an_armed_record_places_one_instance_where_the_click_lands_and_keeps_the_tool(
 }
 
 #[test]
+fn the_fitting_arm_places_one_fitting_from_a_catalogue_record_and_undo_takes_it_away() {
+    // U251: the container menu arms the fitting hand, the card lists only fitting records, and the
+    // click writes `catalogue.fitting.create`. The node carries the record's class, its link and
+    // the phantom box from the record's own dimensions in one revision.
+    let session = engine::Session::with_directory(
+        testkit::sample_project(),
+        catalog::default_catalogue().expect("the starter package"),
+    );
+    let item = session
+        .catalogue()
+        .items()
+        .find(|record| record.class().and_then(|class| class.slug()) == Some("cup-hinge-overlay"))
+        .expect("the starter package carries a cup hinge")
+        .id();
+    let class = session.catalogue().item(item).and_then(|record| record.class()).expect("a fitting class");
+    let bounds = session
+        .catalogue()
+        .item(item)
+        .and_then(|record| session.catalogue().footprint(record))
+        .expect("the record's dimensions");
+    let mut harness = Harness::with_session("frame-insert-fitting", session);
+    harness.settle();
+    let pointer = {
+        let document = harness.app.tabs.active_mut();
+        let rect = document.scene_rect().expect("the scene has a rectangle");
+        document.editor.arm_fitting();
+        document.editor.set_insert_item(item);
+        rect.center()
+    };
+    let before = harness.revision();
+    harness.hover(pointer);
+    harness.settle();
+    let document = harness.app.tabs.active();
+    let options = document
+        .card_view(Lang::En)
+        .and_then(|view| view.records)
+        .map(|row| row.options)
+        .expect("the fitting card lists records");
+    assert!(
+        options.iter().all(|(id, _)| {
+            document
+                .session
+                .catalogue()
+                .item(*id)
+                .and_then(|record| record.class())
+                .and_then(|class| class.traits())
+                .is_some_and(|traits| traits.level() == model::Level::Fitting)
+        }),
+        "only fitting records are offered: {options:?}"
+    );
+    let ghost = harness.app.tabs.active().insert_gizmo.ghost().expect("the pointer names a place");
+    assert_eq!(ghost.bounds, Some(bounds), "the ghost is the record's own recorded box");
+    harness.press_at(pointer, egui::PointerButton::Primary);
+    harness.release_at(pointer, egui::PointerButton::Primary);
+    harness.settle();
+
+    let document = harness.app.tabs.active();
+    let root = document.session.project().root().id();
+    let placed: Vec<Id> = document
+        .session
+        .project()
+        .root()
+        .children()
+        .iter()
+        .map(|child| child.id())
+        .filter(|id| document.session.project().is_instance(*id))
+        .collect();
+    assert_eq!(placed.len(), 1, "one click places one fitting");
+    let instance = document.session.project().instance(placed[0]).expect("an instance");
+    assert_eq!(instance.item(), item, "the node names the record");
+    assert_eq!(document.session.project().class(placed[0]), Some(class), "the record's class is stored");
+    assert_eq!(instance.last_known_bounds(), Some(bounds), "the phantom box is stored");
+    assert_eq!(document.session.project().parent_of(placed[0]), Some(root));
+    assert_eq!(harness.revision().get(), before.get() + 1, "one click, one revision");
+
+    harness.app.tabs.active_mut().undo();
+    harness.settle();
+    assert!(!harness.app.tabs.active().session.project().is_instance(placed[0]), "one undo removes it");
+    assert!(!harness.app.tabs.active().session.can_undo(), "the dispatch left one undo entry");
+}
+
+#[test]
 fn a_click_with_no_record_chosen_says_so_and_writes_nothing() {
     // O14: the tool is armed before the card has a record — the arm is what opens the card — so the
     // first click has nothing to place. It says so in words instead of writing a node or a revision.

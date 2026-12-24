@@ -20,9 +20,9 @@ use engine::panel_cmds::{
 use engine::profile_cmds::OBJECT_PROFILE_CREATE_ID;
 use engine::scene_cmds::{CAMERA_CREATE_ID, LIGHT_CREATE_ID, SCENE_ACTIVE_CAMERA_SET_ID};
 use engine::{
-    AssemblyCreate, CameraCreate, CommandOutcome, CommandRegistry, CommandSpec, LightCreate, NodeArrayCreate,
-    NodeComponentConvertToGroup, NodeDelete, NodeDeleteMany, NodeDuplicate, NodeGroup, NodeNameAuto, NodePivotCenter,
-    NodeUngroup, PanelCreate, SceneActiveCameraSet, Session,
+    AssemblyCreate, CATALOGUE_FITTING_CREATE_ID, CameraCreate, CatalogueFittingCreate, CommandOutcome, CommandRegistry,
+    CommandSpec, LightCreate, NodeArrayCreate, NodeComponentConvertToGroup, NodeDelete, NodeDeleteMany, NodeDuplicate,
+    NodeGroup, NodeNameAuto, NodePivotCenter, NodeUngroup, PanelCreate, SceneActiveCameraSet, Session,
 };
 use engine::{
     OBJECT_LOFT_FROM_PATHS_ID, OBJECT_SWEEP_FROM_PATHS_ID, ObjectLoftFromPaths, ObjectSweepFromPaths, is_loft_section,
@@ -555,6 +555,29 @@ fn params_for(id: &str, session: &Session, context: &PaletteContext, lang: Lang)
             }
             json(&SceneActiveCameraSet { camera: Some(camera) })
         }
+        CATALOGUE_FITTING_CREATE_ID => {
+            let fitting = |item: &catalog::NomenclatureItem| {
+                item.class()
+                    .and_then(|class| class.traits())
+                    .is_some_and(|traits| traits.level() == model::Level::Fitting)
+            };
+            let selected_item = context
+                .selection
+                .iter()
+                .rev()
+                .find_map(|id| session.project().instance(*id))
+                .map(model::Instance::item)
+                .filter(|item| session.catalogue().item(*item).is_some_and(fitting));
+            let item = selected_item
+                .or_else(|| session.catalogue().items().find(|item| fitting(item)).map(|item| item.id()))
+                .ok_or_else(|| Message::FittingNoRecords.text(lang).to_owned())?;
+            json(&CatalogueFittingCreate {
+                parent: create_parent(session, context),
+                item,
+                placement: Placement::IDENTITY,
+                name: None,
+            })
+        }
         PANEL_CREATE_ID => {
             let material =
                 session.default_panel_board().ok_or_else(|| Message::PaletteAddPanelMaterial.text(lang).to_owned())?.id;
@@ -739,6 +762,31 @@ mod tests {
         let panel = session.project().panel(shelf).expect("the panel");
         assert!(panel.bend().is_none());
         assert_eq!(panel.nominal_size(), testkit::sample_panel_nominal_size());
+    }
+
+    #[test]
+    fn the_fitting_row_creates_one_fitting_from_a_catalogue_record_in_one_undo() {
+        let (fixture, context, _shelf) = fixture();
+        let mut session =
+            Session::with_directory(fixture.project().clone(), catalog::default_catalogue().expect("starter"));
+        let mut palette = Palette::new();
+        palette.open();
+        let revision = session.project().revision();
+        let outcome = palette
+            .activate(&mut session, &context, CATALOGUE_FITTING_CREATE_ID)
+            .expect("the palette creates a fitting");
+        let created = outcome.created_id().expect("a node is created");
+        let instance = session.project().instance(created).expect("an instance");
+        let record = session.catalogue().item(instance.item()).expect("a catalogue record");
+        assert_eq!(
+            record.class().and_then(|class| class.traits()).map(|traits| traits.level()),
+            Some(model::Level::Fitting),
+            "the chosen record is a fitting"
+        );
+        assert_eq!(session.project().class(created), record.class(), "the record's class is stored");
+        assert_eq!(session.project().revision(), revision.checked_next().expect("one revision"));
+        session.undo().expect("one undo removes it");
+        assert!(session.project().node(created).is_none());
     }
 
     #[test]

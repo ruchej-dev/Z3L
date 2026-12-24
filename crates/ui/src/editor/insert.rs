@@ -107,6 +107,9 @@ impl InsertRefusal {
 pub struct InsertArm {
     /// The record in hand, or `None` until one is chosen on the tool card.
     pub item: Option<ItemId>,
+    /// Whether this arm is the fitting tool: it offers only fitting records and commits
+    /// `catalogue.fitting.create` (U251).
+    pub fitting: bool,
     /// Where the record's class attaches; a class naming none stays free.
     pub attach: Attach,
     /// The class of the record in hand, when one is chosen; its contact and host rules decide the
@@ -310,13 +313,28 @@ impl Editor {
     /// filling or selecting. Arming again is the same tool in the same hand — the record chosen
     /// before survives, because a maker who reopens the menu is not undoing that choice.
     pub fn arm_insertion(&mut self) {
-        let (item, attach, class, plane, missing_model, on_missing_model) =
-            self.insert.as_ref().map_or((None, Attach::Free, None, None, false, OnMissingModel::Phantom), |arm| {
+        self.arm_insert_mode(false);
+    }
+
+    /// Arms the fitting insertion tool: the card lists only fitting records and the click writes
+    /// `catalogue.fitting.create` (U251).
+    pub fn arm_fitting(&mut self) {
+        self.arm_insert_mode(true);
+    }
+
+    /// Arms one insertion mode, keeping the hand only when the same mode was already armed.
+    fn arm_insert_mode(&mut self, fitting: bool) {
+        let (item, attach, class, plane, missing_model, on_missing_model) = match self.insert.as_ref() {
+            Some(arm) if arm.fitting == fitting => {
                 (arm.item, arm.attach, arm.class, arm.plane.clone(), arm.missing_model, arm.on_missing_model)
-            });
+            }
+            Some(arm) => (None, Attach::Free, None, None, false, arm.on_missing_model),
+            None => (None, Attach::Free, None, None, false, OnMissingModel::Phantom),
+        };
         self.leave_pointer_modes();
         self.insert = Some(InsertArm {
             item,
+            fitting,
             attach,
             class,
             plane,

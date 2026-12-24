@@ -1358,6 +1358,73 @@ fn the_array_tool_is_painted_offscreen_in_both_themes() {
 }
 
 #[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/fitting-card-{dark,light}.png"]
+fn the_fitting_card_is_painted_offscreen_in_both_themes() {
+    // U251: the container's fitting action opens the same insertion card as the catalogue arm, but
+    // the card lists only fitting records and its commit is `catalogue.fitting.create`.
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    let catalogue = catalog::default_catalogue().expect("the starter catalogue");
+    for variant in VARIANTS {
+        let name = if variant == ThemeChoice::Dark { "dark" } else { "light" };
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let workspace = testkit::scratch_dir("ui-shots").join(format!("fitting-card-workspace-{name}.json"));
+        let session = engine::Session::with_directory(testkit::sample_project(), catalogue.clone());
+        let item = session
+            .catalogue()
+            .items()
+            .find(|record| record.class().and_then(|class| class.slug()) == Some("cup-hinge-overlay"))
+            .expect("the starter catalogue carries a cup hinge")
+            .id();
+        let mut settings = Settings::default();
+        settings.appearance.theme = variant;
+        settings.panels.inspector = PanelState { visible: true, expanded: true };
+        let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, settings, session)
+            .expect("the application builds");
+        app.tabs.active_mut().editor.arm_fitting();
+        app.tabs.active_mut().editor.set_insert_item(item);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+        let view = app.tabs.active().card_view(ui::Lang::En).expect("the fitting card is drawn");
+        assert_eq!(view.title, Some(ui::Message::CmdCreateFitting), "the card names the fitting action");
+        let records = view.records.expect("the card offers the fitting records");
+        assert!(
+            records.options.iter().all(|(id, _)| {
+                app.tabs
+                    .active()
+                    .session
+                    .catalogue()
+                    .item(*id)
+                    .and_then(|record| record.class())
+                    .and_then(|class| class.traits())
+                    .is_some_and(|traits| traits.level() == model::Level::Fitting)
+            }),
+            "only fitting records are offered"
+        );
+        let jobs = settle(&mut app, &ctx, &render_state, screen);
+        let pixels_per_point = ctx.pixels_per_point();
+        let size = [
+            (WINDOW.x * pixels_per_point).round().max(1.0) as u32,
+            (WINDOW.y * pixels_per_point).round().max(1.0) as u32,
+        ];
+        let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the fitting card paints");
+        let path = directory.join(format!("fitting-card-{name}.png"));
+        testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+        app.tabs.active_mut().release_target();
+        let picture = Picture { width: size[0], height: size[1], rgba };
+        assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+        println!("the fitting card is in {}", path.display());
+    }
+}
+
+#[test]
 #[ignore = "needs a GPU adapter; writes target/ui-shots/primitive-alias-card-{dark,light}.png"]
 fn the_cylinder_alias_card_is_painted_offscreen_in_both_themes() {
     let render_state = match render_state() {
