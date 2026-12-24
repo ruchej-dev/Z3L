@@ -15,7 +15,7 @@
 //! skipped by both the scene builder and picking, and a locked node is refused a drag and a
 //! destructive edit by the shell.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 
 use egui::collapsing_header::CollapsingState;
@@ -407,6 +407,8 @@ pub(crate) struct TreeOutcome {
     pub(crate) actions: Vec<NodeAction>,
     pub(crate) assets: Vec<AssetAction>,
     pub(crate) menu: Option<MenuRequest>,
+    /// The live drag destination named for the status bar, in the active language (X178).
+    pub(crate) drag_hint: Option<String>,
 }
 
 /// The view state one tree frame draws with: the armed boolean's base, the optional reveal
@@ -460,6 +462,9 @@ pub(crate) fn show(
     let keep = (!filter.is_empty()).then(|| kept_ids(project, flags, filter));
     let seen = RefCell::new(Vec::new());
     let menu = RefCell::new(None);
+    let drops = RefCell::new(Vec::new());
+    let drag_hint = RefCell::new(None);
+    let row_hit = Cell::new(false);
     let rows = Rows {
         project,
         active: session.active_product(),
@@ -469,6 +474,9 @@ pub(crate) fn show(
         reveal,
         seen: &seen,
         menu: &menu,
+        drops: &drops,
+        drag_hint: &drag_hint,
+        row_hit: &row_hit,
     };
     for group in Group::ALL {
         let members: Vec<&Node> = rows
@@ -483,7 +491,10 @@ pub(crate) fn show(
         }
         show_group(ui, &rows, group, &members, selection, flags, &mut actions);
     }
-    accept_root_drop(ui, &rows, flags, &drop_background, &mut actions);
+    accept_row_drop(ui, &rows, flags, &mut actions);
+    if !rows.row_hit.get() {
+        accept_root_drop(ui, &rows, flags, &drop_background, &mut actions);
+    }
     if !ui.ctx().text_edit_focused() {
         let mut direction = 0isize;
         ui.input_mut(|input| {
@@ -520,7 +531,7 @@ pub(crate) fn show(
     }
     let mut asset_actions = Vec::new();
     show_assets(ui, session, selection, extras.assets, extras.packages, &mut asset_actions);
-    TreeOutcome { actions, assets: asset_actions, menu: menu.into_inner() }
+    TreeOutcome { actions, assets: asset_actions, menu: menu.into_inner(), drag_hint: drag_hint.into_inner() }
 }
 
 /// Draws the interior asset section: saving the selection, browsing semantic folders and promoting
@@ -891,9 +902,13 @@ fn show_group(
     let label = RichText::new(format!("{label}  ({})", members.len())).strong();
     let mut clicked = false;
     let mut header = state.show_header(ui, |ui| {
-        let response = row(ui, RowKey::Group(group), label, Role::default(), flags, rows.project, false);
+        let (response, _) = row(ui, RowKey::Group(group), label, Role::default(), flags, rows.project, false);
+        if pointer_on_row(ui, response.rect) {
+            rows.row_hit.set(true);
+        }
         accept_root_drop(ui, rows, flags, &response, actions);
         clicked = response.clicked();
+        response
     });
     if clicked {
         header.toggle();
@@ -926,6 +941,13 @@ struct Rows<'a> {
     seen: &'a RefCell<Vec<Id>>,
     /// A right click this frame, for the one shared context-menu host (U253).
     menu: &'a RefCell<Option<MenuRequest>>,
+    /// Every node row drawn this frame, for the one ordered drop hit test (X178).
+    drops: &'a RefCell<Vec<RowDrop>>,
+    /// The live drag destination sentence for the status bar (X178).
+    drag_hint: &'a RefCell<Option<String>>,
+    /// Whether the pointer lies over a row or heading this frame, so the root background beneath it
+    /// never claims the same hover or release (X178).
+    row_hit: &'a Cell<bool>,
 }
 
 impl Rows<'_> {
@@ -961,6 +983,15 @@ struct ReparentDrag {
     nodes: Vec<Id>,
 }
 
+/// The nodes whose rows were drawn in this frame, with each full row rectangle and whether the row
+/// holds children, for the one ordered drop hit test (X178).
+#[derive(Clone, Copy, Debug)]
+struct RowDrop {
+    id: Id,
+    rect: egui::Rect,
+    container: bool,
+}
+
 /// The payload a node row drags, when no member of the gesture is locked or the root.
 fn reparent_payload(rows: &Rows<'_>, selection: &Selection, flags: &ViewFlags, id: Id) -> Option<ReparentDrag> {
     if flags.is_locked(id) {
@@ -978,6 +1009,24 @@ fn reparent_payload(rows: &Rows<'_>, selection: &Selection, flags: &ViewFlags, i
 /// What a drag that started on a tree row is doing: scrolling the wide list or reparenting.
 const DRAG_HORIZONTAL: u8 = 1;
 const DRAG_VERTICAL: u8 = 2;
+
+/// How thick the insertion line between two sibling rows is, in points (X178).
+const DROP_LINE: f32 = 3.0;
+
+/// How much of a container row's height belongs to its before/after edges, leaving the middle for
+/// dropping inside; a leaf row splits in half because it holds no children.
+const DROP_EDGE: f32 = 0.25;
+
+/// The stroke width of a valid drop-target outline, in points.
+const DROP_OUTLINE: f32 = 2.0;
+
+/// What the carried row would do at the target row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DropChoice {
+    Before,
+    After,
+    Inside,
+}
 
 /// Starts a reparent drag or scrolls the wide tree list on one node row.
 ///
@@ -1017,11 +1066,66 @@ fn set_reparent_drag(
     }
 }
 
-/// Whether dragging `drag` onto `container` changes the tree and the document accepts it.
+/// Whether dragging `drag` into `container` changes the tree and the document accepts it.
 fn can_reparent_into(project: &Project, container: Id, drag: &ReparentDrag) -> bool {
     !drag.nodes.is_empty()
         && project.validate_reparent(&drag.nodes, container, None).is_ok()
         && project.top_most_nodes(&drag.nodes).iter().any(|node| project.parent_of(*node) != Some(container))
+}
+
+/// The index among `parent`'s children where `anchor` sits after the moved nodes leave, before or
+/// after it; `None` when the anchor is itself carried or no longer a child of `parent`.
+fn insertion_index(project: &Project, parent: Id, anchor: Id, after: bool, nodes: &[Id]) -> Option<usize> {
+    let container = project.container(parent)?;
+    let moving: HashSet<Id> = project.top_most_nodes(nodes).into_iter().collect();
+    if moving.contains(&anchor) {
+        return None;
+    }
+    let mut before = 0usize;
+    for child in container.children() {
+        let id = child.id();
+        if moving.contains(&id) {
+            continue;
+        }
+        if id == anchor {
+            return Some(if after { before + 1 } else { before });
+        }
+        before = before.saturating_add(1);
+    }
+    None
+}
+
+/// Whether inserting `drag` at `index` in `parent` would actually move or reorder a node.
+///
+/// The document accepts a no-op reparent, but a drag that lands a row exactly where it already sits
+/// must not paint a target or spend an undo entry.
+fn reparent_changes(project: &Project, parent: Id, index: Option<usize>, drag: &ReparentDrag) -> bool {
+    let Some(container) = project.container(parent) else {
+        return false;
+    };
+    let targets = project.top_most_nodes(&drag.nodes);
+    if targets.is_empty() {
+        return false;
+    }
+    if targets.iter().any(|id| project.parent_of(*id) != Some(parent)) {
+        return true;
+    }
+    let moving: HashSet<Id> = targets.iter().copied().collect();
+    let original: Vec<Id> = container.children().iter().map(Node::id).collect();
+    let mut next: Vec<Id> = original.iter().copied().filter(|id| !moving.contains(id)).collect();
+    let base = index.map_or(next.len(), |index| index.min(next.len()));
+    for (offset, id) in targets.iter().enumerate() {
+        let at = base.saturating_add(offset).min(next.len());
+        next.insert(at, *id);
+    }
+    next != original
+}
+
+/// Whether inserting `drag` at `index` in `parent` is a valid move that changes the tree.
+fn can_drop_at(project: &Project, parent: Id, index: usize, drag: &ReparentDrag) -> bool {
+    !drag.nodes.is_empty()
+        && project.validate_reparent(&drag.nodes, parent, Some(index)).is_ok()
+        && reparent_changes(project, parent, Some(index), drag)
 }
 
 /// Paints the accent outline of a valid drop target, never an invalid one.
@@ -1033,33 +1137,108 @@ fn paint_drop_outline(ui: &Ui, rect: egui::Rect) {
     ui.painter_at(rect).rect_stroke(
         rect,
         theme::RADIUS,
-        egui::Stroke::new(1.0, theme::accent(ui)),
+        egui::Stroke::new(DROP_OUTLINE, theme::accent(ui)),
         egui::StrokeKind::Inside,
     );
 }
 
-/// Accepts a dragged node row on a container row and highlights the target under the pointer.
-fn accept_reparent_drop(
-    ui: &Ui,
-    rows: &Rows<'_>,
-    flags: &ViewFlags,
-    container: Id,
-    response: &egui::Response,
-    actions: &mut Vec<NodeAction>,
-) {
-    if flags.is_locked(container) {
+/// Paints the thick accent insertion line at the top or bottom edge of a sibling row.
+fn paint_insertion_line(ui: &Ui, rect: egui::Rect, top: bool) {
+    let half = DROP_LINE * 0.5;
+    let y = if top { rect.top() } else { rect.bottom() };
+    let line = egui::Rect::from_min_max(egui::pos2(rect.left(), y - half), egui::pos2(rect.right(), y + half))
+        .intersect(ui.clip_rect());
+    if line.width() > 0.0 && line.height() > 0.0 {
+        ui.painter().rect_filled(line, egui::CornerRadius::same(1), theme::accent(ui));
+    }
+}
+
+/// Whether the pointer is over `rect` inside the tree's visible clip.
+fn pointer_on_row(ui: &Ui, rect: egui::Rect) -> bool {
+    ui.ctx()
+        .input(|input| input.pointer.hover_pos())
+        .is_some_and(|pointer| ui.clip_rect().contains(pointer) && rect.contains(pointer))
+}
+
+/// Resolves the one row under the pointer while a row is carried: its edge inserts before/after,
+/// its middle opens a container, and a locked row, an invalid target or a no-op shows nothing.
+fn accept_row_drop(ui: &Ui, rows: &Rows<'_>, flags: &ViewFlags, actions: &mut Vec<NodeAction>) {
+    let Some(drag) = egui::DragAndDrop::payload::<ReparentDrag>(ui.ctx()) else {
+        return;
+    };
+    let Some(pointer) = ui.ctx().input(|input| input.pointer.hover_pos()) else {
+        return;
+    };
+    if !ui.clip_rect().contains(pointer) {
         return;
     }
-    if let Some(drag) = response.dnd_release_payload::<ReparentDrag>() {
-        if can_reparent_into(rows.project, container, &drag) {
-            actions.push(NodeAction::Reparent { nodes: drag.nodes.clone(), parent: container });
+    let hit = rows.drops.borrow().iter().rev().find(|row| row.rect.contains(pointer)).copied();
+    let Some(hit) = hit else {
+        return;
+    };
+    rows.row_hit.set(true);
+    let released = ui.ctx().input(|input| input.pointer.any_released());
+    if released {
+        // The row under the pointer owns the release even when it refuses it, so a refused drop can
+        // never fall through to the root background beneath the tree.
+        egui::DragAndDrop::take_payload::<ReparentDrag>(ui.ctx());
+    }
+    let height = hit.rect.height().max(1.0);
+    let fraction = (pointer.y - hit.rect.top()) / height;
+    let choice = if hit.container {
+        if fraction < DROP_EDGE {
+            DropChoice::Before
+        } else if fraction > 1.0 - DROP_EDGE {
+            DropChoice::After
+        } else {
+            DropChoice::Inside
         }
+    } else if fraction < 0.5 {
+        DropChoice::Before
+    } else {
+        DropChoice::After
+    };
+    if flags.is_locked(hit.id) {
         return;
     }
-    if let Some(drag) = response.dnd_hover_payload::<ReparentDrag>()
-        && can_reparent_into(rows.project, container, &drag)
-    {
-        paint_drop_outline(ui, response.rect);
+    let root = rows.project.root().id();
+    let name = rows.project.node(hit.id).map_or_else(String::new, |node| node.name().to_owned());
+    let target = match choice {
+        DropChoice::Inside => {
+            if !hit.container || !can_reparent_into(rows.project, hit.id, &drag) {
+                None
+            } else {
+                Some((hit.id, None, choice, Message::TreeDropInto))
+            }
+        }
+        DropChoice::Before | DropChoice::After => {
+            let after = choice == DropChoice::After;
+            let parent = rows
+                .project
+                .parent_of(hit.id)
+                .filter(|parent| !flags.is_locked(*parent) && !(*parent == root && flags.is_locked(root)));
+            parent.and_then(|parent| {
+                let index = insertion_index(rows.project, parent, hit.id, after, &drag.nodes)?;
+                if !can_drop_at(rows.project, parent, index, &drag) {
+                    return None;
+                }
+                let message = if after { Message::TreeDropAfter } else { Message::TreeDropBefore };
+                Some((parent, Some(index), choice, message))
+            })
+        }
+    };
+    let Some((parent, index, choice, message)) = target else {
+        return;
+    };
+    match choice {
+        DropChoice::Before => paint_insertion_line(ui, hit.rect, true),
+        DropChoice::After => paint_insertion_line(ui, hit.rect, false),
+        DropChoice::Inside => paint_drop_outline(ui, hit.rect),
+    }
+    let lang = crate::language(ui.ctx());
+    *rows.drag_hint.borrow_mut() = Some(message.with(lang, [name.as_str()]));
+    if released {
+        actions.push(NodeAction::Reparent { nodes: drag.nodes.clone(), parent, index });
     }
 }
 
@@ -1077,7 +1256,7 @@ fn accept_root_drop(
     }
     if let Some(drag) = response.dnd_release_payload::<ReparentDrag>() {
         if can_reparent_into(rows.project, root, &drag) {
-            actions.push(NodeAction::Reparent { nodes: drag.nodes.clone(), parent: root });
+            actions.push(NodeAction::Reparent { nodes: drag.nodes.clone(), parent: root, index: None });
         }
         return;
     }
@@ -1085,6 +1264,8 @@ fn accept_root_drop(
         && can_reparent_into(rows.project, root, &drag)
     {
         paint_drop_outline(ui, response.rect);
+        let lang = crate::language(ui.ctx());
+        *rows.drag_hint.borrow_mut() = Some(Message::TreeDropRoot.text(lang).to_owned());
     }
 }
 
@@ -1139,8 +1320,13 @@ fn show_container(
     let label = container_label(ui, rows.project, container, rows.active);
     let role = role_of(rows, selection, id);
     rows.seen.borrow_mut().push(id);
-    let (_toggle, header, _) =
-        state.show_header(ui, |ui| row(ui, RowKey::Node(id), label.0, role, flags, rows.project, true)).body(|ui| {
+    let (_toggle, header, _) = state
+        .show_header(ui, |ui| {
+            let (response, rect) = row(ui, RowKey::Node(id), label.0, role, flags, rows.project, true);
+            rows.drops.borrow_mut().push(RowDrop { id, rect, container: true });
+            response
+        })
+        .body(|ui| {
             for child in container.children() {
                 if !rows.visible(child.id()) {
                     continue;
@@ -1150,7 +1336,6 @@ fn show_container(
         });
     let mut header = header.inner;
     set_reparent_drag(ui, rows, selection, flags, id, &header);
-    accept_reparent_drop(ui, rows, flags, id, &header, actions);
     if rows.reveal == Some(id) {
         header.scroll_to_me_animation(Some(Align::Center), egui::style::ScrollAnimation::none());
     }
@@ -1207,7 +1392,8 @@ fn show_leaf(
     let label = RichText::new(format!("{}  [{}]", node.name(), kind.text(crate::language(ui.ctx()))));
     let role = role_of(rows, selection, id);
     rows.seen.borrow_mut().push(id);
-    let response = row(ui, RowKey::Node(id), label, role, flags, rows.project, true);
+    let (response, rect) = row(ui, RowKey::Node(id), label, role, flags, rows.project, true);
+    rows.drops.borrow_mut().push(RowDrop { id, rect, container: false });
     set_reparent_drag(ui, rows, selection, flags, id, &response);
     if rows.reveal == Some(id) {
         response.scroll_to_me_animation(Some(Align::Center), egui::style::ScrollAnimation::none());
@@ -1242,7 +1428,8 @@ fn show_object(
     let label = RichText::new(format!("{}  [{}]", object.name(), kind.text(lang)));
     let role = role_of(rows, selection, id);
     rows.seen.borrow_mut().push(id);
-    let response = row(ui, RowKey::Node(id), label, role, flags, rows.project, true);
+    let (response, rect) = row(ui, RowKey::Node(id), label, role, flags, rows.project, true);
+    rows.drops.borrow_mut().push(RowDrop { id, rect, container: false });
     set_reparent_drag(ui, rows, selection, flags, id, &response);
     if rows.reveal == Some(id) {
         response.scroll_to_me_animation(Some(Align::Center), egui::style::ScrollAnimation::none());
@@ -1291,7 +1478,8 @@ fn show_panel(
     let id = panel.id();
     let role = role_of(rows, selection, id);
     rows.seen.borrow_mut().push(id);
-    let response = row(ui, RowKey::Node(id), RichText::new(panel.name()), role, flags, rows.project, true);
+    let (response, rect) = row(ui, RowKey::Node(id), RichText::new(panel.name()), role, flags, rows.project, true);
+    rows.drops.borrow_mut().push(RowDrop { id, rect, container: false });
     set_reparent_drag(ui, rows, selection, flags, id, &response);
     if rows.reveal == Some(id) {
         response.scroll_to_me_animation(Some(Align::Center), egui::style::ScrollAnimation::none());
@@ -1364,7 +1552,7 @@ fn row(
     flags: &mut ViewFlags,
     project: &Project,
     toggles: bool,
-) -> egui::Response {
+) -> (egui::Response, egui::Rect) {
     let height = ui.spacing().interact_size.y.max(TOGGLE_GLYPH + 2.0);
     let label_text = label.text().to_owned();
     let node = key.node();
@@ -1388,7 +1576,7 @@ fn row(
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
     let row_id = key.row_id(ui);
     if !ui.is_rect_visible(rect) {
-        return ui.interact(rect, row_id, Sense::click_and_drag());
+        return (ui.interact(rect, row_id, Sense::click_and_drag()), rect);
     }
     let label_right = (rect.right() - reserved).max(rect.left());
     let label_rect = egui::Rect::from_min_max(rect.min, egui::pos2(label_right, rect.bottom()));
@@ -1464,7 +1652,7 @@ fn row(
             flags.set_locked(id, !locked);
         }
     }
-    response
+    (response, rect)
 }
 
 /// One 16 pt row toggle: its glyph, or its caption while the asset is an empty placeholder.
@@ -2228,11 +2416,141 @@ mod tests {
             actions.extend(next);
         }
         assert!(
-            actions.contains(&NodeAction::Reparent { nodes: vec![shelf], parent: drawer }),
+            actions.contains(&NodeAction::Reparent { nodes: vec![shelf], parent: drawer, index: None }),
             "dropping the row onto the container dispatches the target action: {actions:?}"
         );
         assert_eq!(session.project().parent_of(shelf), Some(root), "the tree only returns the action");
         assert_eq!(session.project().revision(), model::Revision::ZERO, "the tree writes no document");
+    }
+
+    #[test]
+    fn a_row_edge_inserts_before_or_after_a_sibling_and_refuses_a_no_op_or_locked_target() {
+        struct Tree<'a> {
+            ctx: &'a egui::Context,
+            screen: egui::Rect,
+            session: &'a Session,
+            selection: Selection,
+            flags: ViewFlags,
+            filter: Filter,
+        }
+
+        impl Tree<'_> {
+            fn frame(&mut self, events: Vec<egui::Event>) -> (Vec<NodeAction>, Vec<(String, egui::Rect)>) {
+                let mut actions = Vec::new();
+                let output = self.ctx.run_ui(
+                    egui::RawInput { screen_rect: Some(self.screen), events, ..Default::default() },
+                    |ui| {
+                        actions = show(
+                            ui,
+                            self.session,
+                            &mut self.selection,
+                            &mut self.flags,
+                            &mut self.filter,
+                            TreeView::default(),
+                            TreeExtras { assets: &mut AssetPanel::default(), packages: &[] },
+                        )
+                        .actions;
+                    },
+                );
+                let mut texts = Vec::new();
+                fn walk(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+                    match shape {
+                        egui::Shape::Text(text) => out.push((
+                            text.galley.text().to_owned(),
+                            egui::Rect::from_min_size(text.pos, text.galley.size()),
+                        )),
+                        egui::Shape::Vec(shapes) => {
+                            for shape in shapes {
+                                walk(shape, out);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                for clipped in &output.shapes {
+                    walk(&clipped.shape, &mut texts);
+                }
+                output.drop_without_applying_deltas();
+                (actions, texts)
+            }
+
+            fn drag(&mut self, texts: &[(String, egui::Rect)], from: &str, to: &str, fraction: f32) -> Vec<NodeAction> {
+                let press = |pressed: bool, pos: egui::Pos2| egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                let at = |prefix: &str, fraction: f32| -> egui::Pos2 {
+                    let rect = texts
+                        .iter()
+                        .find(|(text, _)| text.starts_with(prefix))
+                        .map(|(_, rect)| *rect)
+                        .unwrap_or_else(|| panic!("the tree draws no row starting {prefix:?}"));
+                    egui::pos2(rect.left() + 4.0, rect.center().y + (fraction - 0.5) * 24.0)
+                };
+                let from = at(from, 0.5);
+                let to = at(to, fraction);
+                let mut actions = Vec::new();
+                for events in [
+                    vec![egui::Event::PointerMoved(from)],
+                    vec![press(true, from)],
+                    vec![egui::Event::PointerMoved(egui::pos2((from.x + to.x) * 0.5, (from.y + to.y) * 0.5))],
+                    vec![egui::Event::PointerMoved(to)],
+                    vec![press(false, to)],
+                ] {
+                    let (next, _) = self.frame(events);
+                    actions.extend(next);
+                }
+                actions
+            }
+        }
+
+        let session = Session::with_directory(sample_project(), sample_catalog());
+        let shelf = Id::new(2).expect("shelf id");
+        let front = Id::new(4).expect("front id");
+        let root = session.project().root().id();
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        crate::set_language(&ctx, crate::Lang::En);
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(360.0, 600.0));
+        let mut tree = Tree {
+            ctx: &ctx,
+            screen,
+            session: &session,
+            selection: Selection::default(),
+            flags: ViewFlags::default(),
+            filter: Filter::default(),
+        };
+
+        let (_, texts) = tree.frame(Vec::new());
+        tree.selection.replace(shelf);
+        let actions = tree.drag(&texts, "Shelf", "Drawer", 0.9);
+        assert!(
+            actions.contains(&NodeAction::Reparent { nodes: vec![shelf], parent: root, index: Some(1) }),
+            "dropping below the drawer row after it reorders the root siblings: {actions:?}"
+        );
+
+        tree.selection.replace(shelf);
+        let actions = tree.drag(&texts, "Shelf", "Drawer", 0.1);
+        assert!(actions.is_empty(), "dropping before the drawer where the shelf already sits is a no-op");
+
+        tree.selection.replace(front);
+        let actions = tree.drag(&texts, "Front", "Shelf", 0.25);
+        assert!(
+            actions.contains(&NodeAction::Reparent { nodes: vec![front], parent: root, index: Some(0) }),
+            "dropping a child before the shelf moves it out to the root at index zero: {actions:?}"
+        );
+
+        tree.flags.set_locked(shelf, true);
+        tree.selection.replace(front);
+        let actions = tree.drag(&texts, "Front", "Shelf", 0.8);
+        assert!(actions.is_empty(), "a locked target row accepts no drop");
+        tree.flags.set_locked(shelf, false);
+        tree.selection.replace(shelf);
+        let actions = tree.drag(&texts, "Shelf", "Shelf", 0.25);
+        assert!(actions.is_empty(), "dropping a row beside itself is a no-op: {actions:?}");
     }
 
     #[test]

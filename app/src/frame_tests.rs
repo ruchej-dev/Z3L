@@ -16154,10 +16154,12 @@ fn a_folder_created_in_the_workspace_library_is_written_and_listed() {
 
 #[test]
 fn dragging_a_tree_row_reparents_through_the_panel_scroller_into_a_container_and_to_the_root() {
-    // X175: the real panel path — floating side panel, scroll_wide_body and the editor's dispatch —
-    // must stop the scroller stealing the vertical drag, accept a drop on a container row (inside)
-    // and on a group heading or the empty tree background (root), refuse locked sources and targets,
-    // and leave exactly one undo entry for a drop.
+    // X175 and X178: the real panel path — floating side panel, scroll_wide_body and the editor's
+    // dispatch — stops the scroller stealing the vertical drag, accepts into a container, before or
+    // after a sibling (same parent or out of a container), and on a group heading or the empty tree
+    // background (root), names the target in EN and RU while the hand holds it, refuses locked
+    // sources and targets, and leaves exactly one undo entry for a drop.
+    const ROW_HEIGHT: f32 = 24.0;
     let session = engine::Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
     let mut harness = Harness::with_session("frame-tree-dnd", session);
     harness.settle();
@@ -16168,25 +16170,41 @@ fn dragging_a_tree_row_reparents_through_the_panel_scroller_into_a_container_and
     assert_eq!(harness.app.tabs.active().session.project().parent_of(shelf), Some(root));
     assert_eq!(harness.app.tabs.active().session.project().parent_of(front), Some(drawer));
 
-    let row_point = |harness: &Harness, prefix: &str| {
+    let row_point = |harness: &Harness, prefix: &str, fraction: f32| {
         harness
             .drawn_rects
             .iter()
             .find(|(rect, text)| text.starts_with(prefix) && rect.right() < harness.screen.center().x)
-            .map(|(rect, _)| egui::pos2(rect.left() + 4.0, rect.center().y))
+            .map(|(rect, _)| egui::pos2(rect.left() + 4.0, rect.center().y + (fraction - 0.5) * ROW_HEIGHT))
             .unwrap_or_else(|| panic!("the tree draws no row starting {prefix:?}: {:?}", harness.drawn))
     };
+    let root_children = |harness: &Harness| -> Vec<Id> {
+        harness
+            .app
+            .tabs
+            .active()
+            .session
+            .project()
+            .container(root)
+            .expect("the root container")
+            .children()
+            .iter()
+            .map(model::Node::id)
+            .collect()
+    };
 
-    // Into a container: the pointer travels across the scroller, the grab cursor shows while carrying
-    // and the drop lands inside Drawer in one document command.
-    let from = row_point(&harness, "Shelf");
-    let to = row_point(&harness, "Drawer");
+    // Into a container: the pointer travels across the scroller, the grab cursor shows while carrying,
+    // the status bar names the container and the drop lands inside Drawer in one document command.
+    let from = row_point(&harness, "Shelf", 0.5);
+    let to = row_point(&harness, "Drawer", 0.5);
     harness.run(vec![egui::Event::PointerMoved(from)]);
     harness.press_at(from, egui::PointerButton::Primary);
     let mid = egui::pos2((from.x + to.x) * 0.5, (from.y + to.y) * 0.5);
     harness.run(vec![egui::Event::PointerMoved(mid)]);
     harness.run(vec![egui::Event::PointerMoved(to)]);
     assert_eq!(harness.cursor, egui::CursorIcon::Grabbing, "the carried row asks for the grab cursor");
+    harness.run(Vec::new());
+    assert!(harness.drew("Move into Drawer"), "the bar names the container target: {:?}", harness.drawn);
     harness.release_at(to, egui::PointerButton::Primary);
     harness.settle();
     let revision = harness.revision();
@@ -16204,9 +16222,61 @@ fn dragging_a_tree_row_reparents_through_the_panel_scroller_into_a_container_and
     assert!(harness.revision() != revision, "undo is the previous document state");
     harness.settle();
 
+    // Out of the container and between two root siblings: Front drops after Shelf, leaving Drawer.
+    let from = row_point(&harness, "Front", 0.5);
+    let to = row_point(&harness, "Shelf", 0.9);
+    harness.run(vec![egui::Event::PointerMoved(from)]);
+    harness.press_at(from, egui::PointerButton::Primary);
+    harness.run(vec![egui::Event::PointerMoved(to)]);
+    harness.run(Vec::new());
+    assert!(harness.drew("Move after Shelf"), "the bar names the sibling edge: {:?}", harness.drawn);
+    harness.release_at(to, egui::PointerButton::Primary);
+    harness.settle();
+    assert_eq!(
+        harness.app.tabs.active().session.project().parent_of(front),
+        Some(root),
+        "dropping on a root row's lower edge drags the child out of its container to the root"
+    );
+    assert_eq!(root_children(&harness), vec![shelf, front, drawer], "the dropped row lands after the sibling it named");
+    harness.app.tabs.active_mut().session.undo().expect("one undo removes the sibling move");
+    assert_eq!(harness.app.tabs.active().session.project().parent_of(front), Some(drawer));
+    assert_eq!(root_children(&harness), vec![shelf, drawer], "undo restores the root order too");
+    harness.settle();
+
+    // Between siblings of the same parent: Shelf after Drawer swaps the two root rows.
+    let from = row_point(&harness, "Shelf", 0.5);
+    let to = row_point(&harness, "Drawer", 0.9);
+    harness.run(vec![egui::Event::PointerMoved(from)]);
+    harness.press_at(from, egui::PointerButton::Primary);
+    harness.run(vec![egui::Event::PointerMoved(to)]);
+    harness.run(Vec::new());
+    assert!(harness.drew("Move after Drawer"), "the bar names the same-parent edge: {:?}", harness.drawn);
+    harness.release_at(to, egui::PointerButton::Primary);
+    harness.settle();
+    assert_eq!(root_children(&harness), vec![drawer, shelf], "an after-Shelf drop reorders the root rows");
+    harness.app.tabs.active_mut().session.undo().expect("one undo restores the sibling order");
+    assert_eq!(root_children(&harness), vec![shelf, drawer]);
+    harness.settle();
+
+    // The same edge target is named in Russian while the hand still holds the row.
+    harness.app.settings.appearance.language = ui::settings::Language::Russian;
+    harness.settle();
+    let from = row_point(&harness, "Front", 0.5);
+    let to = row_point(&harness, "Shelf", 0.9);
+    harness.run(vec![egui::Event::PointerMoved(from)]);
+    harness.press_at(from, egui::PointerButton::Primary);
+    harness.run(vec![egui::Event::PointerMoved(to)]);
+    harness.run(Vec::new());
+    assert!(harness.drew("Переместить после Shelf"), "the bar names the sibling in Russian: {:?}", harness.drawn);
+    harness.release_at(to, egui::PointerButton::Primary);
+    harness.settle();
+    harness.app.tabs.active_mut().session.undo().expect("one undo removes the Russian-hinted move");
+    harness.app.settings.appearance.language = ui::settings::Language::English;
+    harness.settle();
+
     // Onto a group heading: the root is the target of the top-level heading.
-    let from = row_point(&harness, "Front");
-    let heading = row_point(&harness, "Other");
+    let from = row_point(&harness, "Front", 0.5);
+    let heading = row_point(&harness, "Other", 0.5);
     harness.drag(from, heading - from, egui::PointerButton::Primary);
     assert_eq!(
         harness.app.tabs.active().session.project().parent_of(front),
@@ -16226,7 +16296,7 @@ fn dragging_a_tree_row_reparents_through_the_panel_scroller_into_a_container_and
         .filter(|(rect, _)| panel.expand(4.0).contains_rect(*rect))
         .map(|(rect, _)| rect.bottom())
         .fold(panel.top(), f32::max);
-    let from = row_point(&harness, "Front");
+    let from = row_point(&harness, "Front", 0.5);
     let background = egui::pos2(from.x, (last_text + panel.bottom()) * 0.5);
     assert!(
         panel.contains(background) && background.y > last_text + 4.0,
@@ -16246,8 +16316,8 @@ fn dragging_a_tree_row_reparents_through_the_panel_scroller_into_a_container_and
     harness.app.tabs.active_mut().editor.set_locked(shelf, true);
     harness.settle();
     let revision = harness.revision();
-    let from = row_point(&harness, "Shelf");
-    let to = row_point(&harness, "Drawer");
+    let from = row_point(&harness, "Shelf", 0.5);
+    let to = row_point(&harness, "Drawer", 0.5);
     harness.drag(from, to - from, egui::PointerButton::Primary);
     assert_eq!(harness.app.tabs.active().session.project().parent_of(shelf), Some(root), "a locked source refuses");
     assert_eq!(harness.revision(), revision, "and writes nothing");
@@ -16257,11 +16327,69 @@ fn dragging_a_tree_row_reparents_through_the_panel_scroller_into_a_container_and
     harness.app.tabs.active_mut().editor.set_locked(drawer, true);
     harness.settle();
     let revision = harness.revision();
-    let from = row_point(&harness, "Shelf");
-    let to = row_point(&harness, "Drawer");
+    let from = row_point(&harness, "Shelf", 0.5);
+    let to = row_point(&harness, "Drawer", 0.5);
     harness.drag(from, to - from, egui::PointerButton::Primary);
     assert_eq!(harness.app.tabs.active().session.project().parent_of(shelf), Some(root), "a locked target refuses");
     assert_eq!(harness.revision(), revision, "and writes nothing");
+}
+
+#[test]
+fn dragging_a_panel_inside_a_product_block_back_out_reaches_the_root_in_one_undo() {
+    // X178: a product frame is a container on the tree like any other; its child panel can be dragged
+    // to a root sibling edge and back into the block, each drop one undo entry and no revision while
+    // the pointer is only carrying it.
+    const ROW_HEIGHT: f32 = 24.0;
+    let (project, product, panel) = product_with_a_side_panel();
+    let session = engine::Session::with_directory(project, testkit::sample_catalog());
+    let mut harness = Harness::with_session("frame-tree-product-dnd", session);
+    harness.settle();
+    let root = harness.app.tabs.active().session.project().root().id();
+    assert_eq!(harness.app.tabs.active().session.project().parent_of(panel), Some(product));
+    let row_point = |harness: &Harness, prefix: &str, fraction: f32| {
+        harness
+            .drawn_rects
+            .iter()
+            .find(|(rect, text)| text.starts_with(prefix) && rect.right() < harness.screen.center().x)
+            .map(|(rect, _)| egui::pos2(rect.left() + 4.0, rect.center().y + (fraction - 0.5) * ROW_HEIGHT))
+            .unwrap_or_else(|| panic!("the tree draws no row starting {prefix:?}: {:?}", harness.drawn))
+    };
+    let revision = harness.revision();
+    let from = row_point(&harness, "Side", 0.5);
+    let to = row_point(&harness, "Cabinet", 0.9);
+    harness.run(vec![egui::Event::PointerMoved(from)]);
+    harness.press_at(from, egui::PointerButton::Primary);
+    harness.run(vec![egui::Event::PointerMoved(to)]);
+    assert_eq!(harness.revision(), revision, "carrying the row previews and writes nothing");
+    harness.run(Vec::new());
+    assert!(harness.drew("Move after Cabinet"), "the bar names the product row target: {:?}", harness.drawn);
+    harness.release_at(to, egui::PointerButton::Primary);
+    harness.settle();
+    assert_eq!(
+        harness.app.tabs.active().session.project().parent_of(panel),
+        Some(root),
+        "dropping after the product row drags the panel out to the root"
+    );
+    harness.app.tabs.active_mut().session.undo().expect("one undo returns the panel to the product");
+    assert_eq!(harness.app.tabs.active().session.project().parent_of(panel), Some(product));
+    harness.settle();
+    let revision = harness.revision();
+
+    // Back into the product block: the container middle appends the panel once more.
+    let from = row_point(&harness, "Side", 0.5);
+    let to = row_point(&harness, "Cabinet", 0.5);
+    harness.run(vec![egui::Event::PointerMoved(from)]);
+    harness.press_at(from, egui::PointerButton::Primary);
+    harness.run(vec![egui::Event::PointerMoved(to)]);
+    assert_eq!(harness.revision(), revision, "a product no-op candidate writes nothing while carried");
+    harness.release_at(to, egui::PointerButton::Primary);
+    harness.settle();
+    assert_eq!(
+        harness.app.tabs.active().session.project().parent_of(panel),
+        Some(product),
+        "a panel already in the product is not moved or duplicated by dropping its container middle"
+    );
+    assert_eq!(harness.revision(), revision, "a same-container drop is a no-op with no undo entry");
 }
 
 #[test]

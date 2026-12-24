@@ -104,6 +104,7 @@ impl Editor {
             view,
             scene_tree::TreeExtras { assets: &mut self.asset_panel, packages },
         );
+        self.tree_drag_hint = outcome.drag_hint;
         for action in outcome.assets {
             match action {
                 scene_tree::AssetAction::Insert { item } => {
@@ -437,8 +438,8 @@ impl Editor {
                 dispatch(session, NODE_UNGROUP_ID, &params)?;
                 self.after_node_removed(session, parent);
             }
-            NodeAction::Reparent { nodes, parent } => {
-                let params = json(&NodeReparent { nodes, parent, index: None })?;
+            NodeAction::Reparent { nodes, parent, index } => {
+                let params = json(&NodeReparent { nodes, parent, index })?;
                 dispatch(session, NODE_REPARENT_ID, &params)?;
             }
             NodeAction::SetHidden { node, hidden } => {

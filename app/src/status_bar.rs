@@ -37,6 +37,8 @@ const SUMMARY_SEPARATOR: &str = " · ";
 /// The status text and controls, read once per frame so both sides of the bar draw from data.
 struct StatusInfo {
     error: Option<String>,
+    /// The scene tree's live drag-target sentence while a row is carried (X178).
+    tree_drag: Option<String>,
     /// Why the workspace defaults were used instead of the saved settings, if they were.
     notice: Option<crate::settings_store::Notice>,
     /// The sentence a view that moved under no hand still owes the bar, if it owes one.
@@ -297,6 +299,9 @@ fn status_command_ui(ui: &mut egui::Ui, info: &StatusInfo, center: f32) {
     let lang = ui::language(ui.ctx());
     if let Some(error) = &info.error {
         line(ui, egui::RichText::new(error).color(theme::danger(ui)), center);
+        theme::divider(ui);
+    } else if let Some(tree_drag) = &info.tree_drag {
+        hint(ui, tree_drag, center);
         theme::divider(ui);
     } else if let Some(action) = &info.assistant_action {
         let sentence = Message::AssistantUiAction.with(lang, [action.clone()]);
@@ -813,6 +818,7 @@ impl Document {
         let locked = self.editor.locked_selection(project);
         StatusInfo {
             error: self.last_error.clone(),
+            tree_drag: self.tree_drag_hint.clone(),
             notice: notice.cloned(),
             fitted: self.fit_sentence(),
             imported: self.import_sentence(),
@@ -897,6 +903,7 @@ mod tests {
     fn idle_status() -> StatusInfo {
         StatusInfo {
             error: None,
+            tree_drag: None,
             notice: None,
             fitted: None,
             imported: None,
