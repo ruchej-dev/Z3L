@@ -3921,9 +3921,14 @@ messages! {
         "Для предпросмотра глубины резкости нужна перспективная камера."
     ],
     DepthOfFieldPinhole = [
-        "A closed aperture (f-stop 0) blurs nothing.",
-        "Закрытая диафрагма (f/0) ничего не размывает."
+        "F-stop 0 is a pinhole and blurs nothing.",
+        "Диафрагма f/0 — это пинхол, он ничего не размывает."
     ],
+    DepthOfFieldRenderHint = [
+        "The final render uses this lens now; the viewport previews the blur only with Depth-of-field preview.",
+        "Итоговый рендер использует этот объектив сейчас; вьюпорт показывает размытие только с предпросмотром глубины резкости."
+    ],
+    DepthOfFieldEnablePreview = ["Turn on preview", "Включить предпросмотр"],
     FocusAuto = ["Auto-focus", "Автофокус"],
     SectionPresets = ["Camera presets", "Пресеты камер"],
     PresetSearch = ["Search presets", "Поиск пресетов"],
