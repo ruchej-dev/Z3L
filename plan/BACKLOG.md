@@ -103,24 +103,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    end numbers with no refusal counted; an unrepresentable bend is still refused naming its
    object; cargo xtask ci is green.
   `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
-- `[ ]` **F5** Rotation Minimizing Frames (Bishop frames) and tensor-product NURBS surface generation for trajectory sweeps in the kernel
-  Why: Trajectory sweeps currently risk frame flipping/twisting along curved paths and
-   approximate surfaces; owner-requested kernel task to use rotation-minimizing (Bishop) frames
-   for sweep profiles and generate tensor-product NURBS surfaces for sweeps so flips are
-   avoided and surface exactness improves.
-  Shape: Implement double-reflection RMF/Bishop frame propagation along sweep trajectories and
-   tensor-product NURBS surface construction for swept profiles in crates/kernel-truck behind
-   the kernel port (pure Rust, §4.4 non-panic, layering unchanged); handle open and closed
-   paths and closed profiles with correct seam/twist handling; add tests for curved
-   trajectories (no frame flips, consistent twist), NURBS surface
-   evaluation/normals/tessellation and closed loops; regression tests fail before and pass
-   after; keep existing sweep/blends behaviour and performance.
-  Done: Bishop/RMF frames and tensor-product NURBS sweep surfaces are implemented in
-   crates/kernel-truck with tests proving curved paths without frame flips, consistent twist,
-   closed trajectories/seams and NURBS evaluation/normals/tessellation; existing kernel/param
-   tests stay green; performance is preserved; cargo xtask ci --changed green; committed in
-   stream/core.
-  `files: crates/kernel-truck/src,crates/kernel/src,crates/param/src`
 - `[ ]` **F6** Arc-length contour re-parameterization and Coons/Gordon surface lofting for smooth multi-section skinning with C1/C2 continuity
   Why: Multi-section skinning and lofting between profile contours can distort parametrization
    across uneven vertex spacing and produce low-continuity seams; owner-requested kernel task
@@ -393,6 +375,25 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: app/src/cli,app/src/cli.rs,app/src/file_menu.rs,app/src/main.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,crates/ui/src/inventory.rs,crates/text/src/messages.rs`
 
 ## Done
+
+- `[x]` **F5** Rotation Minimizing Frames (Bishop frames) and tensor-product NURBS surface generation for trajectory sweeps in the kernel
+  Why: Trajectory sweeps currently risk frame flipping/twisting along curved paths and
+   approximate surfaces; owner-requested kernel task to use rotation-minimizing (Bishop) frames
+   for sweep profiles and generate tensor-product NURBS surfaces for sweeps so flips are
+   avoided and surface exactness improves.
+  Shape: Implement double-reflection RMF/Bishop frame propagation along sweep trajectories and
+   tensor-product NURBS surface construction for swept profiles in crates/kernel-truck behind
+   the kernel port (pure Rust, §4.4 non-panic, layering unchanged); handle open and closed
+   paths and closed profiles with correct seam/twist handling; add tests for curved
+   trajectories (no frame flips, consistent twist), NURBS surface
+   evaluation/normals/tessellation and closed loops; regression tests fail before and pass
+   after; keep existing sweep/blends behaviour and performance.
+  Done: Bishop/RMF frames and tensor-product NURBS sweep surfaces are implemented in
+   crates/kernel-truck with tests proving curved paths without frame flips, consistent twist,
+   closed trajectories/seams and NURBS evaluation/normals/tessellation; existing kernel/param
+   tests stay green; performance is preserved; cargo xtask ci --changed green; committed in
+   stream/core.
+  `files: crates/kernel-truck/src,crates/kernel/src,crates/param/src` — `c63588b`
 
 - `[x]` **F4** Robust 2D polygon normalization (self-intersection resolution, winding correction) and analytical ruled surface generation for extrusion in the kernel
   Why: 2D contours fed to kernel extrusion may self-intersect or have inconsistent winding, and

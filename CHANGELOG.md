@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- Trajectory sweeps now use double-reflection rotation-minimizing Bishop frames, with closed-loop holonomy spread evenly so no seam twists or flips, and expose tensor-product NURBS side surfaces through the kernel port with exact rational evaluation, analytic normals and bounded tessellation; existing sweep solids and param behaviour are preserved (F5).
+
 - Self-crossing profile outlines and mixed-winding holes now normalize before extrusion and extrude cleanly under NonZero or EvenOdd fill, and extrusions expose analytical ruled side surfaces with exact rulings, normals and millimetre UVs built from the same normalized components as the solid; exact predicates now live in `geom` for sharing with the kernel port, and the boolean cost probe stays at 3.23 ms/op (no regression) (F4).
 
 - The viewport now adds screen-space ambient occlusion contact shadows in cabinet interiors, shelf joints and panel seams, samples key-light shadows with a 16-tap rotated Poisson-disk PCF without banding, and applies the Render place Filmic (ACES) or AgX tone curve with the same constants as the final render; default Filmic preserves existing pictures and the combined AO and PCF cost is about 285 microseconds at 1280x800 (under 0.5 ms) (Y80).

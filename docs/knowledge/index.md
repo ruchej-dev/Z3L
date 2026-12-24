@@ -241,6 +241,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `map:basis-mebelshchik-import` | map | Basis-Mebelshchik import | `plan/map.md` |
 | `map:basis-scene-import` | map | Basis scene import | `plan/map.md` |
 | `map:bent-panel` | map | Bent panel | `plan/map.md` |
+| `map:bishop-frames-rotation-minimizing` | map | Bishop frames (rotation-minimizing) | `plan/map.md` |
 | `map:board-drawn-by-points` | map | Board drawn by points | `plan/map.md` |
 | `map:body-booleans` | map | Body booleans | `plan/map.md` |
 | `map:body-height-field` | map | Body height field | `plan/map.md` |
@@ -346,6 +347,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `map:niche-probe` | map | Niche probe | `plan/map.md` |
 | `map:niche-the-empty-space-under-the-pointer` | map | Niche (the empty space under the pointer) | `plan/map.md` |
 | `map:nomenclature-catalogue` | map | Nomenclature catalogue | `plan/map.md` |
+| `map:nurbs-surfaces` | map | NURBS surfaces | `plan/map.md` |
 | `map:object-card-reading-order` | map | Object card reading order | `plan/map.md` |
 | `map:object-commands` | map | Object commands | `plan/map.md` |
 | `map:object-move-rule` | map | Object move rule | `plan/map.md` |
