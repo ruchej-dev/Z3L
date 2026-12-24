@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- The final render is faster without changing the reference pictures: opaque scenes test shadow rays with any-hit traversal, traversal stacks reuse cached box entry distances, and volumetric dust shafts integrate one jittered, pdf-compensated sample per sample instead of four (Y77).
+
 - A reply cut off by the token bound inside hidden reasoning no longer ends the assistant turn as done: it shows a visible truncation note and continues within the turn caps, pauses with Continue after repeated truncations, uses a larger reply budget for reasoning models so hidden reasoning leaves room for the answer, and records a truncated outcome in the transcript and sidecar (J59, ADR 0413).
 
 - The starter catalogue's 3 mm HDF back sheet can now be used to create a panel linked to its catalogue record (3 mm thickness, material link and order price intact) in one command, and the panel card's Thickness side now says that writing a thickness clears the catalogue material link (U252).

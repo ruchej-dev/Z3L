@@ -201,29 +201,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    EN/RU, the starter catalogue and docs/domain are updated, kb index is regenerated, and cargo
    xtask ci --changed is green; committed in stream/catalog.
   `files: crates/ui/src/catalogue.rs,app/src/catalogue_app.rs,crates/catalog/src,crates/text/src/messages.rs,docs/domain`
-- `[ ]` **Y77** Final Render Speedup — Phase 1: BVH traversal, any-hit shadow rays, 3-axis SAH, 1-step volumetrics
-  Why: Owner-requested final render speedup (Phase 1) to cut GPU cost in crates/final without
-   losing image quality; measure before/after on benchmark scenes and keep PSNR/RMSE parity
-   against the reference.
-  Shape: Implement four changes in crates/final with quality parity: (1) in
-   crates/final/src/gpu/shader.wgsl add trace_any_hit(ray, t_max) for visibility() shadow rays
-   so opaque hits terminate traversal immediately, and skip material/normal evaluation when the
-   scene has no transmissive pane materials; (2) in trace() and trace_instanced() store entry_t
-   alongside the node index on the traversal stack and compare entry_t >= best on pop so
-   bounds_entry is not called twice per node; (3) in crates/final/src/bvh.rs evaluate binned
-   SAH across all 3 axes with 16 bins per axis instead of only the widest centroid-spread axis,
-   improving tree quality for elongated cabinet and panel geometry; (4) replace VOLUME_STEPS =
-   4 per sample in shader.wgsl with 1 stratified/jittered step per sample with PDF
-   compensation, cutting volumetric visibility rays 4x with equivalent Monte Carlo convergence.
-   Preserve existing behaviour/quality, add or adjust tests and record measured sample/frame
-   timings and PSNR/RMSE parity against the reference in docs/performance.md.
-  Done: All four Phase 1 changes are implemented in crates/final (any-hit shadow traversal with
-   the no-transmissive fast path, cached entry_t on the traversal stack, 3-axis 16-bin binned
-   SAH, and 1-step PDF-compensated volumetric sampling); before/after sample and frame timings
-   measured on benchmark scenes with PSNR/RMSE parity against the reference recorded in
-   docs/performance.md; existing and new tests green, cargo xtask ci --changed green, committed
-   in stream/render.
-  `files: crates/final/src/gpu/shader.wgsl,crates/final/src/bvh.rs,crates/final/src,docs/performance.md`
 - `[ ]` **Y78** Final Render Speedup & Quality — Phase 2: True ReSTIR DI and stochastic NEE on secondary bounces
   Why: Owner-requested final render speedup and quality Phase 2 (true ReSTIR DI and stochastic
    NEE on secondary bounces) to cut shadow-ray cost and spatial-reuse variance in
@@ -402,6 +379,30 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/mesh/src,crates/engine/src,crates/param/src,Cargo.toml`
 
 ## Done
+
+- `[x]` **Y77** Final Render Speedup — Phase 1: BVH traversal, any-hit shadow rays, 3-axis SAH, 1-step volumetrics
+  Why: Owner-requested final render speedup (Phase 1) to cut GPU cost in crates/final without
+   losing image quality; measure before/after on benchmark scenes and keep PSNR/RMSE parity
+   against the reference.
+  Shape: Implement four changes in crates/final with quality parity: (1) in
+   crates/final/src/gpu/shader.wgsl add trace_any_hit(ray, t_max) for visibility() shadow rays
+   so opaque hits terminate traversal immediately, and skip material/normal evaluation when the
+   scene has no transmissive pane materials; (2) in trace() and trace_instanced() store entry_t
+   alongside the node index on the traversal stack and compare entry_t >= best on pop so
+   bounds_entry is not called twice per node; (3) in crates/final/src/bvh.rs evaluate binned
+   SAH across all 3 axes with 16 bins per axis instead of only the widest centroid-spread axis,
+   improving tree quality for elongated cabinet and panel geometry; (4) replace VOLUME_STEPS =
+   4 per sample in shader.wgsl with 1 stratified/jittered step per sample with PDF
+   compensation, cutting volumetric visibility rays 4x with equivalent Monte Carlo convergence.
+   Preserve existing behaviour/quality, add or adjust tests and record measured sample/frame
+   timings and PSNR/RMSE parity against the reference in docs/performance.md.
+  Done: All four Phase 1 changes are implemented in crates/final (any-hit shadow traversal with
+   the no-transmissive fast path, cached entry_t on the traversal stack, 3-axis 16-bin binned
+   SAH, and 1-step PDF-compensated volumetric sampling); before/after sample and frame timings
+   measured on benchmark scenes with PSNR/RMSE parity against the reference recorded in
+   docs/performance.md; existing and new tests green, cargo xtask ci --changed green, committed
+   in stream/render.
+  `files: crates/final/src/gpu/shader.wgsl,crates/final/src/bvh.rs,crates/final/src,docs/performance.md` — `f019d98`
 
 - `[x]` **J59** Assistant turn silently ends as done when a reply hits the 4096-token bound inside hidden reasoning: continue or pause readably, never report done with revision 0
   Why: Incident 2026-12-24 (app build with J54, session chat-001a2a6a8288a-7f3b3-1
