@@ -48,44 +48,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
-- `[ ]` **J55** Furniture Knowledge Base: compact on-demand construction knowledge for the assistant without prompt bloat
-  Why: Owner's external expert analysis: DeepSeek Flash needs a Furniture Knowledge Base of
-   construction rules (carcass, drawers, mezzanines, fronts, gaps, materials, hardware, joins)
-   separate from Skills so instructions do not bloat the system prompt; Z3L already carries
-   scattered domain facts in engine::guide(), docs/domain, catalogue and skills. Incident
-   evidence 2026-12-24 (in-app wardrobe build): the system prompt embeds 9 skills (~72 KB,
-   including 4 unrelated render/material skills) in every request;
-   .pi/skills/furniture-blueprint/SKILL.md and image-brief/SKILL.md examples use the exact
-   numbers of the owner's test sketch (2964/2932/1120/560/2864/100) so the model anchored on
-   the example 2964 envelope / 100 UNKNOWN reading in turn 1; command_list repeats rules
-   already in the prompt.
-  Shape: Inventory what Z3L already knows for furniture construction (engine::guide(),
-   docs/domain/*, catalogue records, class registry, placement/contact/recipes state) and
-   design a compact, machine-readable Furniture Knowledge Base with stable topic ids and
-   concise rules for carcass/sections/mezzanines/drawers/fronts/plinth/rails/back
-   panels/materials/hardware/gaps/joins and honest capability notes (no drawer.create/prototype
-   commands unless they exist). Expose it to the assistant through a bounded read-only lookup
-   (MCP/chat tool and/or compact skill reference with topic selection) so the base can be
-   consulted on demand without embedding all knowledge in the system prompt; tie rules to
-   existing class codes/commands/profile settings and cite real sources. Keep Skills short:
-   reference topic ids instead of duplicating rules; add tests for schema, lookup, unknown
-   topic refusal, budget, and references; update docs/domain, plan/map and kb index. Incident
-   2026-12-24 also folds in prompt hygiene: move the 4 non-furniture render/material skills out
-   of the always-embedded system prompt (load on demand or by topic), dedupe repeated rules
-   between skills and guide, replace the real test-sketch numbers in the furniture-blueprint
-   and image-brief examples with synthetic values, and add a base prompt byte budget test. No
-   new CAD commands, document fields or dependencies; no duplication of existing guide facts
-   without a single source.
-  Done: Knowledge base has stable topics and concise entries with source citations covering the
-   five expert directions (drawing/construction semantics, furniture geometry rules,
-   joins/gaps/materials/hardware, Z3L capabilities/recipes status, verification rules);
-   read-only lookup tool/reference answers by topic and refuses unknown topics readably in
-   Plan/Build without document writes; system prompt growth stays within budget and the base
-   prompt embeds only furniture-relevant skills (no always-on render/material skills), no real
-   test-sketch numbers remain in skill examples; skills reference topic ids without duplicated
-   prose; tests cover topics, lookups, refusals, source paths and budgets; cargo xtask ci
-   --changed green; committed in stream/agent.
-  `files: crates/engine/src/guide.rs,crates/mcp/src/tools.rs,crates/mcp/src/skills.rs,docs/domain,plan/map.md`
 - `[ ]` **J56** Furniture Benchmark: fixtures, expected results and regression harness for the assistant learning loop
   Why: Owner's external expert analysis: a persistent Furniture Benchmark of test tasks with
    reference results is needed for the learning loop (new task -> agent build -> human/program
@@ -489,6 +451,45 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/mcp/src/openai.rs,crates/mcp/src/chat.rs,crates/mcp/src/sessions.rs,crates/mcp/src/tools.rs,app/src/chat.rs,docs/decisions/0413-assistant-preview-images-turn-caps-and-bounded-context.md`
 
 ## Done
+
+- `[x]` **J55** Furniture Knowledge Base: compact on-demand construction knowledge for the assistant without prompt bloat
+  Why: Owner's external expert analysis: DeepSeek Flash needs a Furniture Knowledge Base of
+   construction rules (carcass, drawers, mezzanines, fronts, gaps, materials, hardware, joins)
+   separate from Skills so instructions do not bloat the system prompt; Z3L already carries
+   scattered domain facts in engine::guide(), docs/domain, catalogue and skills. Incident
+   evidence 2026-12-24 (in-app wardrobe build): the system prompt embeds 9 skills (~72 KB,
+   including 4 unrelated render/material skills) in every request;
+   .pi/skills/furniture-blueprint/SKILL.md and image-brief/SKILL.md examples use the exact
+   numbers of the owner's test sketch (2964/2932/1120/560/2864/100) so the model anchored on
+   the example 2964 envelope / 100 UNKNOWN reading in turn 1; command_list repeats rules
+   already in the prompt.
+  Shape: Inventory what Z3L already knows for furniture construction (engine::guide(),
+   docs/domain/*, catalogue records, class registry, placement/contact/recipes state) and
+   design a compact, machine-readable Furniture Knowledge Base with stable topic ids and
+   concise rules for carcass/sections/mezzanines/drawers/fronts/plinth/rails/back
+   panels/materials/hardware/gaps/joins and honest capability notes (no drawer.create/prototype
+   commands unless they exist). Expose it to the assistant through a bounded read-only lookup
+   (MCP/chat tool and/or compact skill reference with topic selection) so the base can be
+   consulted on demand without embedding all knowledge in the system prompt; tie rules to
+   existing class codes/commands/profile settings and cite real sources. Keep Skills short:
+   reference topic ids instead of duplicating rules; add tests for schema, lookup, unknown
+   topic refusal, budget, and references; update docs/domain, plan/map and kb index. Incident
+   2026-12-24 also folds in prompt hygiene: move the 4 non-furniture render/material skills out
+   of the always-embedded system prompt (load on demand or by topic), dedupe repeated rules
+   between skills and guide, replace the real test-sketch numbers in the furniture-blueprint
+   and image-brief examples with synthetic values, and add a base prompt byte budget test. No
+   new CAD commands, document fields or dependencies; no duplication of existing guide facts
+   without a single source.
+  Done: Knowledge base has stable topics and concise entries with source citations covering the
+   five expert directions (drawing/construction semantics, furniture geometry rules,
+   joins/gaps/materials/hardware, Z3L capabilities/recipes status, verification rules);
+   read-only lookup tool/reference answers by topic and refuses unknown topics readably in
+   Plan/Build without document writes; system prompt growth stays within budget and the base
+   prompt embeds only furniture-relevant skills (no always-on render/material skills), no real
+   test-sketch numbers remain in skill examples; skills reference topic ids without duplicated
+   prose; tests cover topics, lookups, refusals, source paths and budgets; cargo xtask ci
+   --changed green; committed in stream/agent.
+  `files: crates/engine/src/guide.rs,crates/mcp/src/tools.rs,crates/mcp/src/skills.rs,docs/domain,plan/map.md` — `d2fb9d5`
 
 - `[x]` **U250** Camera card explains the lens depth of field in place: f/0 pinhole and viewport preview vs final render
   Why: Observation (owner forward, 2026-12-24): it is not obvious how to see the real lens
