@@ -647,6 +647,10 @@ messages! {
     WidthField = ["Width: {}", "Ширина: {}"],
     SectionMaterial = ["Material", "Материал"],
     PanelBoardByThickness = ["Plain {} mm board", "Плита {} мм"],
+    PanelThicknessClearsMaterial = [
+        "Writing a thickness or name here clears the catalogue material link.",
+        "Запись толщины или названия здесь снимает ссылку на материал каталога."
+    ],
     TemporaryBanding = ["Temporary {} × {} mm edge band", "Временная кромка {} × {} мм"],
     MaterialPickerTitle = ["Choose material", "Выбрать материал"],
     MaterialPickerSearch = ["Search materials", "Поиск материалов"],

@@ -1898,6 +1898,14 @@ fn show_material(
             });
         }
     });
+    if state.mode == BoardMode::Thickness {
+        ui.add(
+            egui::Label::new(
+                RichText::new(Message::PanelThicknessClearsMaterial.text(lang)).small().color(theme::text_dim(ui)),
+            )
+            .wrap(),
+        );
+    }
 }
 
 /// One numeric bent-panel field: a live scrub over the value, so the slab rebuilds as the number
@@ -4729,6 +4737,32 @@ mod tests {
         let texts = drawn_texts(&context, &mut session, panel);
         let drawn = texts.iter().filter(|text| *text == LONG_MATERIAL_NAME).count();
         assert_eq!(drawn, 1, "the record's name is the picker's, drawn once: {texts:?}");
+    }
+
+    #[test]
+    fn the_thickness_side_says_that_writing_it_clears_the_catalogue_material_link() {
+        // U252: the D8 switch writes nothing until a field commits, so the Thickness side names the
+        // consequence of that write in both languages before it happens.
+        for lang in [crate::Lang::En, crate::Lang::Ru] {
+            let context = egui::Context::default();
+            crate::theme::install(&context);
+            crate::set_language(&context, lang);
+            let mut session = Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
+            let panel = Id::new(2).expect("panel id");
+            let hint = Message::PanelThicknessClearsMaterial.text(lang);
+            let texts = drawn_texts(&context, &mut session, panel);
+            assert!(texts.iter().any(|text| text == hint), "{lang:?} thickness side names the link loss: {texts:?}");
+
+            let request = PanelMaterialSet { panel, material: testkit::sample_material_id() };
+            session
+                .dispatch(MATERIAL_SET_ID, &crate::command::json(&request).expect("parameters"))
+                .expect("the record lands");
+            let texts = drawn_texts(&context, &mut session, panel);
+            assert!(
+                !texts.iter().any(|text| text == hint),
+                "the Material side keeps the record and draws no clearing sentence: {texts:?}"
+            );
+        }
     }
 
     #[test]
