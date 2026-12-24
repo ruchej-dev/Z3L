@@ -3485,6 +3485,7 @@ messages! {
     AssistantStatusIdleTimeout = ["Stopped: idle timeout", "Остановлено: тайм-аут ожидания"],
     AssistantSendBusy = ["Stop the turn before sending", "Остановите ход перед отправкой"],
     AssistantStatusLimit = ["Paused: reply limit {}", "Пауза: достигнут лимит ответов {}"],
+    AssistantStatusOutputLimit = ["Paused: output-token limit", "Пауза: лимит выходных токенов"],
     AssistantStatusReplies = ["{} replies", "Ответов: {}"],
     AssistantStatusTokens = ["turn {} · session {}", "ход {} · сеанс {}"],
     AssistantStatusCost = ["cost {}", "стоимость {}"],
@@ -3510,6 +3511,10 @@ messages! {
     AssistantLimitNotice = [
         "Turn paused at the {}-reply limit. History is kept.",
         "Ход приостановлен на лимите ответов {}. История сохранена."
+    ],
+    AssistantOutputLimitNotice = [
+        "The model's replies kept hitting the output-token limit, so the turn paused. Continue asks it to carry on from where it stopped.",
+        "Ответы модели несколько раз упирались в лимит выходных токенов, поэтому ход приостановлен. «Продолжить» попросит её продолжить с места остановки."
     ],
     AssistantContinue = ["Continue", "Продолжить"],
     AssistantContinueHint = [
@@ -3821,8 +3826,8 @@ messages! {
         "Эти же шаги уже выполнились в этом ходе; второй раз ничего не отправлено."
     ],
     AssistantReplyTruncatedLine = [
-        "The model reply stopped at its output-token limit (finish_reason=length); it is truncated, not complete.",
-        "Ответ модели оборван на лимите выходных токенов (finish_reason=length); он неполный."
+        "The model reply stopped at its output-token limit (finish_reason=length); it is cut off, not complete. Continue from where it stopped and do not claim the work is done.",
+        "Ответ модели оборван на лимите выходных токенов (finish_reason=length); он неполный. Продолжите с места остановки и не объявляйте работу завершённой."
     ],
     AssistantBatchLimitLine = [
         "Stopped: this turn reached its {}-batch limit. Report what is done so far and ask the person before continuing.",
