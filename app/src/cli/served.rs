@@ -157,6 +157,7 @@ fn attach(args: &McpArgs) -> Result<(), CliError> {
                 mcp::Call::BlueprintVerify(request) => {
                     mcp::Answer::ok(mcp::blueprint::verify_answer(&session, request))
                 }
+                mcp::Call::Knowledge(request) => mcp::knowledge_answer(request),
             };
             pending.answer(answer);
         }

@@ -299,6 +299,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `map:frame-tool` | map | Frame tool | `plan/map.md` |
 | `map:frustum-culling` | map | Frustum culling | `plan/map.md` |
 | `map:furniture-blueprint-validation` | map | Furniture Blueprint validation | `plan/map.md` |
+| `map:furniture-knowledge-base` | map | Furniture Knowledge Base | `plan/map.md` |
 | `map:furniture-profile-profile-linear-member` | map | Furniture profile (profile linear member) | `plan/map.md` |
 | `map:geometry-naming` | map | Geometry naming | `plan/map.md` |
 | `map:gpu-test-lock-and-task-scoped-gate` | map | GPU test lock and task-scoped gate | `plan/map.md` |
@@ -985,6 +986,11 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `domain:k3-file#what-the-fixtures-hold` | domain | What the fixtures hold | `docs/domain/k3-file.md` |
 | `domain:k3-file#which-element-names-a-part` | domain | Which element names a part | `docs/domain/k3-file.md` |
 | `domain:k3-file#why-it-matters` | domain | Why it matters | `docs/domain/k3-file.md` |
+| `domain:knowledge` | domain | Furniture Knowledge Base | `docs/domain/knowledge.md` |
+| `domain:knowledge#1-what-it-is` | domain | 1. What it is | `docs/domain/knowledge.md` |
+| `domain:knowledge#2-topic-register` | domain | 2. Topic register | `docs/domain/knowledge.md` |
+| `domain:knowledge#3-prompt-hygiene` | domain | 3. Prompt hygiene | `docs/domain/knowledge.md` |
+| `domain:knowledge#4-tests` | domain | 4. Tests | `docs/domain/knowledge.md` |
 | `domain:materials` | domain | Materials and catalogue | `docs/domain/materials.md` |
 | `domain:nomenclature` | domain | Nomenclature catalogue | `docs/domain/nomenclature.md` |
 | `domain:nomenclature#1-terms` | domain | 1. Terms | `docs/domain/nomenclature.md` |

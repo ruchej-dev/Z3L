@@ -28,6 +28,7 @@ mod family;
 mod guide;
 pub mod inspect;
 mod interference;
+pub mod knowledge;
 mod loft_cmds;
 pub mod mesh_cmds;
 mod no_contact;
@@ -86,6 +87,7 @@ pub use drilling_cmds::{
 pub use family::Family;
 pub use guide::{EXAMPLE_CORNER_RADIUS, SCENE_BRIEF_NODES, Stance, example_frame, guide, scene_brief};
 pub use inspect::{Code, Finding, FindingLocation, FindingObject, Severity, SuggestedCommand, inspect, inspect_with};
+pub use knowledge::{KNOWLEDGE_SCHEMA, TOPIC_BUDGET_BYTES, index as knowledge_index, lookup as knowledge_lookup};
 pub use loft_cmds::{
     LoftPathsError, LoftPathsPlan, OBJECT_LOFT_CREATE_ID, OBJECT_LOFT_CREATE_LABEL, OBJECT_LOFT_ENDS_SET_ID,
     OBJECT_LOFT_ENDS_SET_LABEL, OBJECT_LOFT_FROM_PATHS_ID, OBJECT_LOFT_FROM_PATHS_LABEL, OBJECT_LOFT_SECTION_ADD_ID,

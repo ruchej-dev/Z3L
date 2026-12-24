@@ -21,10 +21,10 @@ use crate::blueprint::{BlueprintCheckRequest, BlueprintVerifyRequest, check_answ
 use crate::chat::{BATCH_TOOL, CHECKLIST_TOOL, ToolCall, Tools};
 use crate::server::{asking, calculate_answer, findings, listing, material_request};
 use crate::tools::{
-    Answer, CalculateRequest, CommandListRequest, FindingsRequest, InspectRequest, NO_WINDOW_ACTION, NO_WINDOW_INSPECT,
-    NO_WINDOW_OPEN, OpenRequest, PreviewRequest, ScratchpadCall, Surface, TOOL_ACTION, TOOL_BLUEPRINT_CHECK,
-    TOOL_BLUEPRINT_VERIFY, TOOL_CALCULATE, TOOL_FINDINGS, TOOL_INSPECT, TOOL_LIST, TOOL_MATERIALS, TOOL_OPEN,
-    TOOL_PREVIEW, TOOL_QUERY, TOOL_SCRATCHPAD, UiRequest,
+    Answer, CalculateRequest, CommandListRequest, FindingsRequest, InspectRequest, KnowledgeRequest, NO_WINDOW_ACTION,
+    NO_WINDOW_INSPECT, NO_WINDOW_OPEN, OpenRequest, PreviewRequest, ScratchpadCall, Surface, TOOL_ACTION,
+    TOOL_BLUEPRINT_CHECK, TOOL_BLUEPRINT_VERIFY, TOOL_CALCULATE, TOOL_FINDINGS, TOOL_INSPECT, TOOL_KNOWLEDGE,
+    TOOL_LIST, TOOL_MATERIALS, TOOL_OPEN, TOOL_PREVIEW, TOOL_QUERY, TOOL_SCRATCHPAD, UiRequest,
 };
 
 /// The door one chat message is: the session it edits, the scope every batch of it lands in, and
@@ -274,13 +274,17 @@ fn answer_unbounded(session: &Session, call: &ToolCall) -> Answer {
             Ok(request) => Answer::ok(verify_answer(session, &request)),
             Err(error) => Answer::refused(format!("`{}` cannot read its arguments: {error}", call.name)),
         },
+        TOOL_KNOWLEDGE => match serde_json::from_value::<KnowledgeRequest>(call.arguments.clone()) {
+            Ok(request) => crate::knowledge::answer(&request),
+            Err(error) => Answer::refused(format!("`{}` cannot read its arguments: {error}", call.name)),
+        },
         BATCH_TOOL | CHECKLIST_TOOL => {
             Answer::refused(format!("`{}` is the turn's own call and is not read", call.name))
         }
         other => Answer::refused(format!(
             "`{other}` is not a read the assistant makes: it knows `{TOOL_LIST}`, `{TOOL_QUERY}`, \
              `{TOOL_FINDINGS}`, `{TOOL_CALCULATE}`, `{TOOL_PREVIEW}`, `{TOOL_SCRATCHPAD}`, \
-             `{TOOL_BLUEPRINT_CHECK}` and `{TOOL_BLUEPRINT_VERIFY}`"
+             `{TOOL_BLUEPRINT_CHECK}`, `{TOOL_BLUEPRINT_VERIFY}` and `{TOOL_KNOWLEDGE}`"
         )),
     }
 }
@@ -597,6 +601,41 @@ mod tests {
         let _: BlueprintCheckRequest = serde_json::from_value(json!({ "blueprint": blueprint })).expect("parses");
         let _: BlueprintVerifyRequest =
             serde_json::from_value(json!({ "blueprint": blueprint, "product_id": 1 })).expect("parses alias");
+    }
+
+    #[test]
+    fn knowledge_answers_read_only_in_plan_and_build_without_moving_the_document() {
+        let mut session = session();
+        for mode in [engine::AgentMode::Build, engine::AgentMode::Plan] {
+            session.set_agent_mode(mode);
+            let before = session.project().revision().get();
+            let index = answer(&session, &ToolCall::new("c1", TOOL_KNOWLEDGE, json!({})));
+            assert!(!index.failed(), "the index answers in {mode:?}: {:?}", index.body());
+            assert_eq!(index.body()["schema"], json!(engine::KNOWLEDGE_SCHEMA));
+            assert!(index.body()["topics"].as_array().is_some_and(|topics| topics.len() >= 20));
+            let card =
+                answer(&session, &ToolCall::new("c2", TOOL_KNOWLEDGE, json!({ "topic": "construction.drawers" })));
+            assert!(!card.failed(), "a topic answers in {mode:?}: {:?}", card.body());
+            assert_eq!(card.body()["topic"], json!("construction.drawers"));
+            let skill =
+                answer(&session, &ToolCall::new("c3", TOOL_KNOWLEDGE, json!({ "topic": "skill.material-authoring" })));
+            assert!(!skill.failed(), "an on-demand skill answers in {mode:?}: {:?}", skill.body());
+            assert_eq!(skill.body()["kind"], json!("on_demand_skill"));
+            let refused = answer(&session, &ToolCall::new("c4", TOOL_KNOWLEDGE, json!({ "topic": "no.such.topic" })));
+            assert!(refused.failed(), "an unknown topic refuses in {mode:?}");
+            assert!(
+                refused.body()["error"].as_str().is_some_and(|text| text.contains("unknown knowledge topic")),
+                "the refusal is readable: {:?}",
+                refused.body()
+            );
+            let stray = answer(
+                &session,
+                &ToolCall::new("c5", TOOL_KNOWLEDGE, json!({ "topic": "construction.carcass", "extra": 1 })),
+            );
+            assert!(stray.failed(), "an unknown key is refused by the schema");
+            assert_eq!(session.project().revision().get(), before, "knowledge moves no revision in {mode:?}");
+            assert!(!session.can_undo(), "knowledge leaves no undo entry in {mode:?}");
+        }
     }
 
     #[test]
