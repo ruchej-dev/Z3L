@@ -366,7 +366,14 @@ impl FocusGizmo {
             self.consumed_click = true;
             return FocusUpdate::Press { camera: overlay.camera, pointer };
         }
-        if view_target.look_through && camera_selected && distance <= TARGET_HIT_RADIUS {
+        // The aim cube stays at the axis centre, but the target ring hits where it is drawn: at
+        // the picked screen point after a quick focus, until the view or camera resets it (X172).
+        let ring_anchor = if view_target.look_through {
+            self.target_pointer().unwrap_or(overlay.target_screen)
+        } else {
+            overlay.target_screen
+        };
+        if view_target.look_through && camera_selected && pointer.distance(ring_anchor) <= TARGET_HIT_RADIUS {
             self.target_hover = true;
             if !ui.input(|input| input.pointer.primary_pressed()) {
                 return FocusUpdate::Idle;
@@ -1179,6 +1186,127 @@ mod tests {
             Length::from_millimetres(1_200).expect("the original focus is back")
         );
     }
+    #[test]
+    fn a_picked_ring_far_from_the_axis_centre_hovers_presses_and_drags_where_it_is_drawn() {
+        use engine::Session;
+        use engine::scene_cmds::CAMERA_LENS_SET_ID;
+
+        let (mut project, camera_id, camera, frame) = focus_scene();
+        let root = project.root().id();
+        let second_camera = project
+            .add_camera(
+                root,
+                "Camera 2",
+                Placement::new(DVec3::new(0.0, 0.0, 500.0), DQuat::IDENTITY).expect("a second camera placement"),
+                CameraProjection::DEFAULT,
+            )
+            .expect("a second camera");
+        let mut session = Session::with_directory(project.clone(), testkit::sample_catalog());
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let view = viewport();
+        let centre = view.center();
+        let shown = overlay(&project, Some(FocusTarget { camera: camera_id, look_through: true }), camera, view)
+            .expect("the camera view overlay");
+        let picked = centre + Vec2::new(120.0, 0.0);
+        assert!(picked.distance(shown.target_screen) > TARGET_HIT_RADIUS);
+        let mut gizmo = FocusGizmo::default();
+        let frame_of =
+            |events: Vec<egui::Event>, target: Option<FocusTarget>, selected: bool, gizmo: &mut FocusGizmo| {
+                let mut update = FocusUpdate::Idle;
+                let mut output = ctx.run_ui(RawInput { screen_rect: Some(view), events, ..Default::default() }, |ui| {
+                    let (_, response) = ui.allocate_exact_size(view.size(), egui::Sense::click_and_drag());
+                    update = gizmo.update(FocusInput {
+                        ui,
+                        response: &response,
+                        viewport: view,
+                        camera,
+                        project: &project,
+                        target,
+                        pointer_over_widget: false,
+                        frame: &frame,
+                        camera_selected: selected,
+                    });
+                });
+                output.textures_delta.clear();
+                update
+            };
+        let press = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let look_through = Some(FocusTarget { camera: camera_id, look_through: true });
+        assert_eq!(frame_of(Vec::new(), look_through, true, &mut gizmo), FocusUpdate::Idle);
+        gizmo.set_pick(camera_id, picked);
+        assert_eq!(gizmo.target_pointer(), Some(picked));
+        assert_eq!(
+            frame_of(vec![egui::Event::PointerMoved(picked)], look_through, true, &mut gizmo),
+            FocusUpdate::Idle
+        );
+        assert!(gizmo.target_hovered(), "hovering the drawn ring highlights it");
+        assert!(!gizmo.hovered(), "the cube is at the axis centre, not at the ring");
+        // The old axis-centre ring spot no longer grabs the moved ring.
+        let old_ring = centre + Vec2::new(0.0, TARGET_RING_RADIUS);
+        assert_eq!(
+            frame_of(vec![egui::Event::PointerMoved(old_ring), press(old_ring, true)], look_through, true, &mut gizmo),
+            FocusUpdate::Idle,
+            "a point at the old ring position around the axis centre no longer presses the ring"
+        );
+        assert!(!gizmo.target_hovered());
+        assert!(!gizmo.consumed_click());
+        let _ = frame_of(vec![press(old_ring, false)], look_through, true, &mut gizmo);
+        // The aim cube keeps its centre hit-test and precedence over the ring.
+        let cube =
+            frame_of(vec![egui::Event::PointerMoved(centre), press(centre, true)], look_through, true, &mut gizmo);
+        assert!(
+            matches!(cube, FocusUpdate::Press { camera, pointer } if camera == camera_id && pointer == centre),
+            "the aim cube still presses at the axis centre: {cube:?}"
+        );
+        assert!(gizmo.hovered() && !gizmo.target_hovered());
+        let _ = frame_of(vec![press(centre, false)], look_through, true, &mut gizmo);
+        // A press on the moved ring starts a target drag there, and the drag edits focus.
+        let started =
+            frame_of(vec![egui::Event::PointerMoved(picked), press(picked, true)], look_through, true, &mut gizmo);
+        let FocusUpdate::PressTarget { camera: pressed_camera, focus_mm, pointer } = started else {
+            panic!("a press on the moved ring starts a target drag: {started:?}");
+        };
+        assert_eq!((pressed_camera, pointer), (camera_id, picked));
+        assert_eq!(focus_mm, 1_200.0, "the press carries the focus captured by the quick pick");
+        let scope = session.edit_scope();
+        gizmo.begin_target(camera_id, scope, pointer);
+        let off_centre = centre + Vec2::new(20.0, -10.0);
+        let update = frame_of(vec![egui::Event::PointerMoved(off_centre)], look_through, true, &mut gizmo);
+        let FocusUpdate::Edit { camera: edited, aim, focus, scope: edited_scope } = update else {
+            panic!("the dragged ring writes the surface focus: {update:?}");
+        };
+        assert_eq!((edited, edited_scope), (camera_id, scope));
+        assert!(aim.is_none(), "the focus ring never turns the camera");
+        let focus = focus.expect("the pointer surface gives a focus");
+        assert_eq!(focus, Length::from_millimetres(950).expect("the cube face depth"));
+        let lens = lens_with_focus(camera_lens(), focus).expect("a valid lens");
+        let params = serde_json::to_value(engine::CameraLensSet { camera: camera_id, lens }).expect("params");
+        session.dispatch_in(scope, CAMERA_LENS_SET_ID, &params).expect("the moved ring drag writes");
+        assert_eq!(gizmo.target_pointer(), Some(off_centre), "the ring follows the pointer during the drag");
+        let release = frame_of(vec![press(off_centre, false)], look_through, true, &mut gizmo);
+        assert_eq!(release, FocusUpdate::Release);
+        assert_eq!(gizmo.target_pointer(), Some(off_centre), "the ring stays where the drag left it");
+        session.end_edit();
+        // The view, selection and camera changes clear the picked point.
+        gizmo.set_pick(camera_id, picked);
+        let free = Some(FocusTarget { camera: camera_id, look_through: false });
+        assert_eq!(frame_of(Vec::new(), free, true, &mut gizmo), FocusUpdate::Idle);
+        assert_eq!(gizmo.target_pointer(), None, "leaving look-through clears the picked ring");
+        gizmo.set_pick(camera_id, picked);
+        let _ = frame_of(Vec::new(), look_through, false, &mut gizmo);
+        assert_eq!(gizmo.target_pointer(), None, "an unselected camera clears the picked ring");
+        gizmo.set_pick(camera_id, picked);
+        let other = Some(FocusTarget { camera: second_camera, look_through: true });
+        let _ = frame_of(Vec::new(), other, true, &mut gizmo);
+        assert_eq!(gizmo.target_pointer(), None, "changing camera clears the picked ring");
+    }
+
     #[test]
     fn the_look_through_cube_drag_is_damped_while_the_free_cube_stays_one_to_one() {
         use engine::Session;

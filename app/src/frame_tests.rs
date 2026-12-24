@@ -10609,6 +10609,99 @@ fn the_ring_stays_at_the_picked_point_and_clears_on_view_change() {
 }
 
 #[test]
+fn a_moved_focus_ring_hovers_presses_and_drags_from_where_it_is_drawn() {
+    // X172: after a quick focus pick the ring stays at the picked screen point; hovering,
+    // pressing and dragging it there must hit the drawn ring, not the axis centre.
+    let (mut harness, camera) = still_life_camera_harness("frame-focus-moved-ring");
+    let rect = harness.app.tabs.active().scene_rect().expect("a scene rectangle");
+    let centre = rect.center();
+    let before_pick = harness.app.tabs.active().session.project().camera(camera).expect("camera").lens().focus();
+    let candidates = {
+        let document = harness.app.tabs.active();
+        let project = document.session.project();
+        let scene_camera = crate::scene_build::camera_by_id(project, camera).expect("the camera");
+        project
+            .query(&model::NodeQuery::any())
+            .into_iter()
+            .filter_map(|node| {
+                let (min, max) = project.bounds_world(node)?;
+                let at = crate::gizmo_math::screen_point(scene_camera, rect, (min + max) * 0.5)?;
+                if !rect.contains(at) {
+                    return None;
+                }
+                let focus = crate::focus_gizmo::target_focus_from_pointer(scene_camera, rect, at, document.frame())?;
+                Some((at, focus))
+            })
+            .collect::<Vec<_>>()
+    };
+    let (picked, picked_focus) = candidates
+        .iter()
+        .copied()
+        .find(|(point, focus)| point.distance(centre) > 80.0 && *focus != before_pick)
+        .expect("a solid point far from the axis centre whose focus differs from the current one");
+    let drag_to = candidates
+        .iter()
+        .copied()
+        .find(|(point, focus)| {
+            point.distance(picked) > 20.0 && (focus.millimetres_f64() - picked_focus.millimetres_f64()).abs() > 1.0
+        })
+        .map(|(point, _)| point)
+        .expect("a second solid point with a different focus to drag the ring to");
+    harness.run(vec![egui::Event::PointerMoved(picked)]);
+    harness.settle();
+    harness.press(egui::Key::F, egui::Modifiers::NONE);
+    harness.settle();
+    let after_pick = harness.app.tabs.active().session.project().camera(camera).expect("camera").lens().focus();
+    assert_ne!(after_pick, before_pick, "F focused the surface under the pointer");
+    let document = harness.app.tabs.active();
+    assert_eq!(document.focus_gizmo.target_pointer(), Some(picked), "the ring marks the quick-focus point");
+    assert!(document.focus_gizmo.target_hovered(), "hovering the moved ring highlights it");
+    // The old hit region around the axis centre no longer grabs the moved ring.
+    let old_ring = centre + egui::vec2(0.0, 25.0);
+    harness.run(vec![egui::Event::PointerMoved(old_ring)]);
+    let document = harness.app.tabs.active();
+    assert!(!document.focus_gizmo.target_hovered(), "the axis-centre ring spot is dead after the pick moved it");
+    assert!(!document.focus_gizmo.hovered(), "and the cube is still only at the axis centre");
+    harness.run(vec![egui::Event::PointerMoved(picked)]);
+    assert!(harness.app.tabs.active().focus_gizmo.target_hovered(), "the drawn ring hovers again");
+
+    let before_drag = harness.revision();
+    harness.press_at(picked, egui::PointerButton::Primary);
+    assert!(harness.app.tabs.active().focus_gizmo.is_dragging(), "a press on the moved ring starts a target drag");
+    harness.run(vec![egui::Event::PointerMoved(drag_to)]);
+    harness.frame();
+    assert!(harness.revision().get() > before_drag.get(), "the moved-ring drag wrote the lens");
+    assert_eq!(
+        harness.app.tabs.active().focus_gizmo.target_pointer(),
+        Some(drag_to),
+        "the ring follows the pointer while dragging"
+    );
+    let after_drag = harness.app.tabs.active().session.project().camera(camera).expect("camera").lens().focus();
+    assert_ne!(after_drag, after_pick, "dragging from the moved ring changes the focus distance");
+    harness.release_at(drag_to, egui::PointerButton::Primary);
+    harness.settle();
+    assert_eq!(
+        harness.app.tabs.active().focus_gizmo.target_pointer(),
+        Some(drag_to),
+        "the ring stays at the drag end after release"
+    );
+    assert!(harness.app.tabs.active().session.can_undo(), "the ring drag made one undo entry");
+    harness.app.tabs.active_mut().session.undo().expect("one undo returns the ring drag");
+    assert_eq!(
+        harness.app.tabs.active().session.project().camera(camera).expect("camera").lens().focus(),
+        after_pick,
+        "undo restores the focus from before the moved-ring drag"
+    );
+    harness.app.tabs.active_mut().apply_view_camera_request(ui::ViewCameraRequest::Free);
+    harness.settle();
+    assert_eq!(
+        harness.app.tabs.active().focus_gizmo.target_pointer(),
+        None,
+        "leaving the camera view clears the picked ring"
+    );
+}
+
+#[test]
 fn the_f_key_in_the_camera_view_focuses_the_surface_under_the_pointer_in_one_undo() {
     // U238: F in the camera view reuses the focus pick and writes one undo entry; in the free view
     // F still fits the active view to the scene.
