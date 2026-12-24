@@ -103,25 +103,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    end numbers with no refusal counted; an unrepresentable bend is still refused naming its
    object; cargo xtask ci is green.
   `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
-- `[ ]` **J58** Bounded crop and zoom tool for assistant image attachments so sketch details can be inspected
-  Why: Incident 2026-12-24: the chat image attachment in the wardrobe build was 765x715 with no
-   way to look closer, while the image-brief skill requires inspecting crops (dimensions,
-   labels, hardware); the model could only read the whole picture. A bounded crop/zoom tool on
-   attachments is needed for reliable sketch reading.
-  Shape: Add a read-only image crop/zoom tool to the chat/MCP tool surface: given a chat image
-   attachment, a rectangle (pixel or normalized) and an optional zoom, return an enlarged
-   bounded PNG region as an image content part through the existing attachment path. Hard caps:
-   output at most ~1024 px a side and <= 1 MiB (reuse the existing preview/attachment limit),
-   refuse out-of-bounds, degenerate, missing or unsupported attachments readably, no temp
-   files, logs or secrets; count calls against the J54 per-turn tool cap; works with image_url
-   attachments restored in history after J54. No document writes, commands or document fields.
-   Tests with a generated image: crop returns the requested enlarged region as an image part,
-   caps clamp/refuse, bad inputs refuse without network/logging the image bytes.
-  Done: Stub-endpoint and unit tests prove a crop/zoom request returns an image content part
-   bounded by the pixel/byte cap with the expected region and no temp files/secrets, invalid
-   rectangles and unknown attachments refuse readably, and image attachments restored from a
-   session still crop; cargo xtask ci --changed green; committed in stream/agent.
-  `files: crates/mcp/src/attachment.rs,crates/mcp/src/tools.rs,crates/mcp/src/chat.rs,crates/mcp/src/reads.rs,crates/mcp/src/openai.rs,app/src/chat.rs,plan/map.md`
 - `[ ]` **U252** A panel can be created with an explicit thickness (3 mm HDF back) without losing its catalogue material link
   Why: Incident 2026-12-24 (in-app wardrobe build): the build needed a 3 mm HDF back and boards
    whose thickness differs from the catalogue record, but panel.create takes thickness only
@@ -371,6 +352,26 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/render/src,crates/render/src/scene.wgsl,docs/performance.md`
 
 ## Done
+
+- `[x]` **J58** Bounded crop and zoom tool for assistant image attachments so sketch details can be inspected
+  Why: Incident 2026-12-24: the chat image attachment in the wardrobe build was 765x715 with no
+   way to look closer, while the image-brief skill requires inspecting crops (dimensions,
+   labels, hardware); the model could only read the whole picture. A bounded crop/zoom tool on
+   attachments is needed for reliable sketch reading.
+  Shape: Add a read-only image crop/zoom tool to the chat/MCP tool surface: given a chat image
+   attachment, a rectangle (pixel or normalized) and an optional zoom, return an enlarged
+   bounded PNG region as an image content part through the existing attachment path. Hard caps:
+   output at most ~1024 px a side and <= 1 MiB (reuse the existing preview/attachment limit),
+   refuse out-of-bounds, degenerate, missing or unsupported attachments readably, no temp
+   files, logs or secrets; count calls against the J54 per-turn tool cap; works with image_url
+   attachments restored in history after J54. No document writes, commands or document fields.
+   Tests with a generated image: crop returns the requested enlarged region as an image part,
+   caps clamp/refuse, bad inputs refuse without network/logging the image bytes.
+  Done: Stub-endpoint and unit tests prove a crop/zoom request returns an image content part
+   bounded by the pixel/byte cap with the expected region and no temp files/secrets, invalid
+   rectangles and unknown attachments refuse readably, and image attachments restored from a
+   session still crop; cargo xtask ci --changed green; committed in stream/agent.
+  `files: crates/mcp/src/attachment.rs,crates/mcp/src/tools.rs,crates/mcp/src/chat.rs,crates/mcp/src/reads.rs,crates/mcp/src/openai.rs,app/src/chat.rs,plan/map.md` — `c1752ea`
 
 - `[x]` **U251** Fittings can be created and placed by command and UI: runner, hinge and handle from catalogue records
   Why: Incident 2026-12-24 (in-app wardrobe build): the blueprint needed runners (50.03),
