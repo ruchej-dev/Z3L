@@ -234,6 +234,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `map:acceptance-test-the-five-scenarios` | map | Acceptance test (the five scenarios) | `plan/map.md` |
 | `map:agent-process-acp` | map | Agent process (ACP) | `plan/map.md` |
 | `map:aiming-a-camera-or-light` | map | Aiming a camera or light | `plan/map.md` |
+| `map:ambient-occlusion` | map | Ambient occlusion | `plan/map.md` |
 | `map:areas-of-a-drawing` | map | Areas of a drawing | `plan/map.md` |
 | `map:assistant-panel-and-its-turn` | map | Assistant panel and its turn | `plan/map.md` |
 | `map:assistant-turn-caps-preview-wire-and-scratchpad` | map | Assistant turn caps, preview wire and scratchpad | `plan/map.md` |

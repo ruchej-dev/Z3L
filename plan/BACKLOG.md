@@ -103,23 +103,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    end numbers with no refusal counted; an unrepresentable bend is still refused naming its
    object; cargo xtask ci is green.
   `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
-- `[ ]` **Y80** Viewport Render Quality — Phase 4: SSAO/GTAO, soft PCF shadows and unified tone mapping
-  Why: Owner-requested viewport render quality improvement Phase 4 (AO contact shadows, soft
-   PCF shadows and unified tone mapping matching the final render) to make real-time viewport
-   output in crates/render clearer on cabinet joints and closer to the final render.
-  Shape: Implement three rendering changes in crates/render while preserving performance and
-   existing tests/screenshots: (1) add a screen-space ambient occlusion pass (GTAO or SSAO) to
-   emphasize contact shadows in cabinet interiors, shelf joints and panel seams; (2) in
-   crates/render/src/scene.wgsl upgrade key-light shadow-map sampling to rotated Poisson-disk
-   PCF for cleaner soft shadows without banding; (3) in crates/render/src/scene.wgsl apply tone
-   mapping (AgX/ACES matching crates/final/src/look.rs) before gamma output so viewport
-   highlights and material colours align with the final render. Add or adjust tests and
-   screenshots, verify visually and check/document performance in docs/performance.md.
-  Done: The SSAO/GTAO pass, rotated Poisson-disk PCF soft shadows and AgX/ACES tone mapping
-   matching the final look are implemented in crates/render; the result is verified visually
-   with screenshots and its performance is checked and recorded; existing and new tests are
-   green, cargo xtask ci --changed green, committed in stream/render.
-  `files: crates/render/src,crates/render/src/scene.wgsl,docs/performance.md`
 - `[ ]` **F4** Robust 2D polygon normalization (self-intersection resolution, winding correction) and analytical ruled surface generation for extrusion in the kernel
   Why: 2D contours fed to kernel extrusion may self-intersect or have inconsistent winding, and
    extrusion should generate analytical ruled surfaces rather than relying on fragile
@@ -428,6 +411,24 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: app/src/cli,app/src/cli.rs,app/src/file_menu.rs,app/src/main.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,crates/ui/src/inventory.rs,crates/text/src/messages.rs`
 
 ## Done
+
+- `[x]` **Y80** Viewport Render Quality — Phase 4: SSAO/GTAO, soft PCF shadows and unified tone mapping
+  Why: Owner-requested viewport render quality improvement Phase 4 (AO contact shadows, soft
+   PCF shadows and unified tone mapping matching the final render) to make real-time viewport
+   output in crates/render clearer on cabinet joints and closer to the final render.
+  Shape: Implement three rendering changes in crates/render while preserving performance and
+   existing tests/screenshots: (1) add a screen-space ambient occlusion pass (GTAO or SSAO) to
+   emphasize contact shadows in cabinet interiors, shelf joints and panel seams; (2) in
+   crates/render/src/scene.wgsl upgrade key-light shadow-map sampling to rotated Poisson-disk
+   PCF for cleaner soft shadows without banding; (3) in crates/render/src/scene.wgsl apply tone
+   mapping (AgX/ACES matching crates/final/src/look.rs) before gamma output so viewport
+   highlights and material colours align with the final render. Add or adjust tests and
+   screenshots, verify visually and check/document performance in docs/performance.md.
+  Done: The SSAO/GTAO pass, rotated Poisson-disk PCF soft shadows and AgX/ACES tone mapping
+   matching the final look are implemented in crates/render; the result is verified visually
+   with screenshots and its performance is checked and recorded; existing and new tests are
+   green, cargo xtask ci --changed green, committed in stream/render.
+  `files: crates/render/src,crates/render/src/scene.wgsl,docs/performance.md` — `ccf6077`
 
 - `[x]` **W3** Robust kernel booleans: adaptive tolerances and Shewchuk exact predicates in kernel-truck for coplanar faces and small features
   Why: Kernel-truck boolean operations (union, difference and intersection of solids, coplanar

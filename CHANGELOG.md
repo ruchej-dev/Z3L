@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- The viewport now adds screen-space ambient occlusion contact shadows in cabinet interiors, shelf joints and panel seams, samples key-light shadows with a 16-tap rotated Poisson-disk PCF without banding, and applies the Render place Filmic (ACES) or AgX tone curve with the same constants as the final render; default Filmic preserves existing pictures and the combined AO and PCF cost is about 285 microseconds at 1280x800 (under 0.5 ms) (Y80).
+
 - Solid booleans now resolve coplanar faces, shared planes, near-coplanar offsets and sub-millimetre features reliably: kernel-truck uses adaptive coordinate/feature tolerances, exact Shewchuk-style orientation/incircle predicates for winding and overlap, and a below-precision outward nudge only when coplanar overlapping faces are detected, keeping ordinary boolean volumes unchanged with no measured performance regression (W3).
 
 - Newly built panels without a render material now draw one consistent neutral grey placeholder instead of an id-derived orange or white tone, while the scene's configured finish and real render materials keep their colours (X182, ADR 0416).
