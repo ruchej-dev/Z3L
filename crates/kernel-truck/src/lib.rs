@@ -25,13 +25,12 @@ use truck_meshalgo::prelude::{MeshedShape, PolygonMesh, RobustMeshableShape, Sta
 use truck_modeling as tm;
 use truck_modeling::builder;
 
+mod coplanar;
+mod predicates;
+mod tolerance;
+
 /// Maximum coordinate we accept from a caller, in millimetres (ten kilometres).
 const MAX_COORDINATE: f64 = 1.0e7;
-/// Boolean tolerance in millimetres. Large enough to absorb double noise on a 700 mm panel,
-/// small enough that a 1 µm feature is still meaningful.
-const BOOLEAN_TOLERANCE: f64 = 1.0e-3;
-/// Truck's tessellator panics at or below its own tolerance; stay well above it.
-const MIN_TESSELLATION_TOLERANCE: f64 = 1.0e-4;
 
 /// A solid geometry kernel backed by `truck`.
 ///
@@ -75,13 +74,16 @@ impl TruckKernel {
     }
 
     fn polygon(&self, id: BodyId, tolerance: f64) -> Result<PolygonMesh> {
-        if !tolerance.is_finite() || tolerance < MIN_TESSELLATION_TOLERANCE {
+        if !tolerance.is_finite() || tolerance < tolerance::MIN_TESSELLATION_TOLERANCE {
             return Err(KernelError::InvalidInput(format!(
-                "tessellation deflection must be at least {MIN_TESSELLATION_TOLERANCE} mm"
+                "tessellation deflection must be at least {} mm",
+                tolerance::MIN_TESSELLATION_TOLERANCE
             )));
         }
         let solid = self.body(id)?;
-        guard("tessellate", || Ok(solid.robust_triangulation(tolerance).to_polygon()))
+        let coordinate = tolerance::SolidBounds::of(solid).magnitude();
+        let effective = tolerance::TolerancePolicy::tessellation(tolerance, coordinate);
+        guard("tessellate", || Ok(solid.robust_triangulation(effective).to_polygon()))
     }
 }
 
@@ -117,15 +119,21 @@ impl SolidKernel for TruckKernel {
             return Err(KernelError::InvalidInput("a boolean needs two different bodies".into()));
         }
         let target_solid = self.take_body(target)?;
-        let mut tool_solid = self.take_body(tool)?;
+        let taken_tool = self.take_body(tool)?;
+        let policy = tolerance::TolerancePolicy::for_pair(&target_solid, &taken_tool);
+        let mut tool_solid = if coplanar::has_coplanar_contact(&target_solid, &taken_tool, policy) {
+            coplanar::expand_outward(&taken_tool, policy.perturbation)
+        } else {
+            taken_tool
+        };
 
         let result = guard("boolean", || {
             let result = match op {
-                BooleanOp::Union => truck_shapeops::or(&target_solid, &tool_solid, BOOLEAN_TOLERANCE),
-                BooleanOp::Intersection => truck_shapeops::and(&target_solid, &tool_solid, BOOLEAN_TOLERANCE),
+                BooleanOp::Union => truck_shapeops::or(&target_solid, &tool_solid, policy.boolean),
+                BooleanOp::Intersection => truck_shapeops::and(&target_solid, &tool_solid, policy.boolean),
                 BooleanOp::Difference => {
                     tool_solid.not();
-                    truck_shapeops::and(&target_solid, &tool_solid, BOOLEAN_TOLERANCE)
+                    truck_shapeops::and(&target_solid, &tool_solid, policy.boolean)
                 }
             };
             result.ok_or_else(|| KernelError::Failed(format!("{op:?} produced no solid")))
@@ -257,9 +265,15 @@ fn wire_from_loop(frame: &Frame, points: &[DVec2], counter_clockwise: bool) -> R
     if area.abs() <= 1e-9 {
         return Err(KernelError::InvalidInput("a profile loop has zero area".into()));
     }
+    let orientation = predicates::polygon_orientation(points);
 
     let mut ordered = points.to_vec();
-    if (counter_clockwise && area < 0.0) || (!counter_clockwise && area > 0.0) {
+    let reverse = if orientation != 0 {
+        (counter_clockwise && orientation < 0) || (!counter_clockwise && orientation > 0)
+    } else {
+        (counter_clockwise && area < 0.0) || (!counter_clockwise && area > 0.0)
+    };
+    if reverse {
         ordered.reverse();
     }
 
@@ -298,6 +312,10 @@ fn polygon_volume(mesh: &PolygonMesh) -> Result<f64> {
 
 fn polygon_to_mesh(mesh: &PolygonMesh) -> Result<MeshData> {
     let positions = mesh.positions();
+    let coordinate = positions
+        .iter()
+        .fold(0.0_f64, |largest, point| largest.max(point.x.abs()).max(point.y.abs()).max(point.z.abs()));
+    let degenerate = tolerance::TolerancePolicy::degenerate_triangle_squared(coordinate);
     let mut data = MeshData::default();
     for face in mesh.face_iter() {
         let points = face_points(positions, face)?;
@@ -309,7 +327,7 @@ fn polygon_to_mesh(mesh: &PolygonMesh) -> Result<MeshData> {
             let second = points[index];
             let third = points[index + 1];
             let normal = (second - first).cross(third - first);
-            if normal.length_squared() <= 1e-20 {
+            if normal.length_squared() <= degenerate {
                 continue;
             }
             let normal = normal.normalize();
@@ -595,5 +613,136 @@ mod tests {
         let cut = kernel.boolean(BooleanOp::Difference, body, block).expect("the sweep minus the block");
         let cut_volume = kernel.measure(cut).expect("measure").volume;
         assert!(cut_volume > 0.0, "a block cut the sweep down to {cut_volume}");
+    }
+    fn box_body(kernel: &mut TruckKernel, x: f64, y: f64, z: f64, size_x: f64, size_y: f64, size_z: f64) -> BodyId {
+        let profile = Profile::rectangle(size_x, size_y).expect("box profile");
+        let frame = Frame { origin: DVec3::new(x, y, z), ..Frame::WORLD };
+        kernel.extrude(&profile, &frame, size_z).expect("box body")
+    }
+
+    fn assert_volume(kernel: &TruckKernel, body: BodyId, expected: f64, tolerance: f64) {
+        let volume = kernel.measure(body).expect("measure").volume;
+        assert!((volume - expected).abs() <= tolerance, "volume was {volume}, expected {expected}");
+    }
+
+    #[test]
+    fn coplanar_faces_resolve_in_every_boolean_op() {
+        // A cutter that shares every side plane with the target and ends halfway up.
+        let mut kernel = TruckKernel::new();
+        let target = box_body(&mut kernel, 0.0, 0.0, 0.0, 10.0, 10.0, 10.0);
+        let tool = box_body(&mut kernel, 0.0, 0.0, 0.0, 10.0, 10.0, 5.0);
+        let cut = kernel.boolean(BooleanOp::Difference, target, tool).expect("flush difference");
+        assert_volume(&kernel, cut, 500.0, 0.05);
+
+        // Two boxes overlapping with coplanar faces in the other two axes.
+        let mut kernel = TruckKernel::new();
+        let target = box_body(&mut kernel, 0.0, 0.0, 0.0, 10.0, 10.0, 10.0);
+        let tool = box_body(&mut kernel, 5.0, 0.0, 0.0, 10.0, 10.0, 10.0);
+        let union = kernel.boolean(BooleanOp::Union, target, tool).expect("overlapping union");
+        assert_volume(&kernel, union, 1500.0, 0.05);
+
+        let mut kernel = TruckKernel::new();
+        let target = box_body(&mut kernel, 0.0, 0.0, 0.0, 10.0, 10.0, 10.0);
+        let tool = box_body(&mut kernel, 5.0, 0.0, 0.0, 10.0, 10.0, 10.0);
+        let cut = kernel.boolean(BooleanOp::Difference, target, tool).expect("overlapping difference");
+        assert_volume(&kernel, cut, 500.0, 0.05);
+
+        let mut kernel = TruckKernel::new();
+        let target = box_body(&mut kernel, 0.0, 0.0, 0.0, 10.0, 10.0, 10.0);
+        let tool = box_body(&mut kernel, 5.0, 0.0, 0.0, 10.0, 10.0, 10.0);
+        let intersection = kernel.boolean(BooleanOp::Intersection, target, tool).expect("overlapping intersection");
+        assert_volume(&kernel, intersection, 500.0, 0.05);
+    }
+
+    #[test]
+    fn shared_plane_union_merges_two_touching_boxes() {
+        let mut kernel = TruckKernel::new();
+        let left = box_body(&mut kernel, 0.0, 0.0, 0.0, 10.0, 10.0, 10.0);
+        let right = box_body(&mut kernel, 10.0, 0.0, 0.0, 10.0, 10.0, 10.0);
+        let merged = kernel.boolean(BooleanOp::Union, left, right).expect("adjacent union");
+        assert_volume(&kernel, merged, 2000.0, 0.05);
+    }
+
+    #[test]
+    fn small_coplanar_pocket_keeps_its_depth() {
+        for width in [0.1, 0.01, 0.002] {
+            let mut kernel = TruckKernel::new();
+            let target = box_body(&mut kernel, 0.0, 0.0, 0.0, 10.0, 10.0, 10.0);
+            let pocket = box_body(&mut kernel, 5.0, 5.0, 9.99, width, width, 0.01);
+            let cut = kernel.boolean(BooleanOp::Difference, target, pocket).expect("small pocket");
+            let expected = 1000.0 - width * width * 0.01;
+            assert_volume(&kernel, cut, expected, 0.001);
+        }
+    }
+
+    #[test]
+    fn near_coplanar_and_sliver_inputs_resolve() {
+        // The pocket top stands 0.1 nm above the target top: the pair is treated as coplanar.
+        let mut kernel = TruckKernel::new();
+        let target = box_body(&mut kernel, 0.0, 0.0, 0.0, 10.0, 10.0, 10.0);
+        let pocket = box_body(&mut kernel, 5.0, 5.0, 9.99 + 1.0e-7, 1.0, 1.0, 0.01);
+        let cut = kernel.boolean(BooleanOp::Difference, target, pocket).expect("near-coplanar pocket");
+        assert_volume(&kernel, cut, 999.99, 0.001);
+
+        // A triangular prism one micrometre thick, flush with the target's side face.
+        let mut kernel = TruckKernel::new();
+        let target = box_body(&mut kernel, 0.0, 0.0, 0.0, 10.0, 10.0, 10.0);
+        let sliver = Profile::new(vec![DVec2::new(0.0, 0.0), DVec2::new(5.0, 0.0), DVec2::new(2.5, 0.001)], Vec::new())
+            .expect("sliver profile");
+        let frame = Frame { origin: DVec3::new(0.0, 0.0, 5.0), ..Frame::WORLD };
+        let tool = kernel.extrude(&sliver, &frame, 10.0).expect("sliver tool");
+        let cut = kernel.boolean(BooleanOp::Difference, target, tool).expect("sliver cut");
+        assert_volume(&kernel, cut, 999.9875, 0.01);
+    }
+
+    #[test]
+    fn large_coordinate_coplanar_cut_keeps_its_volume() {
+        let mut kernel = TruckKernel::new();
+        let target = box_body(&mut kernel, 1.0e5, 1.0e5, 0.0, 10.0, 10.0, 10.0);
+        let tool = box_body(&mut kernel, 1.0e5, 1.0e5, 0.0, 10.0, 10.0, 5.0);
+        let cut = kernel.boolean(BooleanOp::Difference, target, tool).expect("far coplanar cut");
+        assert_volume(&kernel, cut, 500.0, 0.1);
+    }
+
+    /// Timing probe for the boolean pipeline (W3): best of five runs of 100 panel groove+chamfer
+    /// cuts, in the development profile. Run with
+    /// `cargo test -p kernel-truck --lib boolean_cost_probe -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "timing probe; run with `cargo test -p kernel-truck --lib boolean_cost_probe -- --ignored --nocapture`"]
+    fn boolean_cost_probe() {
+        fn once() -> f64 {
+            let mut kernel = TruckKernel::new();
+            let panel = Profile::rectangle(700.0, 500.0).expect("panel");
+            let mut body = kernel.extrude(&panel, &Frame::WORLD, 18.0).expect("panel body");
+            let groove = Profile::new(
+                vec![
+                    DVec2::new(243.666_666_666_7, 19.0),
+                    DVec2::new(256.333_333_333_3, 19.0),
+                    DVec2::new(254.0, 12.0),
+                    DVec2::new(246.0, 12.0),
+                ],
+                Vec::new(),
+            )
+            .expect("groove");
+            let tool = kernel.extrude(&groove, &frame_for_x_extrusion(), 720.0).expect("groove body");
+            body = kernel.boolean(BooleanOp::Difference, body, tool).expect("subtract groove");
+            let chamfer =
+                Profile::new(vec![DVec2::new(-1.0, 19.0), DVec2::new(4.0, 19.0), DVec2::new(-1.0, 14.0)], Vec::new())
+                    .expect("chamfer");
+            let tool = kernel.extrude(&chamfer, &frame_for_x_extrusion(), 720.0).expect("chamfer body");
+            body = kernel.boolean(BooleanOp::Difference, body, tool).expect("subtract chamfer");
+            kernel.measure(body).expect("measure").volume
+        }
+        let mut best = f64::INFINITY;
+        let mut checksum = 0.0;
+        for _ in 0..5 {
+            let started = std::time::Instant::now();
+            for _ in 0..100 {
+                checksum += once();
+            }
+            best = best.min(started.elapsed().as_secs_f64() * 1000.0);
+        }
+        assert!(checksum > 0.0);
+        println!("boolean_cost_probe: best of 5 x100 groove+chamfer = {best:.2} ms ({:.3} ms/op)", best / 100.0);
     }
 }
