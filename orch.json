@@ -6,9 +6,10 @@
       "label": "dev",
       "backend": "pi",
       "model": {
-        "provider": "opencode-go-2",
+        "provider": "opencode-go",
         "model": "deepseek-v4.1-flash"
-      }
+      },
+      "group": "z3l"
     },
     {
       "key": "stream-agent",
@@ -16,9 +17,10 @@
       "label": "stream/agent",
       "backend": "pi",
       "model": {
-        "provider": "opencode-go-2",
+        "provider": "opencode-go",
         "model": "deepseek-v4.1-flash"
-      }
+      },
+      "group": "z3l"
     },
     {
       "key": "stream-catalog",
@@ -26,9 +28,10 @@
       "label": "stream/catalog",
       "backend": "pi",
       "model": {
-        "provider": "opencode-go-2",
+        "provider": "opencode-go",
         "model": "deepseek-v4.1-flash"
-      }
+      },
+      "group": "z3l"
     },
     {
       "key": "stream-core",
@@ -36,9 +39,10 @@
       "label": "stream/core",
       "backend": "pi",
       "model": {
-        "provider": "opencode-go-2",
+        "provider": "opencode-go",
         "model": "deepseek-v4.1-flash"
-      }
+      },
+      "group": "z3l"
     },
     {
       "key": "stream-import",
@@ -46,9 +50,10 @@
       "label": "stream/import",
       "backend": "pi",
       "model": {
-        "provider": "opencode-go-2",
+        "provider": "opencode-go",
         "model": "deepseek-v4.1-flash"
-      }
+      },
+      "group": "z3l"
     },
     {
       "key": "stream-prototypes",
@@ -56,9 +61,10 @@
       "label": "stream/prototypes",
       "backend": "pi",
       "model": {
-        "provider": "opencode-go-2",
+        "provider": "opencode-go",
         "model": "deepseek-v4.1-flash"
-      }
+      },
+      "group": "z3l"
     },
     {
       "key": "stream-render",
@@ -66,9 +72,10 @@
       "label": "stream/render",
       "backend": "pi",
       "model": {
-        "provider": "opencode-go-2",
+        "provider": "opencode-go",
         "model": "deepseek-v4.1-flash"
-      }
+      },
+      "group": "z3l"
     }
   ],
   "chief": {
