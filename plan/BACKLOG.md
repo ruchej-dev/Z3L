@@ -122,27 +122,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    rectangles and unknown attachments refuse readably, and image attachments restored from a
    session still crop; cargo xtask ci --changed green; committed in stream/agent.
   `files: crates/mcp/src/attachment.rs,crates/mcp/src/tools.rs,crates/mcp/src/chat.rs,crates/mcp/src/reads.rs,crates/mcp/src/openai.rs,app/src/chat.rs,plan/map.md`
-- `[ ]` **U251** Fittings can be created and placed by command and UI: runner, hinge and handle from catalogue records
-  Why: Incident 2026-12-24 (in-app wardrobe build): the blueprint needed runners (50.03),
-   hinges and handles, but there was no command to create any fitting, so the assistant could
-   neither place the two rails/drawer runners nor hinges/handles and had to describe them in
-   text only; catalogue hardware records (O52) exist as data but no creation path reaches them.
-   AGENTS §1.3 also requires a creation control in the interface, not only a command.
-  Shape: Add a first-class fitting creation path: an engine command (fitting/hardware create)
-   that places a bought fittings instance from a catalogue record (runner 50.03, cup hinge
-   50.02, handle 50.04 and their class rules) under a parent with name, class, placement and
-   record link, in one undo entry; validate against the record and its class
-   (mounting/placement rules that exist: runner underside, hinge/handle face; refuse
-   records/classes that are not fittings readably). Expose it in the UI with its creation
-   control per AGENTS §1.3 (palette/inventory row and card/menu action, icon if a ribbon cell)
-   and inventory row; interface audit before/after. Keep the record drives the geometry: no
-   sizes or counts written in code. Tests: creating each fitting kind succeeds in one undo
-   entry with its class, record and placement; unknown/missing record and wrong class refuse
-   with names; undo removes it; the UI control creates one via the command.
-  Done: Command and UI creation control create runner/hinge/handle instances from catalogue
-   records in one undo entry, refusals are readable, the interface audit and both-theme shots
-   show the control, tests green and cargo xtask ci --changed green; committed in stream/core.
-  `files: crates/engine/src/object_cmds.rs,crates/engine/src/panel_cmds/panel.rs,crates/model/src/lib.rs,crates/ui/src/inventory.rs,crates/text/src/messages.rs,app/src/document.rs,crates/catalog/src/mechanism.rs`
 - `[ ]` **U252** A panel can be created with an explicit thickness (3 mm HDF back) without losing its catalogue material link
   Why: Incident 2026-12-24 (in-app wardrobe build): the build needed a 3 mm HDF back and boards
    whose thickness differs from the catalogue record, but panel.create takes thickness only
@@ -283,6 +262,28 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/mcp/src/openai.rs,crates/mcp/src/chat.rs,crates/mcp/src/sessions.rs,crates/mcp/src/tools.rs,app/src/chat.rs,docs/decisions/0413-assistant-preview-images-turn-caps-and-bounded-context.md`
 
 ## Done
+
+- `[x]` **U251** Fittings can be created and placed by command and UI: runner, hinge and handle from catalogue records
+  Why: Incident 2026-12-24 (in-app wardrobe build): the blueprint needed runners (50.03),
+   hinges and handles, but there was no command to create any fitting, so the assistant could
+   neither place the two rails/drawer runners nor hinges/handles and had to describe them in
+   text only; catalogue hardware records (O52) exist as data but no creation path reaches them.
+   AGENTS §1.3 also requires a creation control in the interface, not only a command.
+  Shape: Add a first-class fitting creation path: an engine command (fitting/hardware create)
+   that places a bought fittings instance from a catalogue record (runner 50.03, cup hinge
+   50.02, handle 50.04 and their class rules) under a parent with name, class, placement and
+   record link, in one undo entry; validate against the record and its class
+   (mounting/placement rules that exist: runner underside, hinge/handle face; refuse
+   records/classes that are not fittings readably). Expose it in the UI with its creation
+   control per AGENTS §1.3 (palette/inventory row and card/menu action, icon if a ribbon cell)
+   and inventory row; interface audit before/after. Keep the record drives the geometry: no
+   sizes or counts written in code. Tests: creating each fitting kind succeeds in one undo
+   entry with its class, record and placement; unknown/missing record and wrong class refuse
+   with names; undo removes it; the UI control creates one via the command.
+  Done: Command and UI creation control create runner/hinge/handle instances from catalogue
+   records in one undo entry, refusals are readable, the interface audit and both-theme shots
+   show the control, tests green and cargo xtask ci --changed green; committed in stream/core.
+  `files: crates/engine/src/object_cmds.rs,crates/engine/src/panel_cmds/panel.rs,crates/model/src/lib.rs,crates/ui/src/inventory.rs,crates/text/src/messages.rs,app/src/document.rs,crates/catalog/src/mechanism.rs` — `9b6f381`
 
 - `[x]` **J57** Blueprint feasibility gate: refuse parts and cut lists that do not fit the catalogue sheet before building, and require a passing blueprint_verify before claiming done
   Why: Incident 2026-12-24 (in-app wardrobe build): blueprint_check passed the brief, then the

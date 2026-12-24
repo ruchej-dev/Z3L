@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- Bought fittings — a cup hinge, runner or handle — can now be created and placed from their catalogue records by command, the container context menu, the fitting insertion card and the command palette, with the record's class deciding the attachment surface and a readable refusal for a record that is not a fitting, in one undo entry (U251).
+
 - Blueprint checks now refuse parts or cut lists that cannot fit the catalogue sheet before anything is built, schema failures name the field, and the assistant must pass verification on the current scene before claiming a build is done (J57).
 
 - Re-running a full render after raising the sample count (or changing only exposure, look, denoise strength or the learned filter) now continues from the kept accumulation instead of tracing the picture again, produces the same result as one uninterrupted render and reports the new sample target; changing the camera, size, lighting, geometry or other transport settings starts fresh (Y74, ADR 0414).
