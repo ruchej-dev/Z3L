@@ -548,6 +548,46 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    plane markers and hover feedback; existing gizmo tests and ui-rules stay green; cargo xtask
    ci --changed green; committed in stream/core.
   `files: app/src/translate_gizmo.rs,app/src/gizmo.rs,app/src/gizmo_math.rs,app/src/document.rs,app/src/frame_tests.rs,crates/ui/src/theme.rs,crates/text/src/messages.rs`
+- `[ ]` **K32** Mesh export writer: deterministic GLB and STL from evaluated document geometry with unit and axis conversion
+  Why: There is import of STL and GLB in crates/import and an order-package export in
+   crates/export, but no mesh export, while K3 has exp3d stl/gltf and other exchange output;
+   the owner wants scene and selection geometry export in glTF/GLB and STL. This exports
+   derived triangle geometry only — parameters and history are not preserved.
+  Shape: Add a deterministic mesh writer module in crates/export fed by the existing evaluated
+   document geometry from mesh/kernel evaluation (all panels, contours, bends, edge treatments,
+   machining and cutouts that produce geometry, not just visible primitives): binary glTF
+   (.glb) in metres, Y-up, with node names/transforms and basic materials where available,
+   embedded binary chunk with no external .bin; STL in millimetres, Z-up, supporting ASCII and
+   binary or one explicitly documented format. Convert units and axes once at the writer
+   boundary (document micrometres Z-up -> GLB metres Y-up with correct node matrices/world
+   transforms; STL millimetres Z-up); emit normals and triangles, readable errors without
+   panics, atomic write with an explicit overwrite rule and byte-identical output for the same
+   document. Add round-trip tests through crates/import for panels/scenes in both formats
+   checking bounds, units, axes, triangles, plus unit-conversion tests and refusal tests.
+  Done: GLB and STL writers produce valid deterministic triangles from evaluated panel/body
+   geometry with normals, names and basic materials where applicable, embedded GLB buffers,
+   correct micrometre-to-metre and Z-up-to-Y-up conversions, and atomic overwrite-safe writes;
+   round-trip tests through crates/import match bounds, units, axes and triangle counts;
+   refusal tests cover missing geometry and bad input; existing export/import tests stay green;
+   cargo xtask ci --changed green; committed in stream/core.
+  `files: crates/export/src,crates/mesh/src,app/src/scene_build.rs,crates/import/src,app/tests`
+- `[ ]` **K33** Mesh export CLI and File menu: z3l export-mesh and scene or selection export in the interface
+  Why: The mesh writer needs a headless and a visible way to export geometry; the command line
+   has no export-mesh command and the File menu has no export action for the scene or
+   selection.
+  Shape: Add headless z3l export-mesh <scene.z3l> --out <path> [--format glb|stl] (format from
+   flag or extension; scene or named/selected scope as decided in plan/questions.md) and a
+   File/Export entry in the UI that exports the active scene or current selection through the
+   same writer, with format choice, a readable overwrite rule and clear refusals for an empty
+   scene, missing geometry or an unsupported format; writing never changes the document
+   revision or undo. Keep messages EN/RU, inventory rows and File menu wiring; add CLI tests
+   and a headless UI test/screenshot for the export entry.
+  Done: The CLI writes GLB or STL from a scene path with format inferred from flag or extension
+   and refuses empty/unsupported cases readably; the File/Export UI entry exports scene or
+   selection through the same writer with no document or undo change; CLI and UI tests green,
+   both-theme EN/RU screenshot/headless check for the entry, cargo xtask ci --changed green;
+   committed in stream/core.
+  `files: app/src/cli,app/src/cli.rs,app/src/file_menu.rs,app/src/main.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,crates/ui/src/inventory.rs,crates/text/src/messages.rs`
 
 ## Done
 
