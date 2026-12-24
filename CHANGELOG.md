@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- The starter catalogue ships a 3 mm HDF back sheet and classed records with articles and prices for a cup hinge, a ball-bearing runner and a handle (O52).
+
 - The assistant can now look up a compact Furniture Knowledge Base on demand: a read-only lookup answers steady topics for construction rules, gaps, materials, hardware, joins, capabilities and verification, while the base system prompt embeds only the five furniture skills and loads the render and material skills on request; the skills are shorter, cite topic ids and use synthetic example numbers instead of the real test-sketch values (J55).
 
 - The camera card now explains lens depth of field where it is set: an f/0 aperture is named a pinhole that blurs nothing (even with the preview off), an open aperture with the viewport preview off says the final render uses the lens now and offers a one-click Turn on preview button that switches only that view's preview without editing the document or adding undo (U250).

@@ -319,22 +319,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    existing D8/thickness tests are updated or preserved per ADR, tests and shots green,
    fmt/clippy and cargo xtask ci --changed green; committed in stream/core.
   `files: crates/engine/src/panel_cmds/panel.rs,crates/model/src/lib.rs,crates/model/src/project/instance_cmds.rs,crates/ui/src/panel_card.rs,crates/text/src/messages.rs,app/src/document.rs,crates/catalog/src/starter.rs`
-- `[ ]` **O52** Starter catalogue carries the 3 mm HDF back sheet and records for a runner, a cup hinge and a handle
-  Why: Incident 2026-12-24 (in-app wardrobe build): the default catalogue carries only a 4 mm
-   HDF back-sheet record and a dowel fastener; there is no 3 mm HDF board record (a 3 mm plain
-   board exists only as an unlinked built-in) and no records for the fittings the build needed
-   (runner 50.03, cup hinge 50.02, handle 50.04), so the maker/assistant could not pick them.
-  Shape: Add data records to the starter catalogue in crates/catalog/src/starter.rs: a 3 mm HDF
-   back sheet beside the 4 mm row (same kind/decor/sheet rules, stocked price), and one record
-   each for a ball-bearing runner (50.03.02, length/extension/art. number the class carries), a
-   cup hinge (50.02, overlay form, art. number) and a handle (50.04, art. number); validate
-   them through the existing rule tables and the class registry, no constants in code, keep the
-   built-in plain boards unchanged. Update docs/domain and the order-package tests with the new
-   rows; tests pin the 3 mm HDF and fitting records and their traits/prices.
-  Done: Default catalogue loads with the HDF 3 mm record and the three fitting records passing
-   the catalogue validation and order export; other existing starter tests stay green; cargo
-   xtask ci --changed green; committed in stream/catalog.
-  `files: crates/catalog/src/starter.rs,crates/catalog/src/mechanism.rs,crates/catalog/src/catalogue.rs,docs/domain/classes.md`
 - `[ ]` **U253** Context menus: four-kind rule ADR (R1-R8), node/selection/empty-space cleanup, and audit fixes (lock guard, Show all, width/rows, one popup host)
   Why: Owner brief 2026-12-24 after the clean-room study of K3 context menus
    (MebelMenuFullPKM.xml/MebelMenuMy.xml behaviour only, wiki «Организация работы в К3-Мебель»;
@@ -451,6 +435,23 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/mcp/src/openai.rs,crates/mcp/src/chat.rs,crates/mcp/src/sessions.rs,crates/mcp/src/tools.rs,app/src/chat.rs,docs/decisions/0413-assistant-preview-images-turn-caps-and-bounded-context.md`
 
 ## Done
+
+- `[x]` **O52** Starter catalogue carries the 3 mm HDF back sheet and records for a runner, a cup hinge and a handle
+  Why: Incident 2026-12-24 (in-app wardrobe build): the default catalogue carries only a 4 mm
+   HDF back-sheet record and a dowel fastener; there is no 3 mm HDF board record (a 3 mm plain
+   board exists only as an unlinked built-in) and no records for the fittings the build needed
+   (runner 50.03, cup hinge 50.02, handle 50.04), so the maker/assistant could not pick them.
+  Shape: Add data records to the starter catalogue in crates/catalog/src/starter.rs: a 3 mm HDF
+   back sheet beside the 4 mm row (same kind/decor/sheet rules, stocked price), and one record
+   each for a ball-bearing runner (50.03.02, length/extension/art. number the class carries), a
+   cup hinge (50.02, overlay form, art. number) and a handle (50.04, art. number); validate
+   them through the existing rule tables and the class registry, no constants in code, keep the
+   built-in plain boards unchanged. Update docs/domain and the order-package tests with the new
+   rows; tests pin the 3 mm HDF and fitting records and their traits/prices.
+  Done: Default catalogue loads with the HDF 3 mm record and the three fitting records passing
+   the catalogue validation and order export; other existing starter tests stay green; cargo
+   xtask ci --changed green; committed in stream/catalog.
+  `files: crates/catalog/src/starter.rs,crates/catalog/src/mechanism.rs,crates/catalog/src/catalogue.rs,docs/domain/classes.md` — `bea7156`
 
 - `[x]` **J55** Furniture Knowledge Base: compact on-demand construction knowledge for the assistant without prompt bloat
   Why: Owner's external expert analysis: DeepSeek Flash needs a Furniture Knowledge Base of
