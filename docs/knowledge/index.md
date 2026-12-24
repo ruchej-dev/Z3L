@@ -290,6 +290,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `map:empty-space-tool` | map | Empty-space tool | `plan/map.md` |
 | `map:evaluation-cache` | map | Evaluation cache | `plan/map.md` |
 | `map:exact-distance-fields` | map | Exact-distance fields | `plan/map.md` |
+| `map:extrusion-surfaces` | map | Extrusion surfaces | `plan/map.md` |
 | `map:face-triangulation` | map | Face triangulation | `plan/map.md` |
 | `map:fast-render-overlay-authored-camera-view` | map | Fast render overlay (authored camera view) | `plan/map.md` |
 | `map:fastener-joint` | map | Fastener joint | `plan/map.md` |
@@ -380,6 +381,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `map:planar-regions-and-booleans` | map | Planar regions and booleans | `plan/map.md` |
 | `map:plinth-construction` | map | Plinth construction | `plan/map.md` |
 | `map:point-fields-of-a-sketch` | map | Point fields of a sketch | `plan/map.md` |
+| `map:polygon-normalization` | map | Polygon normalization | `plan/map.md` |
 | `map:preview-picture` | map | Preview picture | `plan/map.md` |
 | `map:primitive-meshes` | map | Primitive meshes | `plan/map.md` |
 | `map:primitive-object-card` | map | Primitive object card | `plan/map.md` |

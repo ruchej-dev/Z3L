@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- Self-crossing profile outlines and mixed-winding holes now normalize before extrusion and extrude cleanly under NonZero or EvenOdd fill, and extrusions expose analytical ruled side surfaces with exact rulings, normals and millimetre UVs built from the same normalized components as the solid; exact predicates now live in `geom` for sharing with the kernel port, and the boolean cost probe stays at 3.23 ms/op (no regression) (F4).
+
 - The viewport now adds screen-space ambient occlusion contact shadows in cabinet interiors, shelf joints and panel seams, samples key-light shadows with a 16-tap rotated Poisson-disk PCF without banding, and applies the Render place Filmic (ACES) or AgX tone curve with the same constants as the final render; default Filmic preserves existing pictures and the combined AO and PCF cost is about 285 microseconds at 1280x800 (under 0.5 ms) (Y80).
 
 - Solid booleans now resolve coplanar faces, shared planes, near-coplanar offsets and sub-millimetre features reliably: kernel-truck uses adaptive coordinate/feature tolerances, exact Shewchuk-style orientation/incircle predicates for winding and overlap, and a below-precision outward nudge only when coplanar overlapping faces are detected, keeping ordinary boolean volumes unchanged with no measured performance regression (W3).

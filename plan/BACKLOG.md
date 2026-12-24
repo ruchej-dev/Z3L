@@ -103,24 +103,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    end numbers with no refusal counted; an unrepresentable bend is still refused naming its
    object; cargo xtask ci is green.
   `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
-- `[ ]` **F4** Robust 2D polygon normalization (self-intersection resolution, winding correction) and analytical ruled surface generation for extrusion in the kernel
-  Why: 2D contours fed to kernel extrusion may self-intersect or have inconsistent winding, and
-   extrusion should generate analytical ruled surfaces rather than relying on fragile
-   generic/approximate paths; owner-requested kernel robustness and quality task, follow-up to
-   robust kernel booleans.
-  Shape: Implement robust 2D polygon normalization in kernel/kernel-truck: detect and resolve
-   self-intersections by splitting at intersections and keeping valid regions per rule, and
-   normalize winding/orientation including mixed/HOLES rings; implement and generate analytical
-   ruled surfaces for extrusion (exact rulings and side surfaces, normals, UVs and tessellation
-   consistency) in kernel-truck behind the kernel port. Keep layering/API, pure Rust
-   dependencies and non-panic rules (§4.4); add tests for self-intersecting contours,
-   mixed/HOLES winding, extrusion side surfaces exactness/normals and tessellation; regression
-   tests fail before and pass after; check performance.
-  Done: 2D polygon normalization resolves self-intersections and corrects winding with passing
-   tests; extrusion emits analytical ruled surfaces with correct normals, UVs and tessellation
-   with passing tests; existing kernel/param tests stay green; performance checked; cargo xtask
-   ci --changed green; committed in stream/core.
-  `files: crates/kernel-truck/src,crates/kernel/src,crates/param/src,crates/geom/src`
 - `[ ]` **F5** Rotation Minimizing Frames (Bishop frames) and tensor-product NURBS surface generation for trajectory sweeps in the kernel
   Why: Trajectory sweeps currently risk frame flipping/twisting along curved paths and
    approximate surfaces; owner-requested kernel task to use rotation-minimizing (Bishop) frames
@@ -411,6 +393,25 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: app/src/cli,app/src/cli.rs,app/src/file_menu.rs,app/src/main.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,crates/ui/src/inventory.rs,crates/text/src/messages.rs`
 
 ## Done
+
+- `[x]` **F4** Robust 2D polygon normalization (self-intersection resolution, winding correction) and analytical ruled surface generation for extrusion in the kernel
+  Why: 2D contours fed to kernel extrusion may self-intersect or have inconsistent winding, and
+   extrusion should generate analytical ruled surfaces rather than relying on fragile
+   generic/approximate paths; owner-requested kernel robustness and quality task, follow-up to
+   robust kernel booleans.
+  Shape: Implement robust 2D polygon normalization in kernel/kernel-truck: detect and resolve
+   self-intersections by splitting at intersections and keeping valid regions per rule, and
+   normalize winding/orientation including mixed/HOLES rings; implement and generate analytical
+   ruled surfaces for extrusion (exact rulings and side surfaces, normals, UVs and tessellation
+   consistency) in kernel-truck behind the kernel port. Keep layering/API, pure Rust
+   dependencies and non-panic rules (§4.4); add tests for self-intersecting contours,
+   mixed/HOLES winding, extrusion side surfaces exactness/normals and tessellation; regression
+   tests fail before and pass after; check performance.
+  Done: 2D polygon normalization resolves self-intersections and corrects winding with passing
+   tests; extrusion emits analytical ruled surfaces with correct normals, UVs and tessellation
+   with passing tests; existing kernel/param tests stay green; performance checked; cargo xtask
+   ci --changed green; committed in stream/core.
+  `files: crates/kernel-truck/src,crates/kernel/src,crates/param/src,crates/geom/src` — `6eba1d4`
 
 - `[x]` **Y80** Viewport Render Quality — Phase 4: SSAO/GTAO, soft PCF shadows and unified tone mapping
   Why: Owner-requested viewport render quality improvement Phase 4 (AO contact shadows, soft
