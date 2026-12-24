@@ -117,30 +117,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    end numbers with no refusal counted; an unrepresentable bend is still refused naming its
    object; cargo xtask ci is green.
   `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
-- `[ ]` **Y79** Final Render Quality & GPU Pipeline — Phase 3: Bounded VNDF, 16–32D Sobol, GPU À-Trous and async tile batching
-  Why: Owner-requested final render quality and GPU pipeline Phase 3: reduce Monte Carlo
-   variance and remove CPU-GPU synchronization/readback bottlenecks in crates/final without
-   losing image quality.
-  Shape: Implement four changes in crates/final with GPU/CPU parity and tests: (1) in
-   crates/final/src/gpu/shader.wgsl and bsdf.rs replace Heitz (2018) sample_visible_normal with
-   Bounded VNDF sampling (Eto & Tokuyoshi, 2023) to reduce below-horizon sample rejections and
-   noise on rough/matte furniture surfaces; (2) in sampler.rs and shader.wgsl expand the Joe &
-   Kuo Sobol direction table from 8 to 16-32 dimensions so secondary bounces and multiple light
-   strategies retain QMC stratification; (3) in denoise.rs and gpu/ port the 3x3
-   luminance-median firefly guard, distance gradient pass and edge-avoiding a-trous wavelet
-   passes from CPU to WGSL compute shaders operating directly on GPU buffers before NeuralPass,
-   keeping the CPU implementation for headless unit tests and fallback; (4) in gpu/mod.rs batch
-   multiple tiles/samples per queue.submit (or double-buffer) in final mode instead of
-   synchronous wait_tile per tile, and skip fully converged 8x8/16x16 tiles via tile-level
-   convergence compaction plus indirect dispatch after MIN_SAMPLES. Benchmark before/after
-   noise/variance and sample/frame time, verify parity/unbiasedness on benchmark scenes, and
-   update docs/performance.md as needed.
-  Done: Bounded VNDF, 16-32D Sobol stratification, GPU a-trous/firefly/distance passes before
-   NeuralPass with CPU fallback, batched tile submissions and converged-tile compaction/skip
-   are implemented in crates/final; before/after noise/variance and sample/frame timings are
-   measured and recorded; image parity/unbiasedness is verified on benchmark scenes; existing
-   and new tests are green, cargo xtask ci --changed green, committed in stream/render.
-  `files: crates/final/src/gpu/shader.wgsl,crates/final/src/bsdf.rs,crates/final/src/sampler.rs,crates/final/src/denoise.rs,crates/final/src/gpu/mod.rs,docs/performance.md`
 - `[ ]` **Y80** Viewport Render Quality — Phase 4: SSAO/GTAO, soft PCF shadows and unified tone mapping
   Why: Owner-requested viewport render quality improvement Phase 4 (AO contact shadows, soft
    PCF shadows and unified tone mapping matching the final render) to make real-time viewport
@@ -485,6 +461,31 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: app/src/cli,app/src/cli.rs,app/src/file_menu.rs,app/src/main.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,crates/ui/src/inventory.rs,crates/text/src/messages.rs`
 
 ## Done
+
+- `[x]` **Y79** Final Render Quality & GPU Pipeline — Phase 3: Bounded VNDF, 16–32D Sobol, GPU À-Trous and async tile batching
+  Why: Owner-requested final render quality and GPU pipeline Phase 3: reduce Monte Carlo
+   variance and remove CPU-GPU synchronization/readback bottlenecks in crates/final without
+   losing image quality.
+  Shape: Implement four changes in crates/final with GPU/CPU parity and tests: (1) in
+   crates/final/src/gpu/shader.wgsl and bsdf.rs replace Heitz (2018) sample_visible_normal with
+   Bounded VNDF sampling (Eto & Tokuyoshi, 2023) to reduce below-horizon sample rejections and
+   noise on rough/matte furniture surfaces; (2) in sampler.rs and shader.wgsl expand the Joe &
+   Kuo Sobol direction table from 8 to 16-32 dimensions so secondary bounces and multiple light
+   strategies retain QMC stratification; (3) in denoise.rs and gpu/ port the 3x3
+   luminance-median firefly guard, distance gradient pass and edge-avoiding a-trous wavelet
+   passes from CPU to WGSL compute shaders operating directly on GPU buffers before NeuralPass,
+   keeping the CPU implementation for headless unit tests and fallback; (4) in gpu/mod.rs batch
+   multiple tiles/samples per queue.submit (or double-buffer) in final mode instead of
+   synchronous wait_tile per tile, and skip fully converged 8x8/16x16 tiles via tile-level
+   convergence compaction plus indirect dispatch after MIN_SAMPLES. Benchmark before/after
+   noise/variance and sample/frame time, verify parity/unbiasedness on benchmark scenes, and
+   update docs/performance.md as needed.
+  Done: Bounded VNDF, 16-32D Sobol stratification, GPU a-trous/firefly/distance passes before
+   NeuralPass with CPU fallback, batched tile submissions and converged-tile compaction/skip
+   are implemented in crates/final; before/after noise/variance and sample/frame timings are
+   measured and recorded; image parity/unbiasedness is verified on benchmark scenes; existing
+   and new tests are green, cargo xtask ci --changed green, committed in stream/render.
+  `files: crates/final/src/gpu/shader.wgsl,crates/final/src/bsdf.rs,crates/final/src/sampler.rs,crates/final/src/denoise.rs,crates/final/src/gpu/mod.rs,docs/performance.md` — `ddbb117`
 
 - `[x]` **X181** Escape resets the active tool or transform mode back to Select when no menu or field owns the key
   Why: Owner report 2026-12-24: Escape cannot reset the selected tool or transform mode (move,

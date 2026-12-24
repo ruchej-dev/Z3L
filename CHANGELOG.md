@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- The final render now samples opaque reflections with bounded VNDF (zero below-horizon rejects on rough grazing surfaces), keeps 32-dimensional Sobol stratification, runs the firefly guard, distance gradient and edge-avoiding a-trous passes in GPU compute before the learned denoiser while keeping the CPU filter as diagnostic fallback, and batches up to 64 final-mode tile dispatches per submit while skipping converged 8x8 blocks after MIN_SAMPLES (323 submits to 10 on the 512x384 probe; reference bench green, glossy 47.18 dB) (Y79).
+
 - Escape now resets any active tool or transform mode (Move, Object, Rotate, ObjectRotate, a duplicate carry and other armed tools) back to Select when no open menu, popup, dialog, focused field, live gesture or pinned distance owns the key; a live drag keeps its first Escape and view-state changes leave no document revision or undo (X181).
 
 - Duplicating a node now immediately picks up the copy in the active object-move gesture: moving the pointer carries the copy from its source point without panning the camera, click or Enter places it, Escape rolls the copy and move back with no stray copy, and copy plus move remain one undo entry (X180).
