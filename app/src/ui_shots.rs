@@ -7759,3 +7759,92 @@ fn the_saved_chats_list_and_settings_saved_chats_are_painted_offscreen_in_both_t
         }
     }
 }
+
+/// Draws the level-exit context menu over an open group inside an open product frame, in both
+/// themes and both languages: Close group / Close frame wording (U254).
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/context-menu-level-exits-{dark,light}-{en,ru}.png"]
+fn the_level_exit_context_menu_is_painted_offscreen_in_both_themes_and_languages() {
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    let mm = testkit::millimetres;
+    let root = model::Container::new(model::Id::new(1).expect("an id"), "Root", model::Placement::IDENTITY, Vec::new());
+    let mut project = model::Project::new(root).expect("an empty project");
+    let envelope = model::Envelope::new(mm(500), mm(500), mm(500)).expect("a box");
+    let product_at =
+        model::Placement::new(geom::DVec3::new(4000.0, 0.0, 0.0), geom::DQuat::IDENTITY).expect("a product placement");
+    let product = project
+        .add_product(project.root().id(), "Cabinet", model::ClassCode::GENERAL_PRODUCT, envelope, product_at)
+        .expect("a product");
+    let size = model::PanelNominalSize::new(mm(100), mm(100)).expect("a panel size");
+    let first = project
+        .add_panel(project.root().id(), "Left", size, None, mm(18), model::Placement::IDENTITY)
+        .expect("a panel at the root");
+    let offset = model::Placement::new(geom::DVec3::new(1400.0, 0.0, 0.0), geom::DQuat::IDENTITY).expect("a placement");
+    let second = project
+        .add_panel(project.root().id(), "Right", size, None, mm(18), offset)
+        .expect("a second panel at the root");
+    let group = project.group_nodes(&[first, second], "Pair").expect("a group around the pair");
+
+    for variant in VARIANTS {
+        let theme = if variant == ThemeChoice::Dark { "dark" } else { "light" };
+        for (language, lang_name) in [(ui::settings::Language::English, "en"), (ui::settings::Language::Russian, "ru")]
+        {
+            let ctx = egui::Context::default();
+            ctx.all_styles_mut(|style| style.animation_time = 0.0);
+            let workspace = testkit::scratch_dir("ui-shots").join(format!("level-exits-{theme}-{lang_name}.json"));
+            let mut session = engine::Session::with_directory(project.clone(), testkit::sample_catalog());
+            assert!(session.open_product(product), "the fixture product opens");
+            let mut settings = Settings::default();
+            settings.appearance.theme = variant;
+            settings.appearance.language = language;
+            let mut app =
+                App::test_app(&ctx, Some(render_state.clone()), workspace, settings, session).expect("the app builds");
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+            let _ = settle(&mut app, &ctx, &render_state, screen);
+            {
+                let document = app.tabs.active_mut();
+                document.editor.enter_group(&mut document.session, group);
+            }
+            app.tabs.active_mut().frame_all();
+            let _ = settle(&mut app, &ctx, &render_state, screen);
+            let at = {
+                let document = app.tabs.active();
+                let (low, high) = document.session.project().world_box(group).expect("the group has a box");
+                let centre = (low + high) * 0.5;
+                let rect = document.scene_rect().expect("a settled frame gives the scene a rectangle");
+                let at = crate::gizmo_math::screen_point(document.camera(), rect, centre).expect("on screen");
+                assert!(rect.contains(at), "the press lands on the scene: {at:?} in {rect:?}");
+                at
+            };
+            let button = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            for events in [vec![egui::Event::PointerMoved(at)], vec![button(true)], vec![button(false)]] {
+                app_frame(&mut app, &ctx, &render_state, screen, events).drop_without_applying_deltas();
+            }
+            let jobs = settle(&mut app, &ctx, &render_state, screen);
+            let ppp = ctx.pixels_per_point();
+            let size = [(WINDOW.x * ppp).round().max(1.0) as u32, (WINDOW.y * ppp).round().max(1.0) as u32];
+            let rgba = paint(&render_state, &jobs, size, ppp).expect("the level-exit menu paints");
+            let path = directory.join(format!("context-menu-level-exits-{theme}-{lang_name}.png"));
+            testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+            assert!(
+                !Picture { width: size[0], height: size[1], rgba }.is_flat(),
+                "{} draws less than one colour",
+                path.display()
+            );
+            println!("the level-exit context-menu shot is in {}", path.display());
+            app.tabs.active_mut().release_target();
+        }
+    }
+}

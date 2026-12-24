@@ -3957,6 +3957,171 @@ fn the_tree_and_the_viewport_share_one_context_menu_host_and_a_right_click_does_
     );
 }
 
+/// A product beside one open group: two small panels far apart, so the centre of the group's world
+/// box is empty space a ray can cross without hitting a body and outside the product envelope (U254).
+fn product_with_spread_group() -> (model::Project, Id, Id, Id) {
+    let mm = testkit::millimetres;
+    let root = model::Container::new(Id::new(1).expect("an id"), "Root", model::Placement::IDENTITY, Vec::new());
+    let mut project = model::Project::new(root).expect("an empty project");
+    let envelope = Envelope::new(mm(500), mm(500), mm(500)).expect("a box");
+    let product_at =
+        model::Placement::new(geom::DVec3::new(4000.0, 0.0, 0.0), geom::DQuat::IDENTITY).expect("a product placement");
+    let product = project
+        .add_product(project.root().id(), "Cabinet", ClassCode::GENERAL_PRODUCT, envelope, product_at)
+        .expect("a product");
+    let size = model::PanelNominalSize::new(mm(100), mm(100)).expect("a panel size");
+    let first = project
+        .add_panel(project.root().id(), "Left", size, None, mm(18), model::Placement::IDENTITY)
+        .expect("a panel at the root");
+    let offset = model::Placement::new(geom::DVec3::new(1400.0, 0.0, 0.0), geom::DQuat::IDENTITY).expect("a placement");
+    let second = project
+        .add_panel(project.root().id(), "Right", size, None, mm(18), offset)
+        .expect("a second panel at the root");
+    let group = project.group_nodes(&[first, second], "Pair").expect("a group around the pair");
+    (project, product, group, first)
+}
+
+#[test]
+fn the_viewport_empty_space_menu_closes_the_open_group_and_frame_as_view_state() {
+    // U254: the candidate open group is the innermost one whose bracketed world box the pointer's
+    // ray crosses. Empty space under it offers Close group and Close frame; both are view state.
+    let (project, product, group, first) = product_with_spread_group();
+    let mut session = engine::Session::with_directory(project, testkit::sample_catalog());
+    assert!(session.open_product(product), "the fixture product opens");
+    let mut harness = Harness::with_session("frame-level-exits-viewport", session);
+    harness.settle();
+    {
+        let document = harness.app.tabs.active_mut();
+        document.editor.enter_group(&mut document.session, group);
+    }
+    harness.app.tabs.active_mut().frame_all();
+    harness.settle();
+    assert_eq!(harness.selected(), vec![first], "entering the group selected its first child");
+    let revision = harness.revision();
+    let at = {
+        let document = harness.app.tabs.active();
+        let (low, high) = document.session.project().world_box(group).expect("the group has a box");
+        let centre = (low + high) * 0.5;
+        let rect = document.scene_rect().expect("a settled frame gives the scene a rectangle");
+        let at = gizmo_math::screen_point(document.camera(), rect, centre).expect("the centre is on screen");
+        assert!(rect.contains(at), "the press lands on the scene: {at:?} in {rect:?}");
+        at
+    };
+
+    harness.click(at, egui::PointerButton::Secondary);
+    let menu = harness.app.tabs.active().menu_rect().expect("empty space inside the open group opens a menu");
+    let labels: Vec<String> = harness
+        .drawn_rects
+        .iter()
+        .filter(|(rect, _)| menu.contains_rect(*rect))
+        .map(|(_, text)| text.clone())
+        .collect();
+    assert!(
+        labels.contains(&Message::TreeCloseGroup.text(Lang::En).to_owned()),
+        "the open group's box is under the ray: {labels:?}"
+    );
+    assert!(
+        labels.contains(&Message::TreeCloseFrame.text(Lang::En).to_owned()),
+        "the open frame offers its exit too: {labels:?}"
+    );
+    let close_group = harness
+        .drawn_rects
+        .iter()
+        .find(|(rect, text)| menu.contains_rect(*rect) && *text == Message::TreeCloseGroup.text(Lang::En))
+        .map(|(rect, _)| rect.center())
+        .expect("Close group row");
+    harness.click(close_group, egui::PointerButton::Primary);
+    assert!(!harness.app.tabs.active().editor.open_containers().contains(&group), "Close group left the open level");
+    assert_eq!(harness.selected(), vec![group], "a selection inside the closed group returns to the group");
+    assert_eq!(harness.revision(), revision, "Close group writes no revision");
+    assert!(!harness.app.tabs.active().session.can_undo(), "and leaves no undo entry");
+
+    // The same empty point now offers only Close frame and Show all; close the frame.
+    harness.click(at, egui::PointerButton::Secondary);
+    let menu = harness.app.tabs.active().menu_rect().expect("empty space opens again");
+    assert!(
+        !harness
+            .drawn_rects
+            .iter()
+            .any(|(rect, text)| menu.contains_rect(*rect) && *text == Message::TreeCloseGroup.text(Lang::En)),
+        "a closed group is no longer a level exit"
+    );
+    let close_frame = harness
+        .drawn_rects
+        .iter()
+        .find(|(rect, text)| menu.contains_rect(*rect) && *text == Message::TreeCloseFrame.text(Lang::En))
+        .map(|(rect, _)| rect.center())
+        .expect("Close frame row");
+    harness.click(close_frame, egui::PointerButton::Primary);
+    assert_eq!(harness.app.tabs.active().session.active_product(), None, "Close frame closed the frame");
+    assert_eq!(harness.revision(), revision, "Close frame writes no revision");
+    assert!(!harness.app.tabs.active().session.can_undo(), "and leaves no undo entry");
+
+    // With no frame or group open no level exit is offered.
+    harness.click(at, egui::PointerButton::Secondary);
+    let menu = harness.app.tabs.active().menu_rect().expect("empty space opens after closing the frame");
+    assert!(
+        !harness.drawn_rects.iter().any(|(rect, text)| menu.contains_rect(*rect)
+            && (*text == Message::TreeCloseFrame.text(Lang::En) || *text == Message::TreeCloseGroup.text(Lang::En))),
+        "no exit is offered outside an open level: {:?}",
+        harness.drawn
+    );
+}
+
+#[test]
+fn the_tree_row_menu_closes_the_open_group_and_product_frame() {
+    // U254: the tree resolver names the innermost open group that is or contains the pointed row,
+    // and a product row offers Close frame while that frame is open.
+    let (project, product, group, first) = product_with_spread_group();
+    let mut session = engine::Session::with_directory(project, testkit::sample_catalog());
+    assert!(session.open_product(product), "the fixture product opens");
+    let mut harness = Harness::with_session("frame-level-exits-tree", session);
+    harness.settle();
+    {
+        let document = harness.app.tabs.active_mut();
+        document.editor.enter_group(&mut document.session, group);
+    }
+    let chrome = harness.settle();
+    assert_eq!(harness.selected(), vec![first], "entering the group selected its first child");
+    let revision = harness.revision();
+
+    harness.click(harness.tree_row(&chrome, "Left"), egui::PointerButton::Secondary);
+    let menu = harness.app.tabs.active().menu_rect().expect("the row inside the open group opens its menu");
+    let close_group = harness
+        .drawn_rects
+        .iter()
+        .find(|(rect, text)| menu.contains_rect(*rect) && *text == Message::TreeCloseGroup.text(Lang::En))
+        .map(|(rect, _)| rect.center())
+        .expect("the tree row names the open group");
+    assert!(
+        !harness
+            .drawn_rects
+            .iter()
+            .any(|(rect, text)| menu.contains_rect(*rect) && *text == Message::TreeCloseFrame.text(Lang::En)),
+        "a part's own menu offers no Close frame: {:?}",
+        harness.drawn
+    );
+    harness.click(close_group, egui::PointerButton::Primary);
+    assert!(!harness.app.tabs.active().editor.open_containers().contains(&group));
+    assert_eq!(harness.selected(), vec![group], "the selection moves to the group it was inside");
+    assert_eq!(harness.revision(), revision, "closing a group from the tree writes no revision");
+    assert!(!harness.app.tabs.active().session.can_undo());
+
+    let chrome = harness.settle();
+    harness.click(harness.tree_row(&chrome, "Cabinet"), egui::PointerButton::Secondary);
+    let menu = harness.app.tabs.active().menu_rect().expect("the product row opens its menu");
+    let close_frame = harness
+        .drawn_rects
+        .iter()
+        .find(|(rect, text)| menu.contains_rect(*rect) && *text == Message::TreeCloseFrame.text(Lang::En))
+        .map(|(rect, _)| rect.center())
+        .expect("the open product row offers Close frame");
+    harness.click(close_frame, egui::PointerButton::Primary);
+    assert_eq!(harness.app.tabs.active().session.active_product(), None, "the product frame closed");
+    assert_eq!(harness.revision(), revision, "closing the frame from the tree writes no revision");
+    assert!(!harness.app.tabs.active().session.can_undo());
+}
+
 #[test]
 fn the_selection_menu_deletes_through_the_same_confirm_and_one_undo() {
     // U253: a multi-selection menu's Delete selection runs the shell's Delete path — one question,

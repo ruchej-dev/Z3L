@@ -1944,6 +1944,41 @@ mod tests {
     }
 
     #[test]
+    fn open_group_resolution_picks_the_innermost_open_group_and_never_a_product() {
+        let mut project = sample_project();
+        let root = project.root().id();
+        let panel = Id::new(2).expect("id");
+        let drawer = Id::new(3).expect("id");
+        let extra = project
+            .add_panel(
+                root,
+                "Extra",
+                PanelNominalSize::new(millimetres(300), millimetres(300)).expect("a size"),
+                None,
+                millimetres(18),
+                Placement::IDENTITY,
+            )
+            .expect("an extra panel");
+        let inner = project.group_nodes(&[panel, drawer], "Inner").expect("inner");
+        let outer = project.group_nodes(&[inner, extra], "Outer").expect("outer");
+        let both = HashSet::from([inner, outer]);
+        assert_eq!(open_group_containing(&project, Some(&both), panel), Some(inner), "innermost wins");
+        assert_eq!(open_group_containing(&project, Some(&both), inner), Some(inner), "the group itself names it");
+        assert_eq!(open_group_containing(&project, Some(&both), extra), Some(outer), "the outer group owns it");
+        assert_eq!(open_group_containing(&project, Some(&both), outer), Some(outer));
+        let only_outer = HashSet::from([outer]);
+        assert_eq!(open_group_containing(&project, Some(&only_outer), panel), Some(outer), "a closed inner falls out");
+        assert_eq!(open_group_containing(&project, None, panel), None, "no open set names none");
+        let (product_project, product) = model::testing::sample_product_project();
+        let with_product = HashSet::from([product]);
+        assert_eq!(
+            open_group_containing(&product_project, Some(&with_product), product),
+            None,
+            "a product is a frame, not an open group"
+        );
+    }
+
+    #[test]
     fn selection_drops_removed_nodes() {
         let project = sample_project();
         let mut selection = Selection::default();
